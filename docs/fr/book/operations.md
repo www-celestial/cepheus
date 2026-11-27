@@ -504,6 +504,14 @@ pas le fichier.
 
 `bench/transfer.sh DIR CLIENTS [ROUNDS]` fait tourner les trois côtés.
 
+## RDF : load et dump
+
+`cepheus load DIR FICHIER...` charge des fichiers RDF (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD ; `.gz`,
+`.bz2`, `.zst`, `.xz` par leurs décompresseurs) dans la base d'un dossier, en streaming et de façon reprenable ;
+`--reason` y définit OWL 2 RL une fois. `cepheus dump DIR [--format F] [--derived]` la réécrit en RDF. Les deux ouvrent
+le dossier dans leur propre process : une base qu'un serveur tient est occupée. Le mapping, les options, les limites et
+les mesures : [RDF et ontologies](rdf.md).
+
 ## Les outils
 
 | outil | ce qu'il fait | page |

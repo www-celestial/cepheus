@@ -207,6 +207,20 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | l'index en mémoire | environ 100 octets par record | `Vault.index` |
 | la clé maîtresse | 32 octets dans `vault.key`, mode 0600 (refusée si d'autres peuvent la lire, ou si c'est un lien) | `Files.master_file` |
 
+## RDF
+
+| quoi | limite ou défaut | où |
+|---|---|---|
+| triples par groupe d'un chargement | 250 000 (`--group N`, 1 000 au moins) ; une déclaration coupée au-delà de 4 fois cela | `Rdf_load.default` |
+| IRI qu'un chargement garde en mémoire | deux générations de 1 000 000 noms | `Rdf_load.options.cache` |
+| imbrication des `[ ]` et `( )` de Turtle, des éléments de RDF/XML, du JSON | 256 | `max_depth` |
+| un document JSON-LD | 256 Mio (lu en entier) | `Rdf_load.options.max_json` |
+| entités XML | internes et plates seulement, 1 000 au plus, 16 Mio développées en tout | `Rdf_xml` |
+| un contexte JSON-LD distant | aucun sans loader ; le `--fetch-contexts` de la commande : HTTPS, 1 Mio, 10 s, pas de redirection | `bin/rdf_cmd.ml` |
+| contextes distants en chaîne | 32 | `Rdf_json.max_remote` |
+| une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
+| prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
+
 ## Les outils de mesure
 
 | quoi | valeur | où |

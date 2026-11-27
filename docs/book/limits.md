@@ -207,6 +207,20 @@ defaults, and the cache's size (`set_cache`).
 | the index in memory | about 100 bytes a record | `Vault.index` |
 | the master key | 32 bytes in `vault.key`, mode 0600 (refused if others may read it, or if it is a link) | `Files.master_file` |
 
+## RDF
+
+| what | limit or default | where |
+|---|---|---|
+| triples a group of a load | 250,000 (`--group N`, 1,000 at least); a statement cut inside past 4 times that | `Rdf_load.default` |
+| IRIs a load keeps in memory | two generations of 1,000,000 names | `Rdf_load.options.cache` |
+| nesting of Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON | 256 | `max_depth` |
+| a JSON-LD document | 256 MiB (read whole) | `Rdf_load.options.max_json` |
+| XML entities | flat internal ones only, 1,000 at most, 16 MiB expanded in all | `Rdf_xml` |
+| a remote JSON-LD context | none without a loader; the command's `--fetch-contexts`: HTTPS, 1 MiB, 10 s, no redirect | `bin/rdf_cmd.ml` |
+| remote contexts in a chain | 32 | `Rdf_json.max_remote` |
+| a list (the last step) | 100,000 members | `Rdf_owl` |
+| predicates times kinds | the 65,520 property ids, shared with rules | `Schema` |
+
 ## Measurement tools
 
 | what | value | where |

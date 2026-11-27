@@ -54,6 +54,8 @@ the usual one, both are given.
   store numbers. [formats](formats.md#a-group)
 - **BLAKE2b** — a cryptographic hash function (RFC 7693): from any bytes, 32 bytes (BLAKE2b-256) from which the input
   cannot be found again. The server keeps tokens only as their BLAKE2b-256 hash. [server](server.md#tokens)
+- **blank node** — an RDF node with no IRI (`_:b1`, `[ ]`): a thing with no name in Cepheus, or named by a skolem
+  name when its document names it. [rdf](rdf.md#the-mapping)
 - **block** (thing block, row block) — the unit a run's values are coded in: 128 things (by thing: a header with a
   base and a width for each property, then a record a thing with its one-valued properties, and columns for the
   others) or 128 rows of a property (by property: values and
@@ -314,6 +316,8 @@ the usual one, both are given.
   into `crc32cx` on arm64). OCaml's compiler has none for these, hence the C file. [architecture](architecture.md#the-journal-a-write-ahead-log)
 - **I/O domain** — one of the k OCaml domains over which the server spreads its connections, each with its own runtime
   lock, so that k requests run at once. [server](server.md#what-it-is-and-why)
+- **IRI** — Internationalized Resource Identifier (RFC 3987): the web address that names a thing or a predicate in
+  RDF; in Cepheus a thing with the fact `[t rdf/iri "IRI"]`, the table of IRIs kept in the database. [rdf](rdf.md#the-mapping)
 - **isolation** — what one transaction can see of the others running at the same time.
   [concepts](concepts.md#isolation-exactly-what-a-reader-and-a-writer-see)
 - **journal** — Cepheus' write-ahead log: segments of frames of groups. [architecture](architecture.md#the-journal-a-write-ahead-log)
@@ -356,6 +360,8 @@ the usual one, both are given.
   into the next level when full. Leveling writes more and reads fewer runs. [theory](theory.md#9-levels-on-disk-and-large-groups)
 - **linearizability** — each operation appears to take effect at one instant between its call and its return
   (Herlihy and Wing 1990); a group, as a write to one object, is linearizable.
+- **literal (RDF)** — a value of RDF written as text with its datatype (`"36"^^xsd:integer`) or its language
+  (`"Ada"@en`); in Cepheus the exact value of its datatype, else its text. [rdf](rdf.md#the-mapping)
 - **live question**, **watch** — a question kept answered: its answer, then the change of its rows at each durable group
   that changes them (`cepheus.Watch`). [Cepheus from Cesia](cesia.md#watch-live-questions),
   [G21](guarantees.md#g21-live-questions)
@@ -373,6 +379,8 @@ the usual one, both are given.
   expects and changes (Fekete et al. 2005).
 - **median** — the middle value of a group in order (between the two middle ones for an even count): `Median(x)`, the
   quantile 0.5. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
+- **member (of a predicate)** — the thing that describes one of an RDF predicate's properties (one a kind of
+  object) to the OWL library: `[m rdf/predicate t_P] [m rdf/kind "suffix"] [m owl/Property p]`. [rdf](rdf.md#the-mapping)
 - **memory BIO** — an OpenSSL buffer in memory standing for the network: OpenSSL reads the bytes it is given and
   writes the bytes to send there, never touching the socket, so it never waits. [server](server.md#tls)
 - **merge** — the folding of the delta and the newest runs into one new run file; it runs in the background and is
@@ -390,6 +398,8 @@ the usual one, both are given.
   SQL's `avg(x) OVER (... ROWS BETWEEN n - 1 PRECEDING AND CURRENT ROW)`. [Cesia](cesia.md#windows-running-rank-prev-each)
 - **mutual TLS** — TLS where both sides show a certificate of the same CA; between Cepheus servers (a primary and its
   replicas, on the peer port), not for programs, which show a token. [server](server.md#tls)
+- **named graph** — a graph of an RDF dataset with a name (N-Quads, TriG, JSON-LD's `@graph`): its triples go to
+  properties of their own, `rdf/P graph G`. [rdf](rdf.md#the-mapping)
 - **native package** — a Cesia package whose functions are, under their Cesia code, an engine in OCaml compiled once:
   the way Cesia runs OCaml that comes from another project; running one needs the permission `native=LABEL`, total
   trust, as `ffi=` for C. [Cesia](cesia.md#the-package)
@@ -458,6 +468,8 @@ the usual one, both are given.
 - **rank table** (rank directory) — a bit for each thing number and, every 32 bits, how many bits are set before
   them: "is thing e here, and at which slot?" is one word and one popcount (Jacobson 1989). Each part of a run has one.
   [theory](theory.md#3-indexes)
+- **RDF** — the W3C's Resource Description Framework: data as triples `subject predicate object`, in six syntaxes
+  (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD); a triple is a fact of Cepheus. [rdf](rdf.md)
 - **read amplification** — how many runs a read must visit: one a level under leveling, at most 3 at 10 M facts.
   [architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)
 - **read your writes** — a session guarantee (Terry et al. 1994): a read sent after a write's receipt arrived sees
@@ -550,6 +562,8 @@ the usual one, both are given.
 - **sink** — a rule whose facts no rule reads: no pattern of any rule can match its head. Its facts start nothing, so a
   change makes them facts by one sort at the end of its reasoning rather than one by one in its working set.
   [rules](rules.md#changes-of-the-rules-in-the-background)
+- **skolem name** — the name that replaces a blank node (RDF 1.1 Concepts, 3.5): in Cepheus `"_:" ^ scope ^ ":"
+  ^ label`, the scope the digest of the file, so that a file loaded twice gives the same things. [rdf](rdf.md#the-mapping)
 - **slice** — the candidates a pattern offers a variable when its other side is known: a thing's values of a
   property, or the things that hold one value. In a run it is a stretch of rows, sorted: two of them on one level are
   intersected by leapfrogging. [theory](theory.md)

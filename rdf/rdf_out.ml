@@ -13,7 +13,7 @@ type t = { quad : quad -> unit; finish : unit -> unit }
 
 let known_prefixes =
   [ "rdf", rdf; "rdfs", rdfs; "xsd", xsd; "owl", owl; "foaf", "http://xmlns.com/foaf/0.1/"; "dc", "http://purl.org/dc/elements/1.1/";
-    "dcterms", "http://purl.org/dc/terms/"; "skos", "http://www.w3.org/2004/02/skos/core#"; "schema", "https://schema.org/";
+    "dcterms", "http://purl.org/dc/terms/"; "skos", "http://www.w3.org/2004/02/skos/core#"; "schema", "https://schema.org/"; "schema", "http://schema.org/";
     "prov", "http://www.w3.org/ns/prov#"; "wd", "http://www.wikidata.org/entity/"; "wdt", "http://www.wikidata.org/prop/direct/";
     "ub", "http://swat.cse.lehigh.edu/onto/univ-bench.owl#"; "obo", "http://purl.obolibrary.org/obo/" ]
 

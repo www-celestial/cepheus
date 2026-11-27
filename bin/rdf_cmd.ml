@@ -206,8 +206,8 @@ let load args =
                if not !quiet then
                  if r.already then Printf.eprintf "cepheus: %s is in the database whole already (--again to load it again)\n%!" file
                  else
-                   Printf.eprintf "cepheus: %s: %s triples in %d groups%s, %s things and %s properties made, in %.2f s (%s triples/s; the groups' writes %.2f s)\n%!" file (count r.triples)
-                     (List.length r.groups) (if r.resumed > 0 then Printf.sprintf " (resumed at byte %s)" (count r.resumed) else "") (count r.things)
+                   Printf.eprintf "cepheus: %s: %s triples in %d group%s%s, %s things and %s properties made, in %.2f s (%s triples/s; the groups' writes %.2f s)\n%!" file (count r.triples)
+                     (List.length r.groups) (if List.length r.groups = 1 then "" else "s") (if r.resumed > 0 then Printf.sprintf " (resumed at byte %s)" (count r.resumed) else "") (count r.things)
                      (count r.properties) r.seconds (count (int_of_float (float r.triples /. Float.max r.seconds 1e-6))) r.writing
              in
              match result with

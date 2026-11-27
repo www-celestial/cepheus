@@ -455,6 +455,14 @@ for the 149 MB of the bench's invoices: the memory does not follow the file.
 
 `bench/transfer.sh DIR CLIENTS [ROUNDS]` runs the three sides.
 
+## RDF: load and dump
+
+`cepheus load DIR FILE...` loads RDF files (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD; `.gz`, `.bz2`, `.zst`,
+`.xz` through their decompressors) into the database of a directory, streaming and resumable; `--reason` defines OWL
+2 RL in it once. `cepheus dump DIR [--format F] [--derived]` writes it back as RDF. Both open the directory in their
+own process: a database a server holds is busy. The mapping, the options, the limits and the measures:
+[RDF and ontologies](rdf.md).
+
 ## Tools
 
 | tool | what it does | page |

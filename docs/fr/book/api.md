@@ -779,6 +779,43 @@ vérifié en entier à l'ouverture ; un plus grand, ses tables à l'ouverture et
 questions).
 [opérations](operations.md#la-mémoire).
 
+## RDF (la bibliothèque `cepheus_rdf`)
+
+```ocaml signature
+module Cepheus_rdf : sig
+  type term = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }
+  type quad = { s : term; p : string; o : term; g : term option }
+  type syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld
+  exception Syntax_error of { line : int; col : int; msg : string }
+  val read : ?base:string -> ?jsonld:Rdf_json.options -> syntax -> string -> (quad -> unit) -> unit
+  val read_string : ?base:string -> ?jsonld:Rdf_json.options -> syntax -> string -> (quad -> unit) -> unit
+  type writer = { quad : quad -> unit; finish : unit -> unit }
+  val writer : syntax -> (string -> unit) -> writer
+  type vocab                                              (* the mapping's properties, and Cepheus.Owl's (vo.o) *)
+  val setup : db -> (vocab, error) result
+  val reason : db -> vocab -> (unit, error) result        (* OWL 2 RL defined: Owl.rl and the mapping's rules *)
+  val options : syntax -> options                         (* a load's options: base, graphs, group, scope, ... *)
+  val load : db -> vocab -> options -> string -> (report, load_error * report) result
+  val load_string : db -> vocab -> options -> string -> (report, load_error * report) result
+  val map_owl : db -> vocab -> (Rdf_owl.report, error) result   (* the last step: lists, chains, keys, pairs *)
+  val dump : ?derived:bool -> view -> vocab -> writer -> Rdf_dump.stats
+  val thing : view -> vocab -> string -> int option       (* the thing of an IRI *)
+  val iri : view -> vocab -> int -> term                  (* a thing as a term *)
+  val properties : view -> vocab -> string -> (string * int) list   (* a predicate's properties, by suffix *)
+  val property : view -> vocab -> pred:string -> suffix:string -> int option
+  type backend = { view : unit -> view; write : why:string -> op list -> (receipt, error) result;
+                   declare : prop list -> (int list, error) result; define : rule list -> (unit, error) result }
+  val backend : db -> backend                              (* a database of this process *)
+  val setup_via : backend -> (vocab, error) result         (* and reason_via, load_via, load_string_via, map_owl_via *)
+end
+```
+
+`read` donne les quads d'un fichier un à un, en mémoire bornée (JSON-LD lu en entier) ; `load` les écrit dans une base
+par groupes, de façon reprenable, un fichier chargé deux fois ne changeant rien ; `dump` réécrit une vue. Les fonctions
+`_via` font la même chose sur un backend : une base de ce process (`backend db`), ou celle d'un serveur (les écritures
+par une connexion, les lectures dans la copie suivie du process : `cepheus load DB FICHIER --config`). L'exemple et
+chaque règle du mapping : [RDF et ontologies](rdf.md).
+
 ## Opérations
 
 | fonction | ce qu'elle fait |

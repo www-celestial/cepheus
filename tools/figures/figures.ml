@@ -14,4 +14,5 @@ let () =
   Pairs.draw docs;
   Model.draw docs;
   Machine.draw docs;
-  Bench.draw docs
+  Bench.draw docs;
+  Rdf.draw docs
