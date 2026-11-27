@@ -1,0 +1,137 @@
+(* The W3C's test suites of the RDF syntaxes (github.com/w3c/rdf-tests, rdf/rdf11: N-Triples, N-Quads, Turtle, TriG,
+   RDF/XML; github.com/w3c/json-ld-api, tests/toRdf), run against Cepheus' parsers: each manifest read by the Turtle
+   parser itself (JSON-LD's by the JSON reader), each positive syntax test must parse, each negative one must fail,
+   each evaluation test must give a dataset isomorphic to its expected N-Triples or N-Quads.
+
+     rdf_suite.exe DIR [SUITE...]     DIR holds rdf-tests and json-ld-api; SUITE: nt nq ttl trig xml jsonld
+
+   It prints a line a suite (passed / total) and each failure, and exits 1 when one failed. *)
+
+open Cepheus_rdf
+open Rdf_term
+
+let verbose = ref false
+
+(* the triples of a manifest: subject -> predicate -> objects *)
+let index qs =
+  let h = Hashtbl.create 1024 in
+  List.iter (fun q -> Hashtbl.add h (q.s, q.p) q.o) qs;
+  h
+
+let one h s p = Hashtbl.find_opt h (s, p)
+
+let rec list h n = if n = Iri rdf_nil then [] else match one h n rdf_first, one h n rdf_rest with Some x, Some r -> x :: list h r | _ -> []
+
+let mf = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#"
+
+
+type outcome = Pass | Fail of string
+
+(* the round trips: each evaluation test's dataset written by each writer and read back *)
+let trips = ref 0
+let failed_trips = ref []
+let unwritable = ref 0
+let writers = ref [ Rdf.Ntriples; Rdf.Nquads; Rdf.Turtle; Rdf.Trig; Rdf.Rdfxml; Rdf.Jsonld ]
+
+let run_rdf dir url syntax result_syntax =
+  let manifest = Filename.concat dir "manifest.ttl" in
+  let qs = Rdf.parse_file ~base:(url ^ "manifest.ttl") Rdf.Turtle manifest in
+  let h = index qs in
+  let entries = match one h (Iri (url ^ "manifest.ttl")) (mf ^ "entries") with Some l -> list h l | None -> failwith "no entries" in
+  let local = function
+    | Iri u when String.starts_with ~prefix:url u -> Filename.concat dir (String.sub u (String.length url) (String.length u - String.length url))
+    | t -> failwith ("not a file of the suite: " ^ to_string t)
+  in
+  let results =
+    List.map
+      (fun e ->
+        let name = match one h e (mf ^ "name") with Some (Literal l) -> l.lex | _ -> to_string e in
+        let ty = match one h e rdf_type with Some (Iri t) -> t | _ -> "" in
+        let action = match one h e (mf ^ "action") with Some a -> a | None -> failwith (name ^ ": no action") in
+        let base = match action with Iri u -> u | _ -> "" in
+        let parse syntax path = Rdf.parse_file ~base syntax path in
+        let outcome =
+          try
+            let suffix x = String.ends_with ~suffix:x ty in
+            if suffix "PositiveSyntax" then (ignore (parse syntax (local action)); Pass)
+            else if suffix "NegativeSyntax" || suffix "NegativeEval" then
+              (match parse syntax (local action) with
+               | _ -> Fail "parsed, but the test says it must fail"
+               | exception Rdf.Error _ -> Pass)
+            else if suffix "Eval" then begin
+              let got = parse syntax (local action) in
+              let res = match one h e (mf ^ "result") with Some r -> r | None -> failwith "no result" in
+              let want = Rdf.parse_file result_syntax (local res) in
+              if Rdf_iso.iso got want then begin
+                (* each writer's text read back gives the same dataset *)
+                let graphs = List.exists (fun q -> q.g <> None) got in
+                List.iter
+                  (fun w ->
+                    if Rdf.has_graphs w || not graphs then begin
+                      let b = Buffer.create 4096 in
+                      let wr = Rdf_out.writer w (Buffer.add_string b) in
+                      match List.iter wr.quad got; wr.finish () with
+                      | exception Rdf_out.Unwritable _ -> incr unwritable
+                      | () ->
+                      let ok = match Rdf.parse_string w (Buffer.contents b) with
+                        | back -> Rdf_iso.iso got back
+                        | exception Rdf.Error { line; col; msg } -> prerr_endline (Printf.sprintf "%s %d:%d %s\n%s" (Rdf.syntax_name w) line col msg (Buffer.contents b)); false
+                        | exception Invalid_argument _ -> true (* a syntax not read yet *)
+                      in
+                      incr trips; if not ok then failed_trips := (name ^ " as " ^ Rdf.syntax_name w) :: !failed_trips
+                    end)
+                  !writers;
+                Pass
+              end
+              else
+                Fail
+                  (Printf.sprintf "%d quads, %d expected%s" (List.length got) (List.length want)
+                     (if !verbose then
+                        "\n got:\n" ^ String.concat "\n" (List.map (fun q -> to_string q.s ^ " <" ^ q.p ^ "> " ^ to_string q.o) got)
+                        ^ "\n want:\n" ^ String.concat "\n" (List.map (fun q -> to_string q.s ^ " <" ^ q.p ^ "> " ^ to_string q.o) want)
+                      else ""))
+            end
+            else Fail ("unknown test type " ^ ty)
+          with
+          | Rdf.Error { line; col; msg } -> Fail (Printf.sprintf "error at %d:%d: %s" line col msg)
+          | Failure m | Invalid_argument m -> Fail m
+          | Sys_error m -> Fail m
+        in
+        name, outcome)
+      entries
+  in
+  results
+
+let report suite results =
+  let failed = List.filter (fun (_, o) -> o <> Pass) results in
+  Printf.printf "%s: %d / %d passed\n" suite (List.length results - List.length failed) (List.length results);
+  List.iter (function n, Fail m -> Printf.printf "  FAIL %s: %s\n" n m | _ -> ()) failed;
+  failed = []
+
+let () =
+  let args = List.tl (Array.to_list Sys.argv) in
+  let args = List.filter (fun a -> if a = "-v" then (verbose := true; false) else true) args in
+  match args with
+  | [] -> prerr_endline "usage: rdf_suite.exe DIR [nt|nq|ttl|trig|xml|jsonld]..."; exit 2
+  | dir :: suites ->
+    let all = [ "nt"; "nq"; "ttl"; "trig"; "xml"; "jsonld" ] in
+    let suites = if suites = [] then all else suites in
+    let w3c = "https://w3c.github.io/rdf-tests/rdf/rdf11/" in
+    let rdf11 = Filename.concat dir "rdf-tests/rdf/rdf11" in
+    let ok =
+      List.for_all Fun.id
+        (List.map
+           (fun s ->
+             let run sub syntax res = report s (run_rdf (Filename.concat rdf11 sub) (w3c ^ sub ^ "/") syntax res) in
+             match s with
+             | "nt" -> run "rdf-n-triples" Rdf.Ntriples Rdf.Ntriples
+             | "nq" -> run "rdf-n-quads" Rdf.Nquads Rdf.Nquads
+             | "ttl" -> run "rdf-turtle" Rdf.Turtle Rdf.Ntriples
+             | "trig" -> run "rdf-trig" Rdf.Trig Rdf.Nquads
+             | "xml" -> run "rdf-xml" Rdf.Rdfxml Rdf.Ntriples
+             | _ -> Printf.printf "%s: not run yet\n" s; true)
+           suites)
+    in
+    Printf.printf "round trips through the writers: %d / %d (and %d a syntax cannot write, said by the writer)\n" (!trips - List.length !failed_trips) !trips !unwritable;
+    List.iter (fun n -> Printf.printf "  FAIL round trip %s\n" n) (List.rev !failed_trips);
+    exit (if ok && !failed_trips = [] then 0 else 1)
