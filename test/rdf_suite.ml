@@ -124,6 +124,59 @@ let run_rdf dir url syntax result_syntax =
   in
   results
 
+(* JSON-LD's toRdf suite: its manifest read as JSON; the documents of the suite's base read from the folder *)
+let run_jsonld dir =
+  let module J = Rdf_json in
+  let url = "https://w3c.github.io/json-ld-api/tests/" in
+  let read_json path = J.parse_json (Rdf_src.of_string (In_channel.with_open_bin path In_channel.input_all)) in
+  let man = read_json (Filename.concat dir "toRdf-manifest.jsonld") in
+  let str k o = match J.get k o with Some (J.Str s) -> Some s | _ -> None in
+  let loader u =
+    let u = match String.index_opt u '#' with Some k -> String.sub u 0 k | None -> u in
+    if String.starts_with ~prefix:url u then read_json (Filename.concat dir (String.sub u (String.length url) (String.length u - String.length url)))
+    else raise (J.Jsonld ("loading remote context failed", u))
+  in
+  let tests = match J.get "sequence" man with Some (J.Arr l) -> l | _ -> [] in
+  List.filter_map
+    (fun t ->
+      let id = Option.value (str "@id" t) ~default:"?" and name = Option.value (str "name" t) ~default:"" in
+      let types = match J.get "@type" t with Some (J.Arr l) -> List.filter_map (function J.Str s -> Some s | _ -> None) l | Some (J.Str s) -> [ s ] | _ -> [] in
+      let opt = match J.get "option" t with Some o -> o | None -> J.Obj [] in
+      if str "specVersion" opt = Some "json-ld-1.0" then None
+      else begin
+        let input = Option.get (str "input" t) in
+        let base = match str "base" opt with Some b -> b | None -> url ^ input in
+        let opts =
+          { J.loader; mode11 = str "processingMode" opt <> Some "json-ld-1.0"; generalized = J.get "produceGeneralizedRdf" opt = Some (J.Bool true);
+            rdf_direction = str "rdfDirection" opt; expand_context = Option.map (fun c -> loader (url ^ c)) (str "expandContext" opt) }
+        in
+        if Sys.getenv_opt "RDF_SUITE_TRACE" <> None then prerr_endline id;
+        let parse () = Rdf.parse_file ~base ~jsonld:opts Rdf.Jsonld (Filename.concat dir input) in
+        let outcome =
+          try
+            if List.mem "jld:NegativeEvaluationTest" types then
+              (match parse () with _ -> Fail ("parsed, but the test says " ^ Option.value (str "expectErrorCode" t) ~default:"an error") | exception Rdf.Error _ -> Pass)
+            else if List.mem "jld:PositiveSyntaxTest" types then (ignore (parse ()); Pass)
+            else begin
+              let got = parse () in
+              let want = Rdf.parse_file Rdf.Nquads (Filename.concat dir (Option.get (str "expect" t))) in
+              if Rdf_iso.iso got want then Pass
+              else
+                Fail (Printf.sprintf "%d quads, %d expected%s" (List.length got) (List.length want)
+                        (if !verbose then "\n got:\n" ^ String.concat "\n" (List.map (fun q -> to_string q.s ^ " <" ^ q.p ^ "> " ^ to_string q.o ^ (match q.g with Some g -> " " ^ to_string g | None -> "")) got)
+                                         ^ "\n want:\n" ^ String.concat "\n" (List.map (fun q -> to_string q.s ^ " <" ^ q.p ^ "> " ^ to_string q.o ^ (match q.g with Some g -> " " ^ to_string g | None -> "")) want) else ""))
+            end
+          with
+          | Rdf.Error { msg; _ } -> Fail msg
+          | J.Jsonld (c, m) -> Fail (c ^ ": " ^ m)
+          | Failure m | Invalid_argument m | Sys_error m -> Fail m
+          | Not_found -> Fail "Not_found"
+          | Stack_overflow -> Fail "stack overflow"
+        in
+        Some (id ^ " " ^ name, outcome)
+      end)
+    tests
+
 let report suite results =
   let failed = List.filter (fun (_, o) -> o <> Pass) results in
   Printf.printf "%s: %d / %d passed\n" suite (List.length results - List.length failed) (List.length results);
@@ -151,7 +204,8 @@ let () =
              | "ttl" -> run "rdf-turtle" Rdf.Turtle Rdf.Ntriples
              | "trig" -> run "rdf-trig" Rdf.Trig Rdf.Nquads
              | "xml" -> run "rdf-xml" Rdf.Rdfxml Rdf.Ntriples
-             | _ -> Printf.printf "%s: not run yet\n" s; true)
+             | "jsonld" -> report s (run_jsonld (Filename.concat dir "json-ld-api/tests"))
+             | _ -> Printf.printf "%s: no such suite\n" s; true)
            suites)
     in
     Printf.printf "round trips through the writers: %d / %d (and %d a syntax cannot write, said by the writer)\n" (!trips - List.length !failed_trips) !trips !unwritable;

@@ -25,23 +25,23 @@ let has_graphs = function Nquads | Trig | Jsonld -> true | Ntriples | Turtle | R
 exception Error = Rdf_src.Error
 
 (* parse a source: [quad] for each quad, [boundary] between statements (where a load may cut a group) *)
-let parse ?(base = "") ?max_depth syntax (src : Rdf_src.t) ~quad ~boundary =
+let parse ?(base = "") ?max_depth ?jsonld syntax (src : Rdf_src.t) ~quad ~boundary =
   match syntax with
   | Ntriples -> Rdf_nt.parse ~quads:false src ~quad ~boundary
   | Nquads -> Rdf_nt.parse ~quads:true src ~quad ~boundary
   | Turtle -> Rdf_ttl.parse ~trig:false ~base ?max_depth src ~quad ~boundary
   | Trig -> Rdf_ttl.parse ~trig:true ~base ?max_depth src ~quad ~boundary
   | Rdfxml -> Rdf_xml.parse ~base ?max_depth src ~quad ~boundary
-  | Jsonld -> invalid_arg ("Rdf.parse: " ^ syntax_name syntax ^ " is not read yet")
+  | Jsonld -> Rdf_json.parse ~base ?max_depth ?opts:jsonld src ~quad ~boundary
 
 (* every quad of a string or a file, in order (for tests and small files) *)
-let quads_of ?base ?max_depth syntax src =
+let quads_of ?base ?max_depth ?jsonld syntax src =
   let l = ref [] in
-  parse ?base ?max_depth syntax src ~quad:(fun q -> l := q :: !l) ~boundary:ignore;
+  parse ?base ?max_depth ?jsonld syntax src ~quad:(fun q -> l := q :: !l) ~boundary:ignore;
   List.rev !l
 
-let parse_string ?base ?max_depth syntax s = quads_of ?base ?max_depth syntax (Rdf_src.of_string s)
+let parse_string ?base ?max_depth ?jsonld syntax s = quads_of ?base ?max_depth ?jsonld syntax (Rdf_src.of_string s)
 
-let parse_file ?base ?max_depth syntax path =
+let parse_file ?base ?max_depth ?jsonld syntax path =
   let fd = Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 in
-  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> quads_of ?base ?max_depth syntax (Rdf_src.of_fd fd))
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> quads_of ?base ?max_depth ?jsonld syntax (Rdf_src.of_fd fd))
