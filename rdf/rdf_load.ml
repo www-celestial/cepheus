@@ -288,6 +288,38 @@ let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) 
         | Rdf_src.Error { line; col; msg } -> finish (Error (Syntax { line; col; msg }))
         | Unix.Unix_error (e, f, _) -> finish (Error (Failed (path ^ ": " ^ f ^ ": " ^ Unix.error_message e))))
 
+(* load what a command prints (a decompressor: argv, reading [file]): the scope the digest of [file]'s bytes, a
+   resumed load parsing again up to where the last one stopped *)
+let load_command db (vo : M.vocab) (opt : options) ~file argv : (report, error * report) result =
+  let t0 = Unix.gettimeofday () in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
+  match Unix.openfile file [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
+  | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (file ^ ": " ^ Unix.error_message e)))
+  | fd ->
+    let scope = Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> match opt.scope with Some s -> s | None -> digest_fd fd) in
+    let v = view db in
+    let done_to = match things v vo.source (Text scope) with l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded) | [] -> 0 in
+    let ic = Unix.open_process_args_in argv.(0) argv in
+    let r =
+      try
+        (* the decompressed size is unknown before the end: a load whole is one whose last group says so *)
+        let src = Rdf_src.of_channel ic in
+        let resume = if opt.again then 0 else done_to in
+        rep.resumed <- resume;
+        run db vo opt ~scope ~src ~resume ~skip:(resume > 0) rep;
+        if rep.triples = 0 && resume > 0 && rep.offset <= resume then rep.already <- true;
+        Ok ()
+      with
+      | Stop e -> Error e
+      | Rdf_src.Error { line; col; msg } -> Error (Syntax { line; col; msg })
+    in
+    let status = Unix.close_process_in ic in
+    match r, status with
+    | Ok (), Unix.WEXITED 0 -> finish (Ok ())
+    | Ok (), _ -> finish (Error (Failed (argv.(0) ^ " failed on " ^ file)))
+    | Error e, _ -> finish (Error e)
+
 (* load a string (for tests and small documents): no resume, the scope given or the string's digest *)
 let load_string db (vo : M.vocab) (opt : options) s : (report, error * report) result =
   let t0 = Unix.gettimeofday () in

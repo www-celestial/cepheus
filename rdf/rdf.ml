@@ -31,7 +31,8 @@ let parse ?(base = "") ?max_depth syntax (src : Rdf_src.t) ~quad ~boundary =
   | Nquads -> Rdf_nt.parse ~quads:true src ~quad ~boundary
   | Turtle -> Rdf_ttl.parse ~trig:false ~base ?max_depth src ~quad ~boundary
   | Trig -> Rdf_ttl.parse ~trig:true ~base ?max_depth src ~quad ~boundary
-  | Rdfxml | Jsonld -> invalid_arg ("Rdf.parse: " ^ syntax_name syntax ^ " is not read yet")
+  | Rdfxml -> Rdf_xml.parse ~base ?max_depth src ~quad ~boundary
+  | Jsonld -> invalid_arg ("Rdf.parse: " ^ syntax_name syntax ^ " is not read yet")
 
 (* every quad of a string or a file, in order (for tests and small files) *)
 let quads_of ?base ?max_depth syntax src =
