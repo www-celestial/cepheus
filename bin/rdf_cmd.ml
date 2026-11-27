@@ -12,7 +12,7 @@ let die fmt = Printf.ksprintf (fun m -> prerr_endline ("cepheus: " ^ m); exit 2)
 
 let load_help =
   "usage: cepheus load DIR FILE... [--format F] [--base IRI] [--graph keep|merge|IRI] [--group N] [--blank-scope S]\n\
-  \                    [--again] [--reason] [--quiet]\n\n\
+  \                    [--again] [--reason] [--context URL=FILE]... [--fetch-contexts HOST,...] [--quiet]\n\n\
    Loads RDF files into the database of DIR (made when missing), streaming, in groups of N triples (250,000),\n\
    each atomic and recording how far in its file it reached: a load stopped (a crash, an error) goes on from its\n\
    last group when run again; a file loaded whole already is not loaded again (--again loads it again, which\n\
@@ -23,7 +23,8 @@ let load_help =
    graph. --reason defines OWL 2 RL (Cepheus.Owl's rules and the mapping's) once in the database: the ontology and\n\
    data loaded are reasoned on from then on, at each group. After the files, the OWL constructs the rules cannot\n\
    map (lists, chains, keys, n-ary axioms) are written in the library's vocabulary, and what no rule reasons on\n\
-   is listed.\n\n\
+   is listed. A JSON-LD document's remote contexts are read from --context's files, or fetched over HTTPS from\n\
+   the hosts of --fetch-contexts only; any other is refused. A JSON-LD document is read whole (256 MiB at most).\n\n\
    Exit status: 0 loaded; 1 a file has an error (line and column; its groups before the error are written, the\n\
    rest not) or the database refused a group; 2 refused or failed.\n"
 
@@ -49,11 +50,32 @@ let compression f =
   | ".xz" -> Some [| "xz"; "-dc"; f |], Filename.remove_extension f
   | _ -> None, f
 
+(* JSON-LD's remote contexts: a URL mapped to a file (--context URL=FILE), or fetched over HTTPS from a host of the
+   allow-list (--fetch-contexts HOST,...: by curl, at most 1 MiB in 10 s, no redirect elsewhere); any other is refused *)
+let context_loader maps hosts url =
+  let read path = Rdf_json.parse_json (Rdf_src.of_string (In_channel.with_open_bin path In_channel.input_all)) in
+  match List.assoc_opt url maps with
+  | Some f -> read f
+  | None ->
+    let host = match Rdf_term.split url with { scheme = Some "https"; authority = Some a; _ } -> Some a | _ -> None in
+    match host with
+    | Some h when List.mem h hosts ->
+      let tmp = Filename.temp_file "cepheus-context" ".jsonld" in
+      let argv = [| "curl"; "-sSf"; "--proto"; "=https"; "--max-redirs"; "0"; "--max-time"; "10"; "--max-filesize"; "1048576";
+                    "-H"; "Accept: application/ld+json, application/json"; "-o"; tmp; url |] in
+      let pid = Unix.create_process "curl" argv Unix.stdin Unix.stdout Unix.stderr in
+      let _, st = Unix.waitpid [] pid in
+      let r = match st with Unix.WEXITED 0 -> (try Ok (read tmp) with e -> Error (Printexc.to_string e)) | _ -> Error "curl failed" in
+      (try Sys.remove tmp with _ -> ());
+      (match r with Ok j -> j | Error m -> raise (Rdf_json.Jsonld ("loading remote context failed", url ^ ": " ^ m)))
+    | _ -> raise (Rdf_json.Jsonld ("loading remote context failed", url ^ ": not read (--context URL=FILE, or --fetch-contexts HOST to allow its host)"))
+
 let open_db dir = match open_ dir with Ok db -> db | Error e -> die "%s: %s" dir (message e)
 
 let load args =
   let format = ref None and base = ref None and graphs = ref Rdf_load.Keep and group = ref 250_000 and scope = ref None in
   let again = ref false and reason = ref false and quiet = ref false and pos = ref [] in
+  let contexts = ref [] and fetch = ref [] in
   let rec go = function
     | ("--help" | "-h") :: _ -> print_string load_help; exit 0
     | "--format" :: f :: r -> format := Some (syntax_of f); go r
@@ -64,6 +86,12 @@ let load args =
     | "--again" :: r -> again := true; go r
     | "--reason" :: r -> reason := true; go r
     | "--quiet" :: r -> quiet := true; go r
+    | "--context" :: m :: r ->
+      (match String.index_opt m '=' with
+       | Some k when k > 0 -> contexts := (String.sub m 0 k, String.sub m (k + 1) (String.length m - k - 1)) :: !contexts
+       | _ -> die "--context %s: URL=FILE" m);
+      go r
+    | "--fetch-contexts" :: hs :: r -> fetch := String.split_on_char ',' hs @ !fetch; go r
     | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s (cepheus load --help)" x
     | x :: r -> pos := x :: !pos; go r
     | [] -> ()
@@ -83,7 +111,8 @@ let load args =
              let decompress, inner = compression file in
              let syntax = match !format, Rdf.syntax_of_file inner with Some s, _ | None, Some s -> s | None, None -> die "%s: --format nt|nq|ttl|trig|xml|jsonld (its name says none)" file in
              let base = match !base with Some b -> b | None -> "file://" ^ (if Filename.is_relative file then Filename.concat (Sys.getcwd ()) file else file) in
-             let opt = { (Rdf_load.default syntax) with base; graphs = !graphs; group = !group; scope = !scope; again = !again; why = "cepheus load " ^ Filename.basename file } in
+             let jsonld = { (Rdf_load.default syntax).jsonld with loader = context_loader !contexts !fetch } in
+             let opt = { (Rdf_load.default syntax) with base; graphs = !graphs; group = !group; scope = !scope; again = !again; why = "cepheus load " ^ Filename.basename file; jsonld } in
              let result =
                match decompress with
                | None -> Rdf_load.load_file db vo opt file

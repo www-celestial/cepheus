@@ -23,10 +23,14 @@ type options = {
   cache : int;  (* IRIs a generation of the cache holds *)
   max_depth : int;
   why : string;
+  jsonld : Rdf_json.options;  (* JSON-LD: the loader of remote contexts (none by default), the processing mode *)
+  max_json : int;  (* the bytes a JSON-LD document may hold (it is read whole) *)
 }
 
 let default syntax =
-  { syntax; base = ""; graphs = Keep; group = 250_000; scope = None; again = false; cache = 1_000_000; max_depth = 256; why = "rdf load" }
+  { syntax; base = ""; graphs = Keep; group = 250_000; scope = None; again = false; cache = 1_000_000; max_depth = 256; why = "rdf load";
+    jsonld = { Rdf_json.loader = Rdf_json.no_loader; mode11 = true; generalized = false; rdf_direction = None; expand_context = None };
+    max_json = 256 lsl 20 }
 
 type report = {
   mutable triples : int;  (* the triples written (those of the groups confirmed) *)
@@ -248,7 +252,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       if !count >= opt.group then flush ~at:(Some (Rdf_src.offset src))
   in
   let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None in
-  Rdf.parse ~base:opt.base ~max_depth:opt.max_depth opt.syntax src ~quad ~boundary;
+  Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary;
   flush ~at:(Some (Rdf_src.offset src))
 
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
@@ -262,6 +266,8 @@ let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) 
     Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
         try
           let size = (Unix.fstat fd).st_size in
+          if opt.syntax = Rdf.Jsonld && size > opt.max_json then
+            raise (Stop (Failed (Printf.sprintf "a JSON-LD document of %d bytes, past the %d it may hold (JSON-LD is read whole): N-Quads or Turtle load in bounded memory" size opt.max_json)));
           let scope = match opt.scope with Some s -> s | None -> digest_fd fd in
           let v = view db in
           let done_to = match things v vo.source (Text scope) with l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded) | [] -> 0 in
