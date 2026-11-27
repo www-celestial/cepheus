@@ -66,7 +66,16 @@ let find_builtin (v : Store.view) builtin s =
   | None -> None
   | Some w -> let r = ref None in Store.iter_things v builtin w (fun e -> if !r = None then r := Some e); !r
 
-let vocab (v : Store.view) =
+let vocab_cache : (Schema.t * vocab option) option Atomic.t = Atomic.make None
+
+(* the vocabulary of a view: found again only when its schema is another (a schema is persistent: the same object
+   while no group declares a property or changes a rule; owl:Thing and owl:Nothing, once found, stay) *)
+let rec vocab (v : Store.view) =
+  match Atomic.get vocab_cache with
+  | Some (sc, Some o) when sc == v.schema -> Some o
+  | _ -> let r = vocab_ v in Atomic.set vocab_cache (Some (v.schema, r)); r
+
+and vocab_ (v : Store.view) =
   let p n = match Schema.by_name v.schema n with Some p -> p | None -> -1 in
   let need n = match Schema.by_name v.schema n with Some p -> p | None -> raise Not_found in
   match need "owl/Builtin" with

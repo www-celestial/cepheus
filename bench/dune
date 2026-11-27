@@ -47,8 +47,8 @@
 ; the EL reasoner alone, on an ontology in OWL functional syntax (bench/ofn.ml): its phases and its classification
 ; (elclassify); and in a database (eldb, bench/elload.ml): the ontology loaded as facts, classified by its rule
 (executables
- (names elclassify eldb)
- (modules elclassify eldb elload ofn)
+ (names elclassify eldb elwrite)
+ (modules elclassify eldb elwrite elload ofn)
  (libraries cepheus unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
