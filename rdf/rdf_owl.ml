@@ -29,7 +29,9 @@ let note rep what example =
 
 let ( let* ) = Result.bind
 
-let map db (vo : M.vocab) : (report, error) result =
+let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
+  let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
+  let db = () in
   let o = vo.o in
   let rep = { written = 0; made = 0; outside = Hashtbl.create 16 } in
   let v = ref (view db) in
@@ -255,3 +257,5 @@ let map db (vo : M.vocab) : (report, error) result =
 let report_lines rep =
   Hashtbl.fold (fun what (n, ex) acc -> (what, n, ex) :: acc) rep.outside [] |> List.sort compare
   |> List.map (fun (what, n, ex) -> Printf.sprintf "%s: %d (%s%s)" what n (String.concat ", " ex) (if n > List.length ex then ", ..." else ""))
+
+let map db vo = map_via (M.backend db) vo

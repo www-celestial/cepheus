@@ -1,8 +1,9 @@
 #!/bin/sh
 # cepheus load beside the RDF stores' own bulk loaders, on one N-Triples file, each into a new directory, durably,
 # as a user of it would:
-#   cepheus      cepheus load DIR FILE (no rules), and cepheus+rl: the ontology ONTO loaded first with --reason
-#                (OWL 2 RL: Cepheus.Owl and the mapping's rules), then FILE, reasoned on group by group;
+#   cepheus      cepheus load DIR FILE (no rules); cepheus+r: FILE loaded with --reason (OWL 2 RL defined first:
+#                Cepheus.Owl and the mapping's rules); cepheus+rl: the ontology ONTO loaded first with --reason, then
+#                FILE, reasoned on group by group;
 #   oxigraph     pyoxigraph's Store(DIR).bulk_load (Oxigraph's bulk loader, RocksDB files written directly);
 #   jena         Apache Jena TDB2's tdb2.tdbloader --loc DIR (its default loader), JVM_ARGS from the environment.
 # Each side pinned with taskset to CPUS (a lane of two physical cores), the sides in turn, ROUNDS rounds. A line a
@@ -28,13 +29,15 @@ side() {
   rm -rf "$d"
   case $1 in
     cepheus) r=$(timed taskset -c "$cpus" "$B" load "$d" "$file" --quiet) ;;
+    cepheus+r) r=$(timed taskset -c "$cpus" "$B" load "$d" "$file" --reason --quiet) ;;
     cepheus+rl)
       taskset -c "$cpus" "$B" load "$d" "$onto" --reason --quiet
       r=$(timed taskset -c "$cpus" "$B" load "$d" "$file" --quiet) ;;
     oxigraph)
       r=$(timed taskset -c "$cpus" "$OXIGRAPH_PYTHON" -I -c 'import sys
 from pyoxigraph import Store, RdfFormat
-s = Store(sys.argv[1]); s.bulk_load(path=sys.argv[2], format=RdfFormat.N_TRIPLES); s.flush(); del s' "$d" "$file") ;;
+f = sys.argv[2]; fmt = RdfFormat.from_extension(f.rsplit(".", 1)[1]) or RdfFormat.RDF_XML
+s = Store(sys.argv[1]); s.bulk_load(path=f, format=fmt); s.flush(); del s' "$d" "$file") ;;
     jena) r=$(timed taskset -c "$cpus" "$JENA_HOME/bin/tdb2.tdbloader" --loc "$d" "$file" 2> /dev/null) ;;
   esac
   sync

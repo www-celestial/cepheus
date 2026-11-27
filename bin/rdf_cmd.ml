@@ -12,7 +12,8 @@ let die fmt = Printf.ksprintf (fun m -> prerr_endline ("cepheus: " ^ m); exit 2)
 
 let load_help =
   "usage: cepheus load DIR FILE... [--format F] [--base IRI] [--graph keep|merge|IRI] [--group N] [--blank-scope S]\n\
-  \                    [--again] [--reason] [--context URL=FILE]... [--fetch-contexts HOST,...] [--quiet]\n\n\
+  \                    [--again] [--reason] [--context URL=FILE]... [--fetch-contexts HOST,...] [--quiet]\n\
+  \       cepheus load DB FILE... --config FILE [options]   (into the database DB of a running server)\n\n\
    Loads RDF files into the database of DIR (made when missing), streaming, in groups of N triples (250,000),\n\
    each atomic and recording how far in its file it reached: a load stopped (a crash, an error) goes on from its\n\
    last group when run again; a file loaded whole already is not loaded again (--again loads it again, which\n\
@@ -25,6 +26,9 @@ let load_help =
    map (lists, chains, keys, n-ary axioms) are written in the library's vocabulary, and what no rule reasons on\n\
    is listed. A JSON-LD document's remote contexts are read from --context's files, or fetched over HTTPS from\n\
    the hosts of --fetch-contexts only; any other is refused. A JSON-LD document is read whole (256 MiB at most).\n\n\
+   With --config, the files go into the database DB of the server of FILE (cluster.toml), as any program writes:\n\
+   the token in CEPHEUS_TOKEN, a right to write DB and to read it whole (the load reads in its own copy, followed\n\
+   over the server's Unix socket: on the server's machine).\n\n\
    Exit status: 0 loaded; 1 a file has an error (line and column; its groups before the error are written, the\n\
    rest not) or the database refused a group; 2 refused or failed.\n"
 
@@ -70,12 +74,86 @@ let context_loader maps hosts url =
       (match r with Ok j -> j | Error m -> raise (Rdf_json.Jsonld ("loading remote context failed", url ^ ": " ^ m)))
     | _ -> raise (Rdf_json.Jsonld ("loading remote context failed", url ^ ": not read (--context URL=FILE, or --fetch-contexts HOST to allow its host)"))
 
+(* ---- a server's database: the writes through a connection, the reads in this process's copy (followed over the
+   server's Unix socket: the machine of the server, as cepheus export) ---- *)
+
+let error_of (e : Cepheus_server.Client.error) : Cepheus.error =
+  match e.code with
+  | "conflict" -> Conflict e.message
+  | "unique" -> Not_unique e.message
+  | "busy" -> Busy e.message
+  | "timeout" -> Timeout e.message
+  | "invalid" -> Invalid e.message
+  | c -> Invalid (c ^ ": " ^ e.message)
+
+let server_backend config name : Rdf_map.backend * (unit -> unit) =
+  let open Cepheus_server in
+  let cfg = match Config.load config with Ok c -> c | Error m -> die "%s" m in
+  let token = match Sys.getenv_opt "CEPHEUS_TOKEN" with Some t -> t | None -> die "CEPHEUS_TOKEN must hold a token that writes %s (cepheus token add)" name in
+  let address =
+    match Config.socket_path cfg with
+    | Some p -> Client.Unix_socket p
+    | None -> die "cepheus load --config reads the database in its own process, through the server's Unix socket: the configuration names none"
+  in
+  let ca = Option.map (fun (t : Config.tls) -> t.ca) cfg.tls in
+  let c = match Client.connect ~program:"cepheus load" ?ca ~cluster:cfg.id address token with Ok c -> c | Error m -> die "%s" m in
+  let db = match Client.open_db ~local:true c name with Ok d -> d | Error e -> die "%s: %s: %s" name e.code e.message in
+  let view () =
+    match Client.local_view c db with
+    | Some v -> v
+    | None -> die "%s is not followed in this process: a token that reads the whole database, on the server's machine" name
+  in
+  (* a write, then this process's copy waited for until it holds it (the next lookups read it) *)
+  let write ~why ops =
+    match Client.write c db ~why ops with
+    | Error e -> Error (error_of e)
+    | Ok (r : Cepheus.Engine.receipt) ->
+      let t0 = Unix.gettimeofday () in
+      while (view ()).group < r.group && Unix.gettimeofday () -. t0 < 30. do Thread.delay 0.0005 done;
+      if (view ()).group < r.group then Error (Io "this process's copy of the database did not reach the group written in 30 s") else Ok r
+  in
+  let rec declare ?(tries = 8) props =
+    match Resolve.declare (view ()) props with
+    | Error m -> Error (Cepheus.Invalid m)
+    | Ok (ids, []) -> Ok ids
+    | Ok (ids, ops) -> (
+      match write ~why:"cepheus: declare" ops with
+      | Ok _ -> Ok ids
+      | Error (Conflict _) when tries > 0 -> declare ~tries:(tries - 1) props
+      | Error e -> Error e)
+  in
+  (* rules, as Cepheus.define writes them: a rule is a schema thing with its name and its canonical text *)
+  let rec define ?(tries = 8) (rules : Cepheus.rule list) =
+    let v = view () in
+    let next = ref Schema.first_prop in
+    let free () =
+      while Schema.find v.schema !next <> None || Schema.rule v.schema !next <> None || Store.has_value v !next Schema.p_name do incr next done;
+      let p = !next in incr next; p
+    in
+    let ops =
+      List.concat_map
+        (fun (r : Cepheus.rule) ->
+          let text = Rules.to_text r in
+          match Schema.rule_by_name v.schema r.name with
+          | Some id -> (match Schema.rule v.schema id with Some (_, t) when t = text -> [] | _ -> [ Cepheus.Add (id, Schema.p_rule, Text text) ])
+          | None -> let id = free () in [ Cepheus.Expect (id, Schema.p_name, None); Add (id, Schema.p_name, Text r.name); Add (id, Schema.p_rule, Text text) ])
+        rules
+    in
+    if ops = [] then Ok ()
+    else
+      match write ~why:"cepheus: rules" ops with
+      | Ok _ -> Ok ()
+      | Error (Conflict _) when tries > 0 -> define ~tries:(tries - 1) rules
+      | Error e -> Error e
+  in
+  ({ Rdf_map.view; write; declare = (fun p -> declare p); define = (fun r -> define r) }, fun () -> Client.close c)
+
 let open_db dir = match open_ dir with Ok db -> db | Error e -> die "%s: %s" dir (message e)
 
 let load args =
   let format = ref None and base = ref None and graphs = ref Rdf_load.Keep and group = ref 250_000 and scope = ref None in
   let again = ref false and reason = ref false and quiet = ref false and pos = ref [] in
-  let contexts = ref [] and fetch = ref [] in
+  let contexts = ref [] and fetch = ref [] and config = ref None in
   let rec go = function
     | ("--help" | "-h") :: _ -> print_string load_help; exit 0
     | "--format" :: f :: r -> format := Some (syntax_of f); go r
@@ -92,6 +170,7 @@ let load args =
        | _ -> die "--context %s: URL=FILE" m);
       go r
     | "--fetch-contexts" :: hs :: r -> fetch := String.split_on_char ',' hs @ !fetch; go r
+    | "--config" :: f :: r -> config := Some f; go r
     | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s (cepheus load --help)" x
     | x :: r -> pos := x :: !pos; go r
     | [] -> ()
@@ -100,11 +179,16 @@ let load args =
   match List.rev !pos with
   | [] | [ _ ] -> prerr_string load_help; exit 2
   | dir :: files ->
-    let db = open_db dir in
+    (* a directory opened here, or with --config the database DIR of that server *)
+    let b, close_db =
+      match !config with
+      | Some cfg -> server_backend cfg dir
+      | None -> let db = open_db dir in Rdf_map.backend db, (fun () -> close db)
+    in
     let code = ref 0 in
     (try
-       let vo = match Rdf_map.setup db with Ok vo -> vo | Error e -> die "%s: %s" dir (message e) in
-       if !reason then (match define db (Owl.rl vo.o @ Rdf_map.rules (view db) vo) with Ok _ -> () | Error e -> die "%s: the rules: %s" dir (message e));
+       let vo = match Rdf_map.setup_via b with Ok vo -> vo | Error e -> die "%s: %s" dir (message e) in
+       if !reason then (match Cepheus_rdf.reason_via b vo with Ok _ -> () | Error e -> die "%s: the rules: %s" dir (message e));
        List.iter
          (fun file ->
            if !code = 0 then begin
@@ -115,8 +199,8 @@ let load args =
              let opt = { (Rdf_load.default syntax) with base; graphs = !graphs; group = !group; scope = !scope; again = !again; why = "cepheus load " ^ Filename.basename file; jsonld } in
              let result =
                match decompress with
-               | None -> Rdf_load.load_file db vo opt file
-               | Some argv -> Rdf_load.load_command db vo opt ~file argv
+               | None -> Rdf_load.load_file_via b vo opt file
+               | Some argv -> Rdf_load.load_command_via b vo opt ~file argv
              in
              let say (r : Rdf_load.report) =
                if not !quiet then
@@ -135,15 +219,15 @@ let load args =
            end)
          files;
        if !code = 0 then
-         match Rdf_owl.map db vo with
+         match Rdf_owl.map_via b vo with
          | Ok rep ->
            if not !quiet then begin
              if rep.written > 0 || rep.made > 0 then Printf.eprintf "cepheus: OWL: %s facts of lists, chains and pairs written, %s properties made\n%!" (count rep.written) (count rep.made);
              List.iter (fun l -> Printf.eprintf "cepheus: OWL, not reasoned: %s\n%!" l) (Rdf_owl.report_lines rep)
            end
          | Error e -> Printf.eprintf "cepheus: OWL's last step: %s\n%!" (message e); code := 1
-     with e -> close db; raise e);
-    close db;
+     with e -> close_db (); raise e);
+    close_db ();
     exit !code
 
 let dump args =

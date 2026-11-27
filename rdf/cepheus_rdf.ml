@@ -62,9 +62,21 @@ type vocab = Rdf_map.vocab
 
 let setup = Rdf_map.setup
 
+(* the same over a backend (a database of this process: [backend db]; a server's: bin/rdf_cmd.ml) *)
+type backend = Rdf_map.backend = {
+  view : unit -> Cepheus.view;
+  write : why:string -> Cepheus.op list -> (Cepheus.receipt, Cepheus.error) result;
+  declare : Cepheus.prop list -> (int list, Cepheus.error) result;
+  define : Cepheus.rule list -> (unit, Cepheus.error) result;
+}
+
+let backend = Rdf_map.backend
+let setup_via = Rdf_map.setup_via
+
 (* OWL 2 RL defined in the database: Cepheus.Owl's rules and the mapping's (a predicate's axioms given to its
    properties kind by kind); defined once, kept by the database *)
-let reason db (vo : vocab) = Result.map ignore (Cepheus.define db (Cepheus.Owl.rl vo.o @ Rdf_map.rules (Cepheus.view db) vo))
+let reason_via (b : backend) (vo : vocab) = b.define (Cepheus.Owl.rl vo.o @ Rdf_map.rules (b.view ()) vo)
+let reason db vo = reason_via (backend db) vo
 
 let rules = Rdf_map.rules
 
@@ -75,9 +87,12 @@ type load_error = Rdf_load.error
 let options = Rdf_load.default
 let load = Rdf_load.load_file
 let load_string = Rdf_load.load_string
+let load_via = Rdf_load.load_file_via
+let load_string_via = Rdf_load.load_string_via
 let load_error_message = Rdf_load.error_message
 
 let map_owl = Rdf_owl.map
+let map_owl_via = Rdf_owl.map_via
 let owl_report_lines = Rdf_owl.report_lines
 
 let dump = Rdf_dump.dump

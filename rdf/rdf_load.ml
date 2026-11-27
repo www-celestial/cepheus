@@ -85,7 +85,9 @@ type flight = { names : (string, int) Hashtbl.t; mutable result : (Cepheus.recei
 
 (* [src] read from [resume] on ([skip]: the bytes before it parsed again but not written, for the syntaxes whose state
    (prefixes, base) a seek would lose) *)
-let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~skip (rep : report) =
+let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~skip (rep : report) =
+  let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
+  let db = () in
   let v0 = view db in
   let o = vo.o in
   let load_thing = ref (match things v0 vo.source (Text scope) with t :: _ -> Some t | [] -> None) in
@@ -388,7 +390,9 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
     raise e
 
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
-let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) result =
+let load_file_via (b : M.backend) (vo : M.vocab) (opt : options) path : (report, error * report) result =
+  let view _ = b.view () in
+  let db = b in
   let t0 = Unix.gettimeofday () in
   let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
@@ -428,7 +432,9 @@ let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) 
 
 (* load what a command prints (a decompressor: argv, reading [file]): the scope the digest of [file]'s bytes, a
    resumed load parsing again up to where the last one stopped *)
-let load_command db (vo : M.vocab) (opt : options) ~file argv : (report, error * report) result =
+let load_command_via (b : M.backend) (vo : M.vocab) (opt : options) ~file argv : (report, error * report) result =
+  let view _ = b.view () in
+  let db = b in
   let t0 = Unix.gettimeofday () in
   let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
@@ -459,7 +465,8 @@ let load_command db (vo : M.vocab) (opt : options) ~file argv : (report, error *
     | Error e, _ -> finish (Error e)
 
 (* load a string (for tests and small documents): no resume, the scope given or the string's digest *)
-let load_string db (vo : M.vocab) (opt : options) s : (report, error * report) result =
+let load_string_via (b : M.backend) (vo : M.vocab) (opt : options) s : (report, error * report) result =
+  let db = b in
   let t0 = Unix.gettimeofday () in
   let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let scope = match opt.scope with Some sc -> sc | None -> String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string s)) 0 16 in
@@ -470,3 +477,7 @@ let load_string db (vo : M.vocab) (opt : options) s : (report, error * report) r
   in
   rep.seconds <- Unix.gettimeofday () -. t0;
   r
+
+let load_file db = load_file_via (M.backend db)
+let load_command db = load_command_via (M.backend db)
+let load_string db = load_string_via (M.backend db)

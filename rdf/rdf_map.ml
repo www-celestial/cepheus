@@ -347,6 +347,33 @@ let to_literal kind (x : Value.t) : T.t =
 
 let ( let* ) = Result.bind
 
+(* where a load reads and writes: a database of this process ([backend db]), or a server's (bin/rdf_cmd.ml: its
+   writes through a connection, its reads in this process's copy, followed) *)
+type backend = {
+  view : unit -> view;  (* the newest state, holding every group this backend wrote *)
+  write : why:string -> op list -> (receipt, error) result;
+  declare : prop list -> (int list, error) result;
+  define : rule list -> (unit, error) result;
+}
+
+let backend db =
+  { view = (fun () -> Cepheus.view db); write = (fun ~why ops -> Cepheus.write db ~why ops); declare = Cepheus.declare db;
+    define = (fun rs -> Result.map ignore (Cepheus.define db rs)) }
+
+(* Cepheus.Owl.setup over a backend: the vocabulary declared, owl:Thing and owl:Nothing made, once *)
+let rec owl_setup (b : backend) =
+  let* ids = b.declare (List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) Owl.vocabulary) in
+  let builtin = List.nth ids (List.length ids - 1) in
+  let v = b.view () in
+  let find s = match things v builtin (Text s) with t :: _ -> Some t | [] -> None in
+  match find "Thing", find "Nothing" with
+  | Some thing, Some nothing -> Ok (Cepheus__Owl.make ids ~thing ~nothing)
+  | t, n -> (
+    let ops = (match t with None -> [ Add (-1, builtin, Text "Thing") ] | Some _ -> []) @ (match n with None -> [ Add (-2, builtin, Text "Nothing") ] | Some _ -> []) in
+    match b.write ~why:"cepheus: owl" ops with
+    | Ok _ | Error (Not_unique _) -> owl_setup b
+    | Error e -> Error e)
+
 (* the classes and predicates the rules name, by IRI *)
 let characteristic_classes =
   [ "FunctionalProperty", `All; "InverseFunctionalProperty", `All; "TransitiveProperty", `Link; "SymmetricProperty", `Link;
@@ -374,8 +401,10 @@ let property_of (v : view) (vo : vocab) ~pred ~suffix =
 (* the member thing of a property (its description with rdf/predicate), if it has one *)
 let member_of (v : view) (vo : vocab) p = List.find_opt (fun m -> values v m vo.predicate <> []) (things v vo.o.property (Link p))
 
-let setup db : (vocab, error) result =
-  let* o = Owl.setup db in
+let setup_via (b : backend) : (vocab, error) result =
+  let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
+  let db = () in
+  let* o = owl_setup b in
   let* ids = declare db rdf_vocabulary in
   let vo =
     match ids with
@@ -417,6 +446,8 @@ let setup db : (vocab, error) result =
   else
     let* _ = write db ~why:"rdf: setup" (List.rev !ops) in
     Ok vo
+
+let setup db = setup_via (backend db)
 
 (* ---- the rules that give the members what is written about their predicates ----
    m, m2: members; t, t2: predicates' things; k: a member's suffix (two members of one kind: the same suffix). A
