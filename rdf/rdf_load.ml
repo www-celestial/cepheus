@@ -211,6 +211,34 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
     if !pending = [] && !need_members = [] && prev_id == Fun.id then List.rev !ops
     else begin
       let premap = Hashtbl.create 64 in
+      (* a new property of a predicate under others (rdfs:subPropertyOf, owl:equivalentProperty, owl:inverseOf,
+         owl:propertyDisjointWith, as the database holds them): their properties of the same kind made with it, so
+         that the rules have where to give its facts, in this one group (each group of members is a change of the
+         rules, unfolded again over the whole ontology) *)
+      let v = !view_now in
+      let rels =
+        List.filter_map (fun (pr, links) -> Option.map (fun p -> p, links) (M.property_of v vo ~pred:pr ~suffix:""))
+          [ T.rdfs ^ "subPropertyOf", false; T.owl ^ "equivalentProperty", false; T.owl ^ "inverseOf", true; T.owl ^ "propertyDisjointWith", false ]
+      in
+      let iri_of t = match values v t vo.iri with Text s :: _ -> Some s | _ -> None in
+      let rec up seen pred suffix =
+        match M.thing_of v vo pred with
+        | None -> ()
+        | Some t ->
+          List.iter
+            (fun (rel, links) ->
+              if (not links) || suffix = "" then
+                List.iter
+                  (fun q ->
+                    match iri_of q with
+                    | Some qp when not (List.mem qp seen) ->
+                      if not (Hashtbl.mem members (qp ^ suffix)) then ignore (property qp suffix ~default_graph:true (M.typ_of (fst (M.split_suffix suffix))));
+                      up (qp :: seen) qp suffix
+                    | _ -> ())
+                  (List.filter_map (function Link q -> Some q | _ -> None) (values v t rel) @ (if rel <> fst (List.hd rels) then things v rel (Link t) else [])))
+            rels
+      in
+      if rels <> [] then List.iter (fun (_, _, pred, suffix, dg) -> if dg then up [ pred ] pred suffix) !pending;
       if !pending <> [] then begin
         let ps = List.rev !pending in
         let ids = match declare db (List.map (fun (_, d, _, _, _) -> d) ps) with Ok ids -> ids | Error e -> raise (Stop (Refused e)) in
