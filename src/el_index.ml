@@ -89,12 +89,15 @@ type t = {
   role_name : int array;  (* the caller's property id; -1 for a fresh one *)
   le : Bytes.t;  (* r ⊑* s: bit (r * nr + s) *)
   sups : int array array;  (* sup*(r), r included *)
-  comp : (int, int array) Hashtbl.t;  (* r1 * nr + r2 -> the s with r1 ∘ r2 ⊑ s through super-properties *)
+  comp : (int, int array) Hashtbl.t;  (* r1 * nr + r2 -> the s with r1 ∘ r2 ⊑ s through super-properties, as
+                                         s * 2 + 1 (a chain), s * 2 (only a transitivity) *)
   comp_src : (int, int array) Hashtbl.t;  (* the same key -> the chain axiom src of each s, in the same order *)
   first : Bytes.t;  (* r can be the first link of a chain *)
   second : Bytes.t;  (* r can be the second *)
   top_role : int;  (* owl:topObjectProperty's number, -1 if unused: reflexive, and what one individual makes true
                      of ∃U.x holds of everything (El_sat broadcasts it) *)
+  reflexive : Bytes.t;  (* r is reflexive (a reflexive property is below it) *)
+  subs_of : int array array;  (* sub*(r), r excluded *)
   refl : int array;  (* reflexive properties *)
   refl_src : int array;
   role_sub_src : (int, int) Hashtbl.t;  (* r * nr + s for a told r ⊑ s: its src *)
@@ -348,10 +351,12 @@ let build (o : El_ast.t) : t =
   Array.iter (fun a -> let c = concept b k_nominal a 0 in mark b c (pos lor neg)) o.individuals;
   Array.iter (add_axiom b) o.items;
   (* the properties: sup* by a walk from each, the bit matrix, chains through super-properties *)
+  let top_role = match Hashtbl.find_opt b.roles El_ast.top_property with Some r -> r | None -> -1 in
+  if top_role >= 0 then b.reflx <- (top_role, -1) :: b.reflx;
   let nr = b.rname.n in
-  let up = Array.make nr [] in
-  List.iter (fun (r, s, _) -> if r <> s then up.(r) <- s :: up.(r)) b.rsub;
-  let sups =
+  let closure () =
+    let up = Array.make nr [] in
+    List.iter (fun (r, s, _) -> if r <> s then up.(r) <- s :: up.(r)) b.rsub;
     Array.init nr (fun r ->
         let seen = Hashtbl.create 8 in
         let rec go x = if not (Hashtbl.mem seen x) then (Hashtbl.replace seen x (); List.iter go up.(x)) in
@@ -359,6 +364,22 @@ let build (o : El_ast.t) : t =
         let a = Array.of_seq (Hashtbl.to_seq_keys seen) in
         Array.sort compare a; a)
   in
+  (* a chain s1 ∘ s2 ⊑ s whose s2 is reflexive (a reflexive property is below it) holds s1 ⊑ s (s1 = s1 ∘ id), and
+     whose s1 is reflexive holds s2 ⊑ s: told, so that a context's own reflexive link composes with nothing (each
+     composition with it gives a link a super-property gives already) *)
+  let rec fix sups =
+    let refl = Bytes.make nr '\000' in
+    List.iter (fun (r, _) -> Array.iter (fun s -> Bytes.set refl s '\001') sups.(r)) b.reflx;
+    let added = ref false in
+    let leq x y = Array.mem y sups.(x) in
+    List.iter
+      (fun (s1, s2, s, src) ->
+        if Bytes.get refl s2 <> '\000' && not (leq s1 s) then (b.rsub <- (s1, s, src) :: b.rsub; added := true);
+        if Bytes.get refl s1 <> '\000' && not (leq s2 s) then (b.rsub <- (s2, s, src) :: b.rsub; added := true))
+      b.chains;
+    if !added then fix (closure ()) else sups, refl
+  in
+  let sups, reflexive = fix (closure ()) in
   let le = Bytes.make (((nr * nr) + 7) / 8) '\000' in
   Array.iteri (fun r ss -> Array.iter (fun s -> set_bit le ((r * nr) + s)) ss) sups;
   let subs = Array.make nr [] in
@@ -374,11 +395,15 @@ let build (o : El_ast.t) : t =
             (fun r2 ->
               Bytes.set second r2 '\001';
               let k = (r1 * nr) + r2 in
+              (* an entry s * 2 + 1 when a chain other than a transitivity gives s (it composes with every link),
+                 s * 2 when only a transitivity does (with base links only: El_sat) *)
+              let general = if s1 = s2 && s2 = s then 0 else 1 in
               let cur = Option.value (Hashtbl.find_opt comp k) ~default:[||] in
-              if not (Array.mem s cur) then begin
-                Hashtbl.replace comp k (Array.append cur [| s |]);
-                Hashtbl.replace comp_src k (Array.append (Option.value (Hashtbl.find_opt comp_src k) ~default:[||]) [| src |])
-              end)
+              match Array.find_index (fun e -> e lsr 1 = s) cur with
+              | Some i -> if general = 1 then cur.(i) <- (s lsl 1) lor 1
+              | None ->
+                Hashtbl.replace comp k (Array.append cur [| (s lsl 1) lor general |]);
+                Hashtbl.replace comp_src k (Array.append (Option.value (Hashtbl.find_opt comp_src k) ~default:[||]) [| src |]))
             subs.(s2))
         subs.(s1))
     (List.rev b.chains);
@@ -427,8 +452,6 @@ let build (o : El_ast.t) : t =
   (* reflexive properties: every element is its own r-successor, so it is in ran*(r): ⊤ ⊑ ran*(r); the universal
      property is reflexive; a property below owl:bottomObjectProperty is empty: ∃r.x, Self r and an assertion of r
      are unsatisfiable, a reflexive one makes ⊤ unsatisfiable *)
-  let top_role = match Hashtbl.find_opt b.roles El_ast.top_property with Some r -> r | None -> -1 in
-  if top_role >= 0 then b.reflx <- (top_role, -1) :: b.reflx;
   List.iter (fun (r, src) -> List.iter (fun (c, _) -> b.told_l <- (top, c, src) :: b.told_l) ran_star.(r)) b.reflx;
   (match Hashtbl.find_opt b.roles El_ast.bottom_property with
    | None -> ()
@@ -460,6 +483,7 @@ let build (o : El_ast.t) : t =
   let individuals = Array.map (fun a -> Hashtbl.find b.b_nominal a) o.individuals in
   ignore b.trans;
   { n; kind; a1; a2; pos = posb; neg = negb; told; conj_by = csr_of conj_rows ~width:2; some_by = csr_of some_rows ~width:2;
-    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; edge_ran; edge_ran_src; top; bottom; top_used; nr; top_role;
+    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; edge_ran; edge_ran_src; top; bottom; top_used; nr; top_role; reflexive;
+    subs_of = Array.init nr (fun r -> Array.of_list (List.filter (fun x -> x <> r) subs.(r)));
     role_name = Array.sub b.rname.a 0 nr; le; sups; comp; comp_src; first; second; refl; refl_src; role_sub_src;
     named = b.b_named; nominal = b.b_nominal; classes; individuals; report = b.rep }

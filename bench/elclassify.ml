@@ -27,6 +27,18 @@ let () =
     (Array.length ix.classes) ix.n ix.nr s.conclusions (not tax.inconsistent) rep.axioms rep.kept
     (List.fold_left (fun n (_, k) -> n + k) 0 rep.skipped) rep.approximated rep.nominals (mem / 1048576);
   List.iter (fun (name, k) -> Printf.eprintf "skipped %d: %s\n" k name) rep.skipped;
+  if Sys.getenv_opt "EL_STATS" <> None then begin
+    let subs = ref 0 and backs = ref 0 and fwds = ref 0 and props = ref 0 and ctxs = ref 0 and groups = ref 0 in
+    Array.iter
+      (function
+        | Some (x : El_sat.ctx) ->
+          incr ctxs; subs := !subs + x.subs.cnt; backs := !backs + x.bset.cnt; fwds := !fwds + x.fset.cnt;
+          props := !props + x.props.n; groups := !groups + x.nb
+        | None -> ())
+      s.ctxs;
+    Printf.eprintf "back new %d, fwd new %d\n" El_sat.stats.(5) El_sat.stats.(6);
+    Printf.eprintf "contexts %d subsumers %d backward links %d (role groups %d) forward links %d propagations %d\n" !ctxs !subs !backs !groups !fwds !props
+  end;
   match out with
   | None -> ()
   | Some path ->
