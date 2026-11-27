@@ -26,20 +26,25 @@
 
 let magic = 0x53485043 (* "CPHS" *)
 
-(* format 10: format 9 and the pairs (an index of two properties, Store), a 25th offset a part; format 9: format 8 and
+(* format 11: format 10 and the search entries (the index of words of the searchable properties, Store and Sbuild), a
+   26th offset a part; format 10: format 9 and the pairs (an index of two properties, Store), a 25th offset a part; format 9: format 8 and
    the text order (Prefix); format 8: format 7 and the column order; format 7: the sections coded in blocks by a frame
    of reference, a page table. A run of format 9 is read as it is, without pairs (a view that holds one reads no pair:
    the plain join answers), until a merge rewrites it; formats 7 and 8 are set aside at open and their groups
    replayed, as formats 5 and 6 (fixed 8-byte value words, the flag of a derived fact in bit 63 in format 6) are set
-   aside at open, their groups replayed from the journal, as formats 1 to 4 were *)
-let format = 10
+   aside at open, their groups replayed from the journal, as formats 1 to 4 were. A run of format 10 is read as it is,
+   without search entries (a view that holds one reads the searchable properties' facts) *)
+let format = 11
 let header = 4096
 
 (* for the tests: merges write runs of format 9 (no pairs, 24 offsets a part), as the version before did *)
 let format9 = ref false
 
+(* for the tests: merges write runs of format 10 (no search entries, 25 offsets a part) *)
+let format10 = ref false
+
 (* a part's offsets in a header of that format, and the header's u64 fields *)
-let offsets_of fmt = if fmt = 9 then Store.noffsets9 else Store.noffsets
+let offsets_of fmt = if fmt = 9 then Store.noffsets9 else if fmt = 10 then Store.noffsets10 else Store.noffsets
 let fields_of fmt = 15 + offsets_of fmt + 4 + offsets_of fmt + 2
 
 let name lo hi = Printf.sprintf "%020d-%020d.run" lo hi
@@ -1160,9 +1165,15 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
   let pcap = Array.map (fun (p2, p1) -> ba.rows.(p1) + ba.rows.(p2) + bt.rows.(p1) + bt.rows.(p2)) pairs in
   let ra = Store.rooms ~n_cap:a_ncap ~k_cap:a_kcap ~np ~vb_cap:a_vb ~vm_blocks:a_vm ~ns ~sblob:!sblob ~ne ~caps:caps_a in
   let rt = Store.rooms ~n_cap:t_ncap ~k_cap:t_kcap ~np:t_np ~vb_cap:t_vb ~vm_blocks:t_vm ~ns:0 ~sblob:0 ~ne:t_ne ~caps:caps_t in
-  let fmt = if !format9 then 9 else format in
+  let fmt = if !format9 then 9 else if !format10 then 10 else format in
   let pairs = if fmt = 9 then [||] else pairs and pcap = if fmt = 9 then [||] else pcap in
-  let ra = { ra with pairs = (if fmt = 9 then 0 else proom pcap) } and rt = { rt with pairs = (if fmt = 9 then 0 else proom (if bottom then Array.map (fun _ -> 0) pcap else pcap)) } in
+  (* the search entries (format 11), made first: their sections' rooms are their sizes *)
+  let sa, st =
+    if fmt >= 11 && Schema.has_search v.schema then Sbuild.build disk ~dir ~name:(name lo v.group) v src ~bottom bulk
+    else Sbuild.part disk "", Sbuild.part disk ""
+  in
+  let ra = { ra with pairs = (if fmt = 9 then 0 else proom pcap); search = Sbuild.size sa }
+  and rt = { rt with pairs = (if fmt = 9 then 0 else proom (if bottom then Array.map (fun _ -> 0) pcap else pcap)); search = Sbuild.size st } in
   let la =
     Store.layout ~at:0 ~n:0 ~ne ~k:0 ~k_cap:a_kcap ~np ~ns ~sblob:!sblob ~hbits ~vb_cap:a_vb ~vwords:a_vw ~vm_blocks:a_vm ra ()
   in
@@ -1194,7 +1205,7 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     { disk; fd; unforced = 0; busy; len; map; crcs; next = 0; pg; admit = bulk.n = 0; open_pages = Hashtbl.create 16;
       done_pages = []; ndone = 0; wbuf = Bytes.create (batch * Pages.size); free = [] }
   in
-  let failed () = (try disk.close fd with Disk.Io _ -> ()); (try disk.remove tmp with Disk.Io _ -> ()) in
+  let failed () = Sbuild.close sa; Sbuild.close st; (try disk.close fd with Disk.Io _ -> ()); (try disk.remove tmp with Disk.Io _ -> ()) in
   let ca = columns o la caps_a and ct = columns o lt caps_t in
   let ta =
     tblocks ~np ~cols:(let c, _, _ = ca in c) (stream o la.o_erank (8 * (Store.blocks ne + 1)))
@@ -1530,6 +1541,14 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
       pairs_out o ~at:la.o_pairs ~size:ra.pairs (Array.mapi (fun j (p2, p1) -> p1, p2, pa.(j)) pairs);
       pairs_out o ~at:lt.o_pairs ~size:rt.pairs (Array.mapi (fun j (p2, p1) -> p1, p2, pt.(j)) pairs)
     end;
+    (* ---- the search entries (format 11), from their spools ---- *)
+    List.iter
+      (fun ((l : Store.base), (r : Store.rooms), x) ->
+        let s = stream o l.o_search r.search in
+        Sbuild.emit x (fun b off n -> put_sub s b off n);
+        close s;
+        Sbuild.close x)
+      [ la, ra, sa; lt, rt, st ];
     if Hashtbl.length o.open_pages <> 0 then invalid_arg "Snapshot.merge: a page was left unwritten";
     flush o;
     (* the page table, the header, and the file forced *)
@@ -1544,7 +1563,11 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     Bytes.set_int32_le h 4 (Int32.of_int fmt);
     Bytes.blit_string id 0 h 8 16;
     (* format 9: without the pairs' offset (its section empty, at the part's end) *)
-    let offs (l : Store.base) = if fmt >= 10 then Store.offsets l else List.filteri (fun i _ -> i <> Store.noffsets - 2) (Store.offsets l) in
+    let offs (l : Store.base) =
+      if fmt >= 11 then Store.offsets l
+      else if fmt = 10 then List.filteri (fun i _ -> i <> Store.noffsets - 2) (Store.offsets l)
+      else List.filteri (fun i _ -> i <> Store.noffsets - 2 && i <> Store.noffsets - 3) (Store.offsets l)
+    in
     let fields =
       [ v.group; lo; level; v.next_e; pos.segment; pos.offset; pos.next; s0; !na; ne; ta.things; np; ns; !sblob; hbits ]
       @ offs la @ [ !nt; t_ne; tt.things; t_np ] @ offs lt @ [ len; o.next ]
@@ -1605,7 +1628,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
     disk.pread fd 0 h 0 header;
     if u32 h 0 <> magic then bad "not a run";
     let fmt = u32 h 4 in
-    if fmt <> format && fmt <> 9 then bad "an earlier format (%d), the journal is replayed" fmt;
+    if fmt <> format && fmt <> 9 && fmt <> 10 then bad "an earlier format (%d), the journal is replayed" fmt;
     let noffsets = offsets_of fmt in
     let nfields = fields_of fmt in
     let e = 24 + (8 * nfields) in
@@ -1801,7 +1824,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
        its groups' values strictly increasing, their first rows from 0 to its rows; its row blocks within its data *)
     List.iter
       (fun ((b : Store.base), what) ->
-        let size = b.len - b.o_pairs in
+        let size = b.o_search - b.o_pairs in
         if fmt >= 10 then begin
           if size < 8 then bad "the pairs of %s are out of their room" what;
           let q = Store.safe Store.i64 b b.o_pairs in
@@ -1818,7 +1841,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
             let tables = List.init 6 (fun i -> g (4 + i)) and rooms = ptables (max n gs) in
             List.iter2
               (fun at r ->
-                if at < !prev || at land 7 <> 0 || at + r > b.len then pf "is out of its room";
+                if at < !prev || at land 7 <> 0 || at + r > b.o_search then pf "is out of its room";
                 prev := Store.al (at + r))
               tables rooms;
             if n > 0 then begin
@@ -1841,6 +1864,39 @@ let check_and_build disk dir (lo0, hi0, file) id =
               ignore data
             end
           done
+        end)
+      [ a, "its additions"; t, "its retractions" ];
+    (* the search entries (format 11): their properties by id, the head within the section, each property's segments
+       within the head, each segment's directories within the body, its things increasing from one to the next *)
+    List.iter
+      (fun ((b : Store.base), what) ->
+        let size = b.len - b.o_search in
+        if size > 0 then begin
+          let sf fmt = Printf.ksprintf (fun m -> bad "the search entries of %s %s" what m) fmt in
+          if fmt < 11 || size < 16 then sf "are out of their room";
+          let g x = Store.safe Store.i64 b (b.o_search + x) in
+          let q = g 0 and h = g 8 in
+          if q < 0 || q > Schema.first_thing || h < 16 + (64 * q) || h > size || h land 7 <> 0 then sf "are out of their room";
+          let body = size - h and last_p = ref (-1) and segs = ref 0 in
+          for k = 0 to q - 1 do
+            let e i = g (16 + (64 * k) + (8 * i)) in
+            let p = e 0 and m = e 3 and at = e 4 in
+            if p < Schema.first_prop || p >= Schema.first_thing || p <= !last_p then sf "name no property in order";
+            last_p := p;
+            if Analyze.of_code (e 1) = None then sf "name no analyzer";
+            if m < 0 || at <> 16 + (64 * q) + (64 * !segs) || at + (64 * m) > h then sf "have their segments out of their room";
+            segs := !segs + m;
+            let prev_hi = ref (-1) in
+            for j = 0 to m - 1 do
+              let f i = g (at + (64 * j) + (8 * i)) in
+              let terms = f 0 and tb = f 1 and tdir = f 2 and lo = f 3 and hi = f 4 in
+              if terms < 0 || tb < 0 || tb > terms || terms > 64 * tb || (terms > 0) <> (tb > 0) then sf "have bad counts";
+              if tdir < 0 || tdir land 7 <> 0 || tdir + (8 * tb) > body then sf "have a directory out of their room";
+              if terms > 0 && (lo < 0 || hi < lo || lo <= !prev_hi) then sf "have their segments' things out of order";
+              if terms > 0 then prev_hi := hi
+            done
+          done;
+          if 16 + (64 * q) + (64 * !segs) <> h then sf "have a head of the wrong size"
         end)
       [ a, "its additions"; t, "its retractions" ];
     { Store.a = Store.ready a; t = Store.ready t; lo; hi; level; s0 }, next_e, { Journal.segment = seg; offset = off; next }

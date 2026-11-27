@@ -155,6 +155,23 @@ val within : db -> (int * int) list -> (unit, error) result
     [Retract (p2, Schema.p_within, Link p1)] first). Undeclared by that retraction: the runs' pairs are then unused,
     and gone at the next merge of each run. *)
 
+(** {2 Search: an index of words}
+
+    A text property declared searchable in a language ([search db [ (notes, "fr") ]]: the fact [p cepheus/search "fr"]
+    of its property thing) has, in every run (run format 11) and in the delta, an index of the words of its values:
+    for each word (its stem, folded: [Analyze]), the things whose values hold it, with the word's occurrences, the
+    document's length and the words' positions. A question finds the things whose values hold words with
+    [Question.Match], ranked by BM25. Each write of the property analyses the thing's values; a write of any other
+    property pays nothing. The index serves a question once every run holds it: runs written before the declaration
+    hold none until a merge rewrites them ({!snapshot} rewrites them all); until then a Match reads the property's
+    facts and analyses them, with the same rows and the same scores, slower. *)
+
+val search : db -> (int * string) list -> (unit, error) result
+(** [search db [ (notes, "fr") ]]: each text property made searchable in its language ("fr", "en" or "simple": no
+    stop word, no stemming), in one group (those declared already are left). {!Invalid} when a property is none, a
+    system one or not a text, or the language is unknown, or the property is searchable in another language already
+    (a change is a migration: write [Retract (p, Schema.p_search, Text lang)] first, then declare it again). *)
+
 (** {1 Rules}
 
     A rule derives facts from facts: for every answer of its body (a question's patterns and ranges), the fact of its
@@ -391,7 +408,12 @@ val notes : db -> string list
 val open_on : Disk.t -> string -> (db, error) result
 (** [open_] on another disk (the simulated one). *)
 
+module Analyze = Analyze
 module Bulk = Bulk
+module Fuzzy = Fuzzy
+module Postings = Postings
+module Sbuild = Sbuild
+module Search = Search
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk

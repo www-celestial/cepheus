@@ -276,7 +276,11 @@ let kind_name (v : Store.view) p = match Schema.find v.schema p with Some d -> T
 (* the kind of the first pattern of a question that the token may not read, if any: every pattern, those inside Not
    and Or too (an absence, or an alternative, of a fact of a kind is a read of that kind) *)
 let unreadable t (v : Store.view) (q : Query.t) extra =
-  match List.find_opt (fun (pt : Query.pattern) -> not (bit t pt.p 1)) (Ask.patterns q extra) with Some pt -> Some (kind_name v pt.p) | None -> None
+  (* a Match reads its fields: their documents, and through the scores their counts *)
+  let fields = List.concat_map (function Ask.Match (_, _, fs, _) -> List.map fst fs | _ -> []) extra in
+  match List.find_opt (fun p -> not (bit t p 1)) (List.map (fun (pt : Query.pattern) -> pt.p) (Ask.patterns q extra) @ fields) with
+  | Some p -> Some (kind_name v p)
+  | None -> None
 
 (* What a group asks of a token's rights per kind that it lacks, if anything: the message of its first fact the
    token may not add (a fact of a property, or the declaration of a property: its name, type, many, unique, or the kind

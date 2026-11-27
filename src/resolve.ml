@@ -20,7 +20,7 @@ let invalid fmt = Printf.ksprintf (fun s -> fail (Invalid s)) fmt
 
 (* What a schema thing is, from its facts in v: a property (a name and a type, the kind its links name, the property
    it is ordered within), a rule (a name and a definition), or nothing yet. *)
-type thing = Prop of Schema.prop * Schema.link option * int option | Rule of string * string | Nothing
+type thing = Prop of Schema.prop * Schema.link option * int option * Analyze.lang option | Rule of string * string | Nothing
 
 (* p2 cepheus/within p1, checked on the facts of both property things (p1 may be declared in the same group): both
    one-valued, of one kind, p2 an inline value, whose words keep the order of its values *)
@@ -44,6 +44,7 @@ let read_thing (v : Store.view) p =
   let one q = let r = ref None in Store.iter_values v p q (fun w -> r := Some w); !r in
   let has_link () = Store.has_value v p Schema.p_to || Store.has_value v p Schema.p_delete in
   let has_within () = Store.has_value v p Schema.p_within in
+  let has_search () = Store.has_value v p Schema.p_search in
   match one Schema.p_name, one Schema.p_type, one Schema.p_rule with
   | Some nw, Some tw, None -> (
     match Value.of_code tw with
@@ -68,14 +69,24 @@ let read_thing (v : Store.view) p =
               | Some on_delete -> Ok (Some { Schema.kind; on_delete })
               | None -> Error (Printf.sprintf "%s: cepheus/delete is refuse, cascade or clear, not %S" d.name (Store.text v dw))))
       in
-      match link with
-      | Error m -> Error m
-      | Ok l -> (
+      let search =
+        match one Schema.p_search with
+        | None -> Ok None
+        | Some lw -> (
+          let name = Store.text v lw in
+          match Analyze.of_name name with
+          | None -> Error (Printf.sprintf "%s: cepheus/search names a language, %s, not %S" d.name (String.concat ", " Analyze.names) name)
+          | Some _ when typ <> Value.Ttext -> Error (Printf.sprintf "%s is a %s: cepheus/search is for a text" d.name (Value.typ_name typ))
+          | Some l -> Ok (Some l))
+      in
+      match link, search with
+      | Error m, _ | _, Error m -> Error m
+      | Ok l, Ok s -> (
         match one Schema.p_within with
-        | None -> Ok (Prop (d, l, None))
-        | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1)) | Error m -> Error m))))
+        | None -> Ok (Prop (d, l, None, s))
+        | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1, s)) | Error m -> Error m))))
   | Some nw, None, Some rw ->
-    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () then
+    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () then
       Error (Printf.sprintf "rule %d takes a name and a definition only" p)
     else Ok (Rule (Store.text v nw, Store.text v rw))
   | None, None, None ->
@@ -83,21 +94,24 @@ let read_thing (v : Store.view) p =
       Error (Printf.sprintf "property %d keeps cepheus/many or cepheus/unique without a name and a type" p)
     else if has_link () then Error (Printf.sprintf "property %d keeps cepheus/to or cepheus/delete without a name and a type" p)
     else if has_within () then Error (Printf.sprintf "property %d keeps cepheus/within without a name and a type" p)
+    else if has_search () then Error (Printf.sprintf "property %d keeps cepheus/search without a name and a type" p)
     else Ok Nothing
   | _, _, Some _ -> Error (Printf.sprintf "rule %d needs a name and a definition, and no type" p)
   | _ -> Error (Printf.sprintf "property %d needs both a name and a type" p)
 
 let install_thing schema p = function
-  | Ok (Prop (d, l, w)) -> Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p (Some d)) p l) p None) p w
-  | Ok (Rule (n, t)) -> Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p (Some (n, t))) p None
-  | Ok Nothing | Error _ -> Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p None) p None
+  | Ok (Prop (d, l, w, s)) -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p (Some d)) p l) p None) p w) p s
+  | Ok (Rule (n, t)) -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p (Some (n, t))) p None) p None
+  | Ok Nothing | Error _ -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p None) p None) p None
 
 (* a property thing's facts changed: its schema entry read again; a pair declared, undeclared or changed has the
    delta's entries of its things made again (Store.pairs_reset) *)
 let refresh (v : Store.view) p =
   let schema = install_thing v.schema p (read_thing v p) in
   let v' = { v with schema } in
-  if Schema.within schema p <> Schema.within v.schema p then Store.pairs_reset v' p else v'
+  let v' = if Schema.within schema p <> Schema.within v.schema p then Store.pairs_reset v' p else v' in
+  let code s = Option.map Analyze.code (Schema.search s p) in
+  if code schema <> code v.schema then Store.search_reset v' p else v'
 
 let desc (v : Store.view) p =
   match Schema.find v.schema p with Some d -> d | None -> invalid "no property %d" p
@@ -427,7 +441,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         match read_thing !v p, Schema.find v0.schema p, Schema.rule v0.schema p with
         | Error m, _, _ -> invalid "%s" m
         | Ok (Rule _), Some a, _ -> invalid "%s is a property: it never becomes a rule" a.name
-        | Ok (Prop (d, _, _)), _, Some _ -> invalid "a rule never becomes a property (%s)" d.name
+        | Ok (Prop (d, _, _, _)), _, Some _ -> invalid "a rule never becomes a property (%s)" d.name
         | _ -> ())
       touched;
     if Schema.rules_key !v.schema <> Schema.rules_key v0.schema || Hashtbl.length touched > 0 then begin
@@ -705,9 +719,14 @@ let kind_of (d : Schema.prop) =
   in
   t lor if d.many then 8 else 0
 
+(* bit 16: a searchable property, whose facts in a large group are of its new things only (an Add to an existing
+   thing goes the ordinary way), so that the merge analyses whole documents, none of which the runs hold yet
+   (Sbuild) *)
 let kinds (v : Store.view) =
   Array.init (Schema.count v.schema) (fun q ->
-      match Schema.find v.schema q with Some d when not (Schema.is_system q) -> kind_of d | _ -> 0)
+      match Schema.find v.schema q with
+      | Some d when not (Schema.is_system q) -> kind_of d lor if Schema.searched v.schema q then 16 else 0
+      | _ -> 0)
 
 (* in [Bulk.t.e]: a new thing whose temporary id is below -n (n operations), found in its chunk's list *)
 let far = Int32.to_int Int32.min_int
@@ -748,7 +767,7 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
             let k = Array.unsafe_get kinds p in
             if k = 0 then raise Slow;
             let e =
-              if e >= 0 then (if e < Schema.first_thing || e >= v0.next_e || k land 8 = 0 then raise Slow; e)
+              if e >= 0 then (if e < Schema.first_thing || e >= v0.next_e || k land 8 = 0 || k land 16 <> 0 then raise Slow; e)
               else if e >= -nops then ((if -e > !deep then deep := -e); e)
               else (fl := e :: !fl; far)
             in
@@ -1076,6 +1095,9 @@ let replay_large (v0 : Store.view) (g : Group.t) =
      || Array.exists (fun (c : Group.change) -> Schema.is_system c.p || Schema.find v0.schema c.p = None) g.changes
      || Array.exists (fun (c : Group.change) -> c.kind <> Derived) (Array.sub g.changes d0 (Array.length g.changes - d0))
      || Array.exists (fun (c : Group.change) -> Store.word v0 c.v = None) (Array.sub g.changes 0 k0)
+     (* a searchable property's value added to a thing that has one: the ordinary way, as the writer took it *)
+     || (Schema.has_search v0.schema
+         && Array.exists (fun (c : Group.change) -> Schema.searched v0.schema c.p && c.e < v0.next_e && Store.has_value v0 c.e c.p) g.changes)
   then None
   else begin
     let v0 =
@@ -1182,6 +1204,31 @@ let link_ops current (links : (int * string * Schema.link) list) =
         ops := Add (p, Schema.p_delete, Value.Text (Schema.on_delete_name l.on_delete)) :: Add (p, Schema.p_to, Value.Text l.kind)
                :: Expect (p, Schema.p_to, None) :: !ops)
     links;
+  match !bad with Some m -> Error m | None -> Ok (List.rev !ops)
+
+(* The operations that make text properties searchable: (p, its name, the language's name). One searchable in none
+   gets its fact, with an Expect that it still is searchable in none (a declaration that lost a race is refused, and
+   read again); one searchable in another language, or named with two in the list, is an Error: a change is a
+   migration (retract the fact first). The writer checks the rest (a text property, a known language). *)
+let search_ops (v : Store.view) (props : (int * string * string) list) =
+  let ops = ref [] and bad = ref None and seen = Hashtbl.create 4 in
+  let say m = if !bad = None then bad := Some m in
+  List.iter
+    (fun (p, name, lang) ->
+      match Analyze.of_name lang, Schema.find v.schema p with
+      | None, _ -> say (Printf.sprintf "%s: the languages of a search are %s, not %S" name (String.concat ", " Analyze.names) lang)
+      | _, Some d when d.typ <> Value.Ttext -> say (Printf.sprintf "%s is a %s: a search is of a text" name (Value.typ_name d.typ))
+      | Some l, _ -> (
+        match Hashtbl.find_opt seen p with
+        | Some l' when l' <> lang -> say (Printf.sprintf "%s is named searchable in both %s and %s" name l' lang)
+        | Some _ -> ()
+        | None -> (
+          Hashtbl.add seen p lang;
+          match Schema.search v.schema p with
+          | Some l0 when Analyze.code l0 = Analyze.code l -> ()
+          | Some l0 -> say (Printf.sprintf "%s is searchable in %s in this database, not in %s: retract its cepheus/search first" name (Analyze.name l0) lang)
+          | None -> ops := Add (p, Schema.p_search, Value.Text lang) :: Expect (p, Schema.p_search, None) :: !ops)))
+    props;
   match !bad with Some m -> Error m | None -> Ok (List.rev !ops)
 
 (* The operations that order properties within others: (p2, its name, p1, its name), [current] the p1 each p2 is within

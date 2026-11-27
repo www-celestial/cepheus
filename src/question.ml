@@ -20,6 +20,12 @@ type item = Ask.item =
           "century", "millennium"; an IANA zone, as "Europe/Paris", or "UTC"): a variable computed from x, numbered after
           the question's ([vars], [vars + 1], ... in the order of the Truncs), for [give] and [sort] only; at the top
           of [items] only *)
+  | Match of int * int * (int * float) list * string
+      (** [Match (s, x, fields, query)]: x is a thing whose values of the fields (searchable text properties, each with
+          its weight: [(notes, 1.)]) match the query (words, all of which must match; "a phrase"; a OR b; -word;
+          word*, a prefix; word~, word~1, word~2, fuzzy), ranked by BM25F: s its score, a variable computed from x
+          as a Trunc's (numbered with the Truncs, after the question's variables), Money of 6 digits; -1 for no
+          score. x need be in no pattern; at the top of [items] only *)
 
 (** A key of [sort]: a column of [give], descending when [desc]. *)
 type key = Top.key = { col : int; desc : bool }

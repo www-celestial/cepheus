@@ -1,4 +1,9 @@
+module Analyze = Analyze
 module Bulk = Bulk
+module Fuzzy = Fuzzy
+module Postings = Postings
+module Sbuild = Sbuild
+module Search = Search
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
@@ -114,6 +119,23 @@ let rec within db pairs =
       match write db ~why:"cepheus: within" ops with
       | Ok _ -> Ok ()
       | Error (Conflict _) -> within db pairs (* another writer declared one of them meanwhile: read again *)
+      | Error e -> Error e))
+
+(* [search db [ (notes, "fr") ]]: each text property made searchable in its language, in one group (Resolve.search_ops);
+   a declaration that lost a race is read again *)
+let rec search db props =
+  let v = view db in
+  match List.find_opt (fun (p, _) -> Schema.find v.schema p = None || Schema.is_system p) props with
+  | Some (p, _) -> Error (Invalid (Printf.sprintf "no property %d" p))
+  | None -> (
+    let name p = (Option.get (Schema.find v.schema p)).name in
+    match Resolve.search_ops v (List.map (fun (p, l) -> p, name p, l) props) with
+    | Error m -> Error (Invalid m)
+    | Ok [] -> Ok ()
+    | Ok ops -> (
+      match write db ~why:"cepheus: search" ops with
+      | Ok _ -> Ok ()
+      | Error (Conflict _) -> search db props (* another writer declared one of them meanwhile: read again *)
       | Error e -> Error e))
 
 let rec declare db props =
@@ -308,15 +330,18 @@ let ask ?timeout v (q : Question.t) =
     let ranges = List.filter_map (function Ask.Range (x, lo, hi) -> Some (x, lo, hi) | _ -> None) q.items in
     let extra = List.filter (function Ask.Pattern _ | Ask.Range _ -> false | _ -> true) q.items in
     (* its Truncs: columns computed from a date as a row is given *)
-    let truncs, extra = Ask.truncs extra in
+    let computed = Ask.computed extra in
+    let _, extra = Ask.truncs extra in
     let base = { Query.vars = q.vars; where; ranges } in
     let t = Ask.compile v base extra in
-    let derived = Ask.derived ~name:(fun x -> Ask.var_name v (Ask.patterns base extra) x) ~vars:q.vars ~outer:(fun x -> t.outer.(x)) (Ask.typs_of t) truncs in
+    let found = if Array.length t.matches > 0 then Some (fun () -> Ask.found_of t v) else None in
+    let derived = Ask.derived ~name:(fun x -> Ask.var_name v (Ask.patterns base extra) x) ?found ~vars:q.vars ~outer:(fun x -> t.outer.(x)) (Ask.typs_of t) computed in
+    let ctyps = Ask.computed_typs computed in
     let nd = Array.length derived in
     let give = if Array.length q.give = 0 then Array.of_list (List.filter (fun x -> t.outer.(x)) (List.init q.vars Fun.id)) else q.give in
     Array.iter (fun x -> if x < 0 || x >= q.vars + nd || (x < q.vars && not t.outer.(x)) then Query.bad "give: variable %d is not one of the question's" x) give;
     let ty = Ask.typs_of t in
-    let typs = Array.map (fun x -> if x < q.vars then ty.(x) else Value.Tdate) give in
+    let typs = Array.map (fun x -> if x < q.vars then ty.(x) else ctyps.(x - q.vars)) give in
     let masked = Array.length t.opts > 0 in
     let src =
       { Top.fold =

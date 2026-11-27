@@ -67,12 +67,14 @@ type base = {
   o_cmb : int;
   o_tord : int;  (* (np + 1) u64: each text property's first entry; then u32 text ids, each property's in byte order *)
   o_pairs : int;  (* the pairs (run format 10): their count, an entry of 96 bytes each, their tables; = len in format 9 *)
+  o_search : int;  (* the search entries (run format 11): their properties, segments, terms and lists; = len before *)
   len : int;  (* the end of the part's sections *)
   d0 : int;  (* every thing from d0 to ne - 1 is held: its slot is r0 + (e - d0), with no rank to read *)
   e_lo : int;  (* no thing below e_lo is held: a run of a load's new things says no for the others without a read *)
   r0 : int;
   cols : int array;  (* the columns' entries (8 ints a property, as o_cp holds them), read once *)
   prs : int array;  (* the pairs' entries (12 ints a pair, as o_pairs holds them), read once *)
+  srch : int array;  (* the search section's properties (8 ints each, as o_search holds them), read once *)
 }
 
 type run = {
@@ -119,7 +121,7 @@ let pbytes n w = Pack.bytes n w
    upper bounds, and the bytes past the counts are never written (logical pages no file page holds, Snapshot): what a
    section's room is, from [n_cap] rows, [k_cap] things, [np] properties, [vb_cap] row blocks (each property's rows
    start a block), [vwords] rank words and [vm_blocks] offset blocks of the value indexes, [ns] texts of [sblob] bytes. *)
-type rooms = { tdata : int; vdata : int; vmb : int; smb : int; crank : int; cdir : int; cdata : int; cmh : int; cmb : int; tord : int; pairs : int }
+type rooms = { tdata : int; vdata : int; vmb : int; smb : int; crank : int; cdir : int; cdata : int; cmh : int; cmb : int; tord : int; pairs : int; search : int }
 
 let wmax = 64
 
@@ -146,7 +148,7 @@ let rooms ~n_cap ~k_cap ~np ~vb_cap ~vm_blocks ~ns ~sblob ~ne ~caps =
   let sum f = Array.fold_left (fun n cap -> if cap > 0 then n + al (f cap) else n) 0 caps in
   { tdata; vdata; vmb = (vm_blocks * pbytes tb (Pack.width (n_cap + 1))) + 8; smb = (blocks128 (ns + 1) * pbytes tb (Pack.width (sblob + 1))) + 8;
     crank = sum (fun _ -> crank_room ne); cdir = sum cdir_room; cdata = sum cdata_room; cmh = sum cmh_room; cmb = sum cmb_room;
-    tord = (8 * (np + 1)) + (4 * n_cap) + 8; pairs = 8 }
+    tord = (8 * (np + 1)) + (4 * n_cap) + 8; pairs = 8; search = 8 }
 
 (* The sections of a part from offset [at]. *)
 let layout ?(pg = Pages.empty) ~at ~n ~ne ~k ~k_cap ~np ~ns ~sblob ~hbits ~vb_cap ~vwords ~vm_blocks (r : rooms) () =
@@ -176,32 +178,38 @@ let layout ?(pg = Pages.empty) ~at ~n ~ne ~k ~k_cap ~np ~ns ~sblob ~hbits ~vb_ca
   let o_cmb = sec r.cmb in
   let o_tord = sec r.tord in
   let o_pairs = sec r.pairs in
+  let o_search = sec r.search in
   { pg; hot = pg.Pages.hot; n; ne; k; np; ns; sblob; hbits; o_erank; o_tdir; o_tdata; o_poff; o_pblk; o_pdist; o_pidx;
     o_vdir; o_vdata; o_vrank; o_vmh; o_vmb; o_smh; o_smb; o_sblob; o_shash; o_cp; o_crank; o_cdir; o_cdata; o_cmh; o_cmb;
-    o_tord; o_pairs; len = !off; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||] }
+    o_tord; o_pairs; o_search; len = !off; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |] }
 
 (* the offsets of a part, as a run's header lists them (format 10: 25, the pairs' the 24th), and back (format 9: 24,
    no pairs: the section empty at the part's end) *)
 let offsets b =
   [ b.o_erank; b.o_tdir; b.o_tdata; b.o_poff; b.o_pblk; b.o_pdist; b.o_pidx; b.o_vdir; b.o_vdata; b.o_vrank; b.o_vmh;
     b.o_vmb; b.o_smh; b.o_smb; b.o_sblob; b.o_shash; b.o_cp; b.o_crank; b.o_cdir; b.o_cdata; b.o_cmh; b.o_cmb; b.o_tord;
-    b.o_pairs; b.len ]
+    b.o_pairs; b.o_search; b.len ]
 
 let of_offsets ~pg ~n ~ne ~k ~np ~ns ~sblob ~hbits l =
   let mk o_erank o_tdir o_tdata o_poff o_pblk o_pdist o_pidx o_vdir o_vdata o_vrank o_vmh o_vmb o_smh o_smb o_sblob
-      o_shash o_cp o_crank o_cdir o_cdata o_cmh o_cmb o_tord o_pairs len =
+      o_shash o_cp o_crank o_cdir o_cdata o_cmh o_cmb o_tord o_pairs o_search len =
     { pg; hot = pg.Pages.hot; n; ne; k; np; ns; sblob; hbits; o_erank; o_tdir; o_tdata; o_poff; o_pblk; o_pdist; o_pidx;
       o_vdir; o_vdata; o_vrank; o_vmh; o_vmb; o_smh; o_smb; o_sblob; o_shash; o_cp; o_crank; o_cdir; o_cdata; o_cmh; o_cmb;
-      o_tord; o_pairs; len; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||] }
+      o_tord; o_pairs; o_search; len; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |] }
   in
   match l with
-  | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; x; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w x len
-  | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w len len
+  | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; x; y; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w x y len
+  | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; x; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w x len len
+  | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w len len len
   | _ -> invalid_arg "Store.of_offsets"
 
 (* the offsets of a part in a run's header: format 10's, format 9's *)
-let noffsets = 25
+let noffsets = 26
+let noffsets10 = 25
 let noffsets9 = 24
+
+(* a searchable property's entry in o_search: 8 u64 (64 bytes); a segment's: 8 u64 *)
+let search_words = 8
 
 (* a pair's entry in o_pairs: 12 u64 (96 bytes) *)
 let pair_words = 12
@@ -212,7 +220,7 @@ let hbits_for ns = let b = ref 0 in while 1 lsl !b < 2 * ns do incr b done; !b
 (* a part with nothing: every lookup answers at once, without a page *)
 let nothing =
   layout ~at:0 ~n:0 ~ne:0 ~k:0 ~k_cap:0 ~np:0 ~ns:0 ~sblob:0 ~hbits:0 ~vb_cap:0 ~vwords:0 ~vm_blocks:0
-    { tdata = 0; vdata = 0; vmb = 0; smb = 0; crank = 0; cdir = 0; cdata = 0; cmh = 0; cmb = 0; tord = 0; pairs = 0 } ()
+    { tdata = 0; vdata = 0; vmb = 0; smb = 0; crank = 0; cdir = 0; cdata = 0; cmh = 0; cmb = 0; tord = 0; pairs = 0; search = 0 } ()
 
 external get64u : Bytes.t -> int -> int64 = "%caml_bytes_get64u"
 external get32u : Bytes.t -> int -> int32 = "%caml_bytes_get32u"
@@ -373,9 +381,11 @@ let dense b =
    (format 10: a count, then 96 bytes a pair; none in format 9, whose section is empty) *)
 let ready b =
   let b = dense b in
-  let q = if b.o_pairs + 8 <= b.len then ci64 b b.o_pairs else 0 in
+  let q = if b.o_pairs + 8 <= b.o_search then ci64 b b.o_pairs else 0 in
+  let qs = if b.o_search + 16 <= b.len then ci64 b b.o_search else 0 in
   { b with cols = Array.init (8 * b.np) (fun i -> ci64 b (b.o_cp + (8 * i)));
-           prs = Array.init (pair_words * q) (fun i -> ci64 b (b.o_pairs + 8 + (8 * i))) }
+           prs = Array.init (pair_words * q) (fun i -> ci64 b (b.o_pairs + 8 + (8 * i)));
+           srch = (if qs = 0 then [| 0 |] else Array.init ((search_words * qs) + 1) (fun i -> if i = search_words * qs then ci64 b (b.o_search + 8) else ci64 b (b.o_search + 16 + (8 * i)))) }
 
 (* [f b x] again until it misses no page; for a raising reader, or a lookup made of them *)
 let rec safe f b x = match f b x with r -> ended r | exception Miss k -> fault b k; safe f b x
@@ -1493,11 +1503,12 @@ type delta = {
   de : tdelta IM.t;  (* by thing *)
   dav : pdelta IM.t;  (* by property, then value *)
   dpr : prd IM.t;  (* the declared pairs', by p2 *)
-  dn : int;  (* changes made: what a merge folds in *)
+  dft : Postings.dprop IM.t;  (* the searchable properties' entries (Postings), by property *)
+  dn : int;  (* changes made, and search entries changed: what a merge folds in *)
   dnet : int;  (* net count of facts *)
 }
 
-let empty_delta = { de = IM.empty; dav = IM.empty; dpr = IM.empty; dn = 0; dnet = 0 }
+let empty_delta = { de = IM.empty; dav = IM.empty; dpr = IM.empty; dft = IM.empty; dn = 0; dnet = 0 }
 
 type touched = { mutable bits : Bytes.t }
 
@@ -2811,6 +2822,36 @@ let[@inline never] pairs_after v e p w add =
           dpr := IM.add p2 (pairs_build v p2 p1) !dpr);
   { v with delta = { v.delta with dpr = !dpr } }
 
+(* ---- the delta's search entries (Postings) ---- *)
+
+(* the texts of thing e's values of p *)
+let field_texts v e p = let l = ref [] in iter_values v e p (fun w -> l := text v w :: !l); !l
+
+(* (e, p) came into v or left it, p searchable: e's document in the view, against the runs' (read once, the first
+   time the delta sees e), into the delta's entries of p; the entries changed count as changes, so that a merge comes
+   before the delta holds too many *)
+let[@inline never] search_after v e p =
+  match Schema.search v.schema p with
+  | None -> v
+  | Some lang ->
+    let d = v.delta in
+    let pd = match IM.find_opt p d.dft with Some pd when Analyze.code pd.lang = Analyze.code lang -> pd | _ -> Postings.dprop lang in
+    let vdoc = Postings.analyze lang (field_texts v e p) in
+    let pd, changed = Postings.update pd e ~rdoc:(fun () -> Postings.analyze lang (field_texts { v with delta = empty_delta } e p)) vdoc in
+    let dft = if Postings.IMap.is_empty pd.docs && Postings.SMap.is_empty pd.terms then IM.remove p d.dft else IM.add p pd d.dft in
+    { v with delta = { d with dft; dn = d.dn + changed } }
+
+(* p declared searchable, undeclared or of another language in v's schema: the delta's entries of p made again, from
+   the things whose p the delta changed *)
+let search_reset v p =
+  let v = { v with delta = { v.delta with dft = IM.remove p v.delta.dft } } in
+  match Schema.search v.schema p, IM.find_opt p v.delta.dav with
+  | Some _, Some pd ->
+    let es = ref IM.empty in
+    VM.iter (fun _ (vd : vdelta) -> IM.iter (fun e _ -> es := IM.add e () !es) vd.vm) pd.pm;
+    IM.fold (fun e () v -> search_after v e p) !es v
+  | _ -> v
+
 (* ---- Changing a view ---- *)
 
 (* an entry's net count against the runs: in the view, minus in the runs; -1 is no entry *)
@@ -2839,8 +2880,9 @@ let[@inline never] change v e p w ~td ~old st =
     else VM.add w { vn = vd.vn + diff; vm } pd.pm, if vold = None then pd.pk + 1 else pd.pk
   in
   let dav = if VM.is_empty pm then IM.remove p d.dav else IM.add p { pn = pd.pn + diff; pk; pm } d.dav in
-  let v = { v with delta = { de; dav; dpr = d.dpr; dn = d.dn + 1; dnet = d.dnet + diff } } in
-  if diff <> 0 && Schema.paired v.schema p then pairs_after v e p w (diff > 0) else v
+  let v = { v with delta = { de; dav; dpr = d.dpr; dft = d.dft; dn = d.dn + 1; dnet = d.dnet + diff } } in
+  let v = if diff <> 0 && Schema.paired v.schema p then pairs_after v e p w (diff > 0) else v in
+  if diff <> 0 && Schema.searched v.schema p then search_after v e p else v
 
 (* the entry for a state (0 absent, 1 asserted, 2 only derived) over a state of the runs; -1 when they agree *)
 let[@inline] entry s rs =
@@ -2986,15 +3028,26 @@ let[@inline never] set_sorted ?olds v (es : int array) (ps : int array) (ws : in
       end;
       dav := (if VM.is_empty !pm then IM.remove p !dav else IM.add p { pn = !pn; pk = !pk; pm = !pm } !dav)
     done;
-    let v = { !v with delta = { de = !de; dav = !dav; dpr = d.dpr; dn = !dn; dnet = !dnet } } in
-    if not (Schema.has_pairs v.schema) then v
+    let v = { !v with delta = { de = !de; dav = !dav; dpr = d.dpr; dft = d.dft; dn = !dn; dnet = !dnet } } in
+    let v =
+      if not (Schema.has_pairs v.schema) then v
+      else begin
+        (* the pairs of the things whose p1 or p2 came or left, in the changes' order *)
+        let v = ref v in
+        for c = 0 to m - 1 do
+          if cdiff.(c) <> 0 && Schema.paired !v.schema cp.(c) then v := pairs_after !v ce.(c) cp.(c) cw.(c) (cdiff.(c) > 0)
+        done;
+        !v
+      end
+    in
+    if not (Schema.has_search v.schema) then v
     else begin
-      (* the pairs of the things whose p1 or p2 came or left, in the changes' order *)
-      let v = ref v in
+      (* the documents of the things whose searchable field changed, each once, on the view after them all *)
+      let es = ref [] in
       for c = 0 to m - 1 do
-        if cdiff.(c) <> 0 && Schema.paired !v.schema cp.(c) then v := pairs_after !v ce.(c) cp.(c) cw.(c) (cdiff.(c) > 0)
+        if cdiff.(c) <> 0 && Schema.searched v.schema cp.(c) then es := (cp.(c), ce.(c)) :: !es
       done;
-      !v
+      List.fold_left (fun v (p, e) -> search_after v e p) v (List.sort_uniq compare !es)
     end
   end
 
@@ -3042,3 +3095,380 @@ let same_stamp a b =
   | Of_p x, Of_p y -> x == y
   | Of_pw x, Of_pw y -> x == y
   | _ -> false
+
+(* ---- the search entries of a view (run format 11, Postings) ----
+
+   A part's search section (at o_search, to len; empty before format 11, and when no property is searchable):
+     0   q u64, the properties it indexes | 8  H u64, the byte of its body from the section's start
+     16  q entries of 8 u64, by property: p | its analyzer's code | the analyzer's version | segments m | the byte of
+         its first segment's entry from the section's start | 0 | 0 | 0; then the segments' entries, 8 u64 each:
+         terms T | term blocks B | the byte of their directory (from the body) | its least thing | its greatest
+         thing | 0 | 0 | 0
+     H   the body: each segment's term blocks, then their directory (B u64: each block's byte from the body).
+   A term block holds up to 64 terms in byte order: count c | the records' bytes | c records, each a term coded from
+   the one before it (the bytes it shares with it, then the rest: varint, varint, bytes; the block's first shares
+   none), its entries n, a sum (the dl of its entries for the norm "", their tf otherwise) and its list's bytes (three
+   varints) | the c lists, one after the other (Postings.encode_list). The words of the documents are terms of
+   their own (Postings.word_key: "\001" first, so they sort before the others). The segments of a part hold
+   increasing, disjoint ranges of things, so a term's entries in a part are its lists in the segments' order. *)
+
+let term_block = 64
+
+(* bytes [off, off + len) of a part, copied through the cache *)
+let read_bytes b off len =
+  let r = Bytes.create len in
+  let i = ref 0 in
+  while !i < len do
+    let o = off + !i in
+    let f = framec b o in
+    let at = o land Pages.mask in
+    let m = min (len - !i) (Pages.size - at) in
+    Bytes.blit f at r !i m;
+    i := !i + m
+  done;
+  r
+
+let cvarint b (pos : int ref) =
+  let x = ref 0 and sh = ref 0 and go = ref true in
+  while !go do
+    let c = cbyte b !pos in
+    incr pos;
+    x := !x lor ((c land 0x7f) lsl !sh);
+    sh := !sh + 7;
+    if c < 0x80 || !sh > 63 then go := false
+  done;
+  !x
+
+let sr_q b = Array.length b.srch / search_words
+
+(* the byte of a part's search body *)
+let sr_body b = b.o_search + b.srch.(Array.length b.srch - 1)
+
+(* the index of p's entry in a part's search section, -1 when it has none *)
+let sr_find b p =
+  let q = sr_q b in
+  let lo = ref 0 and hi = ref q in
+  while !lo < !hi do
+    let m = (!lo + !hi) lsr 1 in
+    if b.srch.(search_words * m) < p then lo := m + 1 else hi := m
+  done;
+  if !lo < q && b.srch.(search_words * !lo) = p then !lo else -1
+
+let sr_entry b k i = b.srch.((search_words * k) + i)
+let sr_segments b k = sr_entry b k 3
+let sr_seg b k j i = ci64 b (b.o_search + sr_entry b k 4 + (64 * j) + (8 * i))
+
+(* a block of front-coded strings at byte x: its strings, and for terms ([fields]) three varints after each (n, sum,
+   the list's bytes) and the byte where its lists start *)
+type sblock = { strs : string array; nums : int array; lists : int }
+
+let read_coded b (pos : int ref) (prev : string) =
+  let shared = cvarint b pos in
+  let rest = cvarint b pos in
+  if shared > String.length prev then invalid_arg "Store.read_coded";
+  let s = Bytes.create (shared + rest) in
+  Bytes.blit_string prev 0 s 0 shared;
+  Bytes.blit (read_bytes b !pos rest) 0 s shared rest;
+  pos := !pos + rest;
+  Bytes.unsafe_to_string s
+
+let decode_block b x ~fields =
+  let pos = ref x in
+  let c = cvarint b pos in
+  let recbytes = if fields then cvarint b pos else 0 in
+  let start = !pos in
+  let strs = Array.make c "" and nums = Array.make (if fields then 3 * c else 0) 0 in
+  let prev = ref "" in
+  for i = 0 to c - 1 do
+    let s = read_coded b pos !prev in
+    strs.(i) <- s;
+    prev := s;
+    if fields then begin
+      nums.(3 * i) <- cvarint b pos;
+      nums.((3 * i) + 1) <- cvarint b pos;
+      nums.((3 * i) + 2) <- cvarint b pos
+    end
+  done;
+  { strs; nums; lists = (if fields then start + recbytes else !pos) }
+
+(* the first string of a block: its first record shares nothing *)
+let block_first b x ~fields =
+  let pos = ref x in
+  ignore (cvarint b pos);
+  if fields then ignore (cvarint b pos);
+  ignore (cvarint b pos);
+  let rest = cvarint b pos in
+  Bytes.unsafe_to_string (read_bytes b !pos rest)
+
+(* the last block of a directory (at byte dir, of nb blocks, bytes from [body]) whose first string is at most s, -1
+   when s comes before them all *)
+let block_of b body dir nb s ~fields =
+  let lo = ref 0 and hi = ref nb in
+  while !lo < !hi do
+    let m = (!lo + !hi) lsr 1 in
+    if String.compare (block_first b (body + ci64 b (dir + (8 * m))) ~fields) s <= 0 then lo := m + 1 else hi := m
+  done;
+  !lo - 1
+
+(* term t in segment j of entry k: (n, sum, the list's byte, its length) *)
+let sr_term b k j t =
+  let body = sr_body b in
+  let nb = sr_seg b k j 1 and dir = body + sr_seg b k j 2 in
+  let q = block_of b body dir nb t ~fields:true in
+  if q < 0 then None
+  else begin
+    let blk = decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true in
+    let off = ref blk.lists and r = ref None in
+    Array.iteri
+      (fun i s ->
+        if !r = None then begin
+          let len = blk.nums.((3 * i) + 2) in
+          if s = t then r := Some (blk.nums.(3 * i), blk.nums.((3 * i) + 1), !off, len);
+          off := !off + len
+        end)
+      blk.strs;
+    !r
+  end
+
+(* the counts of t in a part's entry k: entries, sum *)
+let part_counts b k t =
+  let n = ref 0 and s = ref 0 in
+  for j = 0 to sr_segments b k - 1 do
+    match sr_term b k j t with Some (a, c, _, _) -> n := !n + a; s := !s + c | None -> ()
+  done;
+  !n, !s
+
+(* t's list in a part's entry k, its segments' lists one after the other *)
+let part_list b k t =
+  let ls = ref [] in
+  for j = sr_segments b k - 1 downto 0 do
+    match sr_term b k j t with
+    | Some (_, _, off, len) -> ls := Postings.decode_list (read_bytes b off len) 0 len :: !ls
+    | None -> ()
+  done;
+  match !ls with
+  | [] -> Postings.empty_list
+  | [ l ] -> l
+  | ls ->
+    let n = List.fold_left (fun n (l : Postings.plist) -> n + l.n) 0 ls in
+    let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 in
+    let at = ref 0 in
+    List.iter (fun (l : Postings.plist) -> Postings.positions l; Array.blit l.things 0 things !at l.n; Array.blit l.tf 0 tf !at l.n; Array.blit l.dl 0 dl !at l.n; at := !at + l.n) ls;
+    let pos = Array.concat (List.map (fun (l : Postings.plist) -> l.pos) ls) in
+    let pstart = Array.make (n + 1) 0 in
+    for i = 0 to n - 1 do pstart.(i + 1) <- pstart.(i) + tf.(i) done;
+    { Postings.n; things; tf; dl; pstart; pos; src = Bytes.empty; at = -1 }
+
+(* Does every run of v hold p's entries in [lang] at this version (each run written while p was searchable in it):
+   then a search reads them; else it reads p's facts *)
+let search_ready v p lang =
+  let code = Analyze.code lang in
+  Array.for_all
+    (fun r ->
+      let k = sr_find r.a p in
+      (* part t's entry may be missing: a bottom run's, rebuilt, retracts nothing *)
+      k >= 0 && sr_entry r.a k 1 = code && sr_entry r.a k 2 = Analyze.version
+      && (let k = sr_find r.t p in k < 0 || (sr_entry r.t k 1 = code && sr_entry r.t k 2 = Analyze.version)))
+    v.runs
+
+let delta_search v p = IM.find_opt p v.delta.dft
+
+(* the documents that hold t in v (df), and for the norm "" the documents (N) and the sum of their dl *)
+let search_count v p t =
+  let n = ref 0 and s = ref 0 in
+  Array.iter
+    (fun r ->
+      let k = sr_find r.a p in
+      if k >= 0 then (let a, c = part_counts r.a k t in n := !n + a; s := !s + c);
+      let k = sr_find r.t p in
+      if k >= 0 then (let a, c = part_counts r.t k t in n := !n - a; s := !s - c))
+    v.runs;
+  (match delta_search v p with
+   | Some pd ->
+     n := !n + Postings.dcount pd t;
+     if t = "" then s := !s + pd.nsum
+     else (
+       match Postings.SMap.find_opt t pd.terms with
+       | Some dt ->
+         Postings.IMap.iter
+           (fun _ (x : Postings.ent) -> s := !s + (if x.vp <> "" then fst (Postings.counts t x.vp) else 0) - if x.rp <> "" then fst (Postings.counts t x.rp) else 0)
+           dt.fe
+       | None -> ())
+   | None -> ());
+  !n, !s
+
+(* The entries of t in v: for each thing, the newest place that holds (t, thing) decides (the delta, then each run's
+   additions, then its retractions): an addition gives its payload, a retraction hides it. With [positions], the
+   positions of each one. *)
+let search_list v p t ~positions =
+  let rs = v.runs in
+  let srcs = ref [] in
+  (* newest first: the delta's, as a list of its own whose hidden things have tf -1 *)
+  (match delta_search v p with
+   | Some pd -> (
+     match Postings.SMap.find_opt t pd.terms with
+     | Some dt ->
+       let n = Postings.IMap.cardinal dt.fe in
+       let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 and pays = Array.make n "" in
+       let i = ref 0 in
+       Postings.IMap.iter
+         (fun e (x : Postings.ent) ->
+           things.(!i) <- e;
+           pays.(!i) <- x.vp;
+           (if x.vp = "" then tf.(!i) <- -1 else (let a, b = Postings.counts t x.vp in tf.(!i) <- a; dl.(!i) <- b));
+           incr i)
+         dt.fe;
+       let l = { Postings.n; things; tf; dl; pstart = [||]; pos = [||]; src = Bytes.empty; at = -1 } in
+       if positions then begin
+         let ps = Array.make (n + 1) 0 in
+         for j = 0 to n - 1 do ps.(j + 1) <- ps.(j) + max 0 tf.(j) done;
+         let pos = Array.make ps.(n) 0 in
+         for j = 0 to n - 1 do if tf.(j) > 0 then ignore (Postings.positions_into pays.(j) pos ps.(j)) done;
+         l.pstart <- ps;
+         l.pos <- pos
+       end;
+       srcs := [ l, true ]
+     | None -> ())
+   | None -> ());
+  Array.iter
+    (fun r ->
+      let k = sr_find r.a p in
+      if k >= 0 then (let l = part_list r.a k t in if l.n > 0 then srcs := (l, true) :: !srcs);
+      let k = sr_find r.t p in
+      if k >= 0 then (let l = part_list r.t k t in if l.n > 0 then srcs := (l, false) :: !srcs))
+    rs;
+  let srcs = Array.of_list (List.rev !srcs) in
+  let ns = Array.length srcs in
+  if positions then Array.iter (fun ((l : Postings.plist), _) -> Postings.positions l) srcs;
+  if ns = 1 && snd srcs.(0) && not (Array.exists (fun x -> x < 0) (fst srcs.(0)).tf) then fst srcs.(0)
+  else if ns = 0 then Postings.empty_list
+  else begin
+    let cap = Array.fold_left (fun n ((l : Postings.plist), add) -> if add then n + l.n else n) 0 srcs in
+    let things = Array.make cap 0 and tf = Array.make cap 0 and dl = Array.make cap 0 and from = Array.make cap 0 in
+    let cur = Array.make ns 0 and m = ref 0 in
+    let go = ref true in
+    while !go do
+      (* the least thing at a head *)
+      let lo = ref max_int in
+      for s = 0 to ns - 1 do
+        let (l : Postings.plist), _ = srcs.(s) in
+        if cur.(s) < l.n && l.things.(cur.(s)) < !lo then lo := l.things.(cur.(s))
+      done;
+      if !lo = max_int then go := false
+      else begin
+        let decided = ref false in
+        for s = 0 to ns - 1 do
+          let (l : Postings.plist), add = srcs.(s) in
+          let i = cur.(s) in
+          if i < l.n && l.things.(i) = !lo then begin
+            if not !decided then begin
+              decided := true;
+              if add && l.tf.(i) >= 0 then begin
+                things.(!m) <- !lo;
+                tf.(!m) <- l.tf.(i);
+                dl.(!m) <- l.dl.(i);
+                from.(!m) <- (s lsl 40) lor i;
+                incr m
+              end
+            end;
+            cur.(s) <- i + 1
+          end
+        done
+      end
+    done;
+    let n = !m in
+    let l = { Postings.n; things = Array.sub things 0 n; tf = Array.sub tf 0 n; dl = Array.sub dl 0 n; pstart = [||]; pos = [||]; src = Bytes.empty; at = -1 } in
+    if positions then begin
+      let ps = Array.make (n + 1) 0 in
+      for j = 0 to n - 1 do ps.(j + 1) <- ps.(j) + l.tf.(j) done;
+      let pos = Array.make ps.(n) 0 in
+      for j = 0 to n - 1 do
+        let s = from.(j) lsr 40 and i = from.(j) land ((1 lsl 40) - 1) in
+        let (x : Postings.plist), _ = srcs.(s) in
+        Array.blit x.pos x.pstart.(i) pos ps.(j) l.tf.(j)
+      done;
+      l.pstart <- ps;
+      l.pos <- pos
+    end;
+    l
+  end
+
+(* The words of p's documents in v that start with [pre], with their terms, sorted, each once, at most [limit]:
+   the pseudo-terms of words (Postings.word_key) from each run's part a and the delta, a stretch of their
+   dictionaries found by a binary search, each kept when the view's count of it is above 0 (a word of a document gone
+   since is no longer the view's). *)
+let search_words v p pre ~limit =
+  let key = "\001" ^ pre in
+  let n = String.length key in
+  let starts s = String.length s >= n && String.sub s 0 n = key in
+  let cands = ref [] and count = ref 0 in
+  Array.iter
+    (fun r ->
+      let b = r.a in
+      let k = sr_find b p in
+      if k >= 0 then begin
+        let body = sr_body b in
+        for j = 0 to sr_segments b k - 1 do
+          let nb = sr_seg b k j 1 and dir = body + sr_seg b k j 2 in
+          let q = ref (max 0 (block_of b body dir nb key ~fields:true)) and stop = ref false in
+          while (not !stop) && !q < nb && !count < 4 * limit do
+            let blk = decode_block b (body + ci64 b (dir + (8 * !q))) ~fields:true in
+            Array.iter (fun s -> if starts s then (cands := s :: !cands; incr count) else if String.compare s key > 0 then stop := true) blk.strs;
+            incr q
+          done
+        done
+      end)
+    v.runs;
+  (match delta_search v p with
+   | Some pd ->
+     let rec go sq = match sq () with Seq.Cons ((w, (dt : Postings.dterm)), rest) when starts w -> if dt.na > 0 then cands := w :: !cands; go rest | _ -> () in
+     go (Postings.SMap.to_seq_from key pd.terms)
+   | None -> ());
+  let live = List.filter (fun w -> fst (search_count v p w) > 0) (List.sort_uniq String.compare !cands) in
+  List.map Postings.word_parts (List.filteri (fun i _ -> i < limit) live)
+
+(* The words of p's documents in v, for an automaton's walk: for each run's part a segment and the delta, the count
+   of its words and the word and term of an index (a run's term blocks decoded as the walk reads them: its words'
+   pseudo-terms are one stretch of its dictionary). A superset: a word found is kept when the view's count of it is
+   above 0 (Search). *)
+let search_word_lists v p =
+  let lists = ref [] in
+  Array.iter
+    (fun r ->
+      let b = r.a in
+      let k = sr_find b p in
+      if k >= 0 then begin
+        let body = sr_body b in
+        for j = 0 to sr_segments b k - 1 do
+          let nb = sr_seg b k j 1 and dir = body + sr_seg b k j 2 and nt = sr_seg b k j 0 in
+          (* the index of the first term at or after s *)
+          let index s =
+            let q = block_of b body dir nb s ~fields:true in
+            if q < 0 then 0
+            else begin
+              let blk = decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true in
+              let i = ref 0 in
+              while !i < Array.length blk.strs && String.compare blk.strs.(!i) s < 0 do incr i done;
+              (q * term_block) + !i
+            end
+          in
+          let i0 = index "\001" and i1 = min nt (index "\002") in
+          if i1 > i0 then begin
+            let cache = ref (-1, [||]) in
+            let get i =
+              let i = i0 + i in
+              let q = i / term_block in
+              let strs = if fst !cache = q then snd !cache else (let x = (decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true).strs in cache := (q, x); x) in
+              Postings.word_parts strs.(i mod term_block)
+            in
+            lists := (i1 - i0, get) :: !lists
+          end
+        done
+      end)
+    v.runs;
+  (match delta_search v p with
+   | Some pd ->
+     let a = Array.of_seq (Seq.filter_map (fun (w, (dt : Postings.dterm)) -> if Postings.is_word w && dt.na > 0 then Some (Postings.word_parts w) else None) (Postings.SMap.to_seq_from "\001" pd.terms)) in
+     if Array.length a > 0 then lists := (Array.length a, Array.get a) :: !lists
+   | None -> ());
+  !lists

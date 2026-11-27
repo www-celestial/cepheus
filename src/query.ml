@@ -105,8 +105,9 @@ let compare_words (v : Store.view) (ty : Value.typ) (a : int) b =
 
 let typ_of (v : Store.view) p = match Schema.find v.schema p with Some d -> d | None -> bad "no property %d" p
 
-(* the type of each variable, from where it appears *)
-let types (v : Store.view) q =
+(* the type of each variable, from where it appears; a variable in no pattern that a set binds ([sets]: a Match's
+   things, Ask) is a thing's *)
+let types ?(sets = []) (v : Store.view) q =
   let ty = Array.make q.vars None in
   let set x t =
     if x < 0 || x >= q.vars then bad "variable %d out of range" x;
@@ -120,7 +121,7 @@ let types (v : Store.view) q =
       (match pt.e with Var x -> set x Value.Tlink | _ -> ());
       match pt.v with Var x -> set x d.typ | _ -> ())
     q.where;
-  Array.mapi (fun i -> function Some t -> t | None -> bad "variable %d appears in no pattern" i) ty
+  Array.mapi (fun i -> function Some t -> t | None -> if List.mem_assoc i sets then Value.Tlink else bad "variable %d appears in no pattern" i) ty
 
 (* A thing named by a question is read as its class's representative (the reasoner design, section 5.10): facts are
    kept on the representative, [x cepheus/same r] holds when x is not one *)
@@ -142,8 +143,8 @@ let same (v : Store.view) x =
   if not (any_same v) then [ x ]
   else (let r = rep v x in let l = ref [ r ] in Store.iter_things v Schema.p_same r (fun y -> l := y :: !l); List.sort compare !l)
 
-let compile (v : Store.view) q =
-  let ty = types v q in
+let compile ?sets (v : Store.view) q =
+  let ty = types ?sets v q in
   let side = function
     | Var x -> V x
     | Thing e -> W (rep v e)
@@ -503,7 +504,7 @@ type plan = {
 (* [sets]: for some variables, the index words they may take, sorted and distinct (In and Prefix); [less]: the
    variables of ints, dates, money or links that Less compares, as pairs, each both ways *)
 let plan ?(sets = []) ?(less = []) (v : Store.view) q =
-  match compile v q with
+  match compile ~sets v q with
   | exception No_answer -> None
   | ty, pats, limits, floats ->
     let ground, pats =
@@ -547,10 +548,10 @@ let in_sorted (a : int array) c =
    the smallest (a relation of one column, which the AGM bound counts as one), else a check of each candidate. *)
 (* the pairs of variables of a Less that the planner takes, each both ways: two variables of a type whose words keep
    their order *)
-let less_pairs (v : Store.view) q (less : less list) =
+let less_pairs ?sets (v : Store.view) q (less : less list) =
   if less = [] then []
   else
-    match types v q with
+    match types ?sets v q with
     | exception Bad _ -> []
     | ty ->
       List.concat_map
@@ -558,7 +559,7 @@ let less_pairs (v : Store.view) q (less : less list) =
         less
 
 let fold ?(seq = false) ?(any_order = false) ?(sets = []) ?(less = []) ?(budget = max_int) ?account ?stop (v : Store.view) q ~init ~step ~merge =
-  match plan ~sets ~less:(less_pairs v q less) v q with
+  match plan ~sets ~less:(less_pairs ~sets v q less) v q with
   | None -> init ()
   | Some { pats; limits; floats; ty; ord; cost } ->
     let n = q.vars in

@@ -14,6 +14,7 @@ let p_same = 6
 let p_to = 7
 let p_delete = 8
 let p_within = 9
+let p_search = 10
 let first_prop = 16
 let first_thing = 65536
 let last_thing = (1 lsl 31) - 1
@@ -28,7 +29,8 @@ let system =
      Some { name = "cepheus/same"; typ = Value.Tlink; many = false; unique = false };
      Some { name = "cepheus/to"; typ = Value.Ttext; many = false; unique = false };
      Some { name = "cepheus/delete"; typ = Value.Ttext; many = false; unique = false };
-     Some { name = "cepheus/within"; typ = Value.Tlink; many = false; unique = false } |]
+     Some { name = "cepheus/within"; typ = Value.Tlink; many = false; unique = false };
+     Some { name = "cepheus/search"; typ = Value.Ttext; many = false; unique = false } |]
 
 (* ---- links that name a kind: Link(to = "client") ----
    A property's kind is its name before its first '/' (the whole name without one): client/City is of the kind
@@ -71,6 +73,8 @@ type t = {
   links : link IM.t;
   within : int IM.t;  (* p2 -> p1: the declared pairs (p2 cepheus/within p1) *)
   paired : Bytes.t;  (* by property id: 1 when it is the p1 or the p2 of a declared pair; empty when none *)
+  search : Analyze.lang IM.t;  (* p -> its analyzer: the searchable properties (p cepheus/search "fr") *)
+  searched : Bytes.t;  (* by property id: 1 when it is searchable; empty when none is *)
   ix : index option Atomic.t;  (* made at the first use, for this table of properties and links *)
 }
 
@@ -80,7 +84,7 @@ let initial =
   let names = ref SM.empty in
   Array.iteri (fun i -> function Some p -> names := SM.add p.name i !names | None -> ()) system;
   { props = Array.append system (Array.make (first_prop - Array.length system) None); names = !names; rules = IM.empty; rkey = 0;
-    links = IM.empty; within = IM.empty; paired = Bytes.empty; ix = Atomic.make None }
+    links = IM.empty; within = IM.empty; paired = Bytes.empty; search = IM.empty; searched = Bytes.empty; ix = Atomic.make None }
 
 let find s p = if p >= 0 && p < Array.length s.props then Array.unsafe_get s.props p else None
 let by_name s n = SM.find_opt n s.names
@@ -151,6 +155,31 @@ let set_within s p2 p1 =
       end
     in
     { s with within; paired }
+
+(* ---- search: p cepheus/search "fr" ----
+   A searchable text property: its values' words are an index of the runs and of the delta (Postings, run format 11),
+   analysed by its language (Analyze). *)
+let search s p = if IM.is_empty s.search then None else IM.find_opt p s.search
+let has_search s = not (IM.is_empty s.search)
+let searches s = IM.bindings s.search
+let[@inline] searched s p = p >= 0 && p < Bytes.length s.searched && Bytes.unsafe_get s.searched p <> '\000'
+
+let set_search s p lang =
+  match IM.find_opt p s.search, lang with
+  | None, None -> s
+  | Some a, Some b when Analyze.code a = Analyze.code b -> s
+  | _ ->
+    let search = match lang with Some l -> IM.add p l s.search | None -> IM.remove p s.search in
+    let searched =
+      if IM.is_empty search then Bytes.empty
+      else begin
+        let top = IM.fold (fun p _ m -> max m p) search 0 in
+        let b = Bytes.make (top + 1) '\000' in
+        IM.iter (fun p _ -> Bytes.set b p '\001') search;
+        b
+      end
+    in
+    { s with search; searched }
 
 let make_index s =
   let n = Array.length s.props in

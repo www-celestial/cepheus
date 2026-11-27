@@ -184,6 +184,8 @@ let shape (v : Store.view) (q : Query.t) (sel : Wire.select) extra (order : Top.
     | Less_or_equal (x, y) -> add (Printf.sprintf " LessOrEqual(%s, %s)" (var x) (var y))
     | Optional pt -> add " Optional("; pattern pt; add " )"
     | Trunc (y, x, u, _) -> add (Printf.sprintf " %s = Trunc(%s, %s, ?)" (var y) (var x) (Fault.escape u))
+    | Match (s, x, fields, _) ->
+      add (Printf.sprintf " Match(%s, [%s], ?%s)" (var x) (String.concat ", " (List.map (fun (p, _) -> name v p) fields)) (if s >= 0 then ", " ^ var s else ""))
   in
   let rec select = function
    | Wire.Give [||] -> add "give all"

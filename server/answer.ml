@@ -152,11 +152,13 @@ type prepared = {
 }
 
 let prepare ~extra ~budget ?stop (v : Store.view) (q : Query.t) =
-  let truncs, extra = Ask.truncs extra in
+  let computed = Ask.computed extra in
+  let _, extra = Ask.truncs extra in
   let ask = if extra = [] then None else Some (Ask.compile v q extra) in
   let ty = match ask with None -> Query.types v q | Some a -> Ask.typs_of a in
-  let derived = Ask.derived ~name:(fun x -> Ask.var_name v (Ask.patterns q extra) x) ~vars:q.vars ~outer:(fun x -> match ask with Some a -> a.outer.(x) | None -> true) ty truncs in
-  let ty = if derived = [||] then ty else Array.append ty (Array.make (Array.length derived) Value.Tdate) in
+  let found = match ask with Some a when Array.length a.matches > 0 -> Some (fun () -> Ask.found_of a v) | _ -> None in
+  let derived = Ask.derived ~name:(fun x -> Ask.var_name v (Ask.patterns q extra) x) ?found ~vars:q.vars ~outer:(fun x -> match ask with Some a -> a.outer.(x) | None -> true) ty computed in
+  let ty = if derived = [||] then ty else Array.append ty (Ask.computed_typs computed) in
   let var x =
     if x < 0 || x >= q.vars + Array.length derived then Query.bad "variable %d out of range" x;
     match ask with

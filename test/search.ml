@@ -1,0 +1,404 @@
+(* Full-text search (Cepheus.search, run format 11): random notes of random things (a one-valued text and a
+   many-valued one, both searchable, beside a text that is not), written, changed, retracted, the delta merged at
+   random into runs (alone on top, with the newest runs, or all: a bottom run), large groups, a declaration before
+   the data or after it. After each step, every term's entries the view can read are checked against the analysis of
+   the facts by brute force: the things that hold it, each one's tf, dl and positions (Store.search_list), and the
+   counts of every term and of the norm (Store.search_count). [search.exe --seeds N], [search.exe --seed N] replays
+   one. *)
+
+open Cepheus
+module C = Check
+
+let vocab =
+  [| "facture"; "factures"; "client"; "clients"; "payée"; "payee"; "élève"; "eleve"; "Paris"; "paris"; "Lyon"; "urgent";
+     "retard"; "livraison"; "livré"; "commande"; "le"; "la"; "de"; "des"; "et"; "the"; "invoice"; "invoices"; "late";
+     "paid"; "running"; "runs"; "ran"; "Zoë"; "naïve"; "cœur"; "coeur"; "x"; "42"; "2026"; "été"; "ete"; "Straße" |]
+
+let sentence r =
+  let n = 1 + Rng.int r 8 in
+  String.concat (if Rng.int r 5 = 0 then ", " else " ") (List.init n (fun _ -> vocab.(Rng.int r (Array.length vocab))))
+
+let props = [ prop "doc/note" Ttext; prop ~many:true "doc/tag" Ttext; prop "doc/title" Ttext ]
+
+(* the expected entries of p in v: term -> (thing, tf, dl, positions) sorted by thing *)
+let expected (v : Store.view) p lang =
+  let tab = Hashtbl.create 64 in
+  let es = ref [] in
+  Store.iter_holders v p (fun e -> es := e :: !es);
+  List.iter
+    (fun e ->
+      match Postings.analyze lang (Store.field_texts v e p) with
+      | None -> ()
+      | Some d ->
+        Array.iteri
+          (fun i t ->
+            let pay = d.pays.(i) in
+            let x =
+              if t = "" then (e, 0, Postings.norm_dl pay, [||])
+              else begin
+                let tf, dl = Postings.tf_dl pay in
+                let pos = Array.make tf 0 in
+                ignore (Postings.positions_into pay pos 0);
+                (e, tf, dl, pos)
+              end
+            in
+            Hashtbl.replace tab t (x :: Option.value (Hashtbl.find_opt tab t) ~default:[]))
+          d.terms)
+    (List.sort_uniq compare !es);
+  Hashtbl.filter_map_inplace (fun _ l -> Some (List.sort compare l)) tab;
+  tab
+
+(* merges on a simulated disk of each seed's own *)
+let disk = ref (Sim_disk.disk (Sim_disk.create (Rng.make 1)))
+
+let fresh_disk () = let d = Sim_disk.disk (Sim_disk.create (Rng.make 1)) in d.mkdir "/merge"; disk := d
+
+let merge_runs (v : Store.view) take =
+  let w = Snapshot.merge !disk "/merge" "0123456789abcdef" v ~take ~level:(1 + take) { Journal.segment = 1; offset = 40; next = v.group + 1 } in
+  Snapshot.install !disk "/merge" w;
+  w.view
+
+let compact (v : Store.view) = merge_runs v (Array.length v.runs)
+let push (v : Store.view) = merge_runs v 0
+
+let list_checks = ref 0
+let ready = ref 0
+let unready = ref 0
+
+let check_entries seed (v : Store.view) =
+  List.iter
+    (fun (p, lang) ->
+      if not (Store.search_ready v p lang) then incr unready
+      else begin
+        incr ready;
+        let want = expected v p lang in
+        let terms = Hashtbl.fold (fun t _ acc -> t :: acc) want [ "nothing-here"; "zzz" ] in
+        List.iter
+          (fun t ->
+            let w = Option.value (Hashtbl.find_opt want t) ~default:[] in
+            let l = Store.search_list v p t ~positions:true in
+            let got = List.init l.n (fun i -> l.things.(i), l.tf.(i), l.dl.(i), Array.sub l.pos l.pstart.(i) l.tf.(i)) in
+            incr list_checks;
+            if got <> w then
+              C.fail "seed %d: term %S of property %d: got %d entries [%s], want %d [%s] (%d runs, delta %b)" seed t p l.n
+                (String.concat "; " (List.map (fun (e, tf, dl, _) -> Printf.sprintf "%d:%d/%d" e tf dl) got)) (List.length w)
+                (String.concat "; " (List.map (fun (e, tf, dl, _) -> Printf.sprintf "%d:%d/%d" e tf dl) w))
+                (Array.length v.runs) (Store.delta_search v p <> None);
+            let n, s = Store.search_count v p t in
+            let wn = List.length w and ws = List.fold_left (fun s (_, tf, dl, _) -> s + if t = "" then dl else tf) 0 w in
+            C.check (n = wn && s = ws) "seed %d: the counts of %S of property %d: %d and %d, want %d and %d (%d runs: %s; delta %d)" seed t p n s wn ws
+              (Array.length v.runs)
+              (String.concat " " (Array.to_list (Array.map (fun (r : Store.run) ->
+                   let k = Store.sr_find r.a p and kt = Store.sr_find r.t p in
+                   Printf.sprintf "[a %d t %d]" (if k >= 0 then fst (Store.part_counts r.a k t) else -1) (if kt >= 0 && r.t.n > 0 then fst (Store.part_counts r.t kt t) else -1)) v.runs)))
+              (match Store.delta_search v p with Some pd -> Postings.dcount pd t | None -> 0))
+          terms
+      end)
+    (Schema.searches v.schema)
+
+
+(* ---- questions: Match against a brute-force scorer over the facts ---- *)
+
+(* the levenshtein distance of two strings of code points (for the fuzzy words), by dynamic programming *)
+let cps s =
+  let l = ref [] and i = ref 0 in
+  while !i < String.length s do
+    let c = Char.code s.[!i] in
+    let n = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4 in
+    l := String.sub s !i (min n (String.length s - !i)) :: !l;
+    i := !i + n
+  done;
+  Array.of_list (List.rev !l)
+
+let lev a b =
+  let a = cps a and b = cps b in
+  let n = Array.length a and m = Array.length b in
+  let d = Array.make_matrix (n + 1) (m + 1) 0 in
+  for i = 0 to n do d.(i).(0) <- i done;
+  for j = 0 to m do d.(0).(j) <- j done;
+  for i = 1 to n do
+    for j = 1 to m do
+      d.(i).(j) <- min (min (d.(i - 1).(j) + 1) (d.(i).(j - 1) + 1)) (d.(i - 1).(j - 1) + if a.(i - 1) = b.(j - 1) then 0 else 1)
+    done
+  done;
+  d.(n).(m)
+
+type odoc = { otf : (string, int list) Hashtbl.t; odl : int; owords : (string * string) list }
+
+(* a field's documents by brute force: thing -> its terms' positions, dl, (word, term) pairs *)
+let odocs (v : Store.view) p lang =
+  let es = ref [] in
+  Store.iter_holders v p (fun e -> es := e :: !es);
+  List.filter_map
+    (fun e ->
+      let vals = List.sort String.compare (Store.field_texts v e p) in
+      if vals = [] then None
+      else begin
+        let tf = Hashtbl.create 8 and dl = ref 0 and base = ref 0 and ws = ref [] in
+        List.iter
+          (fun x ->
+            let used =
+              Analyze.iter lang x (fun ~pos ~start:_ ~stop:_ ~term ~word ->
+                  if term <> "" then begin
+                    incr dl;
+                    Hashtbl.replace tf term ((!base + pos) :: Option.value (Hashtbl.find_opt tf term) ~default:[]);
+                    ws := (word, term) :: !ws
+                  end)
+            in
+            base := !base + used + Postings.gap)
+          vals;
+        Some (e, { otf = tf; odl = !dl; owords = !ws })
+      end)
+    (List.sort_uniq compare !es)
+
+(* the scores the definitions give (Search's header), by brute force: thing -> score *)
+let oracle (v : Store.view) (fields : (int * float) list) q =
+  let cs = Search.parse q in
+  let fs = List.map (fun (p, w) -> let lang = Option.get (Schema.search v.schema p) in lang, w, odocs v p lang) fields in
+  let nmax = List.fold_left (fun m (_, _, ds) -> max m (List.length ds)) 0 fs in
+  let avg ds = if ds = [] then 1. else float (List.fold_left (fun s (_, d) -> s + d.odl) 0 ds) /. float (List.length ds) in
+  let idf df = let n = max nmax df in log (1. +. ((float n -. float df +. 0.5) /. (float df +. 0.5))) in
+  let sat x = x *. 2.2 /. (x +. 1.2) in
+  let nrm a d = 1. -. 0.75 +. (0.75 *. float d.odl /. a) in
+  let all = List.sort_uniq compare (List.concat_map (fun (_, _, ds) -> List.map fst ds) fs) in
+  (* an alternative's score of thing e, or None *)
+  let alt e ws =
+    let per =
+      List.filter_map
+        (fun (lang, w, ds) ->
+          (* each word's tokens at their places in the phrase: a word takes the positions its analysis counts *)
+          let base = ref 0 in
+          let toks =
+            List.concat_map
+              (fun (x : Search.word) ->
+                let ts, used = Search.tokens_used lang x.raw in
+                let b0 = !base in
+                base := !base + max 1 used;
+                List.mapi (fun i (t, w', p) -> x, i = List.length ts - 1, (t, w', b0 + p)) ts)
+              ws
+          in
+          if toks = [] then None else Some (lang, w, ds, toks))
+        fs
+    in
+    if per = [] then `Empty
+    else begin
+      let n_slots = List.length (let _, _, _, t = List.hd per in t) in
+      let expansions (lang, ds) (x : Search.word) last (term, word, _) =
+        ignore lang;
+        if last && x.prefix then
+          List.sort_uniq compare (List.concat_map (fun (_, d) -> List.filter_map (fun (w', t) -> let l = String.length word in if String.length w' >= l && String.sub w' 0 l = word then Some (t, 1.) else None) d.owords) ds)
+        else if last && x.fuzzy >= 0 then begin
+          let len = Array.length (cps word) in
+          let dmax = if x.fuzzy = 3 then (if len <= 2 then 0 else if len <= 5 then 1 else 2) else x.fuzzy in
+          List.concat_map (fun (_, d) -> List.filter_map (fun (w', t) -> let dd = lev word w' in if dd <= dmax then Some (t, 1. -. (float dd /. float (len + 1))) else None) d.owords) ds
+        end
+        else [ (term, 1.) ]
+      in
+      let best_boost l = let tab = Hashtbl.create 8 in List.iter (fun (t, b) -> match Hashtbl.find_opt tab t with Some b0 when b0 >= b -> () | _ -> Hashtbl.replace tab t b) l; Hashtbl.fold (fun t b acc -> (t, b) :: acc) tab [] in
+      if n_slots = 1 then begin
+        (* a term or its expansions: each field's terms with their boosts (the best over the view's words that give
+           them) and the things that hold one of those words; df from the term's whole lists *)
+        let cands =
+          List.concat_map
+            (fun (lang, w, ds, toks) ->
+              let x, last, ((term, word, _) as tk) = List.hd toks in
+              if last && ((x : Search.word).prefix || x.fuzzy >= 0) then begin
+                ignore term;
+                let matched = expansions (lang, ds) x last tk in
+                ignore word;
+                (* (word, term) pairs that match, and their boosts *)
+                let pairs = List.sort_uniq compare (List.concat_map (fun (_, d) -> d.owords) ds) in
+                let mp =
+                  List.filter_map
+                    (fun (w', t) ->
+                      let l = String.length word in
+                      if x.prefix then (if String.length w' >= l && String.sub w' 0 l = word then Some (w', t, 1.) else None)
+                      else begin
+                        let len = Array.length (cps word) in
+                        let dmax = if x.fuzzy = 3 then (if len <= 2 then 0 else if len <= 5 then 1 else 2) else x.fuzzy in
+                        let dd = lev word w' in
+                        if dd <= dmax then Some (w', t, 1. -. (float dd /. float (len + 1))) else None
+                      end)
+                    pairs
+                in
+                ignore matched;
+                List.map
+                  (fun t ->
+                    let ms = List.filter (fun (_, t', _) -> t' = t) mp in
+                    let bo = List.fold_left (fun m (_, _, b) -> Float.max m b) 0. ms in
+                    let holds e = match List.assoc_opt e ds with Some d -> List.exists (fun (w', t', _) -> List.mem (w', t') d.owords) ms | None -> false in
+                    t, bo, (w, ds), holds)
+                  (List.sort_uniq compare (List.map (fun (_, t, _) -> t) mp))
+              end
+              else [ (term, 1., (w, ds), fun _ -> true) ])
+            per
+        in
+        let terms = List.sort_uniq compare (List.map (fun (t, _, _, _) -> t) cands) in
+        let scores =
+          List.filter_map
+            (fun t ->
+              let fl = List.filter (fun (t', _, _, _) -> t' = t) cands in
+              let bo = List.fold_left (fun m (_, b, _, _) -> Float.max m b) 0. fl in
+              let df = List.length (List.filter (fun e' -> List.exists (fun (_, _, (_, ds), _) -> match List.assoc_opt e' ds with Some d -> Hashtbl.mem d.otf t | None -> false) fl) all) in
+              let tfx =
+                List.fold_left
+                  (fun s (_, _, (w, ds), holds) ->
+                    if not (holds e) then s
+                    else match List.assoc_opt e ds with Some d -> (match Hashtbl.find_opt d.otf t with Some ps -> s +. (w *. float (List.length ps) /. nrm (avg ds) d) | None -> s) | None -> s)
+                  0. fl
+              in
+              if tfx > 0. then Some (bo *. idf df *. sat tfx) else None)
+            terms
+        in
+        match scores with [] -> `No | l -> `Yes (List.fold_left Float.max 0. l)
+      end
+      else begin
+        (* a phrase: its occurrences in each field *)
+        let tfx = ref 0. and idsum = ref 0. in
+        List.iteri
+          (fun fi (lang, w, ds, toks) ->
+            let p0 = let _, _, (_, _, p) = List.hd toks in p in
+            let slots = List.map (fun (x, last, ((_, _, p) as tk)) -> p - p0, List.map fst (expansions (lang, ds) x last tk)) toks in
+            let rels = List.mapi (fun i (r, _) -> i, r) slots in
+            ignore rels;
+            (* the slots' positions, in order: each word's place from the phrase's first *)
+            let base = ref 0 and rel = ref [] in
+            List.iter (fun (x, _, (_, _, p)) -> ignore x; rel := p :: !rel) toks;
+            ignore base;
+            if fi = 0 then
+              List.iter (fun (_, ts) -> let df = List.fold_left (fun m t -> max m (List.fold_left (fun m (_, _, ds', _) -> max m (List.length (List.filter (fun (_, d) -> Hashtbl.mem d.otf t) ds'))) 0 per)) 0 ts in idsum := !idsum +. idf df) slots;
+            match List.assoc_opt e ds with
+            | None -> ()
+            | Some d ->
+              let poss ts = List.concat_map (fun t -> Option.value (Hashtbl.find_opt d.otf t) ~default:[]) ts in
+              let (_, ts0) = List.hd slots in
+              let starts = List.sort_uniq compare (poss ts0) in
+              let occ = List.length (List.filter (fun s0 -> List.for_all (fun (r, ts) -> List.mem (s0 + r) (poss ts)) (List.tl slots)) starts) in
+              if occ > 0 then tfx := !tfx +. (w *. float occ /. nrm (avg ds) d))
+          per;
+        if !tfx > 0. then `Yes (!idsum *. sat !tfx) else `No
+      end
+    end
+  in
+  let clause e (c : Search.clause) =
+    let rs = List.map (alt e) c.alts in
+    if List.for_all (fun r -> r = `Empty) rs then `Empty
+    else
+      match List.filter_map (function `Yes x -> Some x | _ -> None) rs with
+      | [] -> `No
+      | l -> `Yes (List.fold_left ( +. ) 0. l)
+  in
+  List.filter_map
+    (fun e ->
+      let pos = List.filter (fun (c : Search.clause) -> not c.neg) cs and neg = List.filter (fun (c : Search.clause) -> c.neg) cs in
+      let rp = List.map (clause e) pos in
+      let real = List.filter (fun r -> r <> `Empty) rp in
+      if real = [] then None
+      else if List.exists (fun r -> r = `No) real then None
+      else if List.exists (fun c -> match clause e c with `Yes _ -> true | _ -> false) neg then None
+      else Some (e, List.fold_left (fun s r -> match r with `Yes x -> s +. x | _ -> s) 0. real))
+    all
+
+let query_checks = ref 0
+(* a word with its last letter replaced (a code point, never a byte of one), or one more letter *)
+let typos w = let c = cps w in if Array.length c > 3 then String.concat "" (Array.to_list (Array.sub c 0 (Array.length c - 1))) ^ "z" else w ^ "e"
+
+let random_query r =
+  let w () = vocab.(Rng.int r (Array.length vocab)) in
+  let one () =
+    match Rng.int r 9 with
+    | 0 -> "\"" ^ w () ^ " " ^ w () ^ "\""
+    | 1 -> "-" ^ w ()
+    | 2 -> let x = w () in String.sub x 0 (min (String.length x) (1 + Rng.int r 3)) ^ "*"
+    | 3 -> typos (w ()) ^ "~"
+    | 4 -> w () ^ " OR " ^ w ()
+    | _ -> w ()
+  in
+  let q = String.concat " " (List.init (1 + Rng.int r 3) (fun _ -> one ())) in
+  if String.length q > 0 && q.[0] = '-' then w () ^ " " ^ q else q
+
+let check_questions seed r (v : Store.view) =
+  let searchable = Schema.searches v.schema in
+  if searchable <> [] then
+    for _ = 1 to 6 do
+      let fields =
+        match searchable with
+        | [ (p, _) ] -> [ (p, 1.) ]
+        | l -> (match Rng.int r 3 with 0 -> [ (fst (List.hd l), 1.) ] | 1 -> [ (fst (List.nth l 1), 1.) ] | _ -> List.map (fun (p, _) -> p, 0.5 +. float (Rng.int r 3)) l)
+      in
+      let q = random_query r in
+      let want = List.sort compare (oracle v fields q) in
+      List.iter
+        (fun scan ->
+          Search.force_scan := scan;
+          let qu = { Question.vars = 1; items = [ Question.Match (1, 0, fields, q) ]; give = [| 0; 1 |]; sort = []; limit = 0; after = None } in
+          (match ask v qu with
+           | Error e -> C.fail "seed %d: %S: %s" seed q (message e)
+           | Ok rows ->
+             let got = List.sort compare (List.map (fun row -> match row.(0), row.(1) with Value.Link e, Money m -> e, m | _ -> -1, 0) rows) in
+             incr query_checks;
+             let same = List.length got = List.length want && List.for_all2 (fun (e, m) (e', s) -> e = e' && abs (m - Float.to_int (Float.round (s *. 1e6))) <= 1) got want in
+             if not same then
+               C.fail "seed %d: %S on %s%s: got [%s], want [%s]" seed q (String.concat "," (List.map (fun (p, w) -> Printf.sprintf "%d/%g" p w) fields)) (if scan then " (scan)" else "")
+                 (String.concat " " (List.map (fun (e, m) -> Printf.sprintf "%d:%d" e m) got))
+                 (String.concat " " (List.map (fun (e, s) -> Printf.sprintf "%d:%.0f" e (s *. 1e6)) want)));
+          Search.force_scan := false)
+        [ false; true ]
+    done
+
+(* one random group on a fork *)
+let step r (db : db) things note tag title =
+  let v = view db in
+  let pick () = if !things = [] || Rng.int r 4 = 0 then -1 else List.nth !things (Rng.int r (List.length !things)) in
+  let ops =
+    List.concat
+      (List.init (1 + Rng.int r 4) (fun _ ->
+           let e = pick () in
+           match Rng.int r 6 with
+           | 0 | 1 -> [ Add (e, note, Text (sentence r)) ]
+           | 2 -> [ Add (e, tag, Text (sentence r)) ]
+           | 3 -> [ Add (e, title, Text (sentence r)) ]
+           | 4 when e > 0 -> List.map (fun x -> Retract (e, note, x)) (values v e note)
+           | _ when e > 0 -> (match values v e tag with x :: _ -> [ Retract (e, tag, x) ] | [] -> [ Add (e, tag, Text (sentence r)) ])
+           | _ -> [ Add (e, note, Text (sentence r)) ]))
+  in
+  match write db ops with
+  | Ok rc -> List.iter (fun (_, id) -> if not (List.mem id !things) then things := id :: !things) rc.things
+  | Error e -> C.fail "a write failed: %s" (message e)
+
+let run seed =
+  fresh_disk ();
+  let r = Rng.make seed in
+  let early = Rng.bool r in
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ note; tag; title ]) = declare db props in
+  let lang = if Rng.bool r then "fr" else "en" in
+  if early then ignore (search db [ (note, lang); (tag, "simple") ]);
+  let things = ref [] in
+  let v = ref (view db) in
+  for i = 1 to 12 do
+    let db = fork !v in
+    for _ = 1 to 1 + Rng.int r 6 do step r db things note tag title done;
+    if (not early) && i = 4 then ignore (search db [ (note, lang); (tag, "simple") ]);
+    v := view db;
+    check_entries seed !v;
+    check_questions seed r !v;
+    v :=
+      (match Rng.int r 5 with
+       | 0 -> compact !v
+       | 1 when Array.length !v.runs > 0 -> merge_runs !v 1
+       | 2 when Array.length !v.runs > 1 -> merge_runs !v 2
+       | _ -> push !v);
+    check_entries seed !v
+  done;
+  (* in the end, a bottom merge: every run holds the index *)
+  v := compact !v;
+  check_entries seed !v;
+  C.check (List.for_all (fun (p, l) -> Store.search_ready !v p l) (Schema.searches !v.schema)) "seed %d: a bottom merge leaves the index ready" seed
+
+let () =
+  let seeds = ref 100 and one = ref (-1) in
+  Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
+  if !one >= 0 then run !one else for s = 1 to !seeds do run s done;
+  Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions\n" !list_checks !ready !unready !query_checks;
+  C.finish "search"

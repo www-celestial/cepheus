@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 10. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 11. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -6,7 +6,9 @@
    has), version 8 the operation Delete (tag 5 of put_op) and the links that name a kind (the facts of cepheus/to and
    cepheus/delete, properties 7 and 8, in a Write), version 9 the aggregates of reports (Avg, Distinct, Values,
    Quantile, Variance and Stddev: tags 4 to 9 of put_select's aggregates) and Trunc (tag 9 of put_item), version 10
-   the windows and Each (Over, tag 2 of put_select), and nothing else: a server speaks all ten, a program says in
+   the windows and Each (Over, tag 2 of put_select), version 11 the searches (Match, tag 10 of put_item) and the
+   searchable properties (the facts of cepheus/search, property 10, in a Write), and nothing else: a server speaks
+   all eleven, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -21,7 +23,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 10
+let version = 11
 
 (* the oldest version a server still speaks *)
 let oldest = 1
@@ -245,7 +247,8 @@ let get_vars r = Array.init (count r) (fun _ -> Codec.get_varint r)
    operators (a count, then each: 0 a pattern, 1 a range, 2 In (variable, count, values), 3 Not (count, items), 4 Or
    (count of alternatives, each a count and its items), 5 Prefix (variable, text), 6 Less (two variables), 7
    Less_or_equal (two variables), 8 Optional (a pattern), 9 Trunc (its variable, the date's, the unit and the zone,
-   two texts)), its Sort (a count, then each key's column and a byte 1 when
+   two texts), 10 Match (its score's variable, zigzag (-1: none), its thing's, a count of fields, each a property and
+   its weight (u64, the float's bits), the query, a text)), its Sort (a count, then each key's column and a byte 1 when
    descending), its Limit (0: none) and its After (a byte 0, or 1 then a count and the values). A question without
    them is coded as before them, so that a server that does not know them reads every other question as it did, and
    refuses this one (bytes after the request). *)
@@ -260,6 +263,13 @@ let rec put_item b = function
   | Less_or_equal (x, y) -> Buffer.add_char b '\007'; Codec.put_varint b x; Codec.put_varint b y
   | Optional p -> Buffer.add_char b '\008'; put_term b p.e; Codec.put_varint b p.p; put_term b p.v
   | Trunc (y, x, u, z) -> Buffer.add_char b '\009'; Codec.put_varint b y; Codec.put_varint b x; Codec.put_string b u; Codec.put_string b z
+  | Match (s, x, fields, q) ->
+    Buffer.add_char b '\010';
+    Codec.put_int b s;
+    Codec.put_varint b x;
+    Codec.put_varint b (List.length fields);
+    List.iter (fun (p, w) -> Codec.put_varint b p; Codec.put_u64 b (Int64.bits_of_float w)) fields;
+    Codec.put_string b q
 
 let rec get_item depth r =
   if depth > 2 then raise (Malformed "operators nested too deep");
@@ -280,6 +290,15 @@ let rec get_item depth r =
     let z = Codec.get_string r in
     if String.length u > 16 || String.length z > 255 then raise (Malformed "a Trunc's unit or zone is too long");
     Trunc (y, x, u, z)
+  | 10 ->
+    let s = Codec.get_int r in
+    let x = Codec.get_varint r in
+    let n = Codec.get_varint r in
+    if n < 1 || n > 16 then raise (Malformed "a Match names 1 to 16 fields");
+    let fields = List.init n (fun _ -> let p = Codec.get_varint r in p, Int64.float_of_bits (Codec.get_u64 r)) in
+    let q = Codec.get_string r in
+    if String.length q > Search.max_query then raise (Malformed "a Match's query is too long");
+    Match (s, x, fields, q)
   | _ -> raise (Malformed "an operator this server does not know")
 
 (* does a question's extension hold an operator of version 7 (Less, Less_or_equal, Optional), which a server of an
@@ -297,6 +316,9 @@ let rec needs_9 extra (sel : select) =
      | Give _ -> false
      | Group (_, aggs) -> Array.exists (function Count | Sum _ | Min _ | Max _ -> false | _ -> true) aggs
      | Over (base, _, _) -> needs_9 [] base
+
+(* does a question hold what version 11 adds: a Match *)
+let needs_11 extra = List.exists (function Ask.Match _ -> true | _ -> false) extra
 
 (* does a question hold what version 10 adds: windows or Each *)
 let needs_10 (sel : select) = match sel with Over _ -> true | Give _ | Group _ -> false

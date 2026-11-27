@@ -1045,6 +1045,10 @@ let subscribe ?(extra = []) ?(order = Top.none) ?ticket ?budget ?stop ?(admit = 
         if order.keys = [] then Query.bad "a watch's Limit needs Sort: the engine's order is no order a watch can keep"
       end;
       let v = h.view in
+      (* a search's scores move with every write of its fields (their documents' counts and lengths are the view's):
+         a watch would ask the whole question again at each frame; ask it again instead *)
+      if List.exists (function Ask.Match _ -> true | _ -> false) extra then
+        Query.bad "a watch has no Match: a search's scores move with every write of its fields; ask the question again";
       (* its Truncs are columns of its rows, not conditions: the template's own *)
       let truncs, extra = Ask.truncs extra in
       let tq, key, params =
