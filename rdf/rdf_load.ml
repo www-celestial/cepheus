@@ -80,6 +80,9 @@ let lines_before fd off =
 
 let provisional = 1 lsl 40
 
+(* a group being written: its new names, its outcome, its size, its offset, its range of new things *)
+type flight = { names : (string, int) Hashtbl.t; mutable result : (Cepheus.receipt, Cepheus.error) result option; mutable took : float; count : int; at : int option; parity : int }
+
 (* [src] read from [resume] on ([skip]: the bytes before it parsed again but not written, for the syntaxes whose state
    (prefixes, base) a seek would lose) *)
 let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~skip (rep : report) =
@@ -116,10 +119,15 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
   in
   (* ---- the group being built ---- *)
   let ops = ref [] and count = ref 0 and next = ref 0 in
-  let gnew = Hashtbl.create 65536 in  (* names made in this group: name -> -k *)
+  (* two groups at once: this one built while the one before it is written by a thread of its own (the writer is
+     another domain: parsing and the merge run in parallel); their new things' numbers in two ranges, the one
+     before's patched to its real ids once its receipt is in *)
+  let parity = ref 0 in
+  let gnew = ref (Hashtbl.create 65536) in  (* names made in this group: name -> -k *)
+  let inflight = ref None in
   let anon = Hashtbl.create 1024 in  (* anonymous blank nodes of this group: label -> -k *)
   let pending = ref [] in  (* properties to declare: (provisional id, prop, pred, suffix, default graph) *)
-  let fresh () = decr next; !next in
+  let fresh () = decr next; !next - (if !parity = 1 then 1 lsl 40 else 0) in
   let add op = ops := op :: !ops in
   let view_now = ref v0 in
   (* a name's thing: the cache holds this group's new names too (their -k until the group is written), so that the
@@ -132,10 +140,14 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
         match cache_find name with
         | Some id -> id
         | None ->
-          let found = if !exact then None else M.thing_of !view_now vo name in
+          let found =
+            match !inflight with
+            | Some (_, f) when Hashtbl.mem f.names name -> Some (Hashtbl.find f.names name)
+            | _ -> if !exact then None else M.thing_of !view_now vo name
+          in
           match found with
           | Some id -> cache_add name id; id
-          | None -> let k = fresh () in Hashtbl.replace gnew name k; cache_add name k; add (Add (k, vo.iri, Text name)); k
+          | None -> let k = fresh () in Hashtbl.replace !gnew name k; cache_add name k; add (Add (k, vo.iri, Text name)); k
       in
       last_name := name; last_id := id;
       id
@@ -149,7 +161,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       | Some k -> k
       | None -> (
         (* named already when a group was cut inside its statement *)
-        match Hashtbl.find_opt gnew (skolem l) with
+        match Hashtbl.find_opt !gnew (skolem l) with
         | Some k -> k
         | None -> (
           match cache_find (skolem l) with
@@ -192,8 +204,8 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
   in
   (* the properties declared and the members written; the data's operations patched (provisional properties, and
      the predicates' things this group would have made, made by the members' group instead) *)
-  let schema_first () =
-    if !pending = [] && !need_members = [] then List.rev !ops
+  let schema_first (prev_id : int -> int) =
+    if !pending = [] && !need_members = [] && prev_id == Fun.id then List.rev !ops
     else begin
       let premap = Hashtbl.create 64 in
       if !pending <> [] then begin
@@ -239,12 +251,12 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
             let id = List.assoc j r.things in
             cache_add pred id;
             (* the data's own new thing for this IRI, if it made one, is this one *)
-            match Hashtbl.find_opt gnew pred with Some k -> Hashtbl.replace tremap k id; Hashtbl.remove gnew pred | None -> ())
+            match Hashtbl.find_opt !gnew pred with Some k -> Hashtbl.replace tremap k id; Hashtbl.remove !gnew pred | None -> ())
           made;
         view_now := view db
       end;
       let fp p = if p >= provisional then Hashtbl.find premap p else p in
-      let ft e = if e < 0 then (match Hashtbl.find_opt tremap e with Some id -> id | None -> e) else e in
+      let ft e = if e < 0 then (match Hashtbl.find_opt tremap e with Some id -> id | None -> prev_id e) else e in
       List.rev
         (List.fold_left
            (fun acc op ->
@@ -281,9 +293,34 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       incr count
     end
   in
+  (* the group before, written: its receipt's ids given to its names; a function patching its ids in this group's *)
+  let settle () =
+    match !inflight with
+    | None -> Fun.id
+    | Some (th, f) ->
+      Thread.join th;
+      inflight := None;
+      let r = match f.result with Some (Ok r) -> r | Some (Error e) -> raise (Stop (Refused e)) | None -> raise (Stop (Failed "the group's write stopped")) in
+      rep.writing <- rep.writing +. f.took;
+      let ids = Hashtbl.create (List.length r.things + 1) in
+      List.iter (fun (k, id) -> Hashtbl.replace ids k id) r.things;
+      let real k = if k < 0 then (match Hashtbl.find_opt ids k with Some id -> id | None -> k) else k in
+      Hashtbl.iter (fun name k -> cache_add name (real k)) f.names;
+      rep.things <- rep.things + List.length r.things;
+      (if !load_thing = None && f.at <> None then match things (view db) vo.source (Text scope) with t :: _ -> load_thing := Some t | [] -> ());
+      rep.triples <- rep.triples + f.count;
+      rep.groups <- r.group :: rep.groups;
+      Option.iter (fun off -> rep.offset <- off) f.at;
+      view_now := view db;
+      let lo = if f.parity = 1 then min_int else -(1 lsl 40) in
+      let hi = if f.parity = 1 then -(1 lsl 40) - 1 else -1 in
+      (fun e -> if e >= lo && e <= hi then real e else e)
+  in
   let flush ~at =
     if !ops <> [] || at <> None then begin
-      let ops_now = schema_first () in
+      let prev_id = settle () in
+      last_name := "";
+      let ops_now = schema_first prev_id in
       let ops_now =
         match at with
         | None -> ops_now
@@ -294,24 +331,20 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       in
       (* a group cut inside a statement: its anonymous blank nodes named, for the statement's next triples *)
       let named_anon = if at = None then Hashtbl.fold (fun l k acc -> (skolem l, k) :: acc) anon [] else [] in
+      List.iter (fun (name, k) -> Hashtbl.replace !gnew name k; cache_add name k) named_anon;
       let ops_now = List.map (fun (name, k) -> Add (k, vo.iri, Text name)) named_anon @ ops_now in
-      let tw = Unix.gettimeofday () in
-      let r = match write db ~why:opt.why ops_now with Ok r -> r | Error e -> raise (Stop (Refused e)) in
-      rep.writing <- rep.writing +. (Unix.gettimeofday () -. tw);
-      let ids = Hashtbl.create (List.length r.things + 1) in
-      List.iter (fun (k, id) -> Hashtbl.replace ids k id) r.things;
-      let real k = if k < 0 then Hashtbl.find ids k else k in
-      Hashtbl.iter (fun name k -> cache_add name (real k)) gnew;
-      List.iter (fun (name, k) -> cache_add name (real k)) named_anon;
-      rep.things <- rep.things + List.length r.things;
-      (if !load_thing = None && at <> None then match things (view db) vo.source (Text scope) with t :: _ -> load_thing := Some t | [] -> ());
-      rep.triples <- rep.triples + !count;
-      rep.groups <- r.group :: rep.groups;
-      Option.iter (fun off -> rep.offset <- off) at;
-      Hashtbl.reset gnew; Hashtbl.reset anon;
-      last_name := "";
-      ops := []; count := 0; next := 0;
-      view_now := view db
+      let f = { names = !gnew; result = None; took = 0.; count = !count; at; parity = !parity } in
+      let th =
+        Thread.create
+          (fun ops ->
+            let tw = Unix.gettimeofday () in
+            f.result <- Some (try write db ~why:opt.why ops with e -> Error (Invalid ("the write failed: " ^ Printexc.to_string e)));
+            f.took <- Unix.gettimeofday () -. tw)
+          ops_now
+      in
+      inflight := Some (th, f);
+      gnew := Hashtbl.create 65536; Hashtbl.reset anon;
+      ops := []; count := 0; next := 0; parity := 1 - !parity
     end
   in
   let boundary () =
@@ -319,8 +352,15 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       if !count >= opt.group then flush ~at:(Some (Rdf_src.offset src))
   in
   let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None in
-  Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary;
-  flush ~at:(Some (Rdf_src.offset src))
+  match
+    Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary;
+    flush ~at:(Some (Rdf_src.offset src))
+  with
+  | () -> ignore (settle ())
+  | exception e ->
+    (* the group in flight is the database's or not: its outcome counted before the error goes up *)
+    (try ignore (settle ()) with Stop _ -> ());
+    raise e
 
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
 let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) result =
