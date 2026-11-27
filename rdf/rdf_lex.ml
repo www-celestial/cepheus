@@ -92,8 +92,30 @@ let ws s =
   go ();
   !nl
 
+(* the bytes from the source's position to the first [stop], when the buffer holds them and none of them is a
+   backslash, a line break, a byte past ASCII or one [bad] refuses: the fast path of IRIs and strings (most of a
+   file's bytes), one scan and one copy; None sends the caller to its byte-by-byte path *)
+let[@inline] fast_span (s : S.t) stop bad =
+  let buf = s.buf and len = s.len in
+  let rec scan i =
+    if i >= len then -1
+    else
+      let c = Bytes.unsafe_get buf i in
+      if c = stop then i else if c = '\\' || c = '\n' || c = '\r' || Char.code c >= 0x80 || bad c then -1 else scan (i + 1)
+  in
+  let i = scan s.pos in
+  if i < 0 then None
+  else begin
+    let r = Bytes.sub_string buf s.pos (i - s.pos) in
+    s.pos <- i + 1;
+    Some r
+  end
+
+let iri_bad c = c <= ' ' || c = '<' || c = '"' || c = '{' || c = '}' || c = '|' || c = '^' || c = '`'
+
 (* IRIREF, the '<' consumed: its characters, escapes decoded (an escape may not give a character IRIREF refuses) *)
 let iriref s b =
+  match fast_span s '>' iri_bad with Some r -> r | None ->
   Buffer.clear b;
   let rec go () =
     let c = S.peek s in
@@ -136,6 +158,7 @@ let escape s b =
 
 (* a string in quotes q (34 or 39), the opening quote consumed; long: the triple quotes form of Turtle *)
 let string s b ~q ~long =
+  match if long then None else fast_span s (Char.chr q) (fun _ -> false) with Some r -> r | None ->
   Buffer.clear b;
   let rec go () =
     let c = S.peek s in

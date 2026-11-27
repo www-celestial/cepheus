@@ -41,6 +41,7 @@ type report = {
   mutable resumed : int;  (* the offset the load started from (0, or where an earlier one stopped) *)
   mutable already : bool;  (* the database held the load whole: nothing done *)
   mutable seconds : float;
+  mutable writing : float;  (* of them, the seconds the database's writes took (the groups, durable) *)
 }
 
 type error =
@@ -121,17 +122,24 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
   let fresh () = decr next; !next in
   let add op = ops := op :: !ops in
   let view_now = ref v0 in
+  (* a name's thing: the cache holds this group's new names too (their -k until the group is written), so that the
+     usual case is one lookup; the last name asked is kept (a subject's triples come together) *)
+  let last_name = ref "" and last_id = ref 0 in
   let name_thing name =
-    match Hashtbl.find_opt gnew name with
-    | Some k -> k
-    | None -> (
-      match cache_find name with
-      | Some id -> id
-      | None ->
-        let found = if !exact then None else M.thing_of !view_now vo name in
-        match found with
-        | Some id -> cache_add name id; id
-        | None -> let k = fresh () in Hashtbl.replace gnew name k; add (Add (k, vo.iri, Text name)); k)
+    if name == !last_name || (String.length name = String.length !last_name && name = !last_name) then !last_id
+    else begin
+      let id =
+        match cache_find name with
+        | Some id -> id
+        | None ->
+          let found = if !exact then None else M.thing_of !view_now vo name in
+          match found with
+          | Some id -> cache_add name id; id
+          | None -> let k = fresh () in Hashtbl.replace gnew name k; cache_add name k; add (Add (k, vo.iri, Text name)); k
+      in
+      last_name := name; last_id := id;
+      id
+    end
   in
   let skolem l = "_:" ^ scope ^ ":" ^ l in
   let node = function
@@ -150,19 +158,28 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
     | T.Blank l -> name_thing (skolem l)
     | T.Literal _ -> raise (Stop (Failed "a literal in a subject's place"))
   in
-  (* the member thing of a property of the default graph, written when missing *)
-  let member_ops pred suffix p =
-    let t = name_thing pred in
-    let m = fresh () in
-    add (Add (m, vo.predicate, Link t)); add (Add (m, vo.kind, Text suffix)); add (Add (m, o.property, Link p))
-  in
-  let property pred suffix ~default_graph typ =
+  (* the member things this group needs (a property of the default graph without one): written in a group of their own
+     before the data's, with the properties' declaration, so that a data group writes no fact the rules were unfolded
+     on (a change of the ontology is a change of the rules, reasoned the slow way for its whole group) *)
+  let need_members = ref [] in
+  (* (predicate) -> its kinds seen in this load: (object kind, graph, property) *)
+  let by_pred : (string, (M.okind * string option * int) list ref) Hashtbl.t = Hashtbl.create 1024 in
+  let rec property_k pred kind g typ =
+    let l = match Hashtbl.find_opt by_pred pred with Some l -> l | None -> let l = ref [] in Hashtbl.replace by_pred pred l; l in
+    match List.find_opt (fun (k, g', _) -> k = kind && g' = g) !l with
+    | Some (_, _, p) when p < provisional -> p
+    | _ ->
+      let p = property pred (M.suffix_of kind g) ~default_graph:(g = None) typ in
+      l := (kind, g, p) :: List.filter (fun (k, g', _) -> not (k = kind && g' = g)) !l;
+      ignore property_k;
+      p
+  and property pred suffix ~default_graph typ =
     let key = pred ^ suffix in
     match Hashtbl.find_opt members key with
     | Some p ->
       if default_graph && p < provisional && not (Hashtbl.mem checked p) then begin
         Hashtbl.replace checked p ();
-        if M.member_of !view_now vo p = None then member_ops pred suffix p
+        if M.member_of !view_now vo p = None then need_members := (pred, suffix, p) :: !need_members
       end;
       p
     | None ->
@@ -172,6 +189,72 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       pending := (p, prop ~many:true (M.name_of ~pred ~suffix) typ, pred, suffix, default_graph) :: !pending;
       Hashtbl.replace members key p;
       p
+  in
+  (* the properties declared and the members written; the data's operations patched (provisional properties, and
+     the predicates' things this group would have made, made by the members' group instead) *)
+  let schema_first () =
+    if !pending = [] && !need_members = [] then List.rev !ops
+    else begin
+      let premap = Hashtbl.create 64 in
+      if !pending <> [] then begin
+        let ps = List.rev !pending in
+        let ids = match declare db (List.map (fun (_, d, _, _, _) -> d) ps) with Ok ids -> ids | Error e -> raise (Stop (Refused e)) in
+        rep.properties <- rep.properties + List.length ps;
+        List.iter2
+          (fun (pv, _, pred, suffix, dg) id ->
+            Hashtbl.replace premap pv id;
+            Hashtbl.replace members (pred ^ suffix) id;
+            Hashtbl.replace checked id ();
+            if dg then need_members := (pred, suffix, id) :: !need_members)
+          ps ids;
+        pending := []
+      end;
+      let tremap = Hashtbl.create 16 in
+      if !need_members <> [] then begin
+        let mops = ref [] and mnext = ref 0 and made = Hashtbl.create 16 in
+        let mfresh () = decr mnext; !mnext in
+        let pred_thing pred =
+          match Hashtbl.find_opt made pred with
+          | Some j -> j
+          | None -> (
+            match cache_find pred with
+            | Some id -> id
+            | None ->
+              let known = if !exact then None else M.thing_of !view_now vo pred in
+              match known with
+              | Some id -> cache_add pred id; id
+              | None -> let j = mfresh () in Hashtbl.replace made pred j; mops := Add (j, vo.iri, Text pred) :: !mops; j)
+        in
+        List.iter
+          (fun (pred, suffix, p) ->
+            let t = pred_thing pred in
+            let m = mfresh () in
+            mops := Add (m, o.property, Link p) :: Add (m, vo.kind, Text suffix) :: Add (m, vo.predicate, Link t) :: !mops)
+          (List.rev !need_members);
+        need_members := [];
+        let r = match write db ~why:(opt.why ^ ": properties") (List.rev !mops) with Ok r -> r | Error e -> raise (Stop (Refused e)) in
+        rep.things <- rep.things + List.length r.things;
+        Hashtbl.iter
+          (fun pred j ->
+            let id = List.assoc j r.things in
+            cache_add pred id;
+            (* the data's own new thing for this IRI, if it made one, is this one *)
+            match Hashtbl.find_opt gnew pred with Some k -> Hashtbl.replace tremap k id; Hashtbl.remove gnew pred | None -> ())
+          made;
+        view_now := view db
+      end;
+      let fp p = if p >= provisional then Hashtbl.find premap p else p in
+      let ft e = if e < 0 then (match Hashtbl.find_opt tremap e with Some id -> id | None -> e) else e in
+      List.rev
+        (List.fold_left
+           (fun acc op ->
+             match op with
+             | Add (e, p, _) when p = vo.iri && Hashtbl.mem tremap e -> acc
+             | Add (e, p, Link x) -> Add (ft e, fp p, Link (ft x)) :: acc
+             | Add (e, p, x) -> Add (ft e, fp p, x) :: acc
+             | op -> op :: acc)
+           [] !ops)
+    end
   in
   let graph_suffix (q : T.quad) =
     match opt.graphs, q.g with
@@ -189,37 +272,18 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       (match q.o with
        | T.Literal { lex; dt; lang } ->
          let kind, typ, value = M.of_literal ~lex ~dt ~lang in
-         let p = property q.p (M.suffix_of kind g) ~default_graph:(g = None) typ in
+         let p = property_k q.p kind g typ in
          add (Add (s, p, value))
        | o ->
          let x = node o in
-         let p = property q.p (M.suffix_of M.Link g) ~default_graph:(g = None) Tlink in
+         let p = property_k q.p M.Link g Tlink in
          add (Add (s, p, Link x)));
       incr count
     end
   in
   let flush ~at =
     if !ops <> [] || at <> None then begin
-      (* the new properties, in one group before the data's *)
-      let ops_now =
-        if !pending = [] then List.rev !ops
-        else begin
-          let ps = List.rev !pending in
-          let ids = match declare db (List.map (fun (_, d, _, _, _) -> d) ps) with Ok ids -> ids | Error e -> raise (Stop (Refused e)) in
-          rep.properties <- rep.properties + List.length ps;
-          let remap = Hashtbl.create 64 in
-          List.iter2
-            (fun (pv, _, pred, suffix, dg) id ->
-              Hashtbl.replace remap pv id;
-              Hashtbl.replace members (pred ^ suffix) id;
-              Hashtbl.replace checked id ();
-              if dg then member_ops pred suffix id)
-            ps ids;
-          pending := [];
-          let fix p = if p >= provisional then Hashtbl.find remap p else p in
-          List.rev_map (function Add (e, p, x) -> Add (e, fix p, x) | op -> op) !ops
-        end
-      in
+      let ops_now = schema_first () in
       let ops_now =
         match at with
         | None -> ops_now
@@ -231,7 +295,9 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       (* a group cut inside a statement: its anonymous blank nodes named, for the statement's next triples *)
       let named_anon = if at = None then Hashtbl.fold (fun l k acc -> (skolem l, k) :: acc) anon [] else [] in
       let ops_now = List.map (fun (name, k) -> Add (k, vo.iri, Text name)) named_anon @ ops_now in
+      let tw = Unix.gettimeofday () in
       let r = match write db ~why:opt.why ops_now with Ok r -> r | Error e -> raise (Stop (Refused e)) in
+      rep.writing <- rep.writing +. (Unix.gettimeofday () -. tw);
       let ids = Hashtbl.create (List.length r.things + 1) in
       List.iter (fun (k, id) -> Hashtbl.replace ids k id) r.things;
       let real k = if k < 0 then Hashtbl.find ids k else k in
@@ -243,6 +309,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       rep.groups <- r.group :: rep.groups;
       Option.iter (fun off -> rep.offset <- off) at;
       Hashtbl.reset gnew; Hashtbl.reset anon;
+      last_name := "";
       ops := []; count := 0; next := 0;
       view_now := view db
     end
@@ -258,7 +325,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
 let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) result =
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
   match Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
   | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (path ^ ": " ^ Unix.error_message e)))
@@ -298,7 +365,7 @@ let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) 
    resumed load parsing again up to where the last one stopped *)
 let load_command db (vo : M.vocab) (opt : options) ~file argv : (report, error * report) result =
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
   match Unix.openfile file [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
   | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (file ^ ": " ^ Unix.error_message e)))
@@ -329,7 +396,7 @@ let load_command db (vo : M.vocab) (opt : options) ~file argv : (report, error *
 (* load a string (for tests and small documents): no resume, the scope given or the string's digest *)
 let load_string db (vo : M.vocab) (opt : options) s : (report, error * report) result =
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
   let scope = match opt.scope with Some sc -> sc | None -> String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string s)) 0 16 in
   let r =
     try run db vo opt ~scope ~src:(Rdf_src.of_string s) ~resume:0 ~skip:false rep; Ok rep with

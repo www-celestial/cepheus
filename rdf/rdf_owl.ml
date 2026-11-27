@@ -97,6 +97,20 @@ let map db (vo : M.vocab) : (report, error) result =
       v := view db;
       Ok p
   in
+  (* many members made at once: one declaration, one group (each group of the ontology is a change of the rules) *)
+  let ensure_many (need : (int * string) list) =
+    let need = List.sort_uniq compare (List.filter (fun (t, k) -> not (List.mem_assoc k (members_of t))) need) in
+    if need = [] then Ok ()
+    else begin
+      let props = List.map (fun (t, k) -> let kind, _ = M.split_suffix k in prop ~many:true (M.name_of ~pred:(iri_of t) ~suffix:k) (M.typ_of kind)) need in
+      let* ids = declare db props in
+      rep.made <- rep.made + List.length ids;
+      let ops = List.concat (List.mapi (fun i ((t, k), p) -> let m = -(i + 1) in [ Add (m, vo.predicate, Link t); Add (m, vo.kind, Text k); Add (m, o.property, Link p) ]) (List.combine need ids)) in
+      let* _ = write db ~why:"rdf: members" ops in
+      v := view db;
+      Ok ()
+    end
+  in
   let rec pairs = function [] -> [] | x :: r -> List.map (fun y -> x, y) r @ pairs r in
   let lists = [ T.owl ^ "intersectionOf", o.intersection_of; T.owl ^ "unionOf", o.union_of; T.owl ^ "oneOf", o.one_of ] in
   (* 1. lists of classes and things *)
@@ -161,23 +175,22 @@ let map db (vo : M.vocab) : (report, error) result =
   in
   let pdw = let l = ref [] in Store.iter_prop !v vo.pdw_pair (fun a b -> l := (a, b, false) :: (b, a, false) :: !l); !l in
   let rec fix () =
-    let made = ref false in
-    let* () =
-      List.fold_left
-        (fun acc (a, b, links) ->
-          let* () = acc in
-          List.fold_left
-            (fun acc (k, _) ->
-              let* () = acc in
-              if links && k <> "" then Ok ()
-              else if List.mem_assoc k (members_of b) then Ok ()
-              else (made := true; let* _ = ensure b k in Ok ()))
-            (Ok ()) (members_of a))
-        (Ok ()) (edges @ pdw)
+    let need =
+      List.concat_map
+        (fun (a, b, links) ->
+          List.filter_map (fun (k, _) -> if (links && k <> "") || List.mem_assoc k (members_of b) then None else Some (b, k)) (members_of a))
+        (edges @ pdw)
     in
-    if !made then fix () else Ok ()
+    if need = [] then Ok () else let* () = ensure_many need in fix ()
   in
   let* () = fix () in
+  (* the members the chains need, at once *)
+  let* () =
+    ensure_many
+      (List.concat_map
+         (fun (r, l) -> match list_of l with Ok (ts, _) -> (r, "") :: List.filter_map (Option.map (fun t -> t, "")) ts | Error _ -> [])
+         (facts (T.owl ^ "propertyChainAxiom")))
+  in
   (* 5. chains *)
   let* () =
     List.fold_left
