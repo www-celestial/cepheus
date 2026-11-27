@@ -150,16 +150,19 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
   let defining p =
     p = o.intersection_of || p = o.union_of || p = o.one_of || p = o.complement_of || p = o.on_property
   in
+  (* the things with a defining fact, found once from the defining properties: only they can be anonymous, and only
+     their facts are looked at *)
   let anon = Hashtbl.create 1024 in
+  List.iter (fun p -> Store.iter_prop v p (fun x _ -> Hashtbl.replace anon x None)) [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ];
   let anonymous x =
     match Hashtbl.find_opt anon x with
-    | Some b -> b
-    | None ->
-      let def = ref false and own = ref false in
-      Store.iter_facts v x (fun p _ -> if defining p then def := true else if not (Hashtbl.mem o.owl_props p) && not (Array.mem p o.outs) then own := true);
-      let b = !def && not !own in
-      Hashtbl.replace anon x b;
-      b
+    | None -> false
+    | Some (Some b) -> b
+    | Some None ->
+      let own = ref false in
+      Store.iter_facts v x (fun p _ -> if (not (defining p)) && (not (Hashtbl.mem o.owl_props p)) && not (Array.mem p o.outs) then own := true);
+      Hashtbl.replace anon x (Some (not !own));
+      not !own
   in
   let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
   let role p = if is_link p then (Hashtbl.replace roles p (); true) else false in
@@ -343,29 +346,42 @@ let make_base ~caps ~threads (v : Store.view) (o : vocab) =
   let sat = try El_sat.saturate ~threads ~caps ~seeds:`Roots ix with El_sat.Stopped m -> raise (Too_big m) in
   let t2 = Unix.gettimeofday () in
   let tax = El_tax.build sat in
-  let out = ref [] in
-  let add e p w = if p >= 0 then out := (e, p, w) :: !out in
+  (* the ontology's facts, made in (thing, property, value) order: the classes by their thing, for each its three
+     properties in the order of their ids, each property's values sorted (no sort of the whole) *)
   let named c = Hashtbl.mem tb.classified c in
+  let out = ref [] in
   if not tax.inconsistent then begin
-    El_tax.iter_closure tax (fun a b -> if named a && named b then add a o.out_sub b);
-    El_tax.iter_unsat tax (fun a -> if named a then add a o.out_equiv o.nothing);
     let members = Hashtbl.create 1024 in
     Array.iter (fun d -> if named ix.a1.(d) && not (El_tax.unsat tax d) then Hashtbl.add members tax.rep.(d) ix.a1.(d)) ix.classes;
+    let top_eq = List.filter named (List.map (fun d -> ix.a1.(d)) tax.top_eq) in
+    let cls = Array.of_list (List.filter (fun c -> named ix.a1.(c)) (Array.to_list ix.classes)) in
+    Array.sort (fun x y -> Int.compare ix.a1.(x) ix.a1.(y)) cls;
+    let props = List.sort compare (List.filter (fun p -> p >= 0) [ o.out_sub; o.out_direct; o.out_equiv ]) in
+    let sorted l = List.sort_uniq Int.compare l in
     Array.iter
       (fun c ->
         let a = ix.a1.(c) in
-        if named a && not (El_tax.unsat tax c) then begin
-          let r = tax.rep.(c) in
-          if r <> ix.top then begin
-            List.iter (fun b -> if b <> a then add a o.out_equiv b) (Hashtbl.find_all members r);
-            Array.iter
-              (fun p -> if p = ix.top then add a o.out_direct o.thing else List.iter (fun b -> add a o.out_direct b) (Hashtbl.find_all members p))
-              tax.direct.(c)
+        let lists =
+          if El_tax.unsat tax c then [ (o.out_equiv, [ o.nothing ]) ]
+          else begin
+            let r = tax.rep.(c) in
+            let eq = if r = ix.top then List.filter (fun b -> b <> a) top_eq else List.filter (fun b -> b <> a) (Hashtbl.find_all members r) in
+            let sup = Array.fold_left (fun acc s -> Hashtbl.find_all members s @ acc) [] tax.supers.(c) in
+            let sup = if r = ix.top then eq else eq @ sup @ top_eq in
+            let dir =
+              if r = ix.top then []
+              else Array.fold_left (fun acc p -> if p = ix.top then o.thing :: acc else Hashtbl.find_all members p @ acc) [] tax.direct.(c)
+            in
+            [ (o.out_sub, List.filter (fun b -> b <> a) sup); (o.out_direct, dir); (o.out_equiv, if r = ix.top then [] else eq) ]
           end
-        end)
-      ix.classes
+        in
+        List.iter
+          (fun p -> match List.assoc_opt p lists with Some l -> List.iter (fun w -> out := (a, p, w) :: !out) (sorted l) | None -> ())
+          props)
+      cls
   end;
-  let out = sorted_unique !out in
+  let out = Array.of_list (List.rev !out) in
+
   if trace then
     Printf.eprintf "dl/el: the ontology read %.1f ms (%d axioms), indexed and saturated %.1f ms, its taxonomy and %d facts %.1f ms\n%!"
       ((t1 -. t0) *. 1000.) (Array.length tb.onto.items) ((t2 -. t1) *. 1000.) (Array.length out) (ms t2);

@@ -21,11 +21,19 @@ let () =
   let t4 = Unix.gettimeofday () in
   let rep = ix.report in
   let mem = (Gc.quick_stat ()).top_heap_words * (Sys.word_size / 8) in
+  (* the peak resident memory of the process (VmHWM), as the giants' harness measures it *)
+  let rss =
+    try
+      let ic = open_in "/proc/self/status" in
+      let rec go () = match input_line ic with l when String.length l > 6 && String.sub l 0 6 = "VmHWM:" -> Scanf.sscanf (String.sub l 6 (String.length l - 6)) " %d" Fun.id | _ -> go () | exception End_of_file -> 0 in
+      let r = go () in close_in ic; r
+    with _ -> 0
+  in
   Printf.printf
-    "{\"reasoner\":\"cepheus\",\"file\":%S,\"threads\":%d,\"load_ms\":%.1f,\"index_ms\":%.1f,\"saturate_ms\":%.1f,\"taxonomy_ms\":%.1f,\"classify_ms\":%.1f,\"classes\":%d,\"concepts\":%d,\"roles\":%d,\"conclusions\":%d,\"consistent\":%b,\"axioms\":%d,\"kept\":%d,\"skipped\":%d,\"approximated\":%d,\"nominals\":%b,\"top_heap_mb\":%d}\n%!"
+    "{\"reasoner\":\"cepheus\",\"file\":%S,\"threads\":%d,\"load_ms\":%.1f,\"index_ms\":%.1f,\"saturate_ms\":%.1f,\"taxonomy_ms\":%.1f,\"classify_ms\":%.1f,\"classes\":%d,\"concepts\":%d,\"roles\":%d,\"conclusions\":%d,\"consistent\":%b,\"axioms\":%d,\"kept\":%d,\"skipped\":%d,\"approximated\":%d,\"nominals\":%b,\"top_heap_mb\":%d,\"peak_rss_kb\":%d}\n%!"
     file threads ((t1 -. t0) *. 1000.) ((t2 -. t1) *. 1000.) ((t3 -. t2) *. 1000.) ((t4 -. t3) *. 1000.) ((t4 -. t1) *. 1000.)
     (Array.length ix.classes) ix.n ix.nr s.conclusions (not tax.inconsistent) rep.axioms rep.kept
-    (List.fold_left (fun n (_, k) -> n + k) 0 rep.skipped) rep.approximated rep.nominals (mem / 1048576);
+    (List.fold_left (fun n (_, k) -> n + k) 0 rep.skipped) rep.approximated rep.nominals (mem / 1048576) rss;
   List.iter (fun (name, k) -> Printf.eprintf "skipped %d: %s\n" k name) rep.skipped;
   if Sys.getenv_opt "EL_STATS" <> None then begin
     let subs = ref 0 and backs = ref 0 and fwds = ref 0 and props = ref 0 and ctxs = ref 0 and groups = ref 0 in
