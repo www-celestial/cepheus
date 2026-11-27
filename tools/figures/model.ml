@@ -346,9 +346,93 @@ let report_groups docs =
              Printf.sprintf "vers 30, %s ; Spread, l'écart des deux sur √2, %s." (num l a.(3)) (num l a.(4)) ]);
       712, yl + 30, tr l "A report: the rows grouped by the client's name, and each group's aggregates" "Un rapport : les lignes groupées par le nom du client, et les agrégats de chaque groupe")
 
+(* 6. the EL reasoner's contexts on the first ontology of reasoner.md: each context's subsumers and its backward links,
+   read off the saturation *)
+let reasoner_contexts docs =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  let o = d.owl in
+  let[@warning "-8"] [ label; site; part_of ] =
+    ok (declare db [ prop "med/label" Ttext; prop ~many:true "med/findingSite" Tlink; prop ~many:true "med/partOf" Tlink ])
+  in
+  let names = [ "Heart"; "Organ"; "Endocardium"; "Disease"; "Inflammation"; "HeartDisease"; "Endocarditis" ] in
+  let r = ok (write db (List.mapi (fun i n -> Add (-(i + 1), label, Text n)) names)) in
+  let c n = thing r (-(1 + Option.get (List.find_index (( = ) n) names))) in
+  ignore
+    (ok
+       (write db
+          [ Add (c "Heart", o.sub_class_of, Link (c "Organ")); Add (c "Inflammation", o.sub_class_of, Link (c "Disease"));
+            Add (-1, o.on_property, Link part_of); Add (-1, o.some_values_from, Link (c "Heart"));
+            Add (c "Endocardium", o.sub_class_of, Link (-1));
+            Add (-2, o.on_property, Link site); Add (-2, o.some_values_from, Link (c "Heart"));
+            Add (-3, o.intersection_of, Link (c "Disease")); Add (-3, o.intersection_of, Link (-2));
+            Add (c "HeartDisease", o.equivalent_class, Link (-3));
+            Add (-4, o.on_property, Link site); Add (-4, o.some_values_from, Link (c "Endocardium"));
+            Add (c "Endocarditis", o.sub_class_of, Link (c "Inflammation")); Add (c "Endocarditis", o.sub_class_of, Link (-4));
+            Add (-5, o.property, Link part_of); Add (-5, o.transitive, Bool true);
+            Add (-6, o.chain_of, Link site); Add (-6, o.first, Link site); Add (-6, o.second, Link part_of) ]));
+  let v = view db in
+  let vo = Option.get (El_view.vocab v) in
+  let rd = El_view.read v vo in
+  let ix = El_index.build rd.onto in
+  let s = El_sat.saturate ix in
+  let lab x = match values v x label with [ Text t ] -> t | _ -> "#" ^ string_of_int x in
+  let pname p = if p = site then "findingSite" else if p = part_of then "partOf" else string_of_int p in
+  let rec str k =
+    let kd = ix.kind.(k) in
+    if kd = El_index.k_named then lab ix.a1.(k)
+    else if kd = El_index.k_top then "⊤"
+    else if kd = El_index.k_conj then str ix.a1.(k) ^ " ⊓ " ^ str ix.a2.(k)
+    else if kd = El_index.k_some then "∃" ^ pname ix.role_name.(ix.a1.(k)) ^ "." ^ str ix.a2.(k)
+    else "?"
+  in
+  let shown = [ "Endocarditis"; "Endocardium"; "Heart" ] in
+  let ctx n = Option.get s.ctxs.(Hashtbl.find ix.named (c n)) in
+  both docs "reasoner-contexts.svg" (fun l f ->
+      let colw = 250 and x0 = 16 and top = 50 in
+      text f ~cls:"h" x0 22 (tr l "Contexts after the saturation: each one's subsumers, and the backward links into it" "Les contextes après la saturation : les subsumants de chacun, et les liens arrière qui y entrent");
+      let col k = x0 + (k * (colw + 30)) in
+      let boxes =
+        List.mapi
+          (fun k n ->
+            let x = ctx n in
+            let subs = ref [] in
+            El_sat.iset_iter x.subs (fun q -> if ix.kind.(q) <> El_index.k_top then subs := str q :: !subs);
+            let subs = List.sort compare !subs in
+            let h = 34 + (List.length subs * 18) in
+            rect f ~r:6 "row" (col k) top colw h;
+            text f ~cls:"h" (col k + 10) (top + 20) (Printf.sprintf (trf l "context %s" "contexte %s") n);
+            List.iteri (fun j t -> code f (col k + 10) (top + 40 + (j * 18)) t) subs;
+            n, (col k, h))
+          shown
+      in
+      let hmax = List.fold_left (fun m (_, (_, h)) -> max m h) 0 boxes in
+      (* the backward links: the sources' names, the property, below each context *)
+      let y0 = top + hmax + 30 in
+      text f ~cls:"h" x0 y0 (tr l "Backward links (y ⊑ ∃r.x: y has an r-successor in x):" "Liens arrière (y ⊑ ∃r.x : y a un r-successeur dans x) :");
+      let yl = ref (y0 + 22) in
+      List.iter
+        (fun n ->
+          let x = ctx n in
+          for g = 0 to x.nb - 1 do
+            let d = x.bsrcs.(g) in
+            for m = 0 to d.n - 1 do
+              let src = El_index.get d m in
+              if ix.kind.(src) = El_index.k_named && List.mem (lab ix.a1.(src)) shown then begin
+                code f ~cls:"a" (x0 + 10) !yl (Printf.sprintf "%s ←%s− %s" (lab ix.a1.(src)) (pname ix.role_name.(x.broles.(g))) n);
+                yl := !yl + 18
+              end
+            done
+          done)
+        shown;
+      let yn = para f ~n:110 x0 (!yl + 10) (tr l "Endocarditis ←findingSite− Heart comes from the chain findingSite ∘ partOf ⊑ findingSite (R∘); Heart, with ∃findingSite.Heart negative, propagates ∃findingSite.Heart back along it (R∃+); then Disease ⊓ ∃findingSite.Heart (R⊓+) and HeartDisease (R⊑)." "Endocarditis ←findingSite− Heart vient de la chaîne findingSite ∘ partOf ⊑ findingSite (R∘) ; Heart, où ∃findingSite.Heart est négatif, propage ∃findingSite.Heart en arrière le long de ce lien (R∃+) ; puis Disease ⊓ ∃findingSite.Heart (R⊓+) et HeartDisease (R⊑).") in
+      (3 * colw) + 76, yn + 10,
+      tr l "The EL reasoner's contexts and backward links on the first ontology of the reasoner's page" "Les contextes et les liens arrière du raisonneur EL sur la première ontologie de la page du raisonneur")
+
 let draw docs =
   facts_question docs;
   groups_views docs;
   rules_derive docs;
   pages_after docs;
-  report_groups docs
+  report_groups docs;
+  reasoner_contexts docs

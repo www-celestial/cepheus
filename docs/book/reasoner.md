@@ -163,7 +163,7 @@ along). The rules, for a conclusion in context x (ELK's, [Kazakov 2014] Fig. 2):
 | Self | x ⊑ ∃r.Self; x ←r− x and ∃s.Self negative, r ⊑* s | x ←r− x; x ⊑ ∃s.Self |
 | reflexive r | x is a context | x ←r− x |
 
-![Four contexts and the links between them, for the first ontology. Endocarditis holds Inflammation and ∃findingSite.Endocardium, and a backward link goes from it into the context Endocardium; Endocardium holds ∃partOf.Heart, and a backward link goes into the context Heart; the chain findingSite ∘ partOf makes a backward link from Endocarditis straight into Heart; Heart's subsumer Heart, with the negative ∃findingSite.Heart, is propagated back along it: Endocarditis gets ∃findingSite.Heart, then Disease ⊓ ∃findingSite.Heart, then HeartDisease.](images/reasoner-contexts.svg)
+![Three boxes, the contexts Endocarditis, Endocardium and Heart, each with its subsumers after the saturation: Endocarditis holds Disease, Disease ⊓ ∃findingSite.Heart, Endocarditis, HeartDisease, Inflammation, ∃findingSite.Endocardium and ∃findingSite.Heart; Endocardium holds Endocardium and ∃partOf.Heart; Heart holds Heart and Organ. Below, the backward links: Endocarditis ←findingSite− Endocardium, Endocardium ←partOf− Heart, and Endocarditis ←findingSite− Heart, which the chain findingSite ∘ partOf ⊑ findingSite made; Heart propagates ∃findingSite.Heart back along it, then Disease ⊓ ∃findingSite.Heart and HeartDisease follow.](images/reasoner-contexts.svg)
 
 **Ranges** are the filler's: an ∃r.y on a right side links to the context y ⊓ ran*(r), a concept of its own when r
 or a super-property has a range (ELK 0.5's sub-contexts do the same). It is complete under OWL 2 EL's restriction on
