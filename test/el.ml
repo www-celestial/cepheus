@@ -274,7 +274,107 @@ let random_sequences ?(first = 1) seeds =
     done
   done
 
+(* ---- threats ---- *)
+
+(* a tree of classes, [n] of them, each below its parent (n / 2): its classification has about n log n facts *)
+let tree db (d : Dl.t) n =
+  let[@warning "-8"] [ name ] = ok (declare db [ prop "t/name" Ttext ]) in
+  let r = ok (write db (List.init n (fun i -> Add (-(i + 1), name, Text (Printf.sprintf "T%d" i))))) in
+  let tbl = Hashtbl.create n in
+  List.iter (fun (k, id) -> Hashtbl.replace tbl k id) r.things;
+  let c i = Hashtbl.find tbl (-(i + 1)) in
+  ignore (ok (write db (List.init (n - 1) (fun i -> Add (c (i + 1), d.owl.sub_class_of, Link (c ((i + 1) / 2)))))));
+  ignore c
+
+let count v p = let k = ref 0 in Store.iter_prop v p (fun _ _ -> incr k); !k
+
+let blowup () =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  ignore (tree db d 3000);
+  let g = group (view db) in
+  let saved = !El_view.caps in
+  El_view.caps := { saved with max_conclusions = 20_000 };
+  (match define db [ Dl.el d ] with
+   | Error (Invalid m) ->
+     C.check (String.length m > 0) "an ontology past the reasoner's caps is refused: %s" m;
+     C.check (group (view db) = g) "the view is the one before (group %d)" g;
+     C.check (count (view db) d.sub_class_of = 0) "no dl/ fact"
+   | Ok _ -> C.fail "an ontology past the caps is accepted"
+   | Error e -> C.fail "past the caps: %s" (message e));
+  El_view.caps := { saved with max_seconds = 0. };
+  (match define db [ Dl.el d ] with
+   | Error (Invalid m) -> C.check (group (view db) = g) "past the time cap, refused: %s" m
+   | Ok _ -> C.fail "past the time cap, accepted"
+   | Error e -> C.fail "past the time cap: %s" (message e));
+  El_view.caps := saved;
+  ignore (ok (define db [ Dl.el d ]));
+  C.check (count (view db) d.sub_class_of > 20_000) "within the caps, classified (%d subsumptions)" (count (view db) d.sub_class_of)
+
+let tmp name = C.tmpdir name
+
+(* a database on disk: the classification is a change in the background; readers see no dl/ fact or all of them *)
+let readers () =
+  let dir = tmp "el-readers" in
+  let db = ok (open_ dir) in
+  let d = ok (Dl.setup db) in
+  ignore (tree db d 4000);
+  let expected = (let f = fork (view db) in ignore (ok (define f [ Dl.el d ])); count (view f) d.sub_class_of) in
+  let seen = ref [] and stop = Atomic.make false in
+  let t = Thread.create (fun () -> while not (Atomic.get stop) do let n = count (view db) d.sub_class_of in if not (List.mem n !seen) then seen := n :: !seen; Thread.yield () done) () in
+  ignore (ok (define db [ Dl.el d ]));
+  Unix.sleepf 0.05;
+  Atomic.set stop true;
+  Thread.join t;
+  C.check (List.for_all (fun n -> n = 0 || n = expected) !seen) "readers during the change saw %s (0 or %d)" (String.concat ", " (List.map string_of_int !seen)) expected;
+  C.check (count (view db) d.sub_class_of = expected) "after the change, every subsumption (%d)" expected;
+  close db;
+  let db = ok (open_ dir) in
+  C.check (count (view db) d.sub_class_of = expected) "reopened: the journal holds them (%d), no reasoning at open" expected;
+  (* a write after the open: the reasoner's saturation is made again, the data realised *)
+  let v = view db in
+  let c0 = (match Store.word v (Text "T5") with Some w -> (let r = ref 0 in Store.iter_things v (Option.get (Cepheus.property v "t/name")) w (fun e -> r := e); !r) | None -> 0) in
+  let r = ok (write db [ Add (-1, d.owl.type_, Link c0) ]) in
+  C.check (List.length (values (view db) (thing r (-1)) d.type_) >= 3) "after the open, a new individual of T5 realised (%d types)" (List.length (values (view db) (thing r (-1)) d.type_));
+  close db;
+  C.rmrf dir
+
+(* kill -9 during the classification change: after recovery, no dl/ fact or all of them *)
+let child dir =
+  let db = ok (open_ dir) in
+  let d = ok (Dl.setup db) in
+  ignore (define db [ Dl.el d ]);
+  close db
+
+let kills rounds =
+  let dir = tmp "el-kill" in
+  let db = ok (open_ dir) in
+  let d = ok (Dl.setup db) in
+  ignore (tree db d 6000);
+  let expected = (let f = fork (view db) in ignore (ok (define f [ Dl.el d ])); count (view f) d.sub_class_of) in
+  close db;
+  let r = Random.State.make [| 7 |] and outcomes = ref [] in
+  for round = 1 to rounds do
+    (* the first rounds before the change ends, the last after *)
+    (match open_ dir with Ok db -> (if El_view.enabled (view db) then ignore (undefine db [ "dl/el" ])); close db | Error _ -> ());
+    let pid = Unix.create_process Sys.executable_name [| Sys.executable_name; "--child"; dir |] Unix.stdin Unix.stdout Unix.stderr in
+    Unix.sleepf (0.05 +. Random.State.float r 0.6);
+    Unix.kill pid Sys.sigkill;
+    ignore (Unix.waitpid [] pid);
+    match open_ dir with
+    | Error e -> C.fail "kill round %d: reopen: %s" round (message e)
+    | Ok db ->
+      let v = view db in
+      let n = count v d.sub_class_of in
+      outcomes := n :: !outcomes;
+      C.check ((n = 0 && not (El_view.enabled v)) || (n = expected && El_view.enabled v)) "kill round %d: %d subsumptions after recovery (0 or %d)" round n expected;
+      close db
+  done;
+  Printf.printf "  recovered: %s\n" (String.concat " " (List.map string_of_int (List.rev !outcomes)));
+  C.rmrf dir
+
 let () =
+  (match Sys.argv with [| _; "--child"; d |] -> child d; exit 0 | _ -> ());
   section "el: classification in a fork, an axiom retracted and written again";
   let e = classification () in
   section "el: realisation, data written and retracted";
@@ -287,6 +387,13 @@ let () =
   inconsistent e;
   section "el: the rule undefined and defined again";
   off e;
+  section "el: an ontology past the reasoner's caps (conclusions, seconds)";
+  blowup ();
+  section "el: readers during a classification change on disk, then a reopen";
+  readers ();
+  let rounds = try int_of_string (Sys.getenv "EL_KILLS") with _ -> 5 in
+  section (Printf.sprintf "el: kill -9 during a classification change, %d rounds" rounds);
+  kills rounds;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in
   section (Printf.sprintf "el: random ontologies and data, %d seeds of 25 groups, against a saturation from scratch" seeds);
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~first:(int_of_string k) (int_of_string k) | None -> random_sequences seeds);

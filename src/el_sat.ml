@@ -355,7 +355,7 @@ let init w (x : ctx) =
   Array.iter (fun r -> push w.stack (c_back r x.root 0)) ix.refl
 
 let check w =
-  if w.count land 0xffff = 0 then begin
+  if w.count land 0xfff = 0 then begin
     if Atomic.get w.stop <> None then raise Exit;
     let total = w.count in
     if total > w.caps.max_conclusions then (Atomic.set w.stop (Some (Printf.sprintf "more than %d conclusions" w.caps.max_conclusions)); raise Exit);
