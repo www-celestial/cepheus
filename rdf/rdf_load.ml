@@ -229,9 +229,10 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
           match Hashtbl.find_opt made pred with
           | Some j -> j
           | None -> (
+            (* a thing this group makes (its -k in the cache) is made by the members' group instead *)
             match cache_find pred with
-            | Some id -> id
-            | None ->
+            | Some id when id >= 0 -> id
+            | _ ->
               let known = if !exact then None else M.thing_of !view_now vo pred in
               match known with
               | Some id -> cache_add pred id; id
@@ -277,9 +278,32 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
     | (Keep | Into _), Some (T.Blank l) -> Some (skolem l)
     | _, Some (T.Literal _) -> raise (Stop (Failed "a literal as a graph's name"))
   in
+  (* the properties of links an ontology names (an object property's axioms, a restriction's property): made as soon
+     as named, so that the facts that use them later reason in their own groups, unfolded, never in a late group of
+     the ontology that every restriction would then answer (each such group is reasoned with the generic rules) *)
+  let names_property = Hashtbl.create 16 in
+  List.iter (fun p -> Hashtbl.replace names_property p `Both) [ T.rdfs ^ "subPropertyOf"; T.owl ^ "equivalentProperty"; T.owl ^ "inverseOf"; T.owl ^ "propertyDisjointWith" ];
+  Hashtbl.replace names_property (T.owl ^ "onProperty") `Object;
+  let object_property_classes =
+    List.map (fun c -> T.owl ^ c)
+      [ "ObjectProperty"; "TransitiveProperty"; "SymmetricProperty"; "AsymmetricProperty"; "IrreflexiveProperty"; "ReflexiveProperty";
+        "InverseFunctionalProperty" ]
+  in
+  let eager (q : T.quad) =
+    if q.g = None then
+      match q.o with
+      | T.Iri o -> (
+        let link p = if T.is_absolute p then ignore (property_k p M.Link None Tlink) in
+        match Hashtbl.find_opt names_property q.p with
+        | Some `Both -> (match q.s with T.Iri s -> link s | _ -> ()); link o
+        | Some `Object -> link o
+        | None -> if q.p = T.rdf_type && List.mem o object_property_classes then match q.s with T.Iri s -> link s | _ -> ())
+      | _ -> ()
+  in
   let quad (q : T.quad) =
     if (not skip) || Rdf_src.offset src > resume then begin
       let g = graph_suffix q in
+      eager q;
       let s = node q.s in
       (match q.o with
        | T.Literal { lex; dt; lang } ->
