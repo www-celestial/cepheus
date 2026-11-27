@@ -157,6 +157,27 @@ let fold_str_file path =
     (read_lines path);
   Printf.printf "  fold of random strings: %d, %d unlike Python\n%!" !n !bad
 
+(* canonically equivalent texts fold alike: random strings of marks that reorder and compose, Greek with the iota
+   subscript (whose folding changes its class), Hangul jamo; fold of the text, of its NFC and of its NFD agree *)
+let equivalence () =
+  let pool =
+    [| 0x61; 0x65; 0x41; 0x45; 0x3B1; 0x391; 0x3B7; 0x3C9; 0x399; 0x345; 0x300; 0x301; 0x302; 0x308; 0x313; 0x314;
+       0x316; 0x323; 0x327; 0x342; 0x1F80; 0x1F88; 0x1FB3; 0x1FB4; 0x1FB7; 0x1FBC; 0x1FC3; 0x1FF3; 0x37A; 0x1100;
+       0x1161; 0x11A8; 0xAC00; 0xE9; 0xC9; 0x1EC7; 0x3099; 0x304B; 0x212B; 0xC5; 0x130; 0xDF; 0xAD; 0x1D6A8 |]
+  in
+  let r = Random.State.make [| 5 |] in
+  let shown = ref 0 in
+  for _ = 1 to 20_000 do
+    let s = utf8 (List.init (1 + Random.State.int r 7) (fun _ -> pool.(Random.State.int r (Array.length pool)))) in
+    let f = Analyze.fold s in
+    quiet (Analyze.fold (Analyze.nfc s) = f && Analyze.fold (Analyze.nfd s) = f && Analyze.nfc f = f) 20 shown (fun () ->
+        Printf.sprintf "fold of %s, of its NFC and of its NFD: %s %s %s" (show s) (show f) (show (Analyze.fold (Analyze.nfc s))) (show (Analyze.fold (Analyze.nfd s))));
+    let w = Analyze.word s in
+    quiet (Analyze.word (Analyze.nfd s) = w && Analyze.nfc (Analyze.nfd s) = Analyze.nfc s) 20 shown (fun () ->
+        Printf.sprintf "word of %s and of its NFD: %s %s" (show s) (show w) (show (Analyze.word (Analyze.nfd s))))
+  done;
+  Printf.printf "  canonical equivalence: 20000 random strings\n%!"
+
 (* ---- stemmers ---- *)
 
 let stem_pairs lang name pairs =
@@ -188,9 +209,8 @@ let cps s =
   done;
   Array.of_list (List.rev !l)
 
-(* Levenshtein, or optimal string alignment with [tr] *)
-let brute tr a b =
-  let a = cps a and b = cps b in
+(* Levenshtein, or optimal string alignment with [tr], by the dynamic program over code points *)
+let brute_cps tr a b =
   let n = Array.length a and m = Array.length b in
   let d = Array.make_matrix (n + 1) (m + 1) 0 in
   for i = 0 to n do d.(i).(0) <- i done;
@@ -204,6 +224,8 @@ let brute tr a b =
     done
   done;
   d.(n).(m)
+
+let brute tr a b = brute_cps tr (cps a) (cps b)
 
 let alphabet = [| "a"; "b"; "c"; "d"; "e"; "\xc3\xa9"; "\xc3\xa8"; "\xc3\xaa"; "\xe6\x97\xa5"; "\xe6\x9c\xac"; "\xd0\xb0"; "\xf0\x9f\x98\x80" |]
 
@@ -266,6 +288,7 @@ let fuzzy_walk () =
   let r = Random.State.make [| 11 |] in
   let dict = dictionary r 100_000 in
   let n = Array.length dict in
+  let dict_cps = Array.map cps dict in
   let worst = ref 0 and total = ref 0 and queries = ref 0 in
   List.iter
     (fun (d, tr) ->
@@ -276,8 +299,11 @@ let fuzzy_walk () =
         let got = ref [] in
         Fuzzy.walk t ~n ~word:(fun i -> dict.(i)) (fun i k -> got := (i, k) :: !got);
         let got = List.rev !got in
-        let want = ref [] in
-        Array.iteri (fun i w -> let b = brute tr p w in if b <= d then want := (i, b) :: !want) dict;
+        let want = ref [] and pc = cps p in
+        (* the distance is at least the difference of the lengths: the dynamic program runs on the others only *)
+        Array.iteri
+          (fun i c -> if abs (Array.length c - Array.length pc) <= d then (let b = brute_cps tr pc c in if b <= d then want := (i, b) :: !want))
+          dict_cps;
         let want = List.rev !want in
         check (got = want) "Fuzzy.walk %s (d %d, transpositions %b): %d words, brute force %d" (show p) d tr (List.length got) (List.length want);
         incr queries;
@@ -335,6 +361,11 @@ let pipeline () =
   check (terms en "John's John\xe2\x80\x99s" = [ "john"; "john" ]) "English possessive: %s" (strings (terms en "John's John\xe2\x80\x99s"));
   check (terms en "The running dogs" = [ ""; "run"; "dog" ]) "English: %s" (strings (terms en "The running dogs"));
   check (t en "the" = "" && t fr "le" = "" && t simple "the" = "the") "term of a stop word";
+  (* the accented stop words match their folded forms, written in NFC or NFD, upper or lower case *)
+  List.iter
+    (fun x -> check (Analyze.is_stop fr (Analyze.fold x) && Analyze.is_stop fr (Analyze.fold (Analyze.nfd (String.uppercase_ascii x)))) "French stop word %s" (show x))
+    [ "m\xc3\xaame"; "\xc3\xa0"; "\xc3\xa9t\xc3\xa9e"; "\xc3\xaates"; "f\xc3\xbbmes"; "e\xc3\xbbtes"; "cel\xc3\xa0"; "e\xc3\xbbt"; "\xc3\xa9tions" ];
+  check (terms en "I\xe2\x80\x99m don't" = [ ""; "" ]) "English stop words with either apostrophe";
   (* simple: no stop list, no stemmer *)
   check (terms simple "The running dogs" = [ "the"; "running"; "dogs" ]) "simple: %s" (strings (terms simple "The running dogs"));
   (* CJK: an ideograph a word, a Katakana run a word, each Hiragana a word *)
@@ -380,6 +411,24 @@ let pipeline () =
   check (List.map (fun x -> Analyze.code (Option.get (Analyze.of_name x))) [ "fr"; "en"; "simple" ] = [ 1; 2; 3 ]) "codes fr 1, en 2, simple 3";
   check (Analyze.of_name "de" = None && Analyze.of_code 0 = None && Analyze.of_code 4 = None) "unknown names and codes"
 
+(* iter and the query side agree: each word's term is [term] of its text, its word [word_in] of it (or "" with a
+   term ""), on texts that say their words many times (iter keeps the words it met last) *)
+let query_side texts =
+  section "iter and the query side";
+  let shown = ref 0 in
+  List.iter
+    (fun (lang, s) ->
+      for _ = 1 to 2 do
+        ignore
+          (Analyze.iter lang s (fun ~pos ~start ~stop ~term ~word ->
+               let raw = String.sub s start (stop - start) in
+               let want_t = Analyze.term lang raw in
+               let want_w = if want_t = "" then "" else Analyze.word_in lang raw in
+               quiet (term = want_t && word = want_w) 20 shown (fun () ->
+                   Printf.sprintf "%s word %d %s: iter %s %s, query side %s %s" (Analyze.name lang) pos (show raw) (show term) (show word) (show want_t) (show want_w))))
+      done)
+    texts
+
 (* the same results from 4 domains at once *)
 let domains texts =
   section "4 domains";
@@ -394,21 +443,36 @@ let bench texts =
   section "speed";
   List.iter
     (fun (name, lang, s) ->
+      (* processor time, the best of 5: other work on the machine counts less than in wall time *)
+      let cpu () = (Unix.times ()).Unix.tms_utime in
       let best = ref infinity in
       for _ = 1 to 5 do
-        let t0 = Unix.gettimeofday () in
+        let t0 = cpu () in
         ignore (Analyze.iter lang s (fun ~pos:_ ~start:_ ~stop:_ ~term:_ ~word:_ -> ()));
-        best := min !best (Unix.gettimeofday () -. t0)
+        best := min !best (cpu () -. t0)
       done;
       Printf.printf "  iter %s: %.1f MB in %.3f s, %.1f MB/s\n%!" name (float (String.length s) /. 1e6) !best (float (String.length s) /. 1e6 /. !best))
     texts
 
-(* a text of n bytes or so from words, with capitals and punctuation *)
-let text_of r words n =
+(* a text of n bytes or so from words, with capitals and punctuation: each word drawn uniformly, or with [zipf]
+   word k of a random order drawn with weight 1 / (k + 1), as natural text repeats its words (Zipf's law) *)
+let text_of ?(zipf = false) r words n =
   let b = Buffer.create (n + 64) in
   let a = Array.of_list words in
+  let a = if zipf then Array.map snd (Array.of_list (List.sort compare (List.map (fun w -> (Random.State.bits r, w)) words))) else a in
+  let cum = Array.make (Array.length a) 0. in
+  Array.iteri (fun k _ -> cum.(k) <- (if k = 0 then 0. else cum.(k - 1)) +. (1. /. float (k + 1))) a;
+  let draw () =
+    if not zipf then Random.State.int r (Array.length a)
+    else begin
+      let x = Random.State.float r cum.(Array.length a - 1) in
+      let lo = ref 0 and hi = ref (Array.length a - 1) in
+      while !lo < !hi do let mid = (!lo + !hi) / 2 in if cum.(mid) < x then lo := mid + 1 else hi := mid done;
+      !lo
+    end
+  in
   while Buffer.length b < n do
-    let w = a.(Random.State.int r (Array.length a)) in
+    let w = a.(draw ()) in
     if Random.State.int r 12 = 0 then Buffer.add_string b (String.capitalize_ascii w) else Buffer.add_string b w;
     Buffer.add_string b (match Random.State.int r 15 with 0 -> ", " | 1 -> ". " | 2 -> "\n" | _ -> " ")
   done;
@@ -430,6 +494,7 @@ let () =
   wordbreak_file (file "WordBreakTest.txt");
   section "normalization";
   normalization_file (file "normalization.txt");
+  equivalence ();
   section "stemmers";
   let en_pairs = tsv (file "stem_en.tsv") and fr_pairs = tsv (file "stem_fr.tsv") in
   stem_pairs en "Snowball English sample" en_pairs;
@@ -441,6 +506,7 @@ let () =
   (match Fuzzy.make "abc" 3 with _ -> fail "Fuzzy.make with distance 3" | exception Invalid_argument _ -> incr checks);
   let r = Random.State.make [| 3 |] in
   let en_text = text_of r (List.map fst en_pairs) 4_000_000 and fr_text = text_of r (List.map fst fr_pairs) 4_000_000 in
+  query_side [ (en, String.sub en_text 0 300_000); (fr, String.sub fr_text 0 300_000); (simple, String.sub fr_text 0 100_000) ];
   domains [ String.sub en_text 0 200_000; String.sub fr_text 0 200_000; "\xe6\x9d\xb1\xe4\xba\xac \xc3\x89L\xc3\x88VE l\xe2\x80\x99avion \xff ex\xc2\xadample" ];
   if !full <> "" then begin
     let d = !full in
@@ -452,6 +518,12 @@ let () =
     stem_pairs en "Snowball English voc.txt" (voc (d ^ "/snowball-data/english"));
     stem_pairs fr "Snowball French voc.txt" (voc (d ^ "/snowball-data/french"))
   end;
-  if !speed then bench [ ("en", en, en_text); ("fr", fr, fr_text); ("simple, French text", simple, fr_text) ];
+  if !speed then begin
+    let en_zipf = text_of ~zipf:true r (List.map fst en_pairs) 4_000_000 and fr_zipf = text_of ~zipf:true r (List.map fst fr_pairs) 4_000_000 in
+    bench
+      [ ("en, words drawn uniformly", en, en_text); ("fr, words drawn uniformly", fr, fr_text);
+        ("simple, French words drawn uniformly", simple, fr_text); ("en, Zipf's law", en, en_zipf); ("fr, Zipf's law", fr, fr_zipf);
+        ("simple, French, Zipf's law", simple, fr_zipf) ]
+  end;
   Printf.printf "analyze: %d checks, %d failures\n%!" !checks !failures;
   exit (if !failures = 0 then 0 else 1)

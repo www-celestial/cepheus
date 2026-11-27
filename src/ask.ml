@@ -335,11 +335,11 @@ let words_of (t : t) (v : Store.view) x l =
     ws
 
 (* the things the Matches of question t find in view v, and their scores: once a view (the cache holds one view's) *)
-let found_of (t : t) (v : Store.view) =
+let found_of ?stop (t : t) (v : Store.view) =
   match Atomic.get t.found with
   | Some (v', f) when v' == v -> f
   | _ ->
-    let f = Array.map (fun m -> Search.run v m.fields m.query) t.matches in
+    let f = Array.map (fun m -> Search.run ?stop v m.fields m.query) t.matches in
     Atomic.set t.found (Some (v, f));
     f
 
@@ -450,7 +450,7 @@ let not_check ~budget ?stop ~(spent : int Atomic.t) (v : Store.view) (t : t) at 
    the question may take, sorted and distinct (a window of the index path, Top) *)
 (* a conjunction as a question of its own variables, numbered from 0: the question, the number of each variable in
    it (-1: not in it), the variable of each of its numbers, and its sets *)
-let dense ?range ?words (v : Store.view) (t : t) (c : conj) =
+let dense ?range ?words ?stop (v : Store.view) (t : t) (c : conj) =
   let used = Array.make t.vars false in
   List.iter (fun (pt : Query.pattern) -> (match pt.e with Var x -> used.(x) <- true | _ -> ()); match pt.v with Var x -> used.(x) <- true | _ -> ()) c.pats;
   Array.iter (fun m -> used.(m.mx) <- true) t.matches;
@@ -475,7 +475,7 @@ let dense ?range ?words (v : Store.view) (t : t) (c : conj) =
   in
   let window = match words with Some (x, ws) -> [ (dense.(x), ws) ] | None -> [] in
   let less = List.map (fun (x, y, strict) -> { Query.lx = V dense.(x); ly = V dense.(y); strict }) c.less in
-  let found = if Array.length t.matches = 0 then [] else Array.to_list (Array.mapi (fun i m -> dense.(m.mx), (found_of t v).(i).Search.es) t.matches) in
+  let found = if Array.length t.matches = 0 then [] else Array.to_list (Array.mapi (fun i m -> dense.(m.mx), (found_of ?stop t v).(i).Search.es) t.matches) in
   q, dense, back, window @ List.map (fun (x, l) -> dense.(x), words_of t v x l) c.ins @ List.map (fun (x, p) -> dense.(x), prefix x p) c.prefixes @ found, less
 
 (* the rows of a binding [b] (of [vars + 1] words, its mask 0) with its Optionals bound, each given to [step]: a row
@@ -531,7 +531,7 @@ let fold ?(seq = false) ?(any_order = false) ?(shared = false) ?(budget = max_in
   let emit = if Array.length t.opts = 0 then step else expand v t step in
   let emit_shared = if Array.length t.opts = 0 then step else expand_shared v t step in
   let run (c : conj) =
-    let q, dense, back, sets, less = dense ?range ?words v t c in
+    let q, dense, back, sets, less = dense ?range ?words ?stop v t c in
     let checks = List.map (not_check ~budget ?stop ~spent v t (fun x -> dense.(x))) c.nots in
     let outer = Array.to_list (Array.mapi (fun d x -> d, x) back) |> List.filter (fun (_, x) -> t.outer.(x)) in
     let full env = let b = Array.make width 0 in List.iter (fun (d, x) -> b.(x) <- env.(d)) outer; b in

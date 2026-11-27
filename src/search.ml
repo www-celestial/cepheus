@@ -108,7 +108,7 @@ let of_entries (v : Store.view) p lang w =
    field inverted in memory once a view, kept for the next question on the same view *)
 let scanned = Atomic.make None
 
-let of_facts (v : Store.view) p lang w =
+let of_facts ?stop (v : Store.view) p lang w =
   let tab =
     match Atomic.get scanned with
     | Some (runs, delta, p', code, tab) when runs == v.runs && delta == v.delta && p' = p && code = Analyze.code lang -> tab
@@ -116,7 +116,14 @@ let of_facts (v : Store.view) p lang w =
       let es = ref [] in
       Store.iter_holders v p (fun e -> es := e :: !es);
       let es = Array.of_list (List.sort_uniq compare !es) in
-      let docs = Array.of_list (List.filter_map (fun e -> Option.map (fun d -> e, d) (Postings.analyze lang (Store.field_texts v e p))) (Array.to_list es)) in
+      let docs =
+        Array.of_list
+          (List.filter_map
+             (fun e ->
+               (match stop with Some s when e land 255 = 0 -> Query.check s | _ -> ());
+               Option.map (fun d -> e, d) (Postings.analyze lang (Store.field_texts v e p)))
+             (Array.to_list es))
+      in
       let ts = Sbuild.invert docs in
       let tab = Hashtbl.create (Array.length ts) in
       Array.iter (fun (t, x) -> Hashtbl.replace tab t x) ts;
@@ -144,9 +151,9 @@ let of_facts (v : Store.view) p lang w =
 (* for the tests: every field read from its facts *)
 let force_scan = ref false
 
-let field (v : Store.view) (p, w) =
+let field ?stop (v : Store.view) (p, w) =
   match Schema.search v.schema p with
-  | Some lang -> if Store.search_ready v p lang && not !force_scan then of_entries v p lang w else of_facts v p lang w
+  | Some lang -> if Store.search_ready v p lang && not !force_scan then of_entries v p lang w else of_facts ?stop v p lang w
   | None -> (
     match Schema.find v.schema p with
     | Some d -> bad "%s is not searchable: declare it with search (Text(search = \"fr\") in Cesia) first" d.name
@@ -379,11 +386,13 @@ let minus (a : scored) (b : scored) =
   { es = Array.of_list (List.rev !es); sc = Array.of_list (List.rev !sc) }
 
 (* The things that match a query in the fields [(p, weight)] of v, sorted, each with its score. *)
-let run (v : Store.view) (fields : (int * float) list) (q : string) =
+let run ?stop (v : Store.view) (fields : (int * float) list) (q : string) =
   if fields = [] then bad "a Match names one field at least";
   List.iter (fun (_, w) -> if not (w > 0. && w < infinity) then bad "a field's weight is above 0, not %g" w) fields;
   let cs = parse q in
-  let fs = List.map (field v) fields in
+  (* the question's time looked at as each term's entries are read: a search's work is its lists' *)
+  let look () = match stop with Some s -> Query.check s | None -> () in
+  let fs = List.map (fun f -> let x = field ?stop v f in { x with list = (fun t ~positions -> look (); x.list t ~positions) }) fields in
   let nmax = List.fold_left (fun m (f : fx) -> max m f.ndocs) 0 fs in
   let clause c =
     let parts = List.filter_map (alt_scores fs nmax) c.alts in

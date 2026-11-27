@@ -449,9 +449,76 @@ let disk_run seed =
   close !db;
   Snapshot.format10 := false
 
+(* ---- the threats: a huge text, long words, bad bytes, Unicode's tricks, a flood of terms, queries that explode ---- *)
+
+let threats () =
+  let db = fork empty in
+  let[@warning "-8"] [ note ] = ok (declare db [ prop "t/note" Ttext ]) in
+  ok (search db [ (note, "en") ]);
+  let add x = thing (ok (write db [ Add (-1, note, Text x) ])) (-1) in
+  let found ?timeout q =
+    match ask ?timeout (view db) { Question.vars = 1; items = [ Question.Match (-1, 0, [ (note, 1.) ], q) ]; give = [| 0 |]; sort = []; limit = 0; after = None } with
+    | Ok rows -> Ok (List.sort compare (List.map (fun r -> match r.(0) with Value.Link e -> e | _ -> -1) rows))
+    | Error e -> Error (message e)
+  in
+  let has q e = match found q with Ok l -> List.mem e l | Error _ -> false in
+  let time f = let t0 = Unix.gettimeofday () in let r = f () in r, Unix.gettimeofday () -. t0 in
+  (* a huge text: 10 MiB, its first MiB analysed and indexed, the rest kept and not searchable *)
+  let b = Buffer.create (10 lsl 20) in
+  Buffer.add_string b "early ";
+  let i = ref 0 in
+  while Buffer.length b < (1 lsl 20) + 1000 do Buffer.add_string b (Printf.sprintf "w%d " (!i mod 5000)); incr i done;
+  Buffer.add_string b "lateword ";
+  while Buffer.length b < 10 lsl 20 do Buffer.add_string b "filler " done;
+  let huge, dt = time (fun () -> add (Buffer.contents b)) in
+  Printf.printf "  a text of 10 MiB written in %.0f ms (its first MiB analysed)\n" (dt *. 1000.);
+  C.check (has "early" huge) "threats: a word of a huge text's first MiB is found";
+  C.check (not (has "lateword" huge)) "threats: a word past the first MiB is not indexed";
+  C.check (List.length (values (view db) huge note) = 1) "threats: the huge text is kept whole";
+  (* a word of 1,000 bytes: skipped, its neighbours indexed; bytes that are no UTF-8: separators *)
+  let long = add (String.make 1000 'x' ^ " neighbour") in
+  C.check (has "neighbour" long && found (String.make 1000 'x') = Ok []) "threats: a word of 1,000 bytes is skipped, its neighbour found";
+  let bad = add "\xff\xfeabc\xc3 def\x80" in
+  C.check (has "abc" bad && has "def" bad) "threats: bytes that are no UTF-8 separate words";
+  (* Unicode: canonical and compatibility equivalents are one word; default ignorables vanish; homoglyphs stay *)
+  let nfc = add "\xc3\xa9l\xc3\xa8ve" (* élève, composed *) and nfd = add "e\xcc\x81le\xcc\x80ve" (* the same, decomposed *) in
+  C.check (has "\xc3\xa9l\xc3\xa8ve" nfd && has "e\xcc\x81le\xcc\x80ve" nfc && has "eleve" nfc) "threats: NFC and NFD texts are one word, and so without accents";
+  let wide = add "\xef\xbd\x90\xef\xbd\x81\xef\xbd\x92\xef\xbd\x89\xef\xbd\x93" (* ｐａｒｉｓ *) in
+  C.check (has "paris" wide) "threats: fullwidth letters are their compatibility form";
+  let soft = add "pa\xc2\xadris" (* a soft hyphen inside *) in
+  C.check (has "paris" soft) "threats: a soft hyphen inside a word vanishes (Default_Ignorable)";
+  let zw = add "foo\xe2\x80\x8bbar" (* a zero-width space *) in
+  C.check (has "foo" zw && has "bar" zw && not (has "foobar" zw)) "threats: a zero-width space separates two words (UAX #29)";
+  let cyr = add "\xd1\x80aris" (* a Cyrillic er then Latin *) in
+  C.check (not (has "paris" cyr) && has "\xd1\x80aris" cyr) "threats: a homoglyph stays itself: Cyrillic er is not p";
+  (* a flood of terms: 100,000 distinct words in one value, then 20 values of 20,000 *)
+  let flood n k = String.concat " " (List.init n (fun j -> Printf.sprintf "f%dx%d" k j)) in
+  let f1, dt = time (fun () -> add (flood 100_000 0)) in
+  Printf.printf "  100,000 distinct words in one value: %.0f ms\n" (dt *. 1000.);
+  let _, dt = time (fun () -> ok (write db (List.init 20 (fun k -> Add (-1 - k, note, Text (flood 20_000 (k + 1))))))) in
+  Printf.printf "  20 values of 20,000 distinct words in one group: %.0f ms, the delta's changes %d\n" (dt *. 1000.) (view db).delta.dn;
+  let r, dt = time (fun () -> found "f0x99999") in
+  C.check (r = Ok [ f1 ]) "threats: after a flood of terms, a word is found";
+  Printf.printf "  a word among 500,000 terms of the delta: %.2f ms\n" (dt *. 1000.);
+  (* queries that explode: a prefix of 500,000 words, a fuzzy word over them, many clauses, a long query *)
+  let r, dt = time (fun () -> found "f*") in
+  C.check (match r with Ok l -> l <> [] | Error _ -> false) "threats: a prefix of 500,000 words answers";
+  Printf.printf "  f* over 500,000 words (128 expansions at most): %.1f ms\n" (dt *. 1000.);
+  Fuzzy.reads := 0;
+  let r, dt = time (fun () -> found "f3x1999~2") in
+  C.check (match r with Ok l -> l <> [] | Error _ -> false) "threats: a fuzzy word over 500,000 words answers";
+  Printf.printf "  f3x1999~2 over 500,000 words: %.1f ms, %d words read\n" (dt *. 1000.) !Fuzzy.reads;
+  C.check (match found (String.make 1025 'a') with Error m -> String.length m > 0 | Ok _ -> false) "threats: a query of 1,025 bytes is refused";
+  C.check (match found (String.concat " " (List.init 65 (fun i -> Printf.sprintf "w%d" i))) with Error _ -> true | Ok _ -> false) "threats: 65 clauses are refused";
+  C.check (match found "-early" with Error _ -> true | Ok _ -> false) "threats: a query of -words only is refused";
+  C.check (found "the of" = Ok []) "threats: a query of stop words only matches nothing";
+  let r = found ~timeout:0.001 (String.concat " OR " (List.init 30 (fun k -> Printf.sprintf "f%d*" k))) in
+  C.check (match r with Error m -> String.length m > 7 && String.sub m 0 7 = "timeout" | Ok _ -> false)
+    "threats: a search past its time stops with Timeout (%s)" (match r with Error m -> m | Ok l -> string_of_int (List.length l) ^ " rows")
+
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done;
+  if !one >= 0 then (run !one; disk_run !one) else begin threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions, %d steps on a disk\n" !list_checks !ready !unready !query_checks !disk_checks;
   C.finish "search"

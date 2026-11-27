@@ -19,42 +19,80 @@ let[@inline] vowel c = c = 0x61 || c = 0x65 || c = 0x69 || c = 0x6F || c = 0x75 
 
 let[@inline] code (s : string) k = Char.code (String.unsafe_get s k)
 
-(* whether the word ends with s, ending at [e] *)
+(* whether the word ends with s, ending at [e] (compared from the last letter, where most suffixes differ); the
+   steps use loops, not local closures, which would be allocated at each call *)
 let ends_at st e s =
   let k = String.length s in
-  k <= e && (let rec go j = j >= k || (st.w.(e - k + j) = code s j && go (j + 1)) in go 0)
+  k <= e
+  && begin
+    let j = ref (k - 1) and base = e - k in
+    while !j >= 0 && Array.unsafe_get st.w (base + !j) = code s !j do decr j done;
+    !j < 0
+  end
 
 let ends st s = ends_at st st.n s
 
 (* the suffix from [at] replaced by s *)
 let set st at s =
-  String.iteri (fun j c -> st.w.(at + j) <- Char.code c) s;
+  for j = 0 to String.length s - 1 do st.w.(at + j) <- code s j done;
   st.n <- at + String.length s
 
-(* the longest suffix of the list (sorted longest first) that the word has, as its index, or -1 *)
-let longest st (l : string array) =
-  let r = ref (-1) and k = ref 0 in
-  while !r < 0 && !k < Array.length l do
-    if ends st l.(!k) then r := !k;
-    incr k
+(* a suffix list (longest first) and, for each last letter, the indices of the suffixes that end with it *)
+type table = { sfx : string array; by_last : int array array }
+
+let table (sfx : string array) =
+  let by = Array.make 128 [||] in
+  for k = Array.length sfx - 1 downto 0 do
+    let c = code sfx.(k) (String.length sfx.(k) - 1) in
+    by.(c) <- Array.append [| k |] by.(c)
   done;
-  !r
+  { sfx; by_last = by }
+
+(* the longest suffix of the table that the word has, as its index, or -1 *)
+let longest st tb =
+  if st.n = 0 then -1
+  else begin
+    let c = st.w.(st.n - 1) in
+    if c >= 128 then -1
+    else begin
+      let l = tb.by_last.(c) in
+      let r = ref (-1) and k = ref 0 in
+      while !r < 0 && !k < Array.length l do
+        if ends st tb.sfx.(l.(!k)) then r := l.(!k);
+        incr k
+      done;
+      !r
+    end
+  end
 
 (* the whole word is s *)
 let is st s = st.n = String.length s && ends st s
 
+(* whether the word starts with s *)
+let starts st s =
+  let k = String.length s in
+  k <= st.n
+  && begin
+    let j = ref 0 in
+    while !j < k && st.w.(!j) = code s !j do incr j done;
+    !j = k
+  end
+
 (* the index after the first vowel at or after i, then after the first non-vowel: where a region starts, or -1 *)
 let region st i =
-  let n = st.n in
-  let rec v i = if i >= n then -1 else if vowel st.w.(i) then nv (i + 1) else v (i + 1)
-  and nv i = if i >= n then -1 else if vowel st.w.(i) then nv (i + 1) else i + 1 in
-  v i
+  let n = st.n and k = ref i in
+  while !k < n && not (vowel st.w.(!k)) do incr k done;
+  while !k < n && vowel st.w.(!k) do incr k done;
+  if !k < n then !k + 1 else -1
 
 (* a short syllable ends at e: a non-vowel other than w, x, Y after a vowel after a non-vowel; or a non-vowel
    after a vowel that starts the word; or "past" *)
 let shortv st e =
   let w = st.w in
-  (e >= 3 && (let c = w.(e - 1) in not (vowel c || c = 0x77 || c = 0x78 || c = 0x59)) && vowel w.(e - 2) && not (vowel w.(e - 3)))
+  (e >= 3
+   && (let c = w.(e - 1) in not (vowel c || c = 0x77 || c = 0x78 || c = 0x59))
+   && vowel w.(e - 2)
+   && not (vowel w.(e - 3)))
   || (e = 2 && (not (vowel w.(1))) && vowel w.(0))
   || ends_at st e "past"
 
@@ -80,9 +118,11 @@ let prefixes = [| "univers"; "commun"; "gener"; "arsen"; "later"; "emerg"; "orga
 let mark_regions st =
   st.p1 <- st.n;
   st.p2 <- st.n;
-  let starts s = String.length s <= st.n && (let rec go j = j >= String.length s || (st.w.(j) = code s j && go (j + 1)) in go 0) in
-  let p = ref (-1) in
-  Array.iter (fun s -> if !p < 0 && starts s then p := String.length s) prefixes;
+  let p = ref (-1) and k = ref 0 in
+  while !p < 0 && !k < Array.length prefixes do
+    if starts st prefixes.(!k) then p := String.length prefixes.(!k);
+    incr k
+  done;
   let p1 = if !p >= 0 then !p else region st 0 in
   if p1 >= 0 then begin
     st.p1 <- p1;
@@ -90,7 +130,10 @@ let mark_regions st =
     if p2 >= 0 then st.p2 <- p2
   end
 
-let has_vowel st i j = let rec go k = k < j && (vowel st.w.(k) || go (k + 1)) in go i
+let has_vowel st i j =
+  let k = ref i in
+  while !k < j && not (vowel st.w.(!k)) do incr k done;
+  !k < j
 
 let step_1a st =
   if ends st "'s'" then st.n <- st.n - 3 else if ends st "'s" then st.n <- st.n - 2 else if ends st "'" then st.n <- st.n - 1;
@@ -99,14 +142,22 @@ let step_1a st =
   else if ends st "us" || ends st "ss" then ()
   else if ends st "s" then (if st.n >= 3 && has_vowel st 0 (st.n - 2) then st.n <- st.n - 1)
 
-let doubles = [| "bb"; "dd"; "ff"; "gg"; "mm"; "nn"; "pp"; "rr"; "tt" |]
+(* the word ends with bb dd ff gg mm nn pp rr or tt *)
+let ends_double st =
+  let n = st.n in
+  n >= 2
+  && st.w.(n - 1) = st.w.(n - 2)
+  && (match st.w.(n - 1) with 0x62 | 0x64 | 0x66 | 0x67 | 0x6D | 0x6E | 0x70 | 0x72 | 0x74 -> true | _ -> false)
+
+(* the word up to [s] is exactly p *)
+let is_before st s p = s = String.length p && ends_at st s p
 
 (* after ed, edly, ing or ingly is found at [s]: delete it if a vowel comes before, then tidy the end *)
 let step_1b_ed st s =
   if has_vowel st 0 s then begin
     st.n <- s;
     if ends st "at" || ends st "bl" || ends st "iz" then set st st.n "e"
-    else if Array.exists (fun d -> ends st d) doubles then begin
+    else if ends_double st then begin
       let aeo c = c = 0x61 || c = 0x65 || c = 0x6F in
       if not (st.n = 3 && aeo st.w.(0)) then st.n <- st.n - 1
     end
@@ -117,17 +168,17 @@ let step_1b st =
   if ends st "eedly" || ends st "eed" then begin
     let s = st.n - (if ends st "eedly" then 5 else 3) in
     if s >= st.p1 then begin
-      let exact p = s = String.length p && ends_at st s p in
-      if not (exact "proc" || exact "exc" || exact "succ") then set st s "ee"
+      if not (is_before st s "proc" || is_before st s "exc" || is_before st s "succ") then set st s "ee"
     end
   end
   else if ends st "ingly" then step_1b_ed st (st.n - 5)
   else if ends st "edly" then step_1b_ed st (st.n - 4)
   else if ends st "ing" then begin
     let s = st.n - 3 in
-    let at_start p = s = String.length p && ends_at st s p in
     let special =
-      if at_start "inn" || at_start "out" || at_start "cann" || at_start "herr" || at_start "earr" || at_start "even" then true
+      if is_before st s "inn" || is_before st s "out" || is_before st s "cann" || is_before st s "herr"
+         || is_before st s "earr" || is_before st s "even"
+      then true
       else if ends_at st s "y" then begin
         (* dying, lying, tying, vying: a non-vowel then ying, the whole word *)
         if s = 2 && not (vowel st.w.(0)) then (set st 1 "ie"; true) else false
@@ -143,7 +194,10 @@ let step_1c st =
   if n >= 3 && (st.w.(n - 1) = 0x79 || st.w.(n - 1) = 0x59) && not (vowel st.w.(n - 2)) then st.w.(n - 1) <- 0x69
 
 (* a suffix list, longest first, with what replaces each one *)
-let sorted l = let a = Array.of_list l in Array.stable_sort (fun (x, _) (y, _) -> Int.compare (String.length y) (String.length x)) a; a
+let sorted l =
+  let a = Array.of_list l in
+  Array.stable_sort (fun (x, _) (y, _) -> Int.compare (String.length y) (String.length x)) a;
+  a
 
 let step_2_list =
   sorted
@@ -153,9 +207,10 @@ let step_2_list =
       ("biliti", "ble"); ("bli", "ble"); ("ogist", "og"); ("ogi", "og"); ("fulli", "ful"); ("lessli", "less");
       ("li", "") ]
 
-let step_2_suffixes = Array.map fst step_2_list
+let step_2_suffixes = table (Array.map fst step_2_list)
 
-let valid_li c = c = 0x63 || c = 0x64 || c = 0x65 || c = 0x67 || c = 0x68 || c = 0x6B || c = 0x6D || c = 0x6E || c = 0x72 || c = 0x74
+(* c d e g h k m n r t *)
+let valid_li c = match c with 0x63 | 0x64 | 0x65 | 0x67 | 0x68 | 0x6B | 0x6D | 0x6E | 0x72 | 0x74 -> true | _ -> false
 
 let step_2 st =
   let k = longest st step_2_suffixes in
@@ -174,7 +229,7 @@ let step_3_list =
     [ ("tional", "tion"); ("ational", "ate"); ("alize", "al"); ("icate", "ic"); ("iciti", "ic"); ("ical", "ic");
       ("ful", ""); ("ness", ""); ("ative", "") ]
 
-let step_3_suffixes = Array.map fst step_3_list
+let step_3_suffixes = table (Array.map fst step_3_list)
 
 let step_3 st =
   let k = longest st step_3_suffixes in
@@ -185,7 +240,7 @@ let step_3 st =
   end
 
 let step_4_suffixes =
-  Array.map fst
+  table @@ Array.map fst
     (sorted
        (List.map (fun s -> (s, ""))
           [ "al"; "ance"; "ence"; "er"; "ic"; "able"; "ible"; "ant"; "ement"; "ment"; "ent"; "ism"; "ate"; "iti"; "ous";
@@ -194,7 +249,7 @@ let step_4_suffixes =
 let step_4 st =
   let k = longest st step_4_suffixes in
   if k >= 0 then begin
-    let sfx = step_4_suffixes.(k) in
+    let sfx = step_4_suffixes.sfx.(k) in
     let s = st.n - String.length sfx in
     if s >= st.p2 then begin
       if sfx = "ion" then (if s > 0 && (st.w.(s - 1) = 0x73 || st.w.(s - 1) = 0x74) then st.n <- s)
@@ -215,8 +270,11 @@ let step_5 st =
 
 let stem (w : int array) n =
   let st = { w; n; p1 = n; p2 = n } in
-  let exc = ref (-1) in
-  Array.iteri (fun k (x, _) -> if !exc < 0 && is st x then exc := k) exception1;
+  let exc = ref (-1) and k = ref 0 in
+  while !exc < 0 && !k < Array.length exception1 do
+    if is st (fst exception1.(!k)) then exc := !k;
+    incr k
+  done;
   if !exc >= 0 then begin
     set st 0 (snd exception1.(!exc));
     st.n

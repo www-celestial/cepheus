@@ -97,3 +97,16 @@
  (libraries cepheus cepheus_server check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+; The text analyzer and the Levenshtein automata (test/analyze_test.ml), with the samples of test/data. With
+; --full DIR it also reads the downloaded files (see the test's header); with --bench it measures iter.
+(executable
+ (name analyze_test)
+ (modules analyze_test)
+ (libraries cepheus unix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+(rule
+ (alias runtest)
+ (deps (glob_files data/*))
+ (action (run %{exe:analyze_test.exe} --data data)))

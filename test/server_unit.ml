@@ -606,6 +606,8 @@ let rights_kinds () =
   (* every operator under rights per kind, on random questions: denied when any pattern, those inside Not and Or too,
      names a kind the token may not read (16 and 17 read, 18 not); else the rows a write token gets, in the same
      order, whatever Sort, Limit and After a client sends (a cursor made by hand included) *)
+  (* 16 and 18 searchable: a Match reads its fields as a pattern reads its property *)
+  check (ok (write w [ Add (16, Schema.p_search, Text "simple"); Add (18, Schema.p_search, Text "simple") ])) "kinds: two searchable fields";
   for i = 1 to 30 do ignore (write w [ Add (-1, 16, Text (Printf.sprintf "n%d" (i mod 7))); Add (-1, 17, Int (i mod 5)); Add (-1, 18, Text (Printf.sprintf "s%d" (i mod 3))) ]) done;
   let r = Rng.make 41 in
   let leaks = ref 0 and denials = ref 0 and answered = ref 0 in
@@ -627,6 +629,12 @@ let rights_kinds () =
     (* an Optional, read like a pattern; a Less between the question's variables *)
     if Rng.int r 3 = 0 then (let p = pk () in uses := p :: !uses; extra := Ask.Optional { e = Var 0; p; v = Var (fresh ()) } :: !extra);
     if Rng.int r 4 = 0 then extra := Ask.Less_or_equal (1, 1) :: !extra;
+    (* a Match on a searchable field: denied when its field's kind is not read, the same rows otherwise *)
+    if Rng.int r 3 = 0 then begin
+      let f = if Rng.bool r then 16 else 18 in
+      uses := f :: !uses;
+      extra := Ask.Match (-1, 0, [ (f, 1.) ], Printf.sprintf "n%d OR s%d" (Rng.int r 7) (Rng.int r 3)) :: !extra
+    end;
     let q = { Query.vars = !vars; where = [ { e = Var 0; p = top; v = Var 1 } ]; ranges = [] } in
     let order =
       if Rng.bool r then Top.none
@@ -1063,8 +1071,8 @@ let versions () =
   in
   let welcome = function Wire.Welcome _ -> true | _ -> false in
   check (welcome (hello 1) && welcome (hello 2) && welcome (hello 3) && welcome (hello 4) && welcome (hello 5) && welcome (hello 6) && welcome (hello 7)
-         && welcome (hello 8) && welcome (hello 9) && welcome (hello 10)) "versions: a server speaks 1 to 10";
-  check (match hello 11 with Wire.Err { code = "version"; _ } -> true | _ -> false) "versions: and refuses 11";
+         && welcome (hello 8) && welcome (hello 9) && welcome (hello 10) && welcome (hello 11)) "versions: a server speaks 1 to 11";
+  check (match hello 12 with Wire.Err { code = "version"; _ } -> true | _ -> false) "versions: and refuses 12";
   (* a program against a server of protocol 1 *)
   let base = try Sys.getenv "CEPHEUS_TMP" with Not_found -> Filename.get_temp_dir_name () in
   let path = Filename.concat base (Printf.sprintf "cph-v1-%d.sock" (Unix.getpid ())) in
@@ -1105,7 +1113,7 @@ let versions () =
       done) () in
   (match Client.connect (Client.Unix_socket path) "cph_r" with
    | Ok c ->
-     check (c.spoken = 1 && List.rev !seen = [ 10; 9; 8; 7; 6; 5; 4; 3; 2; 1 ]) "versions: a program connects again in 1 to a server of 1 (spoke %s)" (String.concat "," (List.map string_of_int (List.rev !seen)));
+     check (c.spoken = 1 && List.rev !seen = [ 11; 10; 9; 8; 7; 6; 5; 4; 3; 2; 1 ]) "versions: a program connects again in 1 to a server of 1 (spoke %s)" (String.concat "," (List.map string_of_int (List.rev !seen)));
      (* an Incr to a server of protocol 3 or older is refused in the program, never sent; a write without it is sent *)
      let db = { Client.handle = 0; group = 0; props = []; local = None; wants_local = false; retry_at = 0. } in
      check (Client.write c db [ Resolve.Incr (65536, 16, 1, None) ] = Error { code = "invalid"; message = Client.no_incr } && c.serial = 0)

@@ -8,9 +8,9 @@
      R'_0 = (R_0 << 1) & M
      R'_k = ((R_k << 1) & M) | R_{k-1} (insertion) | (R_{k-1} << 1) (substitution) | (R'_{k-1} << 1) (deletion)
    With transpositions (optimal string alignment: an adjacent swap costs 1, as Lucene's FuzzyQuery does by
-   default), T_k marks a swap begun: T'_k = R_{k-1} & (M >> 1) (pattern.(i + 1) read at i), and R'_k gains
-   (T_k & M) << 2 (pattern.(i) read next). The word is within distance k when bit m (the pattern's length) of R_k
-   is set.
+   default), bit i of T_k marks a swap begun at i, pattern.(i + 1) read there: T'_k = R_{k-1} & (M >> 2); and R'_k
+   gains (T_k & (M >> 1)) << 2, pattern.(i) read next. The word is within distance k when bit m (the pattern's
+   length) of R_k is set; its distance is the least such k.
 
    Every reachable position i after n code points has |i - n| <= d, so each R_k is kept as the 2d + 1 bits of the
    band [n - d, n + d] (Schulz and Mihov, "Fast string correction with Levenshtein automata", IJDAR 5(1), 2002,
@@ -84,7 +84,10 @@ let add t key =
       H.add t.ids key s;
       s
 
-(* the state after code point c (of class [cls]) from the packed state [key]; 0 is the dead state *)
+(* The packed state after code point c (-1: a code point the pattern does not hold) from the packed state [key], or
+   -1 for the dead state. Bit j of a band is position b + j, b = n - d before the step and b' = b + 1 after it:
+   so the shift left by one of the formulas above keeps a bit where it is, a position kept (insertion) moves one bit
+   right, and M is taken relative to b'. *)
 let step t key c =
   let w = width t and d = t.d in
   let n = key lsr 32 in
@@ -213,7 +216,9 @@ let utf8 c =
    extension of a shorter prefix, found by stepping back, and a binary search finds it. The states along the
    current word are kept, so the next word resumes from its common prefix with this one. *)
 let walk t ~n ~word f =
-  let get i = incr reads; word i in
+  (* the last word read is kept: a seek often ends on the word it read last *)
+  let last_i = ref (-1) and last_w = ref "" in
+  let get i = if i <> !last_i then begin incr reads; last_i := i; last_w := word i end; !last_w in
   (* states.(k): the state after the first k code points of [cur]; offs.(k): their bytes *)
   let states = ref (Array.make 64 1) and offs = ref (Array.make 64 0) in
   let cur = ref "" and depth = ref 0 in
@@ -227,9 +232,16 @@ let walk t ~n ~word f =
     !states.(!depth) <- st;
     !offs.(!depth) <- o
   in
-  (* the first index in [lo, n) whose word is >= target *)
+  (* the first index in [lo, n) whose word is >= target: a galloping search (Bentley and Yao 1976), the bound
+     doubled from lo until a word is >= target, then a binary search below it, so a near target costs few reads *)
   let seek lo target =
-    let lo = ref lo and hi = ref n in
+    let lo = ref lo and hi = ref n and step = ref 1 and go = ref true in
+    while !go do
+      let p = !lo + !step - 1 in
+      if p >= n then go := false
+      else if String.compare (get p) target >= 0 then (hi := p; go := false)
+      else (lo := p + 1; step := 2 * !step)
+    done;
     while !lo < !hi do
       let mid = (!lo + !hi) lsr 1 in
       if String.compare (get mid) target < 0 then lo := mid + 1 else hi := mid

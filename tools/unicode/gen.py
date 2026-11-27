@@ -18,7 +18,7 @@ points and Python's toNFKC_Casefold of each), so that the OCaml code is checked 
 The tables are one string of bytes, written as base64 text: a per-code-point table is three levels of blocks
 (identical blocks stored once, the block sizes those that make the table smallest), read by three lookups:
   prop: bits 0-4 the Word_Break value (UAX #29), bit 5 Extended_Pictographic, bit 6 a letter or a digit (general
-        category L* or N*);
+        category L* or N*); prop_ascii repeats it for U+0000-007F, one byte each, read directly;
   norm: bit 0 Changes_When_NFKC_Casefolded, bits 1-2 NFC_Quick_Check (0 Yes, 1 Maybe, 2 No), bit 3 a canonical
         decomposition (Hangul syllables excepted), bit 4 changed by diacritic stripping, bit 5 a combining class
         other than 0, bit 6 U+0345 in its NFKD (a text that holds it is folded by way of NFKC, see below),
@@ -43,6 +43,16 @@ NCP = 0x110000
 WB = ["Other", "CR", "LF", "Newline", "Extend", "ZWJ", "Regional_Indicator", "Format", "Katakana", "Hebrew_Letter",
       "ALetter", "Single_Quote", "Double_Quote", "MidNumLet", "MidLetter", "MidNum", "Numeric", "ExtendNumLet",
       "WSegSpace"]
+
+# the bits of the norm table, as analyze.ml reads them
+NORM_BITS = [("fold", 1, "Changes_When_NFKC_Casefolded"),
+             ("qc", 6, "NFC_Quick_Check: 2 Maybe, 4 No, 0 Yes"),
+             ("maybe", 2, "NFC_Quick_Check Maybe"),
+             ("decomp", 8, "a canonical decomposition, Hangul syllables excepted"),
+             ("strip", 16, "changed by diacritic stripping"),
+             ("ccc", 32, "a combining class other than 0"),
+             ("nfkc", 64, "U+0345 in its NFKD: a text that holds it is folded by way of its NFKC"),
+             ("compat", 128, "a compatibility decomposition, other than the canonical one")]
 
 # the blocks of combining marks that diacritic stripping removes
 STRIP_BLOCKS = [(0x0300, 0x036F), (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF), (0x20D0, 0x20FF), (0xFE20, 0xFE2F)]
@@ -378,6 +388,8 @@ def main():
     blob.const("fold_max", max(len(m) for m in fold_entries.values()), "the most code points one code point folds to")
     blob.const("decomp_max", max(len(m) for m in full_decomp.values()),
                "the most code points of one canonical decomposition")
+    blob.const("kdecomp_max", max(len(m) for m in compat_decomp.values()),
+               "the most code points of one compatibility decomposition")
     three_level(blob, "prop", prop, 1)
     blob.part("prop_ascii", bytes(prop[:128]), "prop of the ASCII code points, one byte each, read directly")
     three_level(blob, "norm", norm, 1)
@@ -398,8 +410,14 @@ def main():
     with open(out, "w", encoding="utf-8") as f:
         f.write(HEADER)
         f.write("let unicode_version = \"%s\"\n\n" % VERSION)
-        f.write("(* the Word_Break values, by their number in the prop table *)\n")
-        f.write("let wb_values = [| %s |]\n\n" % "; ".join('"%s"' % x for x in WB))
+        f.write("(* the Word_Break values, as the prop table numbers them (bits 0-4) *)\n")
+        for k, x in enumerate(WB):
+            f.write("let wb_%s = %d\n" % (x.lower(), k))
+        f.write("\n(* the other bits of prop *)\nlet prop_extpict = %d\nlet prop_letter = %d\n" % (1 << 5, 1 << 6))
+        f.write("\n(* the bits of norm *)\n")
+        for name, bit, what in NORM_BITS:
+            f.write("let norm_%s = %d (* %s *)\n" % (name, bit, what))
+        f.write("\n")
         f.write(blob.ocaml())
     sys.stderr.write("gen.py: %s written, %d bytes of tables; %d code points fold to something else, %d have a "
                      "canonical decomposition, %d primary composites\n"
@@ -423,25 +441,17 @@ def main():
              0xFE20, 0x0F39, 0x1039, 0x0670, 0x0651, 0x064B, 0x13A0, 0xAB70, 0x10400, 0x10428, 0x1E900, 0x1E922,
              0xE0001, 0xE0100, 0xFE0F, 0x1F600, 0x1F1E6, 0x1F1EB, 0xFF21, 0xFF41, 0x2160, 0x24B6, 0x1D400]))
         with open(expect + "/fold_str.txt", "w", encoding="utf-8") as f:
-            f.write("# random strings and toNFKC_Casefold of their NFD by Python (unicodedata %s), seed 29\n"
+            f.write("# random strings and their toNFKC_Casefold by Python (unicodedata %s), seed 29\n"
                     % unicodedata.unidata_version)
-            differ = 0
             for _ in range(30000):
                 s = "".join(chr(rng.choice(pool)) for _ in range(rng.randint(1, 8)))
-                want = py_fold(unicodedata.normalize("NFD", s))
-                if want != py_fold(s):
-                    differ += 1
-                f.write("%s;%s\n" % (" ".join("%04X" % ord(c) for c in s), " ".join("%04X" % ord(c) for c in want)))
-            # and strings of Greek with the iota subscript, where folding NFD first matters
+                f.write("%s;%s\n" % (" ".join("%04X" % ord(c) for c in s), " ".join("%04X" % ord(c) for c in py_fold(s))))
+            # and strings of Greek with the iota subscript, where the fold of a text is not that of each code point
             greek = [0x3B1, 0x3B7, 0x3C9, 0x391, 0x399, 0x345, 0x300, 0x301, 0x313, 0x314, 0x342, 0x316, 0x323, 0x1F80,
-                     0x1FB3, 0x1FBC, 0x1FC3, 0x1FF3, 0x1F00, 0x1FB4, 0x1F88]
+                     0x1FB3, 0x1FBC, 0x1FC3, 0x1FF3, 0x1F00, 0x1FB4, 0x1F88, 0x37A, 0x1D6A8]
             for _ in range(10000):
                 s = "".join(chr(rng.choice(greek)) for _ in range(rng.randint(1, 6)))
-                want = py_fold(unicodedata.normalize("NFD", s))
-                if want != py_fold(s):
-                    differ += 1
-                f.write("%s;%s\n" % (" ".join("%04X" % ord(c) for c in s), " ".join("%04X" % ord(c) for c in want)))
-            sys.stderr.write("gen.py: %d of the random strings fold otherwise without NFD first\n" % differ)
+                f.write("%s;%s\n" % (" ".join("%04X" % ord(c) for c in s), " ".join("%04X" % ord(c) for c in py_fold(s))))
             # the literal definition (each code point mapped, then NFC) differs from py_fold on such strings
             literal = 0
             rng2 = random.Random(31)

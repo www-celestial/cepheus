@@ -31,26 +31,68 @@ let c_H = 0x48
 
 let[@inline] code (s : string) k = Char.code (String.unsafe_get s k)
 
+(* whether the word ends with s, ending at [e] (compared from the last letter, where most suffixes differ); the
+   steps use loops, not local closures, which would be allocated at each call *)
 let ends_at st e s =
   let k = String.length s in
-  k <= e && (let rec go j = j >= k || (st.w.(e - k + j) = code s j && go (j + 1)) in go 0)
+  k <= e
+  && begin
+    let j = ref (k - 1) and base = e - k in
+    while !j >= 0 && Array.unsafe_get st.w (base + !j) = code s !j do decr j done;
+    !j < 0
+  end
 
 let ends st s = ends_at st st.n s
 
 let set st at s =
-  String.iteri (fun j c -> st.w.(at + j) <- Char.code c) s;
+  for j = 0 to String.length s - 1 do st.w.(at + j) <- code s j done;
   st.n <- at + String.length s
 
-(* the longest suffix of the list (sorted longest first) that the word has and that starts at [lim] or after, as
-   its index, or -1 *)
-let longest_from st lim (l : string array) =
-  let r = ref (-1) and k = ref 0 in
-  while !r < 0 && !k < Array.length l do
-    let s = l.(!k) in
-    if st.n - String.length s >= lim && ends st s then r := !k;
-    incr k
+(* whether the word starts with s *)
+let starts st s =
+  let k = String.length s in
+  k <= st.n
+  && begin
+    let j = ref 0 in
+    while !j < k && st.w.(!j) = code s !j do incr j done;
+    !j = k
+  end
+
+(* the index after the first vowel at or after i, then after the first non-vowel: where a region starts, or -1 *)
+let region st i =
+  let n = st.n and k = ref i in
+  while !k < n && not (vowel st.w.(!k)) do incr k done;
+  while !k < n && vowel st.w.(!k) do incr k done;
+  if !k < n then !k + 1 else -1
+
+(* a suffix list (longest first) and, for each last letter, the indices of the suffixes that end with it *)
+type table = { sfx : string array; by_last : int array array }
+
+let table (sfx : string array) =
+  let by = Array.make 256 [||] in
+  for k = Array.length sfx - 1 downto 0 do
+    let c = code sfx.(k) (String.length sfx.(k) - 1) in
+    by.(c) <- Array.append [| k |] by.(c)
   done;
-  !r
+  { sfx; by_last = by }
+
+(* the longest suffix of the table that the word has and that starts at [lim] or after, as its index, or -1 *)
+let longest_from st lim tb =
+  if st.n = 0 then -1
+  else begin
+    let c = st.w.(st.n - 1) in
+    if c >= 256 then -1
+    else begin
+      let l = tb.by_last.(c) in
+      let r = ref (-1) and k = ref 0 in
+      while !r < 0 && !k < Array.length l do
+        let s = tb.sfx.(l.(!k)) in
+        if st.n - String.length s >= lim && ends st s then r := l.(!k);
+        incr k
+      done;
+      !r
+    end
+  end
 
 (* a list of suffixes, or of suffixes with what to do, longest first *)
 let longest_first len l = let a = Array.of_list l in Array.stable_sort (fun x y -> Int.compare (len y) (len x)) a; a
@@ -62,11 +104,14 @@ let sorted_pairs l = longest_first (fun (s, _) -> String.length s) l
 let elision_char c = match c with 0x63 | 0x64 | 0x6A | 0x6C | 0x6D | 0x6E | 0x73 | 0x74 | 0x7A -> true | _ -> false
 
 (* a leading c' d' j' l' m' n' s' t' z' or qu', when something follows *)
+let cut st k =
+  Array.blit st.w k st.w 0 (st.n - k);
+  st.n <- st.n - k
+
 let elisions st =
   let w = st.w in
-  let cut k = Array.blit w k w 0 (st.n - k); st.n <- st.n - k in
-  if st.n > 2 && elision_char w.(0) && w.(1) = 0x27 then cut 2
-  else if st.n > 3 && w.(0) = 0x71 && w.(1) = 0x75 && w.(2) = 0x27 then cut 3
+  if st.n > 2 && elision_char w.(0) && w.(1) = 0x27 then cut st 2
+  else if st.n > 3 && w.(0) = 0x71 && w.(1) = 0x75 && w.(2) = 0x27 then cut st 3
 
 let insert st at c =
   Array.blit st.w at st.w (at + 1) (st.n - at);
@@ -99,26 +144,21 @@ let prelude st =
 
 let mark_regions st =
   let w = st.w and n = st.n in
-  let starts s = String.length s <= n && (let rec go j = j >= String.length s || (w.(j) = code s j && go (j + 1)) in go 0) in
   st.pv <- n;
   st.p1 <- n;
   st.p2 <- n;
   (if n >= 3 && vowel w.(0) && vowel w.(1) then st.pv <- 3
-   else if starts "par" || starts "col" || starts "tap" then st.pv <- 3
-   else if starts "ni" && n >= 3 && vowel w.(2) then st.pv <- 3
+   else if starts st "par" || starts st "col" || starts st "tap" then st.pv <- 3
+   else if starts st "ni" && n >= 3 && vowel w.(2) then st.pv <- 3
    else begin
-     let rec go i = if i < n then (if vowel w.(i) then st.pv <- i + 1 else go (i + 1)) in
-     go 1
+     let i = ref 1 in
+     while !i < n && not (vowel w.(!i)) do incr i done;
+     if !i < n then st.pv <- !i + 1
    end);
-  let region i =
-    let rec v i = if i >= n then -1 else if vowel w.(i) then nv (i + 1) else v (i + 1)
-    and nv i = if i >= n then -1 else if vowel w.(i) then nv (i + 1) else i + 1 in
-    v i
-  in
-  let p1 = region 0 in
+  let p1 = region st 0 in
   if p1 >= 0 then begin
     st.p1 <- p1;
-    let p2 = region p1 in
+    let p2 = region st p1 in
     if p2 >= 0 then st.p2 <- p2
   end
 
@@ -169,10 +209,12 @@ let std_list =
          ([ "emment" ], Emment);
          ([ "ment"; "ments" ], Ment) ])
 
-let std_suffixes = Array.map fst std_list
+let std_suffixes = table (Array.map fst std_list)
 
-let ement_suffixes = [| "i\xe8r"; "I\xe8r"; "eus"; "abl"; "iqU"; "iv" |]
-let ite_suffixes = [| "abil"; "ic"; "iv" |]
+let ement_list = [| "i\xe8r"; "I\xe8r"; "eus"; "abl"; "iqU"; "iv" |]
+let ement_suffixes = table ement_list
+let ite_list = [| "abil"; "ic"; "iv" |]
+let ite_suffixes = table ite_list
 
 let oux_ending c = match c with 0x62 | 0x68 | 0x6A | 0x6C | 0x6E | 0x70 -> true | _ -> false
 
@@ -198,7 +240,7 @@ let standard_suffix st =
           st.n <- s;
           let j = longest_from st 0 ement_suffixes in
           (if j >= 0 then begin
-             let x = ement_suffixes.(j) in
+             let x = ement_list.(j) in
              let s2 = st.n - String.length x in
              match x with
              | "iv" -> if r2 st s2 then (st.n <- s2; if ends st "at" && r2 st (st.n - 2) then st.n <- st.n - 2)
@@ -214,7 +256,7 @@ let standard_suffix st =
           st.n <- s;
           let j = longest_from st 0 ite_suffixes in
           (if j >= 0 then begin
-             let x = ite_suffixes.(j) in
+             let x = ite_list.(j) in
              let s2 = st.n - String.length x in
              match x with
              | "abil" -> if r2 st s2 then st.n <- s2 else set st s2 "abl"
@@ -244,11 +286,13 @@ let standard_suffix st =
     | Ment -> if s > 0 && vowel st.w.(s - 1) && rv st (s - 1) then st.n <- s; false
   end
 
-let i_verb_suffixes =
+let i_verb_list =
   sorted
     [ "\xeemes"; "\xeet"; "\xeetes"; "i"; "ie"; "ies"; "ir"; "ira"; "irai"; "iraIent"; "irais"; "irait"; "iras";
       "irent"; "irez"; "iriez"; "irions"; "irons"; "iront"; "is"; "issaIent"; "issais"; "issait"; "issant";
       "issante"; "issantes"; "issants"; "isse"; "issent"; "isses"; "issez"; "issiez"; "issions"; "issons"; "it" ]
+
+let i_verb_suffixes = table i_verb_list
 
 (* within RV, and the letter before it within RV too: not H, a non-vowel *)
 let i_verb_suffix st =
@@ -257,7 +301,7 @@ let i_verb_suffix st =
     let k = longest_from st st.pv i_verb_suffixes in
     k >= 0
     && begin
-      let s = st.n - String.length i_verb_suffixes.(k) in
+      let s = st.n - String.length i_verb_list.(k) in
       s - 1 >= st.pv && st.w.(s - 1) <> c_H && (not (vowel st.w.(s - 1))) && (st.n <- s; true)
     end
   end
@@ -278,7 +322,7 @@ let verb_list =
          ([ "ais"; "aise"; "aises" ], Ais);
          ([ "eais" ], Eais) ])
 
-let verb_suffixes = Array.map fst verb_list
+let verb_suffixes = table (Array.map fst verb_list)
 
 (* the suffix within RV; what it checks before it may lie before RV *)
 let verb_suffix st =
@@ -304,16 +348,20 @@ let verb_suffix st =
 
 let keep_with_s c = match c with 0x61 | 0x69 | 0x6F | 0x75 | 0xE8 | 0x73 -> true | _ -> false
 
+let residual_suffixes = table [| "I\xe8re"; "i\xe8re"; "Ier"; "ier"; "e" |]
+
 let residual_suffix st =
-  if ends st "s" && st.n >= 2 && ((st.n >= 3 && st.w.(st.n - 3) = c_H && st.w.(st.n - 2) = 0x69) || not (keep_with_s st.w.(st.n - 2)))
-  then st.n <- st.n - 1;
+  (* a final s goes, but after a, i, o, u, è or s (an i of Hi, from ï, does not keep it) *)
+  let n = st.n in
+  if ends st "s" && n >= 2 && ((n >= 3 && st.w.(n - 3) = c_H && st.w.(n - 2) = 0x69) || not (keep_with_s st.w.(n - 2)))
+  then st.n <- n - 1;
   if st.n >= st.pv then begin
     if ends st "ion" && st.n - 3 >= st.pv then begin
       let s = st.n - 3 in
       if r2 st s && s - 1 >= st.pv && (st.w.(s - 1) = 0x73 || st.w.(s - 1) = 0x74) then st.n <- s
     end
     else begin
-      let k = longest_from st st.pv [| "I\xe8re"; "i\xe8re"; "Ier"; "ier"; "e" |] in
+      let k = longest_from st st.pv residual_suffixes in
       if k >= 0 then (if k = 4 then st.n <- st.n - 1 else set st (st.n - (if k < 2 then 4 else 3)) "i")
     end
   end

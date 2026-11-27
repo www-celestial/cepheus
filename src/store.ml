@@ -3421,11 +3421,18 @@ let search_words v p pre ~limit =
     v.runs;
   (match delta_search v p with
    | Some pd ->
-     let rec go sq = match sq () with Seq.Cons ((w, (dt : Postings.dterm)), rest) when starts w -> if dt.na > 0 then cands := w :: !cands; go rest | _ -> () in
+     let n = ref 0 in
+     let rec go sq =
+       match sq () with
+       | Seq.Cons ((w, (dt : Postings.dterm)), rest) when starts w && !n < 4 * limit -> if dt.na > 0 then (cands := w :: !cands; incr n); go rest
+       | _ -> ()
+     in
      go (Postings.SMap.to_seq_from key pd.terms)
    | None -> ());
   let live = List.filter (fun w -> fst (search_count v p w) > 0) (List.sort_uniq String.compare !cands) in
   List.map Postings.word_parts (List.filteri (fun i _ -> i < limit) live)
+
+let delta_words : (Postings.dterm Postings.SMap.t * string array) option Atomic.t = Atomic.make None
 
 (* The words of p's documents in v, for an automaton's walk: for each run's part a segment and the delta, the count
    of its words and the word and term of an index (a run's term blocks decoded as the walk reads them: its words'
@@ -3468,7 +3475,16 @@ let search_word_lists v p =
     v.runs;
   (match delta_search v p with
    | Some pd ->
-     let a = Array.of_seq (Seq.filter_map (fun (w, (dt : Postings.dterm)) -> if Postings.is_word w && dt.na > 0 then Some (Postings.word_parts w) else None) (Postings.SMap.to_seq_from "\001" pd.terms)) in
-     if Array.length a > 0 then lists := (Array.length a, Array.get a) :: !lists
+     (* the delta's words in an array, made once a delta's entries (the next questions on the view read it again) *)
+     let a =
+       match Atomic.get delta_words with
+       | Some (terms, a) when terms == pd.terms -> a
+       | _ ->
+         let rec take sq acc = match sq () with Seq.Cons ((w, (dt : Postings.dterm)), rest) when Postings.is_word w -> take rest (if dt.na > 0 then w :: acc else acc) | _ -> List.rev acc in
+         let a = Array.of_list (take (Postings.SMap.to_seq_from "\001" pd.terms) []) in
+         Atomic.set delta_words (Some (pd.terms, a));
+         a
+     in
+     if Array.length a > 0 then lists := (Array.length a, fun i -> Postings.word_parts a.(i)) :: !lists
    | None -> ());
   !lists

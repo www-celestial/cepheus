@@ -15,13 +15,47 @@
 
 let unicode_version = "16.0.0"
 
-(* the Word_Break values, by their number in the prop table *)
-let wb_values = [| "Other"; "CR"; "LF"; "Newline"; "Extend"; "ZWJ"; "Regional_Indicator"; "Format"; "Katakana"; "Hebrew_Letter"; "ALetter"; "Single_Quote"; "Double_Quote"; "MidNumLet"; "MidLetter"; "MidNum"; "Numeric"; "ExtendNumLet"; "WSegSpace" |]
+(* the Word_Break values, as the prop table numbers them (bits 0-4) *)
+let wb_other = 0
+let wb_cr = 1
+let wb_lf = 2
+let wb_newline = 3
+let wb_extend = 4
+let wb_zwj = 5
+let wb_regional_indicator = 6
+let wb_format = 7
+let wb_katakana = 8
+let wb_hebrew_letter = 9
+let wb_aletter = 10
+let wb_single_quote = 11
+let wb_double_quote = 12
+let wb_midnumlet = 13
+let wb_midletter = 14
+let wb_midnum = 15
+let wb_numeric = 16
+let wb_extendnumlet = 17
+let wb_wsegspace = 18
+
+(* the other bits of prop *)
+let prop_extpict = 32
+let prop_letter = 64
+
+(* the bits of norm *)
+let norm_fold = 1 (* Changes_When_NFKC_Casefolded *)
+let norm_qc = 6 (* NFC_Quick_Check: 2 Maybe, 4 No, 0 Yes *)
+let norm_maybe = 2 (* NFC_Quick_Check Maybe *)
+let norm_decomp = 8 (* a canonical decomposition, Hangul syllables excepted *)
+let norm_strip = 16 (* changed by diacritic stripping *)
+let norm_ccc = 32 (* a combining class other than 0 *)
+let norm_nfkc = 64 (* U+0345 in its NFKD: a text that holds it is folded by way of its NFKC *)
+let norm_compat = 128 (* a compatibility decomposition, other than the canonical one *)
 
 (* the most code points one code point folds to *)
 let fold_max = 18
 (* the most code points of one canonical decomposition *)
 let decomp_max = 4
+(* the most code points of one compatibility decomposition *)
+let kdecomp_max = 18
 (* prop: 16912 bytes in three levels *)
 let prop_s1 = 9
 let prop_s2 = 4
