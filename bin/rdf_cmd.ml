@@ -161,7 +161,7 @@ let dump args =
   | [ dir ] ->
     if not (Sys.file_exists dir) then die "%s: no database there" dir;
     let db = open_db dir in
-    if property (view db) "rdf/iri" = None then (close db; die "%s: the database holds no RDF (cepheus load writes it)" dir);
+    if Cepheus.property (view db) "rdf/iri" = None then (close db; die "%s: the database holds no RDF (cepheus load writes it)" dir);
     let code =
       match Rdf_map.setup db with
       | Error e -> prerr_endline ("cepheus: " ^ dir ^ ": " ^ message e); 2
