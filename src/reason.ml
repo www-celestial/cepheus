@@ -131,6 +131,7 @@ let module_seconds = ref 0. (* of [seconds]: the closure modules' work, their fa
 let bulk_groups = ref 0  (* large groups reasoned on their sorted prefix *)
 let merge_seconds = ref 0. (* of [seconds]: equalities applied, their facts rewritten *)
 let sink_facts = ref 0  (* facts a change's sinks made by sink_heads *)
+let el_seconds = ref 0.  (* the EL reasoner's work (El_view), beside [seconds] *)
 let heads_every = ref max_int  (* a change's sink heads deduplicated every this many at most (tests make it small) *)
 
 (* ---- hashing ---- *)
@@ -1685,6 +1686,7 @@ let [@inline never] written (v : Store.view) =
   List.concat_map
     (fun (id, (name, text)) ->
       match Rules.of_text name text with
+      | Ok r when Rules.is_reasoner v r -> []  (* the EL reasoner's rule: El_view, after the rules *)
       | Ok r -> List.map (fun r -> id, r) (unfold_template v r)
       | Error _ -> [])
     (Schema.rules v.schema)
@@ -4135,8 +4137,27 @@ let [@inline never] ontology (gen : program) (v0 : Store.view) (changes : Group.
 let rec run ?background ?limit ?stop ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let t0 = Unix.gettimeofday () in
   match run_ ?background ?limit ?stop ?apart ~v0 v changes words with
-  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); r
+  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); el ?background ?limit ~v0 r
   | exception e -> seconds := !seconds +. (Unix.gettimeofday () -. t0); raise e
+
+(* the EL reasoner, the top stratum: its outputs after the rules' (El_view). A change of the ontology's axioms (or of
+   the reasoner's rule) is a change: in the background in the threaded writer, under a change's budget *)
+and el ?(background = false) ?limit ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
+  if not (Schema.has_rules v.schema || Schema.has_rules v0.schema) then v, changes
+  else if not (El_view.enabled v || El_view.enabled v0) then v, changes
+  else begin
+    let tbox = Schema.rules_key v0.schema <> Schema.rules_key v.schema || (match El_view.vocab v with Some o -> El_view.tbox_change o changes | None -> false) in
+    if background && tbox then raise Background;
+    let limit =
+      match limit with
+      | Some l -> l
+      | None -> !budget_base + (!budget_per * Array.length changes) + if tbox then !change_per * S.facts v0 else 0
+    in
+    let t0 = Unix.gettimeofday () in
+    match El_view.after ~v0 ~limit v changes with
+    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); r
+    | exception El_view.Refused m -> raise (Refused m)
+  end
 
 and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let same_key = Schema.rules_key v0.schema = Schema.rules_key v.schema in
@@ -4847,10 +4868,18 @@ type proof =
   | By of { rule : string; e : int; p : int; v : Value.t; from : proof list }
 
 (* a proof of (e p w) in view v, or None when it is not a fact: by the rules as written *)
-let [@inline never] why (v : Store.view) e p w =
+let [@inline never] rec why (v : Store.view) e p w =
   match S.state v e p w with
   | 0 -> None
   | 1 -> Some (Given { e; p; v = value_of v p w })
+  | _ when El_view.is_output v p ->
+    (* the reasoner's: its justification, each fact of it proved in turn (none is the reasoner's) *)
+    let from =
+      List.map
+        (fun (e', p', w') -> match why v e' p' w' with Some pr -> pr | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e' p' w')))
+        (El_view.justification v e p w)
+    in
+    Some (By { rule = "dl/el"; e; p; v = value_of v p w; from })
   | _ ->
     with_ctx ~prog:(program v) v (fun c ->
         let ws = c.ws in
