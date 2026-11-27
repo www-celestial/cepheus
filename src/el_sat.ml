@@ -399,7 +399,10 @@ let run_worker w =
     loop ()
   with Exit -> ()
 
-let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : int array option) (ix : El_index.t) =
+(* [seeds]: the contexts worked on first (the others when a conclusion reaches them): by default every class, ⊤ and
+   individual; [`Roots] every context, the fillers too, so that a realisation over the result (El_abox) finds each
+   filler saturated *)
+let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : [ `Roots | `These of int array ] option) (ix : El_index.t) =
   let t0 = Unix.gettimeofday () in
   if ix.nr > 0xffff then raise (Stopped (Printf.sprintf "%d properties: at most 65535" ix.nr));
   let need = roots ix in
@@ -412,10 +415,13 @@ let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : int array option) (ix : 
   (* the seeds: every class, ⊤ and individual (or those asked for) *)
   let seed c = match ctxs.(c) with Some x -> activate w0 x | None -> () in
   (match seeds with
-   | Some s -> Array.iter seed s
+   | Some `Roots -> Array.iteri (fun c x -> if x <> None then seed c) ctxs
+   | Some (`These s) -> Array.iter seed s
    | None -> seed ix.top; Array.iter seed ix.classes; Array.iter seed ix.individuals);
   (* reverse: the stack pops the last pushed first; the order of the classes is the better start *)
   Atomic.set global (List.rev (Atomic.get global));
+  (* a domain costs milliseconds to start: below 20,000 concepts, one *)
+  let threads = if ix.n < 20_000 then 1 else threads in
   let ws = Array.init threads (fun i -> if i = 0 then w0 else mk ()) in
   if threads <= 1 then run_worker w0
   else begin

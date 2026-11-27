@@ -161,6 +161,119 @@ let off e =
   ignore (ok (define e.db [ Dl.el e.d ]));
   C.check (n_facts (view e.db) e.d.sub_class_of > 0) "defined again: classified again"
 
+(* ---- random ontologies and data, group by group, against a saturation of everything from scratch ---- *)
+
+(* the reference: the whole view read again (axioms and data), saturated together (El_sat with the individuals'
+   contexts, not El_abox's overlay), its subsumptions, unsatisfiable classes and types *)
+let reference (v : view) =
+  match El_view.vocab v with
+  | None -> []
+  | Some o ->
+    let r = El_view.read v o in
+    let ix = El_index.build r.onto in
+    let s = El_sat.saturate ix in
+    let tax = El_tax.build s in
+    let named c = Hashtbl.mem r.named c in
+    (* the ontology's classes: those its axioms name (a class only the data names is a type, not classified) *)
+    let tbn = (El_view.read ~abox:false v o).classified in
+    let classified c = Hashtbl.mem tbn c in
+    if tax.inconsistent then [ (o.thing, o.out_equiv, o.nothing) ]
+    else begin
+      let l = ref [] in
+      El_tax.iter_closure tax (fun a b -> if classified a && classified b then l := (a, o.out_sub, b) :: !l);
+      El_tax.iter_unsat tax (fun a -> if classified a then l := (a, o.out_equiv, o.nothing) :: !l);
+      Array.iter (fun a -> List.iter (fun t -> if named t then l := (a, o.out_type, t) :: !l) (El_tax.types tax a)) r.onto.individuals;
+      List.sort_uniq compare !l
+    end
+
+let observed (v : view) (d : Dl.t) =
+  let l = ref [] in
+  Store.iter_prop v d.sub_class_of (fun e w -> l := (e, d.sub_class_of, w) :: !l);
+  Store.iter_prop v d.equivalent_class (fun e w -> if w = d.owl.nothing then l := (e, d.equivalent_class, w) :: !l);
+  Store.iter_prop v d.type_ (fun e w -> l := (e, d.type_, w) :: !l);
+  List.sort_uniq compare !l
+
+let random_sequences ?(first = 1) seeds =
+  for seed = first to seeds do
+    let rng = Random.State.make [| seed |] in
+    let db = fork empty in
+    let d = ok (Dl.setup db) in
+    let o = d.owl in
+    let[@warning "-8"] (name :: roles) = ok (declare db (prop "t/name" Ttext :: List.init 3 (fun i -> prop ~many:true (Printf.sprintf "t/r%d" i) Tlink))) in
+    let roles = Array.of_list roles in
+    (* 8 classes, 6 restrictions and 3 intersections (anonymous), 4 property descriptions, 2 chains, 10 individuals *)
+    let r = ok (write db (List.init 8 (fun i -> Add (-(i + 1), name, Text (Printf.sprintf "C%d" i))) @ List.init 10 (fun i -> Add (-(i + 20), name, Text (Printf.sprintf "i%d" i))))) in
+    let cls = Array.init 8 (fun i -> thing r (-(i + 1))) and ind = Array.init 10 (fun i -> thing r (-(i + 20))) in
+    let pick a = a.(Random.State.int rng (Array.length a)) in
+    let r = ok (write db
+                  (List.concat (List.init 6 (fun i -> [ Add (-(i + 1), o.on_property, Link (pick roles)); Add (-(i + 1), o.some_values_from, Link (pick cls)) ]))
+                   @ List.concat (List.init 3 (fun i -> [ Add (-(i + 10), o.intersection_of, Link (pick cls)); Add (-(i + 10), o.intersection_of, Link (-(1 + Random.State.int rng 6))) ]))
+                   @ List.init 3 (fun i -> Add (-(i + 20), o.property, Link roles.(i)))
+                   @ List.concat (List.init 2 (fun i -> [ Add (-(i + 30), o.chain_of, Link (pick roles)); Add (-(i + 30), o.first, Link (pick roles)); Add (-(i + 30), o.second, Link (pick roles)) ])))) in
+    let rs = Array.init 6 (fun i -> thing r (-(i + 1))) and is = Array.init 3 (fun i -> thing r (-(i + 10))) and ds = Array.init 3 (fun i -> thing r (-(i + 20))) in
+    let exprs = Array.concat [ cls; rs; is ] in
+    if Random.State.bool rng then ignore (ok (define db [ Dl.el d ]));
+    let defined = ref false in
+    (* a random fact of the ontology or the data *)
+    let fact () =
+      match Random.State.int rng 10 with
+      | 0 | 1 -> (pick exprs, o.sub_class_of, Link (pick exprs))
+      | 2 -> (pick cls, o.equivalent_class, Link (pick exprs))
+      | 3 -> if Random.State.int rng 4 = 0 then (pick cls, o.disjoint_with, Link (pick cls)) else (pick ds, o.transitive, Bool true)
+      | 4 -> (pick ds, o.range, Link (pick cls))
+      | 5 | 6 -> (pick ind, o.type_, Link (pick exprs))
+      | 7 | 8 -> (pick ind, pick roles, Link (pick ind))
+      | _ -> (
+        match Random.State.int rng 4 with
+        | 0 -> (pick ind, o.same_as, Link (pick ind))
+        | 1 -> (pick ds, d.reflexive, Bool true)
+        | 2 -> (pick rs, o.has_value, Link (pick ind))  (* a nominal: ∃r.{a} beside ∃r.C *)
+        | _ -> (pick ind, o.different_from, Link (pick ind)))
+    in
+    for step = 1 to 25 do
+      if step = 8 && not !defined then (defined := true; ignore (define db [ Dl.el d ]));
+      let ops = List.init (1 + Random.State.int rng 3) (fun _ -> let e, p, x = fact () in if Random.State.int rng 3 = 0 then Retract (e, p, x) else Add (e, p, x)) in
+      (match write db ops with
+       | Ok _ -> ()
+       | Error e -> if Sys.getenv_opt "EL_DEBUG" <> None then Printf.printf "  step %d refused: %s\n" step (message e));
+      if Sys.getenv_opt "EL_DEBUG" <> None then
+        Printf.printf "  step %d: %s\n" step (String.concat "; " (List.map (function Add (e, p, x) -> Printf.sprintf "+%d %d %s" e p (Value.to_string x) | Retract (e, p, x) -> Printf.sprintf "-%d %d %s" e p (Value.to_string x) | _ -> "") ops));
+      let v = view db in
+      if El_view.enabled v then begin
+        let want = reference v and got = observed v d in
+        if want <> got then begin
+          C.fail "el random seed %d step %d: %d facts, %d expected" seed step (List.length got) (List.length want);
+          let show l = String.concat " " (List.map (fun (e, p, w) -> Printf.sprintf "[%d %d %d]" e p w) l) in
+          Printf.printf "  missing: %s\n  extra: %s\n" (show (List.filter (fun x -> not (List.mem x got)) want)) (show (List.filter (fun x -> not (List.mem x want)) got));
+          if Sys.getenv_opt "EL_DEBUG" <> None then begin
+            match El_view.vocab v with
+            | Some o ->
+              let r = El_view.read v o in
+              Array.iter
+                (fun (it : El_ast.item) ->
+                  let c = El_ast.text in
+                  Printf.printf "    %s\n"
+                    (match it.ax with
+                     | Sub (a, b) -> "sub " ^ c a ^ " " ^ c b
+                     | Equiv l -> "equiv " ^ String.concat " " (List.map c l)
+                     | Disjoint l -> "disjoint " ^ String.concat " " (List.map c l)
+                     | Inst (a, x) -> Printf.sprintf "inst %d %s" a (c x)
+                     | Rel (a, p, b) -> Printf.sprintf "rel %d %d %d" a p b
+                     | Range (p, x) -> Printf.sprintf "range %d %s" p (c x)
+                     | Chain (l, p) -> Printf.sprintf "chain %s %d" (String.concat " " (List.map string_of_int l)) p
+                     | Transitive p -> Printf.sprintf "trans %d" p
+                     | Reflexive p -> Printf.sprintf "refl %d" p
+                     | Same l -> "same " ^ String.concat " " (List.map string_of_int l)
+                     | _ -> "other"))
+                r.onto.items
+            | None -> ()
+          end
+        end
+        else incr C.checks
+      end
+    done
+  done
+
 let () =
   section "el: classification in a fork, an axiom retracted and written again";
   let e = classification () in
@@ -174,4 +287,7 @@ let () =
   inconsistent e;
   section "el: the rule undefined and defined again";
   off e;
+  let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in
+  section (Printf.sprintf "el: random ontologies and data, %d seeds of 25 groups, against a saturation from scratch" seeds);
+  (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~first:(int_of_string k) (int_of_string k) | None -> random_sequences seeds);
   C.finish "el"

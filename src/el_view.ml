@@ -121,14 +121,27 @@ let is_output (v : Store.view) p =
 
 (* ---- the ontology of a view ---- *)
 
+(* a thing with a defining fact and no fact outside the owl/ vocabulary: an expression, not a named class *)
+let is_anonymous (v : Store.view) (o : vocab) x =
+  let def = ref false and own = ref false in
+  Store.iter_facts v x (fun p _ ->
+      if p = o.intersection_of || p = o.union_of || p = o.one_of || p = o.complement_of || p = o.on_property then def := true
+      else if not (Hashtbl.mem o.owl_props p) && not (Array.mem p o.outs) then own := true);
+  !def && not !own
+
 type read = {
   onto : El_ast.t;
   facts : (int * int * int) list array;  (* src -> the facts of its axiom: (thing, property, value word) *)
   named : (int, unit) Hashtbl.t;  (* the named classes (not anonymous) *)
+  classified : (int, unit) Hashtbl.t;  (* those the axioms name: the classes classified *)
   roles : (int, unit) Hashtbl.t;  (* the object properties the ontology names *)
+  nodes : (int, El_ast.cls) Hashtbl.t;  (* an anonymous thing -> its expression *)
+  nominals : (int, unit) Hashtbl.t;  (* the individuals the class expressions name, and those they reach *)
 }
 
-let read (v : Store.view) (o : vocab) : read =
+(* the ontology of a view: its axioms, and its data ([abox]: every individual's; else only the individuals the
+   axioms name, which are part of the ontology) *)
+let read ?(abox = true) (v : Store.view) (o : vocab) : read =
   let items = ref [] and srcs = ref [] and n = ref 0 in
   let add ax facts = items := { El_ast.ax; src = !n } :: !items; srcs := facts :: !srcs; incr n in
   let values e p = let l = ref [] in Store.iter_values v e p (fun w -> l := w :: !l); List.rev !l in
@@ -148,13 +161,17 @@ let read (v : Store.view) (o : vocab) : read =
       Hashtbl.replace anon x b;
       b
   in
-  let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 in
+  let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
   let role p = if is_link p then (Hashtbl.replace roles p (); true) else false in
   (* an expression's class and the defining facts it reads *)
   let rec cls depth facts x : El_ast.cls =
     if x = o.thing then Thing
     else if x = o.nothing then Nothing
-    else if anonymous x && depth < 64 then def (depth + 1) facts x
+    else if anonymous x && depth < 64 then begin
+      let c = def (depth + 1) facts x in
+      Hashtbl.replace nodes x c;
+      c
+    end
     else begin
       Hashtbl.replace named x ();
       Named x
@@ -165,7 +182,7 @@ let read (v : Store.view) (o : vocab) : read =
     let members p = List.map (fun w -> fact p w; w) (values x p) in
     (match members o.intersection_of with [] -> () | l -> parts := El_ast.And (List.map (cls depth facts) l) :: !parts);
     (match members o.union_of with [] -> () | l -> parts := El_ast.Or (List.map (cls depth facts) l) :: !parts);
-    (match members o.one_of with [] -> () | l -> parts := El_ast.One l :: !parts);
+    (match members o.one_of with [] -> () | l -> List.iter (fun a -> Hashtbl.replace nominals a ()) l; parts := El_ast.One l :: !parts);
     (match members o.complement_of with [] -> () | l -> List.iter (fun d -> parts := El_ast.Not (cls depth facts d) :: !parts) l);
     (match List.filter role (members o.on_property) with
      | [] -> ()
@@ -173,7 +190,7 @@ let read (v : Store.view) (o : vocab) : read =
        let one p : El_ast.cls list =
          let l = ref [] in
          List.iter (fun c -> fact o.some_values_from c; l := El_ast.Some_ (p, cls depth facts c) :: !l) (values x o.some_values_from);
-         List.iter (fun a -> fact o.has_value a; l := El_ast.Value (p, a) :: !l) (values x o.has_value);
+         List.iter (fun a -> fact o.has_value a; Hashtbl.replace nominals a (); l := El_ast.Value (p, a) :: !l) (values x o.has_value);
          List.iter (fun c -> fact o.all_values_from c; l := El_ast.Other (Printf.sprintf "ObjectAllValuesFrom(%d %s)" p (El_ast.text (cls depth facts c))) :: !l) (values x o.all_values_from);
          List.iter (fun k -> fact o.max_cardinality k; l := El_ast.Other (Printf.sprintf "ObjectMaxCardinality(%d %d)" k p) :: !l) (values x o.max_cardinality);
          List.iter
@@ -183,7 +200,8 @@ let read (v : Store.view) (o : vocab) : read =
              l := El_ast.Other (Printf.sprintf "ObjectMaxCardinality(%d %d %s)" k p on) :: !l)
            (values x o.max_qualified_cardinality);
          if o.has_self >= 0 then List.iter (fun b -> fact o.has_self b; if b = 1 then l := El_ast.Self p :: !l) (values x o.has_self);
-         !l
+         (* the kinds of one property's restriction hold together (owl:someValuesFrom and owl:hasValue on one node) *)
+         match !l with [] -> [] | [ c ] -> [ c ] | l -> [ El_ast.And l ]
        in
        match List.concat_map one ps with
        | [] -> ()
@@ -231,87 +249,333 @@ let read (v : Store.view) (o : vocab) : read =
       | Some p1, Some p2 when role s && role p1 && role p2 ->
         add (El_ast.Chain ([ p1; p2 ], s)) [ (ch, o.chain_of, s); (ch, o.first, p1); (ch, o.second, p2) ]
       | _ -> ());
-  (* the data: types, equalities, the facts of the ontology's object properties *)
+  let classified = Hashtbl.copy named in
+  if not abox then begin
+    let seen = Hashtbl.create 64 in
+    Store.iter_prop v o.type_ (fun _ c ->
+        if c <> o.thing && c <> o.nothing && not (Hashtbl.mem seen c) then begin
+          Hashtbl.replace seen c ();
+          (* a named class only the data names is no class of the ontology: not classified (its individuals get it
+             as a type, and what ⊤ gets) *)
+          if anonymous c then (let cc, _ = cl c in add (El_ast.Sub (cc, cc)) [])
+        end)
+  end;
+  (* the data: types, equalities, the facts of the ontology's object properties; without [abox], only those of the
+     individuals the axioms name, and of those they reach by these properties *)
+  if not abox then begin
+    let q = Queue.create () in
+    Hashtbl.iter (fun a () -> Queue.add a q) nominals;
+    let visit b = if not (Hashtbl.mem nominals b) then (Hashtbl.replace nominals b (); Queue.add b q) in
+    while not (Queue.is_empty q) do
+      let a = Queue.pop q in
+      Hashtbl.iter (fun p () -> List.iter visit (values a p)) roles;
+      (* an individual equal to one of them is one of them *)
+      List.iter visit (values a o.same_as);
+      Store.iter_things v o.same_as a visit
+    done
+  end;
+  let mine x = abox || Hashtbl.mem nominals x in
+  (* without the data, the expressions its types name are still the ontology's: interned (as x ⊑ x), so that a
+     group's realisation finds them *)
   let individuals = Hashtbl.create 1024 in
   Store.iter_prop v o.type_ (fun x c ->
-      if c <> o.thing then begin
+      if c <> o.thing && mine x then begin
         Hashtbl.replace individuals x ();
         let cc, fc = cl c in
         add (El_ast.Inst (x, cc)) ((x, o.type_, c) :: fc)
       end);
-  Store.iter_prop v o.same_as (fun x y -> add (El_ast.Same [ x; y ]) [ (x, o.same_as, y) ]);
-  Store.iter_prop v o.different_from (fun x y -> add (El_ast.Different [ x; y ]) [ (x, o.different_from, y) ]);
-  Hashtbl.iter (fun p () -> Store.iter_prop v p (fun x y -> Hashtbl.replace individuals x (); Hashtbl.replace individuals y (); add (El_ast.Rel (x, p, y)) [ (x, p, y) ])) (Hashtbl.copy roles);
+  Store.iter_prop v o.same_as (fun x y -> if mine x || mine y then add (El_ast.Same [ x; y ]) [ (x, o.same_as, y) ]);
+  Store.iter_prop v o.different_from (fun x y -> if mine x || mine y then add (El_ast.Different [ x; y ]) [ (x, o.different_from, y) ]);
+  Hashtbl.iter
+    (fun p () ->
+      if abox then
+        Store.iter_prop v p (fun x y -> Hashtbl.replace individuals x (); Hashtbl.replace individuals y (); add (El_ast.Rel (x, p, y)) [ (x, p, y) ])
+      else
+        Hashtbl.iter
+          (fun x () ->
+            List.iter (fun y -> Hashtbl.replace individuals x (); add (El_ast.Rel (x, p, y)) [ (x, p, y) ]) (values x p);
+            (* a link into one of them gives it its property's ranges, from wherever it comes *)
+            Store.iter_things v p x (fun w -> if not (Hashtbl.mem nominals w) then (Hashtbl.replace individuals w (); add (El_ast.Rel (w, p, x)) [ (w, p, x) ])))
+          nominals)
+    (Hashtbl.copy roles);
+  if not abox then Hashtbl.iter (fun a () -> Hashtbl.replace individuals a ()) nominals;
   let items = Array.of_list (List.rev !items) in
   let named_a = Array.of_seq (Hashtbl.to_seq_keys named) in
   let onto = El_ast.make ~classes:named_a ~individuals:(Array.of_seq (Hashtbl.to_seq_keys individuals)) items in
-  { onto; facts = Array.of_list (List.rev !srcs); named; roles }
+  { onto; facts = Array.of_list (List.rev !srcs); named; classified; roles; nodes; nominals }
 
-(* ---- the outputs ---- *)
+(* ---- the ontology's saturation, kept between groups ---- *)
 
 exception Too_big of string
 
-(* the reasoner's facts of a view, sorted: (thing, property, value word); the words are links (thing ids) *)
-let compute ?(caps = El_sat.no_caps) ?(threads = 1) (v : Store.view) (o : vocab) =
-  let r = read v o in
-  let ix = El_index.build r.onto in
-  let s = try El_sat.saturate ~threads ~caps ix with El_sat.Stopped m -> raise (Too_big m) in
-  let tax = El_tax.build s in
+(* the axioms saturated without the data (but for the individuals they name), with what the data's realisation
+   reads of them; kept for the groups that write data only, while the ontology's facts stay *)
+type base = {
+  tb : read;
+  ix : El_index.t;
+  sat : El_sat.t;
+  tax : El_tax.t;
+  out : (int * int * int) array;  (* the ontology's outputs (no dl/Type), sorted *)
+  mutable runs : Store.run array;
+  mutable stamps : (int * Store.stamp) list;
+  key : int;  (* the rules' key it was made under *)
+}
+
+let tbox_props (o : vocab) = Hashtbl.fold (fun p () acc -> if p <> o.type_ && p <> o.same_as && p <> o.different_from then p :: acc else acc) o.owl_props []
+
+let cmp3 (a, b, c) (x, y, z) = match Int.compare a x with 0 -> (match Int.compare b y with 0 -> Int.compare c z | k -> k) | k -> k
+
+let sorted_unique (l : (int * int * int) list) =
+  let a = Array.of_list l in
+  Array.sort cmp3 a;
+  let out = ref [] and prev = ref (-1, -1, -1) in
+  Array.iter (fun x -> if cmp3 x !prev <> 0 then (out := x :: !out; prev := x)) a;
+  Array.of_list (List.rev !out)
+
+let trace = Sys.getenv_opt "EL_TRACE" <> None
+let ms t0 = (Unix.gettimeofday () -. t0) *. 1000.
+
+let make_base ~caps ~threads (v : Store.view) (o : vocab) =
+  let t0 = Unix.gettimeofday () in
+  let tb = read ~abox:false v o in
+  let t1 = Unix.gettimeofday () in
+  let ix = El_index.build tb.onto in
+  let sat = try El_sat.saturate ~threads ~caps ~seeds:`Roots ix with El_sat.Stopped m -> raise (Too_big m) in
+  let t2 = Unix.gettimeofday () in
+  let tax = El_tax.build sat in
   let out = ref [] in
   let add e p w = if p >= 0 then out := (e, p, w) :: !out in
-  let named c = Hashtbl.mem r.named c in
-  if tax.inconsistent then add o.thing o.out_equiv o.nothing
-  else begin
+  let named c = Hashtbl.mem tb.classified c in
+  if not tax.inconsistent then begin
     El_tax.iter_closure tax (fun a b -> if named a && named b then add a o.out_sub b);
     El_tax.iter_unsat tax (fun a -> if named a then add a o.out_equiv o.nothing);
-    (* equivalents and direct parents, over the representatives *)
-    let ix = tax.ix in
+    let members = Hashtbl.create 1024 in
+    Array.iter (fun d -> if named ix.a1.(d) && not (El_tax.unsat tax d) then Hashtbl.add members tax.rep.(d) ix.a1.(d)) ix.classes;
     Array.iter
       (fun c ->
         let a = ix.a1.(c) in
         if named a && not (El_tax.unsat tax c) then begin
           let r = tax.rep.(c) in
-          Array.iter
-            (fun d -> let b = ix.a1.(d) in if d <> c && tax.rep.(d) = r && r <> ix.top && named b then add a o.out_equiv b)
-            ix.classes;
-          if r <> ix.top then
+          if r <> ix.top then begin
+            List.iter (fun b -> if b <> a then add a o.out_equiv b) (Hashtbl.find_all members r);
             Array.iter
-              (fun p ->
-                if p = ix.top then add a o.out_direct o.thing
-                else begin
-                  (* the parent node's named members *)
-                  Array.iter (fun d -> let b = ix.a1.(d) in if tax.rep.(d) = p && named b then add a o.out_direct b) ix.classes
-                end)
+              (fun p -> if p = ix.top then add a o.out_direct o.thing else List.iter (fun b -> add a o.out_direct b) (Hashtbl.find_all members p))
               tax.direct.(c)
+          end
         end)
-      ix.classes;
-    (* realisation *)
-    Array.iter
-      (fun ind ->
-        let a = ix.a1.(ind) in
-        let ts = List.filter named (El_tax.types tax a) in
-        List.iter (fun c -> add a o.out_type c) ts;
-        (* the most specific: no other type below it *)
-        let tset = Hashtbl.create 8 in
-        List.iter (fun c -> Hashtbl.replace tset c ()) ts;
+      ix.classes
+  end;
+  let out = sorted_unique !out in
+  if trace then
+    Printf.eprintf "dl/el: the ontology read %.1f ms (%d axioms), indexed and saturated %.1f ms, its taxonomy and %d facts %.1f ms\n%!"
+      ((t1 -. t0) *. 1000.) (Array.length tb.onto.items) ((t2 -. t1) *. 1000.) (Array.length out) (ms t2);
+  { tb; ix; sat; tax; out; runs = v.runs; stamps = List.map (fun p -> p, Store.stamp v p (-1)) (tbox_props o); key = Schema.rules_key v.schema }
+
+let cache : base option Atomic.t = Atomic.make None
+
+(* the kept saturation, if the view's ontology is the one it was made of: by identity (the runs and the stamps of the
+   ontology's properties), else by the axioms read again *)
+let cached (v : Store.view) (o : vocab) =
+  match Atomic.get cache with
+  | Some b when b.key = Schema.rules_key v.schema ->
+    if v.runs == b.runs && List.for_all (fun (p, st) -> Store.same_stamp (Store.stamp v p (-1)) st) b.stamps then Some b
+    else begin
+      let tb = read ~abox:false v o in
+      if Array.map (fun (i : El_ast.item) -> i.ax) tb.onto.items = Array.map (fun (i : El_ast.item) -> i.ax) b.tb.onto.items then begin
+        b.runs <- v.runs;
+        b.stamps <- List.map (fun p -> p, Store.stamp v p (-1)) (tbox_props o);
+        Some b
+      end
+      else None
+    end
+  | _ -> None
+
+let base ~caps ~threads v o =
+  match cached v o with
+  | Some b -> b
+  | None -> let b = make_base ~caps ~threads v o in Atomic.set cache (Some b); b
+
+(* ---- the data's realisation ---- *)
+
+(* the individuals of a view: every thing with a type (owl/Type) or a fact of an object property the ontology names,
+   but those the ontology names (they are in the base) *)
+let all_individuals (v : Store.view) (o : vocab) (b : base) =
+  let h = Hashtbl.create 1024 in
+  let add x = if not (Hashtbl.mem b.tb.nominals x) then Hashtbl.replace h x () in
+  Store.iter_prop v o.type_ (fun x _ -> add x);
+  List.iter (fun p -> Store.iter_prop v p (fun x y -> add x; add y)) [ o.same_as; o.different_from ];
+  Hashtbl.iter (fun p () -> Store.iter_prop v p (fun x y -> add x; add y)) b.tb.roles;
+  h
+
+(* the region of a group: the individuals it touched, those that reach them by the ontology's properties, and then
+   everything these reach (the realisation of the first two may change; the rest is read) *)
+let region (v : Store.view) (o : vocab) (b : base) (touched : int list) =
+  let changed = Hashtbl.create 64 and q = Queue.create () in
+  let visit x = if not (Hashtbl.mem changed x || Hashtbl.mem b.tb.nominals x) then (Hashtbl.replace changed x (); Queue.add x q) in
+  (* equal individuals (owl/SameAs, both ways) are one: each reaches what the other does *)
+  let same x f = Store.iter_values v x o.same_as f; Store.iter_things v o.same_as x f in
+  List.iter visit touched;
+  while not (Queue.is_empty q) do
+    let y = Queue.pop q in
+    Hashtbl.iter (fun p () -> Store.iter_things v p y (fun x -> visit x)) b.tb.roles;
+    same y visit
+  done;
+  let reach = Hashtbl.copy changed in
+  Hashtbl.iter (fun x () -> Queue.add x q) changed;
+  let go y = if not (Hashtbl.mem reach y || Hashtbl.mem b.tb.nominals y) then (Hashtbl.replace reach y (); Queue.add y q) in
+  while not (Queue.is_empty q) do
+    let x = Queue.pop q in
+    Hashtbl.iter (fun p () -> Store.iter_values v x p go) b.tb.roles;
+    same x go
+  done;
+  changed, reach
+
+(* the realisation of [reach] (a region closed under links): the named types of each individual of [out] *)
+let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl.t) (out : (int, unit) Hashtbl.t) =
+  let ix = b.ix in
+  let inds = Array.of_seq (Hashtbl.to_seq_keys reach) in
+  Array.sort compare inds;
+  let idx = Hashtbl.create (Array.length inds) in
+  Array.iteri (fun i x -> Hashtbl.replace idx x i) inds;
+  let unknown = Array.make (Array.length inds) [] in
+  let unknown_of = unknown in
+  let types =
+    Array.map
+      (fun x ->
+        let l = ref [] in
+        Store.iter_values v x o.type_ (fun c ->
+            if c <> o.thing then
+              let cls =
+                match Hashtbl.find_opt b.tb.nodes c with
+                | Some e -> e
+                | None -> if is_anonymous v o c then raise El_abox.Full else El_ast.Named c
+              in
+              (* an expression the ontology's saturation does not know, or holds only on left sides (it was not
+                 decomposed): made again with the data's types; a named class it does not know: the data's own *)
+              match El_index.lookup ix cls, cls with
+              | Some k, _ when ix.kind.(k) = El_index.k_named || Bytes.get ix.pos k <> '\000' -> l := k :: !l
+              | None, El_ast.Named c -> unknown_of.(Hashtbl.find idx x) <- c :: unknown_of.(Hashtbl.find idx x)
+              | _ -> raise El_abox.Full);
+        !l)
+      inds
+  in
+  let links =
+    Array.map
+      (fun x ->
+        let l = ref [] in
+        Hashtbl.iter
+          (fun p () ->
+            match Hashtbl.find_opt ix.roles p with
+            | None -> ()
+            | Some r ->
+              Store.iter_values v x p (fun y ->
+                  match Hashtbl.find_opt idx y with
+                  | Some j -> l := (r, j) :: !l
+                  | None -> (match Hashtbl.find_opt ix.nominal y with Some c -> l := (r, -1 - c) :: !l | None -> raise El_abox.Full)))
+          b.tb.roles;
+        !l)
+      inds
+  in
+  (* a link into an individual gives it the ranges of its property, wherever the link comes from (the region holds
+     the individuals the data's links reach, not those that reach them) *)
+  let types =
+    Array.mapi
+      (fun i x ->
+        let l = ref types.(i) in
+        Hashtbl.iter
+          (fun p () ->
+            match Hashtbl.find_opt ix.roles p with
+            | Some r when Array.length ix.ran.(r) > 0 ->
+              let any = ref false in
+              Store.iter_things v p x (fun _ -> any := true);
+              if !any then l := Array.to_list ix.ran.(r) @ !l
+            | _ -> ())
+          b.tb.roles;
+        !l)
+      inds
+  in
+  (* equal individuals: one context, a class's representative's, with the types and links of all its members *)
+  let n = Array.length inds in
+  let up = Array.init n Fun.id in
+  let rec find i = if up.(i) = i then i else (let r = find up.(i) in up.(i) <- r; r) in
+  Array.iteri
+    (fun i x ->
+      Store.iter_values v x o.same_as (fun y ->
+          match Hashtbl.find_opt idx y with
+          | Some j -> let a = find i and c = find j in if a <> c then up.(max a c) <- min a c
+          | None -> raise El_abox.Full))
+    inds;
+  let bad = ref false in
+  Array.iteri
+    (fun i x -> Store.iter_values v x o.different_from (fun y -> match Hashtbl.find_opt idx y with Some j -> if find i = find j then bad := true | None -> ()))
+    inds;
+  let types0 = types and links0 = links and unknown0 = Array.copy unknown in
+  let types = Array.make n [] and links = Array.make n [] in
+  Array.fill unknown 0 n [];
+  for i = 0 to n - 1 do
+    let r = find i in
+    types.(r) <- types0.(i) @ types.(r);
+    unknown.(r) <- unknown0.(i) @ unknown.(r);
+    links.(r) <- List.map (fun (p, t) -> if t >= 0 then (p, find t) else (p, t)) links0.(i) @ links.(r)
+  done;
+  let cs = El_abox.saturate b.sat { types; links } in
+  let res = ref [] in
+  Array.iteri
+    (fun i x ->
+      let i = find i in
+      if cs.(i).bot then bad := true
+      else if Hashtbl.mem out x then begin
+        let ts = El_abox.types b.sat cs.(i) @ unknown.(i) in
+        (* i is the representative here *)
+        (* a thing is an individual while it has a type, an equality or a fact of the ontology's properties *)
+        let any = ref false in
+        let some p = if not !any then (Store.iter_values v x p (fun _ -> any := true); if not !any then Store.iter_things v p x (fun _ -> any := true)) in
+        List.iter some [ o.type_; o.same_as; o.different_from ];
+        Hashtbl.iter (fun p () -> some p) b.tb.roles;
+        let ts = if !any then List.sort_uniq compare ts else [] in
+        List.iter (fun c -> res := (x, o.out_type, c) :: !res) ts;
+        (* the most specific: no other type of x strictly below it *)
+        let concept c = Hashtbl.find_opt ix.named c in
         List.iter
           (fun c ->
-            let cc = Hashtbl.find ix.named c in
             let below =
-              List.exists
-                (fun d -> d <> c && (let cd = Hashtbl.find ix.named d in tax.rep.(cd) <> tax.rep.(cc) && El_sat.mem s cd cc))
-                ts
+              match concept c with
+              | None -> false
+              | Some cc ->
+                List.exists
+                  (fun d ->
+                    d <> c
+                    && match concept d with
+                    | Some cd -> b.tax.rep.(cd) <> b.tax.rep.(cc) && El_sat.mem b.sat cd cc
+                    | None -> El_sat.mem b.sat ix.top cc (* the data's own class: below what ⊤ is below *))
+                  ts
             in
-            if not below then add a o.out_direct_type c)
-          ts)
-      ix.individuals
-  end;
-  let a = Array.of_list !out in
-  Array.sort compare a;
-  (* without duplicates *)
-  let l = ref [] and prev = ref (-1, -1, -1) in
-  Array.iter (fun x -> if x <> !prev then (l := x :: !l; prev := x)) a;
-  Array.of_list (List.rev !l), r, tax
+            if not below then res := (x, o.out_direct_type, c) :: !res)
+          ts
+      end)
+    inds;
+  if !bad then None else Some !res
+
+(* the types the ontology's own individuals (its nominals) have in the base *)
+let nominal_types (o : vocab) (b : base) =
+  let ix = b.ix in
+  let res = ref [] in
+  Hashtbl.iter
+    (fun a () ->
+      match Hashtbl.find_opt ix.nominal a with
+      | Some c ->
+        let ts = El_tax.types b.tax a in
+        List.iter (fun t -> res := (a, o.out_type, t) :: !res) ts;
+        List.iter
+          (fun t ->
+            let ct = Hashtbl.find ix.named t in
+            if not (List.exists (fun d -> d <> t && let cd = Hashtbl.find ix.named d in b.tax.rep.(cd) <> b.tax.rep.(ct) && El_sat.mem b.sat cd ct) ts) then
+              res := (a, o.out_direct_type, t) :: !res)
+          ts;
+        ignore c
+      | None -> ())
+    b.tb.nominals;
+  !res
 
 (* ---- in a group ---- *)
 
@@ -320,40 +584,21 @@ exception Refused of string
 let caps = ref { El_sat.max_conclusions = 200_000_000; max_seconds = 600. }
 let threads = ref 0  (* 0: Bulk.threads *)
 
-(* the dl/ facts a view holds, sorted *)
-let current (v : Store.view) (o : vocab) =
-  let l = ref [] in
-  Array.iter (fun p -> if p >= 0 then Store.iter_prop v p (fun e w -> l := (e, p, w) :: !l)) o.outs;
-  let a = Array.of_list !l in
-  Array.sort compare a;
-  a
+let value_of_word (v : Store.view) p w = Store.value v (match Schema.find v.schema p with Some d -> d.typ | None -> Value.Tlink) w
 
-(* does a group touch what the reasoner reads: a fact of the owl/ vocabulary, or of an object property the ontology
-   names (in the state before or after) *)
-let touches (v0 : Store.view) (v : Store.view) (o : vocab) (changes : Group.change array) =
-  let roles = Hashtbl.create 16 in
-  let add_roles (v : Store.view) =
-    match Schema.by_name v.schema "owl/OnProperty", Schema.by_name v.schema "owl/Property" with
-    | Some op, Some pr ->
-      Store.iter_prop v op (fun _ w -> Hashtbl.replace roles w ());
-      Store.iter_prop v pr (fun _ w -> Hashtbl.replace roles w ())
-    | _ -> ()
-  in
-  let owl_change = Array.exists (fun (ch : Group.change) -> Hashtbl.mem o.owl_props ch.p) changes in
-  owl_change
-  || begin
-    add_roles v0; add_roles v;
-    (match Schema.by_name v.schema "owl/ChainOf" with
-     | Some c -> List.iter (fun p -> match Schema.by_name v.schema p with Some q -> Store.iter_prop v q (fun _ w -> Hashtbl.replace roles w ()) | None -> ()) [ "owl/ChainOf"; "owl/First"; "owl/Second" ]; ignore c
-     | None -> ());
-    Array.exists (fun (ch : Group.change) -> Hashtbl.mem roles ch.p) changes
-  end
+(* the dl/ facts a view holds (all, or those of some individuals), sorted *)
+let current ?only (v : Store.view) (o : vocab) =
+  let l = ref [] in
+  (match only with
+   | None -> Array.iter (fun p -> if p >= 0 then Store.iter_prop v p (fun e w -> l := (e, p, w) :: !l)) o.outs
+   | Some xs -> Hashtbl.iter (fun x () -> List.iter (fun p -> if p >= 0 then Store.iter_values v x p (fun w -> l := (x, p, w) :: !l)) [ o.out_type; o.out_direct_type ]) xs);
+  sorted_unique !l
 
 (* does a group touch the ontology's axioms (not only its data) *)
 let tbox_change (o : vocab) (changes : Group.change array) =
   Array.exists (fun (ch : Group.change) -> Hashtbl.mem o.owl_props ch.p && ch.p <> o.type_ && ch.p <> o.same_as && ch.p <> o.different_from) changes
 
-let value_of_word (v : Store.view) p w = Store.value v (match Schema.find v.schema p with Some d -> d.typ | None -> Value.Tlink) w
+let inconsistent_in (v : Store.view) (o : vocab) = o.out_equiv >= 0 && Store.mem v o.thing o.out_equiv o.nothing
 
 (* the outputs after a group: the view with them, and the changes with theirs appended *)
 let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change array) =
@@ -372,38 +617,89 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
               raise (Refused (Printf.sprintf "%s is given by the reasoner dl/el only" (match Schema.find v.schema ch.p with Some d -> d.name | None -> string_of_int ch.p)))
           | Derived | Underived -> ())
         changes;
+      let t0 = Unix.gettimeofday () in
+      let threads = if !threads > 0 then !threads else !Bulk.threads in
+      let caps = !caps in
       let rules_changed = Schema.rules_key v0.schema <> Schema.rules_key v.schema in
-      if on0 = on && (not rules_changed) && not (touches v0 v o changes) then v, changes
-      else begin
-        let now = current v o in
-        let next =
-          if not on then [||]
-          else
-            let threads = if !threads > 0 then !threads else !Bulk.threads in
-            match compute ~caps:!caps ~threads v o with
-            | a, _, _ -> a
-            | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m))
-        in
-        (* the difference, both sorted *)
-        let adds = ref [] and dels = ref [] in
+      (* what to do: everything (the rules or the ontology changed, or it is inconsistent), the data a group touched,
+         or nothing *)
+      let plan =
+        if not on then `Off
+        else if rules_changed || on0 <> on || tbox_change o changes || inconsistent_in v o then `All
+        else
+          match cached v o with
+          | None ->
+            (* no saturation kept (a new process, another database): made once, the data's part then as a group's *)
+            `Some
+          | Some b ->
+            let touched = ref [] in
+            Array.iter
+              (fun (ch : Group.change) ->
+                if ch.p = o.type_ then touched := ch.e :: !touched
+                else if Hashtbl.mem b.tb.roles ch.p || ch.p = o.same_as || ch.p = o.different_from then (
+                  touched := ch.e :: !touched;
+                  match ch.v with Value.Link y -> touched := y :: !touched | _ -> ()))
+              changes;
+            if !touched = [] then `Nothing
+            else if List.exists (fun x -> Hashtbl.mem b.tb.nominals x) !touched then `All
+            else `Some
+      in
+      let diff ~now ~next =
+        let m = Array.length now + Array.length next in
+        let es = Array.make m 0 and ps = Array.make m 0 and ws = Array.make m 0 and ss = Array.make m 0 and olds = Array.make m 0 in
+        let k = ref 0 in
+        let put (e, p, w) st old = es.(!k) <- e; ps.(!k) <- p; ws.(!k) <- w; ss.(!k) <- st; olds.(!k) <- old; incr k in
         let i = ref 0 and j = ref 0 in
         while !i < Array.length now || !j < Array.length next do
-          if !j >= Array.length next || (!i < Array.length now && compare now.(!i) next.(!j) < 0) then (dels := now.(!i) :: !dels; incr i)
-          else if !i >= Array.length now || compare next.(!j) now.(!i) < 0 then (adds := next.(!j) :: !adds; incr j)
+          if !j >= Array.length next || (!i < Array.length now && cmp3 now.(!i) next.(!j) < 0) then (put now.(!i) 0 2; incr i)
+          else if !i >= Array.length now || cmp3 next.(!j) now.(!i) < 0 then (put next.(!j) 2 0; incr j)
           else (incr i; incr j)
         done;
-        let n = List.length !adds + List.length !dels in
+        let n = !k in
         if n > limit then
           raise (Refused (Printf.sprintf "the reasoner dl/el derived more than %d facts from a group of %d facts" limit (Array.length changes)));
-        let v = ref v and out = ref [] in
-        List.iter
-          (fun (e, p, w) -> v := Store.set !v e p w 0; out := { Group.kind = Underived; e; p; v = value_of_word !v p w } :: !out)
-          (List.rev !dels);
-        List.iter
-          (fun (e, p, w) -> v := Store.set !v e p w 2; out := { Group.kind = Derived; e; p; v = value_of_word !v p w } :: !out)
-          (List.rev !adds);
-        !v, Array.append changes (Array.of_list (List.rev !out))
-      end
+        let v = Store.set_sorted ~olds v es ps ws ss n in
+        let ch st kind = List.init n Fun.id |> List.filter (fun x -> ss.(x) = st) |> List.map (fun x -> { Group.kind; e = es.(x); p = ps.(x); v = value_of_word v ps.(x) ws.(x) }) in
+        let out = Array.of_list (ch 0 Group.Underived @ ch 2 Group.Derived) in
+        if trace then Printf.eprintf "dl/el: %d changes, the group's reasoning %.1f ms\n%!" n (ms t0);
+        v, Array.append changes out
+      in
+      let everything () =
+        let b = match make_base ~caps ~threads v o with b -> Atomic.set cache (Some b); b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
+        let next =
+          if b.tax.inconsistent then [| (o.thing, o.out_equiv, o.nothing) |]
+          else
+            let inds = all_individuals v o b in
+            match realise v o b inds inds with
+            | Some ts -> sorted_unique (Array.to_list b.out @ nominal_types o b @ ts)
+            | None -> [| (o.thing, o.out_equiv, o.nothing) |]
+            | exception El_abox.Full -> raise (Refused "the reasoner dl/el: the universal property with data is not reasoned yet")
+        in
+        diff ~now:(current v o) ~next
+      in
+      if trace then Array.iter (fun (ch : Group.change) -> Printf.eprintf "dl/el: change %d %d %s kind %d\n" ch.e ch.p (Value.to_string ch.v) (Group.code ch.kind)) changes;
+      if trace then Printf.eprintf "dl/el: plan %s\n%!" (match plan with `Nothing -> "nothing" | `Off -> "off" | `All -> "all" | `Some -> "region");
+      match plan with
+      | `Nothing -> v, changes
+      | `Off -> diff ~now:(current v o) ~next:[||]
+      | `All -> everything ()
+      | `Some -> (
+        let b = match base ~caps ~threads v o with b -> b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
+        let touched = ref [] in
+        Array.iter
+          (fun (ch : Group.change) ->
+            if ch.p = o.type_ then touched := ch.e :: !touched
+            else if Hashtbl.mem b.tb.roles ch.p || ch.p = o.same_as || ch.p = o.different_from then (
+              touched := ch.e :: !touched;
+              match ch.v with Value.Link y -> touched := y :: !touched | _ -> ()))
+          changes;
+        if List.exists (fun x -> Hashtbl.mem b.tb.nominals x) !touched then everything ()
+        else
+        let changed, reach = region v o b !touched in
+        if trace then Printf.eprintf "dl/el: region %d individuals, %d to realise again\n%!" (Hashtbl.length reach) (Hashtbl.length changed);
+        match realise v o b reach changed with
+        | Some ts -> diff ~now:(current ~only:changed v o) ~next:(sorted_unique ts)
+        | None | (exception El_abox.Full) -> everything ())
 
 (* ---- justifications ---- *)
 

@@ -79,6 +79,7 @@ type t = {
   filler : int array;  (* a positive ∃r.x: the root concept of the context it links to; -1 otherwise *)
   fill_src : int array array;  (* a Filler concept: the srcs of the range axioms it holds, by its ranges' order *)
   fill_ran : int array array;  (* a Filler concept: the range concepts it adds *)
+  ran : int array array;  (* ran*(r): the range concepts of r and its super-properties *)
   edge_ran : int array array;  (* an Edge (r, b): the range concepts b gets, *)
   edge_ran_src : int array array;  (* and their range axioms' srcs *)
   top : int;
@@ -104,6 +105,9 @@ type t = {
   (* names *)
   named : (int, int) Hashtbl.t;  (* class -> its Named concept *)
   nominal : (int, int) Hashtbl.t;  (* individual -> its Nominal concept *)
+  memo : (int * int * int, int) Hashtbl.t;  (* (kind, a1, a2) -> the concept: read only after the build *)
+  atoms : (string, int) Hashtbl.t;
+  roles : (int, int) Hashtbl.t;  (* the caller's property -> its number *)
   classes : int array;  (* Named concepts to classify, in the order of the input's classes *)
   individuals : int array;  (* Nominal concepts to realise *)
   report : report;
@@ -134,11 +138,14 @@ type b = {
   b_nominal : (int, int) Hashtbl.t;
   rep : report;
   mutable cur : int;  (* the src of the axiom being added *)
+  same_rep : (int, int) Hashtbl.t;  (* an individual -> the representative of its SameIndividual class *)
   negated : (int, unit) Hashtbl.t;  (* complements whose disjointness is told *)
   edge_set : (int, unit) Hashtbl.t;
 }
 
 let concept b k x y =
+  (* equal individuals (SameIndividual) are one {a}: their class's representative's *)
+  let x = if k = 5 then (match Hashtbl.find_opt b.same_rep x with Some r -> r | None -> x) else x in
   match Hashtbl.find_opt b.memo (k, x, y) with
   | Some c -> c
   | None ->
@@ -327,11 +334,7 @@ let add_axiom b ({ ax; src } : El_ast.item) =
      mark b e pos;
      if not (Hashtbl.mem b.edge_set e) then (Hashtbl.replace b.edge_set e (); b.edges <- e :: b.edges);
      b.told_l <- (x, e, src) :: b.told_l
-   | Same l ->
-     pairs l (fun x y ->
-         let cx = concept b k_nominal x 0 and cy = concept b k_nominal y 0 in
-         mark b cx (pos lor neg); mark b cy (pos lor neg);
-         b.told_l <- (cx, cy, src) :: (cy, cx, src) :: b.told_l)
+   | Same l -> List.iter (fun x -> mark b (concept b k_nominal x 0) (pos lor neg)) l
    | Different l -> pairs l (fun x y -> sub b (El_ast.And [ One [ x ]; One [ y ] ]) Nothing)
    | Unsupported s -> kept := false; note b s);
   if !kept then b.rep.kept <- b.rep.kept + 1
@@ -344,8 +347,18 @@ let build (o : El_ast.t) : t =
       roles = Hashtbl.create 64; rname = dyn (); told_l = []; rsub = []; chains = []; trans = []; reflx = []; ranges = [];
       edges = []; somes = []; b_named = Hashtbl.create 4096; b_nominal = Hashtbl.create 64;
       rep = { axioms = 0; kept = 0; skipped = []; approximated = 0; nominals = false; union_parts = 0 }; cur = -1;
-      negated = Hashtbl.create 16; edge_set = Hashtbl.create 64 }
+      negated = Hashtbl.create 16; edge_set = Hashtbl.create 64; same_rep = Hashtbl.create 16 }
   in
+  (* the classes of SameIndividual, by union-find, the smallest name the representative *)
+  let up = Hashtbl.create 16 in
+  let rec find a = match Hashtbl.find_opt up a with Some p when p <> a -> let r = find p in Hashtbl.replace up a r; r | _ -> a in
+  Array.iter
+    (fun ({ ax; _ } : El_ast.item) ->
+      match ax with
+      | Same (a :: rest) -> List.iter (fun x -> let ra = find a and rx = find x in if ra <> rx then Hashtbl.replace up (max ra rx) (min ra rx)) rest
+      | _ -> ())
+    o.items;
+  Hashtbl.iter (fun a _ -> Hashtbl.replace b.same_rep a (find a)) (Hashtbl.copy up);
   let top = concept b k_top 0 0 and bottom = concept b k_bottom 0 0 in
   Array.iter (fun c -> ignore (concept b k_named c 0)) o.classes;
   Array.iter (fun a -> let c = concept b k_nominal a 0 in mark b c (pos lor neg)) o.individuals;
@@ -480,10 +493,34 @@ let build (o : El_ast.t) : t =
   let top_used = Bytes.get negb top <> '\000' || told.off.(top + 1) > told.off.(top) in
   let refl = Array.of_list (List.map fst (List.rev b.reflx)) and refl_src = Array.of_list (List.map snd (List.rev b.reflx)) in
   let classes = Array.map (fun c -> Hashtbl.find b.b_named c) o.classes in
+  Hashtbl.iter (fun a r -> match Hashtbl.find_opt b.b_nominal r with Some c -> Hashtbl.replace b.b_nominal a c | None -> ()) b.same_rep;
   let individuals = Array.map (fun a -> Hashtbl.find b.b_nominal a) o.individuals in
   ignore b.trans;
   { n; kind; a1; a2; pos = posb; neg = negb; told; conj_by = csr_of conj_rows ~width:2; some_by = csr_of some_rows ~width:2;
-    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; edge_ran; edge_ran_src; top; bottom; top_used; nr; top_role; reflexive;
+    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; ran = Array.map (fun l -> Array.of_list (List.map fst l)) ran_star; edge_ran; edge_ran_src; top; bottom; top_used; nr; top_role; reflexive;
     subs_of = Array.init nr (fun r -> Array.of_list (List.filter (fun x -> x <> r) subs.(r)));
     role_name = Array.sub b.rname.a 0 nr; le; sups; comp; comp_src; first; second; refl; refl_src; role_sub_src;
-    named = b.b_named; nominal = b.b_nominal; classes; individuals; report = b.rep }
+    named = b.b_named; nominal = b.b_nominal; memo = b.memo; atoms = b.atoms; roles = b.roles; classes; individuals; report = b.rep }
+
+(* the concept of an expression, if the index holds it (no new concept is made) *)
+let rec lookup (t : t) (c : El_ast.cls) =
+  let find k x y = Hashtbl.find_opt t.memo (k, x, y) in
+  let ( let* ) = Option.bind in
+  match c with
+  | Named x -> find k_named x 0
+  | Thing -> Some t.top
+  | Nothing -> Some t.bottom
+  | And [] -> Some t.top
+  | And [ x ] -> lookup t x
+  | And l ->
+    let rec all acc = function [] -> Some acc | x :: r -> let* c = lookup t x in all (c :: acc) r in
+    let* ms = all [] l in
+    let ms = List.sort_uniq compare ms in
+    let rec fold = function [] -> Some t.top | [ x ] -> Some x | x :: rest -> let* y = fold rest in find k_conj x y in
+    fold ms
+  | Some_ (p, x) -> let* r = Hashtbl.find_opt t.roles p in let* f = lookup t x in find k_some r f
+  | Value (p, a) -> let* r = Hashtbl.find_opt t.roles p in let* f = find k_nominal a 0 in find k_some r f
+  | One [ a ] -> find k_nominal a 0
+  | Self p -> let* r = Hashtbl.find_opt t.roles p in find k_self r 0
+  | Other key -> let* i = Hashtbl.find_opt t.atoms key in find k_atom i 0
+  | One _ | Or _ | Not _ | Data _ -> let* i = Hashtbl.find_opt t.atoms (El_ast.text c) in find k_atom i 0
