@@ -4146,7 +4146,21 @@ and el ?(background = false) ?limit ~(v0 : Store.view) ((v, changes) : Store.vie
   if not (Schema.has_rules v.schema || Schema.has_rules v0.schema) then v, changes
   else if not (El_view.enabled v || El_view.enabled v0) then v, changes
   else begin
-    let tbox = Schema.rules_key v0.schema <> Schema.rules_key v.schema || (match El_view.vocab v with Some o -> El_view.tbox_change o changes | None -> false) in
+    let rules_changed = Schema.rules_key v0.schema <> Schema.rules_key v.schema in
+    (* the reasoner is the top stratum: a rule that reads its facts would read them before the group's (an upper
+       stratum, not built) *)
+    if rules_changed && El_view.enabled v then
+      List.iter
+        (fun (_, (r : Rules.t)) ->
+          List.iter
+            (fun (a : Query.pattern) ->
+              let p = Rules.base_prop a.p in
+              if El_view.is_output v p then
+                refuse "rule %s reads %s, which the reasoner dl/el gives: a rule may not read the reasoner's facts yet" r.name
+                  (match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p))
+            r.where)
+        (written v);
+    let tbox = rules_changed || (match El_view.vocab v with Some o -> El_view.tbox_change o changes | None -> false) in
     if background && tbox then raise Background;
     let limit =
       match limit with

@@ -153,6 +153,13 @@ let inconsistent e =
   C.check (not (has v o.thing e.d.equivalent_class (Link o.nothing))) "consistent again";
   C.check (n_facts v e.d.sub_class_of > 0) "the subsumptions are back"
 
+let upper e =
+  let r = { name = "t/reads-dl"; vars = 2; where = [ { e = Var 0; p = e.d.type_; v = Var 1 } ]; ranges = []; head = Give { e = Var 0; p = e.site; v = Var 1 } } in
+  match define e.db [ r ] with
+  | Error (Invalid m) -> C.check true "a rule that reads a dl/ property is refused: %s" m
+  | Ok _ -> C.fail "a rule that reads dl/Type is accepted"
+  | Error x -> C.fail "a rule that reads dl/Type: %s" (message x)
+
 let off e =
   ignore (ok (undefine e.db [ "dl/el" ]));
   let v = view e.db in
@@ -385,6 +392,8 @@ let () =
   proofs e;
   section "el: an inconsistent ontology";
   inconsistent e;
+  section "el: a rule may not read the reasoner's facts";
+  upper e;
   section "el: the rule undefined and defined again";
   off e;
   section "el: an ontology past the reasoner's caps (conclusions, seconds)";
