@@ -36,13 +36,16 @@ while [ "$r" -le "$rounds" ]; do
   done
   r=$((r + 1))
 done
-# agreement with ours, from the first round's closures
+# agreement with ours (the first cepheus run listed), from the first round's closures
+ref=$(echo $reasoners | tr ' ' '\n' | grep '^cepheus' | head -1)
 for f in "$@"; do
   o=$(basename "$f" .ofn)
   for rt in $reasoners; do
-    a="$out/tax/$o.cepheus1.tax"; b="$out/tax/$o.$rt.tax"
+    a="$out/tax/$o.$ref.tax"; b="$out/tax/$o.$rt.tax"
     if [ -s "$b" ] && [ -s "$a" ]; then
-      if cmp -s "$a" "$b"; then echo "$o $rt same"; else echo "$o $rt differs $(diff "$a" "$b" | grep -c '^[<>]') lines"; fi
+      # an inconsistent ontology: the giants list every class as unsatisfiable after the first line, we give the line
+      if [ "$(head -1 "$a")" = INCONSISTENT ] && [ "$(head -1 "$b")" = INCONSISTENT ]; then echo "$o $rt same (inconsistent)"
+      elif cmp -s "$a" "$b"; then echo "$o $rt same"; else echo "$o $rt differs $(diff "$a" "$b" | grep -c '^[<>]') lines"; fi
     else echo "$o $rt none"; fi
   done
 done > "$out/agree.txt"
