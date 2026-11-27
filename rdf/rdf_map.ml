@@ -27,12 +27,15 @@ type vocab = {
   kind : int;  (* rdf/kind: a member's suffix *)
   source : int;  (* rdf/source: a load's scope *)
   loaded : int;  (* rdf/loaded: the offsets a load's groups confirmed *)
-  chain : int;  (* rdf/chain: a chain thing of the load's last step (its list node) *)
+  disjoint_pair : int;  (* rdf/disjointPair: a pair of AllDisjointClasses (a rule gives owl/DisjointWith) *)
+  different_pair : int;  (* rdf/differentPair: a pair of AllDifferent (a rule gives owl/DifferentFrom) *)
+  pdw_pair : int;  (* rdf/disjointPropertyPair: a pair of AllDisjointProperties, by the predicates' things *)
 }
 
 let rdf_vocabulary =
-  [ prop ~unique:true "rdf/iri" Ttext; prop "rdf/predicate" Tlink; prop "rdf/kind" Ttext; prop ~unique:true "rdf/source" Ttext;
-    prop ~many:true "rdf/loaded" Tint; prop ~many:true "rdf/chain" Tlink ]
+  [ prop ~many:true "rdf/iri" Ttext; prop "rdf/predicate" Tlink; prop "rdf/kind" Ttext; prop ~unique:true "rdf/source" Ttext;
+    prop ~many:true "rdf/loaded" Tint; prop ~many:true "rdf/disjointPair" Tlink; prop ~many:true "rdf/differentPair" Tlink;
+    prop ~many:true "rdf/disjointPropertyPair" Tlink ]
 
 (* the OWL predicates whose link objects in the default graph are the library's properties, by their fields *)
 let mapped (o : Owl.t) =
@@ -358,7 +361,9 @@ let rule_members =
       T.owl ^ "onProperty"; T.owl ^ "assertionProperty" ]
   @ List.concat_map (fun p -> [ p, " ^^" ^ nn_integer; p, " ^^" ^ T.xsd_integer ]) [ T.owl ^ "maxCardinality"; T.owl ^ "maxQualifiedCardinality" ]
 
-(* the thing of an IRI in a view, if it has one *)
+(* the thing of an IRI in a view, if it has one. rdf/iri is many-valued and not unique: OWL's equality makes two
+   things one, and the representative holds both IRIs (the engine's rewriting); the load keeps the table one thing an
+   IRI. *)
 let thing_of (v : view) (vo : vocab) iri = match things v vo.iri (Text iri) with t :: _ -> Some t | [] -> None
 
 (* the property of a predicate's kind: a mapped one of the library, or "rdf/P suffix" *)
@@ -374,7 +379,8 @@ let setup db : (vocab, error) result =
   let* ids = declare db rdf_vocabulary in
   let vo =
     match ids with
-    | [ iri; predicate; kind; source; loaded; chain ] -> { o; iri; predicate; kind; source; loaded; chain }
+    | [ iri; predicate; kind; source; loaded; disjoint_pair; different_pair; pdw_pair ] ->
+      { o; iri; predicate; kind; source; loaded; disjoint_pair; different_pair; pdw_pair }
     | _ -> assert false
   in
   (* the rules' members: properties first *)
@@ -430,7 +436,7 @@ let rules (v : view) (vo : vocab) : rule list =
     let pt (a : pattern) = let e = tm a.e in let v = tm a.v in { a with e; v } in
     let where = List.map pt where in
     let head = pt head in
-    { name = "rdf/" ^ name; vars = !n; where; ranges = []; head = Give head }
+    { name = "rdf/map-" ^ name; vars = !n; where; ranges = []; head = Give head }
   in
   let need what = function Some x -> x | None -> failwith ("Rdf_map.rules: " ^ what ^ " is missing: run setup first") in
   let raw pred suffix = need pred (property_of v vo ~pred ~suffix) in
@@ -461,6 +467,11 @@ let rules (v : view) (vo : vocab) : rule list =
       per_kind "equivalentProperty" (T.owl ^ "equivalentProperty") o.equivalent_property ~links:false;
       per_kind "propertyDisjointWith" (T.owl ^ "propertyDisjointWith") o.property_disjoint_with ~links:false;
       per_kind "inverseOf" (T.owl ^ "inverseOf") o.inverse_of ~links:true;
+      rule "disjointPair" 2 [ pat t vo.disjoint_pair t2 ] (pat t o.disjoint_with t2);
+      rule "differentPair" 2 [ pat t vo.different_pair t2 ] (pat t o.different_from t2);
+      rule "disjointPropertyPair" 6
+        [ pat t vo.pdw_pair t2; pat m vo.predicate t; pat m vo.kind k; pat m2 vo.predicate t2; pat m2 vo.kind k; pat m2 o.property q ]
+        (pat m o.property_disjoint_with q);
       on_property "someValuesFrom" (pat r o.some_values_from c) ~links:false;
       on_property "maxCardinality" (pat r o.max_cardinality (var 2)) ~links:false;
       on_property "maxQualifiedCardinality" (pat r o.max_qualified_cardinality (var 2)) ~links:false;

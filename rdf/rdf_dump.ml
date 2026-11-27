@@ -24,7 +24,12 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
     | None -> ()
   done;
   List.iter (fun (pred, p) -> if p < n then what.(p) <- Some (pred, M.Link, None, Value.Tlink)) (M.mapped vo.o);
-  let iri_of e = let r = ref None in Store.iter_values v e vo.iri (fun x -> r := Some x); Option.map (fun x -> match Store.value v Ttext x with Text s -> s | _ -> "") !r in
+  (* a thing's IRI: the one written (a class of equal things holds its members' IRIs too, derived) *)
+  let iri_of e =
+    let r = ref None in
+    Store.iter_values_st v e vo.iri (fun x st -> if st = 1 || !r = None then r := Some x);
+    Option.map (fun x -> match Store.value v Ttext x with Text s -> s | _ -> "") !r
+  in
   let cache = Hashtbl.create 4096 in
   let term_of e =
     match Hashtbl.find_opt cache e with

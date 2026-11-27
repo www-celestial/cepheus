@@ -1,0 +1,185 @@
+(* RDF in Cepheus, unit by unit: literals to values and back, an ontology in OWL's RDF form loaded and reasoned on by
+   OWL 2 RL through the mapping rules, a dump giving the load back, a load twice changing nothing, a load resumed after
+   it stopped, and the threats (a deep file, a malformed literal in the middle of a group: nothing of it written). *)
+
+open Cepheus
+open Cepheus_rdf
+module T = Rdf_term
+
+let failures = ref 0
+let check name ok = if not ok then (incr failures; Printf.printf "FAIL %s\n%!" name)
+let ok_or name = function Ok x -> x | Error e -> Printf.printf "FAIL %s: %s\n%!" name e; exit 1
+
+let load_err name = function Ok r -> r | Error (e, _) -> ok_or name (Error (Rdf_load.error_message e))
+
+let tmp = match Sys.getenv_opt "CEPHEUS_TMP" with Some d -> d | None -> Filename.get_temp_dir_name ()
+
+(* ---- literals ---- *)
+let () =
+  let round lex dt =
+    let kind, _, v = Rdf_map.of_literal ~lex ~dt ~lang:"" in
+    match Rdf_map.to_literal kind v with T.Literal l -> l.lex | _ -> "?"
+  in
+  let x = T.xsd in
+  List.iter
+    (fun (lex, dt, want) -> let got = round lex (x ^ dt) in check (Printf.sprintf "literal %s^^%s: %s, want %s" lex dt got want) (got = want))
+    [ "42", "integer", "42"; "-0", "integer", "0"; "+017", "integer", "17"; "99999999999999999999", "integer", "99999999999999999999";
+      "300", "byte", "300"; "12.50", "decimal", "12.50"; "-0.5", "decimal", "-0.5"; ".5", "decimal", "0.5"; "3", "decimal", "3";
+      "1.5", "double", "1.5E0"; "1e10", "double", "1.0E10"; "INF", "double", "INF"; "NaN", "double", "NaN"; "0.1", "float", "1.0E-1";
+      "true", "boolean", "true"; "0", "boolean", "false"; "maybe", "boolean", "maybe";
+      "2026-11-27T10:30:00Z", "dateTime", "2026-11-27T10:30:00Z"; "2026-11-27T10:30:00.5+02:00", "dateTime", "2026-11-27T10:30:00.5+02:00";
+      "2026-11-27T10:30:00", "dateTime", "2026-11-27T10:30:00"; "2026-11-27T10:30:00.123456Z", "dateTime", "2026-11-27T10:30:00.123456Z";
+      "-0044-03-15", "date", "-0044-03-15"; "2026-02-30", "date", "2026-02-30"; "2026-11-27-05:00", "date", "2026-11-27-05:00";
+      "P1Y", "duration", "P1Y"; "2026", "gYear", "2026" ];
+  (* the kinds: an exact value, or the text *)
+  let kind lex dt = let k, _, _ = Rdf_map.of_literal ~lex ~dt:(x ^ dt) ~lang:"" in Rdf_map.suffix_of k None in
+  check "an integer past 63 bits is its text" (kind "99999999999999999999" "integer" = " ^^" ^ x ^ "integer lex");
+  check "a decimal's digits shape its property" (kind "12.50" "decimal" = " ^^" ^ x ^ "decimal 2");
+  check "a date's zone shapes its property" (kind "2026-11-27T10:30:00+02:00" "dateTime" = " ^^" ^ x ^ "dateTime +02:00")
+
+(* ---- an ontology and its data, reasoned ---- *)
+let onto =
+  {|@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+:Person a owl:Class .
+:Student rdfs:subClassOf :Person .
+:Professor rdfs:subClassOf :Person .
+:Course a owl:Class .
+:name a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:string ; rdfs:subPropertyOf rdfs:label .
+:advisor a owl:ObjectProperty ; rdfs:range :Professor ; owl:inverseOf :advises .
+:partOf a owl:TransitiveProperty .
+:email a owl:InverseFunctionalProperty .
+:takes rdfs:domain :Student .
+:Learner owl:equivalentClass [ a owl:Restriction ; owl:onProperty :takes ; owl:someValuesFrom :Course ] .
+:Busy owl:intersectionOf ( :Student [ a owl:Restriction ; owl:onProperty :advisor ; owl:someValuesFrom :Professor ] ) .
+:Member owl:unionOf ( :Student :Professor ) .
+[] a owl:AllDisjointClasses ; owl:members ( :Student :Course :Professor ) .
+:grandAdvisor owl:propertyChainAxiom ( :advisor :advisor ) .
+:lineage owl:propertyChainAxiom ( :advisor :advisor :advisor ) .
+|}
+
+let data =
+  {|@prefix : <http://ex.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+:ada :name "Ada" ; :email "ada@ex.org" ; :advisor :bob ; :takes :c1 .
+:c1 a :Course .
+:bob :advisor :cy ; :name "Bob"@en .
+:cy :advisor :dee .
+:ada2 :email "ada@ex.org" .
+:g1 :partOf :g2 . :g2 :partOf :g3 .
+:ada :age "36"^^xsd:integer ; :born "1990-12-10"^^xsd:date .
+|}
+
+let () =
+  let db = fork empty in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  ignore (ok_or "define" (Result.map_error message (define db (Owl.rl vo.o @ Rdf_map.rules (view db) vo))));
+  let opt = { (Rdf_load.default Rdf.Turtle) with scope = Some "onto" } in
+  ignore (load_err "load the ontology" (Rdf_load.load_string db vo opt onto));
+  let rep = ok_or "last step" (Result.map_error message (Rdf_owl.map db vo)) in
+  List.iter print_endline (Rdf_owl.report_lines rep);
+  ignore (load_err "load the data" (Rdf_load.load_string db vo { opt with scope = Some "data" } data));
+  ignore (ok_or "last step again" (Result.map_error message (Rdf_owl.map db vo)));
+  let v = view db in
+  let th iri = match Rdf_map.thing_of v vo ("http://ex.org/" ^ iri) with Some t -> t | None -> Printf.printf "FAIL no thing %s\n" iri; exit 1 in
+  let types e = List.filter_map (function Link c -> (match values v c vo.iri with [ Text s ] -> Some s | _ -> None) | _ -> None) (values v (th e) vo.o.type_) in
+  let has e c = List.mem ("http://ex.org/" ^ c) (types e) in
+  let prop name suffix = match Rdf_map.property_of v vo ~pred:("http://ex.org/" ^ name) ~suffix with Some p -> p | None -> -1 in
+  check "domain: ada is a Person" (has "ada" "Person");
+  check "domain over a subproperty of a data property: ada is a Student (takes)" (has "ada" "Student");
+  check "range of an object property: bob is a Professor" (has "bob" "Professor");
+  check "subclass: bob is a Person" (has "bob" "Person");
+  check "someValuesFrom: ada is a Learner" (has "ada" "Learner");
+  check "intersection with a restriction: ada is Busy" (has "ada" "Busy");
+  check "union: ada is a Member" (has "ada" "Member");
+  check "inverse: bob advises ada" (List.mem (Link (th "ada")) (values v (th "bob") (prop "advises" "")));
+  check "chain of two: ada's grandAdvisor is cy" (List.mem (Link (th "cy")) (values v (th "ada") (prop "grandAdvisor" "")));
+  check "chain of three: ada's lineage is dee" (List.mem (Link (th "dee")) (values v (th "ada") (prop "lineage" "")));
+  check "transitive: g1 partOf g3" (List.mem (Link (th "g3")) (values v (th "g1") (prop "partOf" "")));
+  check "inverse functional: ada and ada2 are one" (List.length (same v (th "ada")) = 2);
+  let label = Rdf_map.property_of v vo ~pred:(T.rdfs ^ "label") ~suffix:(" ^^" ^ T.xsd_string) in
+  check "a data property's superproperty of the same kind: ada's label is Ada"
+    (match label with Some p -> List.mem (Text "Ada") (values v (th "ada") p) | None -> false);
+  let label_en = Rdf_map.property_of v vo ~pred:(T.rdfs ^ "label") ~suffix:" @en" in
+  check "and of its own kind: bob's label is Bob@en" (match label_en with Some p -> List.mem (Text "Bob") (values v (th "bob") p) | None -> false);
+  (* a disjointness broken: refused, naming the rule *)
+  (match Rdf_load.load_string db vo { opt with scope = Some "bad" } "<http://ex.org/c1> a <http://ex.org/Student> ." with
+   | Error (Rdf_load.Refused e, _) -> check ("AllDisjointClasses refuses: " ^ message e) (Rdf_util.find_sub (message e) "cax-dw" <> None)
+   | _ -> check "AllDisjointClasses refuses a course that is a student" false);
+  (* the dump of the asserted facts is the ontology and the data again *)
+  let back = ref [] in
+  ignore (Rdf_dump.dump (view db) vo { Rdf_out.quad = (fun q -> back := q :: !back); finish = ignore });
+  let src = Rdf.parse_string Rdf.Turtle onto @ Rdf.parse_string Rdf.Turtle data in
+  let canon (q : T.quad) = { q with o = Rdf_map.canonical q.o } in
+  check (Printf.sprintf "the dump gives the load back (%d quads, %d loaded)" (List.length !back) (List.length src)) (Rdf_iso.iso (List.map canon src) !back);
+  let derived = ref 0 in
+  ignore (Rdf_dump.dump ~derived:true (view db) vo { Rdf_out.quad = (fun _ -> incr derived); finish = ignore });
+  check "a dump with the derived facts holds more" (!derived > List.length !back)
+
+(* ---- a file loaded twice, a load resumed ---- *)
+let () =
+  let dir = Filename.concat tmp (Printf.sprintf "cepheus-rdf-unit-%d" (Unix.getpid ())) in
+  let file = dir ^ ".nt" in
+  let lines = 50_000 in
+  Out_channel.with_open_bin file (fun oc ->
+      for i = 1 to lines do
+        Printf.fprintf oc "<http://ex.org/s%d> <http://ex.org/p> \"v%d\" .\n_:b%d <http://ex.org/q> <http://ex.org/s%d> .\n" i i (i mod 1000) i
+      done);
+  let db = ok_or "open" (Result.map_error message (open_ dir)) in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  let opt = { (Rdf_load.default Rdf.Ntriples) with group = 30_000 } in
+  let r = load_err "load" (Rdf_load.load_file db vo opt file) in
+  check (Printf.sprintf "a load of %d triples in %d groups" r.triples (List.length r.groups)) (r.triples = 2 * lines && List.length r.groups = 4);
+  let facts = Store.facts (view db) in
+  let r2 = load_err "load again" (Rdf_load.load_file db vo opt file) in
+  check "a second load sees the first and does nothing" (r2.already && Store.facts (view db) = facts);
+  let r3 = load_err "load again, --again" (Rdf_load.load_file db vo { opt with again = true } file) in
+  check (Printf.sprintf "loaded again from the start: no fact more (%d, %d)" (Store.facts (view db)) facts) (r3.triples = 2 * lines && Store.facts (view db) = facts);
+  close db;
+  (* a load stopped after its second group: its third goes on from there *)
+  let dir2 = dir ^ "-b" in
+  let db = ok_or "open" (Result.map_error message (open_ dir2)) in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  let opt = { opt with scope = Some "resume" } in
+  (* the file cut after its 30,000th line's statement: as a crash leaves a load *)
+  let part = dir ^ "-part.nt" in
+  let all = In_channel.with_open_bin file In_channel.input_all in
+  let cut = let rec nth i k = if k = 0 then i else nth (String.index_from all i '\n' + 1) (k - 1) in nth 0 60_000 in
+  Out_channel.with_open_bin part (fun oc -> output_string oc (String.sub all 0 cut));
+  let r = load_err "the first part" (Rdf_load.load_file db vo opt part) in
+  check "the first part" (r.triples = 60_000);
+  (* the whole file now: its first 60,000 triples are those of the first part's groups, the load resumes after them *)
+  let r = load_err "the rest" (Rdf_load.load_file db vo opt file) in
+  check (Printf.sprintf "resumed at %d, %d triples read after it" r.resumed r.triples) (r.resumed = cut && r.triples = (2 * lines) - 60_000);
+  let back = ref 0 in
+  ignore (Rdf_dump.dump (view db) vo { Rdf_out.quad = (fun _ -> incr back); finish = ignore });
+  check (Printf.sprintf "the resumed load holds every triple once (%d)" !back) (!back = 2 * lines);
+  close db;
+  (* a malformed literal in the middle of a group: the group is not written, the groups before it are *)
+  let dir3 = dir ^ "-c" in
+  let db = ok_or "open" (Result.map_error message (open_ dir3)) in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  let bad = dir ^ "-bad.nt" in
+  Out_channel.with_open_bin bad (fun oc -> output_string oc (String.sub all 0 cut); output_string oc "<http://ex.org/x> <http://ex.org/p> \"open .\n"; output_string oc (String.sub all cut 1000));
+  (match Rdf_load.load_file db vo { opt with scope = Some "bad" } bad with
+   | Error (Rdf_load.Syntax { line; _ }, r) -> check (Printf.sprintf "the error names line %d, %d triples written before" line r.triples) (line = 60_001 && r.triples = 60_000)
+   | _ -> check "a malformed literal stops the load" false);
+  close db;
+  List.iter (fun f -> try Sys.remove f with _ -> ()) [ file; part; bad ];
+  List.iter (fun d -> ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote d)))) [ dir; dir2; dir3 ]
+
+(* ---- threats ---- *)
+let () =
+  let deep = String.concat "" (List.init 10_000 (fun _ -> "[ <http://ex.org/p> ")) in
+  (match Rdf.parse_string Rdf.Turtle ("<http://ex.org/s> <http://ex.org/p> " ^ deep) with
+   | _ -> check "a file nested 10,000 deep is refused" false
+   | exception Rdf.Error { msg; _ } -> check ("a file nested 10,000 deep is refused: " ^ msg) (Rdf_util.find_sub msg "nested deeper" <> None));
+  let bad_iri = "<http://ex.org/a b> <http://ex.org/p> <http://ex.org/o> .\n" in
+  (match Rdf.parse_string Rdf.Ntriples bad_iri with
+   | _ -> check "an IRI with a space is refused" false
+   | exception Rdf.Error { line; col; _ } -> check (Printf.sprintf "an IRI with a space is refused at %d:%d" line col) (line = 1 && col = 17))
+
+let () =
+  if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"
