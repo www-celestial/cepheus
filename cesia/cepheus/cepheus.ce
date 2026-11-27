@@ -7,10 +7,13 @@ use std/bug
 use std/fiber
 use std/result
 
-(** A text property: a field of a kind. unique: no two things share a value; many: a list of values.
+(** A text property: a field of a kind. unique: no two things share a value; many: a list of values. search, a
+    language ("fr", "en", or "simple": no stop word, no stemming): the database keeps an index of its words, so that
+    Match finds the things whose values hold words, ranked.
 
-      Text().Type --> "text" *)
-Text(unique = false, many = false) = {Type: "text", Unique: unique, Many: many, Within: missing}
+      Text().Type --> "text"
+      Text(search = "fr").Search --> "fr" *)
+Text(unique = false, many = false, search = missing) = {Type: "text", Unique: unique, Many: many, Within: missing, Search: search}
 
 (** A whole number of 63 bits. *)
 Int(unique = false, many = false, within = missing) = {Type: "int", Unique: unique, Many: many, Within: within}
@@ -210,6 +213,20 @@ In(x, values) = {In: x, Values: values}
 (** A condition of Where: the text x starts with these bytes ("Ad" matches "Ada", not "ada"). *)
 Prefix(x, text) = {Prefix: x, Text: text}
 
+(** A search, in Where: x is a thing whose values of fields match the query, and score its score (BM25F, a Float),
+    a variable to give and to sort by (Desc(score) for the best first), or missing. fields: a searchable field
+    (Text(search = "fr")), or a list of fields and [field, weight] pairs ([Invoice.Title, 2], Invoice.Notes). The
+    query: words, all of which must match; "a phrase"; a OR b; -word (none of them); word* (a prefix, for a search as
+    one types); word~ (a word within one or two letters' edits; word~1, word~2 say how many). At the top of Where.
+
+      Match(i, Invoice.Notes, "late payment", s) *)
+Match(x, fields, query, score = missing) = {Match: x, Fields: fields, Query: query, Score: score}
+
+(** The window of a text that holds the most words a search matches, at most width bytes, and its matched words:
+    {Text, Marks}, Marks a list of [start, stop] byte offsets in Text, to show them (as bold). language: the field's.
+    Computed here, from the text the program read: no round trip. *)
+Snippet(text, query, language, width = missing) = snippet(text, query, language, width)
+
 defn ask(n, question)
   (** The question called with n variables. *)
   v = variables(n)
@@ -233,7 +250,7 @@ end
 (** The answers of a question: an Ok of a list of maps, one an answer, with the fields of Give. The question is a
     function of n variables that gives {Where, Give}: Where a list of patterns [thing, property, value], each a fact
     that must hold, where any part but the property may be a variable, and of conditions (Above, Below, Between, In,
-    Prefix, Less, LessOrEqual, Not, Or) and Optional patterns; Give
+    Prefix, Less, LessOrEqual, Not, Or, Match) and Optional patterns; Give
     a map of the variables, or of aggregates of them (Sum, Min, Max, Count, Avg, Values, Quantile, Median, Variance,
     Stddev), or of Trunc of a date, or windows (Running, Rank, Prev), to give. Each answer comes once. Optional: Sort,
     a list of fields of Give (a variable or an aggregate, Desc for the largest first), then the other fields by name;

@@ -128,8 +128,8 @@ let rec search db props =
   match List.find_opt (fun (p, _) -> Schema.find v.schema p = None || Schema.is_system p) props with
   | Some (p, _) -> Error (Invalid (Printf.sprintf "no property %d" p))
   | None -> (
-    let name p = (Option.get (Schema.find v.schema p)).name in
-    match Resolve.search_ops v (List.map (fun (p, l) -> p, name p, l) props) with
+    let d p = Option.get (Schema.find v.schema p) in
+    match Resolve.search_ops (fun p -> Option.map Analyze.name (Schema.search v.schema p)) (List.map (fun (p, l) -> p, (d p).name, (d p).typ, l) props) with
     | Error m -> Error (Invalid m)
     | Ok [] -> Ok ()
     | Ok ops -> (

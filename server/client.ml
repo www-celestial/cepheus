@@ -676,12 +676,18 @@ let within_of c db p =
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Link p1 when q = Schema.p_within -> Some p1 | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
+(* the language a property of the database is searchable in, from the facts of the property thing (a Get) *)
+let search_of c db p =
+  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+  | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Text l when q = Schema.p_search -> Some l | _ -> None) f.facts)
+  | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
+
 (* the properties' ids for these names, declaring the missing ones in one write (as Cepheus.declare): the schema is
    read with Open again, and a declaration that lost a race for an id is made again without the ids it tried. Open
    lists the properties only: an id held by a rule (a schema thing too) is found by that conflict, and skipped.
    [links]: (name, link) of link properties that name a kind, declared in the same write (Resolve.link_ops); the kind
    an existing one names is read from its facts. *)
-let rec declare ?(avoid = []) ?(links = []) ?(withins = []) c name (props : Schema.prop list) =
+let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) c name (props : Schema.prop list) =
   match open_db ~local:false c name with
   | Error e -> Error e
   | Ok db ->
@@ -753,7 +759,32 @@ let rec declare ?(avoid = []) ?(links = []) ?(withins = []) c name (props : Sche
           | Ok l -> Ok l
           | Error m -> Error { code = "invalid"; message = m }))
     in
-    let lops = match lops, wops with Ok l, Ok w -> Ok (l @ w) | (Error e, _) | (_, Error e) -> Error e in
+    (* the searchable properties (by name, with their languages), likewise: an existing one's language read from its
+       facts; a server older than protocol 11 knows no cepheus/search *)
+    let sops =
+      match wops with
+      | Error e -> Error e
+      | Ok _ when searches <> [] && c.spoken < 11 -> Error { code = "invalid"; message = no_match c.spoken }
+      | Ok _ -> (
+        let named = List.map (fun (n, l) -> let p = id_of n in p, n, (List.find (fun (d : Schema.prop) -> d.name = n) props).typ, l) searches in
+        let current = Hashtbl.create 4 in
+        let read =
+          List.fold_left
+            (fun acc (p, _, _, _) ->
+              match acc with
+              | Error _ -> acc
+              | Ok () when fresh p -> Hashtbl.replace current p None; acc
+              | Ok () -> (match search_of c db p with Ok l -> Hashtbl.replace current p l; Ok () | Error e -> Error e))
+            (Ok ()) named
+        in
+        match read with
+        | Error e -> Error e
+        | Ok () -> (
+          match Resolve.search_ops (fun p -> Option.join (Hashtbl.find_opt current p)) named with
+          | Ok l -> Ok l
+          | Error m -> Error { code = "invalid"; message = m }))
+    in
+    let lops = match lops, wops, sops with Ok l, Ok w, Ok s -> Ok (l @ w @ s) | (Error e, _, _) | (_, Error e, _) | (_, _, Error e) -> Error e in
     match lops with
     | Error e -> Error e
     | Ok lops -> (
@@ -764,7 +795,7 @@ let rec declare ?(avoid = []) ?(links = []) ?(withins = []) c name (props : Sche
         | Ok _ -> ( match open_db c name with Ok db -> Ok (db, List.rev !ids) | Error e -> Error e)
         | Error { code = "conflict"; _ } ->
           let tried = List.filter_map (function Resolve.Expect (p, q, None) when q = Schema.p_name -> Some p | _ -> None) !ops in
-          declare ~avoid:(tried @ avoid) ~links ~withins c name props
+          declare ~avoid:(tried @ avoid) ~links ~withins ~searches c name props
         | Error e -> Error e)
 
 (* ---- live questions ----

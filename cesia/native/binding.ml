@@ -60,7 +60,7 @@ let entry t i = if i >= 0 && i < t.count then Array.unsafe_get t.items i else No
 
 (* ---- kinds: declared by the program, the same for every database it reaches ---- *)
 
-type field = { fname : string; pname : string; typ : Value.typ; many : bool; unique : bool; link : Schema.link option; within : string option }
+type field = { fname : string; pname : string; typ : Value.typ; many : bool; unique : bool; link : Schema.link option; within : string option; search : string option }
 
 type kind = {
   kname : string;
@@ -75,7 +75,7 @@ type kind = {
 let kinds : kind table = table ()
 let properties : (kind * int) table = table ()
 let kind_key = C.keys [| "kind" |]
-let type_keys = C.keys [| "Type"; "Scale"; "Unique"; "Many"; "To"; "OnDelete"; "Within" |]
+let type_keys = C.keys [| "Type"; "Scale"; "Unique"; "Many"; "To"; "OnDelete"; "Within"; "Search" |]
 
 let valid_kind_name s =
   s <> "" && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '_' || c = '-') s
@@ -108,7 +108,7 @@ let kind ctx a =
         if fname = "kind" then C.panic ctx (name ^ ": kind is the name the package keeps for itself: name the field otherwise");
         let d = map_of ctx name descs.(i) in
         match C.fields type_keys d with
-        | [| Text t; scale; unique; many; to_; od; within |] ->
+        | [| Text t; scale; unique; many; to_; od; within; search |] ->
           let pname = kname ^ "/" ^ fname in
           (* Link(to = "client", onDelete = "cascade"): the kind its things are of, by its name *)
           let link =
@@ -141,7 +141,16 @@ let kind ctx a =
               C.panic ctx (Printf.sprintf "%s: %s is within %S, which is not another field of the kind %s: Date(within = \"Client\")" name pname f kname)
             | v -> C.need ctx name "the name of another field of the kind for within, as Date(within = \"Client\")" v
           in
-          { fname; pname; typ; unique = bool ctx name unique; many = bool ctx name many; link; within }
+          (* Text(search = "fr"): the language its values are searched in *)
+          let search =
+            match search with
+            | C.Missing -> None
+            | C.Text l when Analyze.of_name l <> None && typ = Value.Ttext -> Some l
+            | C.Text l when typ <> Value.Ttext -> C.panic ctx (Printf.sprintf "%s: %s: search is for a Text, not search = %S" name pname l)
+            | C.Text l -> C.panic ctx (Printf.sprintf "%s: %s: search names a language, %s, not %S" name pname (String.concat ", " Analyze.names) l)
+            | v -> C.need ctx name "the name of a language for search, as Text(search = \"fr\")" v
+          in
+          { fname; pname; typ; unique = bool ctx name unique; many = bool ctx name many; link; within; search }
         | _ -> C.need ctx name "a type of property, as cepheus.Text()" descs.(i))
       names
   in
@@ -168,6 +177,9 @@ let props_of (k : kind) = Array.to_list (Array.map (fun f -> { Schema.name = f.p
 
 (* the fields of a kind ordered within another: (property's name, the other's) *)
 let withins_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun w -> f.pname, w) f.within) (Array.to_seq k.fields)))
+
+(* the searchable fields of a kind: (property's name, language) *)
+let searches_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun l -> f.pname, l) f.search) (Array.to_seq k.fields)))
 
 (* the links of a kind that name a kind: (property's name, link) *)
 let links_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun l -> f.pname, l) f.link) (Array.to_seq k.fields)))
@@ -441,6 +453,7 @@ let connect ctx a =
   Option.iter (C.need_read ctx) ca;
   let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
   let withins = List.concat_map withins_of (Array.to_list ks) in
+  let searches = List.concat_map searches_of (Array.to_list ks) in
   (* the handshake, the declarations (a write: an fsync) and the Opens wait at the server: in a domain of their own,
      the calling fiber parked meanwhile, so that the program's other fibers run (a silent peer holds only this call,
      for the handshake's time) *)
@@ -461,7 +474,7 @@ let connect ctx a =
     let fail code m = Client.close cl; refuse code "%s" m in
     (* declare reads the schema at the server, and opens the database to read it here once it wrote *)
     let cdb =
-      match Client.declare ~links ~withins cl dbname props with
+      match Client.declare ~links ~withins ~searches cl dbname props with
       | Ok (db, _) when db.wants_local -> db
       | Ok _ -> (match Client.open_db cl dbname with Ok d -> d | Error e -> fail e.code e.message)
       | Error e -> fail e.code e.message
@@ -743,6 +756,7 @@ let desc_keys = C.keys [| "Desc" |]
 let op_keys = C.keys [| "Not"; "Or"; "And"; "In"; "Values"; "Prefix"; "Text" |]
 let less_keys = C.keys [| "Less"; "Than"; "Equal" |]
 let optional_keys = C.keys [| "Optional" |]
+let match_keys = C.keys [| "Match"; "Fields"; "Query"; "Score" |]
 let range_keys = C.keys [| "Range"; "Low"; "High"; "Open" |]
 let aggregate_keys = C.keys [| "Sum"; "Min"; "Max"; "Count" |]
 
@@ -794,7 +808,7 @@ let question ?(uses = []) ctx name d qv nvars =
     in
     let var = function C.Handle ("cepheus.variable", k) when k < nvars -> Some k | _ -> None in
     let vtyp = Array.make nvars None in
-    let what = "a pattern [thing, property, value], or Above, Below, Between, In, Prefix, Less, LessOrEqual, Not, Or or Optional" in
+    let what = "a pattern [thing, property, value], or Above, Below, Between, In, Prefix, Less, LessOrEqual, Not, Or, Optional or Match" in
     let pattern_of l =
       let e = C.item ctx l 0 and p = C.item ctx l 1 and x = C.item ctx l 2 in
       let k, i = property_of ctx name p in
@@ -807,8 +821,27 @@ let question ?(uses = []) ctx name d qv nvars =
     (* a list's items; Not, Or and And give their four arguments, those left out missing *)
     let list_of v = match v with C.List l -> List.filter (fun x -> x <> C.Missing) (List.init (C.length l) (C.item ctx l)) | C.Missing -> [] | v -> C.need ctx name "a list" v in
     (* patterns first, nested ones too: they give the variables their types, which ranges and In need *)
+    (* a Match's fields: a field, or a list of fields and [field, weight] pairs; its property ids and weights *)
+    let match_fields v =
+      let one x =
+        match x with
+        | C.List l when C.length l = 2 -> (
+          let k, i = property_of ctx name (C.item ctx l 0) in
+          let w = match C.item ctx l 1 with C.Int n -> float_of_int n | C.Float f -> f | v -> C.need ctx name "a weight, a number above 0, as [Invoice.Title, 2]" v in
+          (resolve_kind d k).ids.(i), w)
+        | x -> let k, i = property_of ctx name x in (resolve_kind d k).ids.(i), 1.
+      in
+      match v with C.List l -> List.init (C.length l) (fun i -> one (C.item ctx l i)) | x -> [ one x ]
+    in
+    let is_match m = match C.fields match_keys m with [| C.Missing; _; _; _ |] -> false | _ -> true in
     let rec walk item =
       match item with
+      | (C.Map m | C.Struct m) when is_match m -> (
+        match C.fields match_keys m with
+        | [| x; _; _; sc |] ->
+          (match var x with Some j -> vtyp.(j) <- Some Value.Tlink | None -> ());
+          (match var sc with Some j -> vtyp.(j) <- Some (Value.Tmoney Search.score_digits) | None -> ())
+        | _ -> ())
       | C.List l when C.length l = 3 -> ignore (pattern_of l)
       | (C.Map m | C.Struct m) when (match C.fields optional_keys m with [| C.List l |] -> C.length l = 3 | _ -> false) ->
         (match C.fields optional_keys m with [| C.List l |] -> ignore (pattern_of l) | _ -> ())
@@ -848,6 +881,18 @@ let question ?(uses = []) ctx name d qv nvars =
     (* an item: [top] at the top of Where; [alt] an alternative of Or, which And may write *)
     let rec item_of ~top ~alt it : Question.Ask.item list =
       match it with
+      | (C.Map m | C.Struct m) when is_match m -> (
+        if not top then refuse "invalid" "Match is at the top of Where: no Match inside Not or Or";
+        match C.fields match_keys m with
+        | [| x; fs; C.Text q; sc |] -> (
+          match var x with
+          | Some j ->
+            (* the score: the program's variable, numbered with the computed ones below (Ask.computed) *)
+            let s = match sc with C.Missing -> -1 | v -> (match var v with Some k -> k | None -> C.need ctx name "a variable for Match's score" v) in
+            [ Question.Ask.Match (s, j, match_fields fs, q) ]
+          | None -> C.need ctx name "a variable first in Match" x)
+        | [| _; _; v; _ |] -> C.need ctx name "a query, a Text, third in Match" v
+        | _ -> C.need ctx name what it)
       | C.List l when C.length l = 3 -> [ Question.Ask.Pattern (pattern_of l) ]
       | (C.Map m | C.Struct m) when (match C.fields optional_keys m with [| C.Missing |] -> false | _ -> true) -> (
         if not top then refuse "invalid" "Optional is at the top of Where: no Optional inside Not or Or";
@@ -995,20 +1040,26 @@ let question ?(uses = []) ctx name d qv nvars =
       | Not l -> List.iter use_item l
       | Or alts -> List.iter (List.iter use_item) alts
       | Trunc (_, j, _, _) -> use j (* made below, from Give: not in Where *)
+      | Match (_, j, _, _) -> use j (* its score is computed, not a variable of the question *)
     in
     List.iter (fun (q : Query.pattern) -> use_t q.e; use_t q.v) !patterns;
     List.iter (fun (j, _, _) -> use j) !ranges;
     List.iter use_item !extra;
-    Array.iter (fun c -> Option.iter use (col_var c)) cols;
+    (* the Matches' scores, the program's variables: computed after the question's (nvars', ...), first among the
+       computed ones, in the order of Where (Ask.computed) *)
+    let scores = List.filter_map (function Question.Ask.Match (s, _, _, _) when s >= 0 -> Some s | _ -> None) (List.rev !extra) in
+    let is_score j = List.mem j scores in
+    Array.iter (fun c -> Option.iter (fun j -> if not (is_score j) then use j) (col_var c)) cols;
     let rec use_v v = match var v with Some j -> use j | None -> (match v with C.List l -> for i = 0 to C.length l - 1 do use_v (C.item ctx l i) done | C.Map m | C.Struct m -> Array.iter use_v (C.values m) | _ -> ()) in
     List.iter use_v uses;
     let ren = Array.make nvars (-1) in
     let nv = ref 0 in
     Array.iteri (fun j u -> if u then (ren.(j) <- !nv; incr nv)) used;
+    let score_var j = let rec at i = function [] -> -1 | s :: rest -> if s = j then i else at (i + 1) rest in !nv + at 0 scores in
     let nvars', patterns, ranges, extra, wcols =
-      if !nv = nvars then nvars, List.rev !patterns, !ranges, List.rev !extra, cols
+      if !nv = nvars && scores = [] then nvars, List.rev !patterns, !ranges, List.rev !extra, cols
       else begin
-        let r j = ren.(j) in
+        let r j = if is_score j then score_var j else ren.(j) in
         let rt = function Query.Var j -> Query.Var (r j) | t -> t in
         let rp (q : Query.pattern) = { q with e = rt q.e; v = rt q.v } in
         let rec ri = function
@@ -1022,6 +1073,7 @@ let question ?(uses = []) ctx name d qv nvars =
           | Not l -> Not (List.map ri l)
           | Or alts -> Or (List.map (List.map ri) alts)
           | Trunc (y, j, u, z) -> Trunc (y, r j, u, z)
+          | Match (sc, j, fs, q) -> Match ((if sc >= 0 then score_var sc else -1), r j, fs, q)
         in
         !nv, List.rev_map rp !patterns, List.map (fun (j, lo, hi) -> r j, lo, hi) !ranges, List.rev_map ri !extra, Array.map (col_map r) cols
       end
@@ -1033,7 +1085,7 @@ let question ?(uses = []) ctx name d qv nvars =
       List.filter_map
         (function
           | Var j -> Some j
-          | Trunc (j, u, z) -> let y = nvars' + List.length !truncs in truncs := !truncs @ [ Question.Ask.Trunc (y, j, u, z) ]; Some y
+          | Trunc (j, u, z) -> let y = nvars' + List.length scores + List.length !truncs in truncs := !truncs @ [ Question.Ask.Trunc (y, j, u, z) ]; Some y
           | Agg _ | Win _ -> None)
         (Array.to_list wcols)
     in
@@ -1349,6 +1401,7 @@ let fork ctx a =
     let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
     let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
     let withins = List.concat_map withins_of (Array.to_list ks) in
+    let searches = List.concat_map searches_of (Array.to_list ks) in
     let declared =
       match Resolve.declare from props with
       | Error m -> refuse "invalid" "%s" m
@@ -1364,7 +1417,14 @@ let fork ctx a =
               (List.map (fun (n2, n1) -> id_of n2, n2, id_of n1, n1) withins)
           with
           | Error m -> refuse "invalid" "%s" m
-          | Ok wops -> ops @ lops @ wops))
+          | Ok wops -> (
+            let typ_of n = (List.find (fun (d : Schema.prop) -> d.name = n) props).typ in
+            match
+              Resolve.search_ops (fun p -> Option.map Analyze.name (Schema.search from.schema p))
+                (List.map (fun (n, l) -> id_of n, n, typ_of n, l) searches)
+            with
+            | Error m -> refuse "invalid" "%s" m
+            | Ok sops -> ops @ lops @ wops @ sops)))
     in
     let v =
       match declared with
@@ -1599,6 +1659,22 @@ let define ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* ---- Snippet: a text's best window for a search, and its matched words, here (no server) ---- *)
+
+let snippet_keys = C.keys [| "Text"; "Marks" |]
+
+let snippet ctx a =
+  let name = "cepheus.Snippet" in
+  let text = text ctx name a.(0) and q = text ctx name a.(1) and lang = text ctx name a.(2) in
+  let width = match a.(3) with C.Missing -> 200 | C.Int w when w >= 1 -> w | v -> C.need ctx name "a width of 1 byte or more" v in
+  match Analyze.of_name lang with
+  | None -> failure ctx "invalid" (Printf.sprintf "the languages of a search are %s, not %S" (String.concat ", " Analyze.names) lang)
+  | Some l -> (
+    match Search.snippet ~width l q text with
+    | t, marks ->
+      C.ok ctx (C.record ctx snippet_keys [| C.Text t; C.list ctx (Array.of_list (List.map (fun (s, e) -> C.list ctx [| C.Int s; C.Int e |]) marks)) |])
+    | exception Query.Bad m -> failure ctx "invalid" m)
+
 let watch_field = C.keys [| "Watch" |]
 
 (* Close of a database (its watches end too), or of a watch: "watch" then, so that the package's code takes what the
@@ -1629,4 +1705,4 @@ let () =
     [ "kind", 2, 2, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 5, insert; "update", 6, 6, update;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
-      "delete", 5, 5, delete; "erase", 2, 2, erase; "same", 2, 2, same_of ]
+      "delete", 5, 5, delete; "erase", 2, 2, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet ]

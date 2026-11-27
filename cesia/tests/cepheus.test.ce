@@ -902,3 +902,68 @@ defn isWithinRefusesAFieldOfManyValues()
   r = cepheus.Fork(cepheus.Empty, [Note])
   r.Error.Code == "invalid" and text.Contains("note/Date is within note/Tags, which takes many values", r.Error.Message)
 end
+
+(* ---- search: Text(search = "en"), Match, Snippet ---- *)
+
+Jotting = cepheus.Kind("jotting", {Title: cepheus.Text(search = "en"), Body: cepheus.Text(search = "en"), Tag: cepheus.Text()})
+
+defn notes()
+  (** A fork with four notes. *)
+  t = cepheus.Fork(cepheus.Empty, [Jotting])?
+  a = cepheus.Insert(Jotting, {Title: "Late invoices", Body: "Three invoices are late: the client paid none of them.", Tag: "billing"}, t)?
+  b = cepheus.Insert(Jotting, {Title: "Delivery", Body: "The delivery of the invoice was late by a day.", Tag: "shipping"}, t)?
+  c = cepheus.Insert(Jotting, {Title: "Running total", Body: "The totals run every night.", Tag: "billing"}, t)?
+  d = cepheus.Insert(Jotting, {Title: "Holiday", Body: "Nothing to say.", Tag: "misc"}, t)?
+  result.Ok({Db: t, A: a, B: b, C: c, D: d})
+end
+
+defn isMatchRanks()
+  s = notes()?
+  rows = cepheus.Find(2, (n, sc) -> {Where: [cepheus.Match(n, Jotting.Body, "late invoice", sc)], Give: {N: n, Score: sc}, Sort: [cepheus.Desc(sc)]}, s.Db)?
+  bug.Assert(value.Len(rows) == 2, "two notes hold both words")
+  (* the shorter note holds the same words once each: its words weigh more (BM25's length normalisation) *)
+  bug.Assert(rows[1].N == s.B, "the shorter note ranks first")
+  rows[1].Score > rows[2].Score and rows[2].Score > 0.0
+end
+
+defn isMatchStemsAndFields()
+  s = notes()?
+  (* "run" finds "run" and "Running" (Porter2 stems), in the title or the body, the title weighing twice *)
+  rows = cepheus.Find(2, (n, sc) -> {Where: [cepheus.Match(n, [[Jotting.Title, 2], Jotting.Body], "run", sc)], Give: {N: n}}, s.Db)?
+  value.Equal(rows, [{N: s.C}])
+end
+
+defn isMatchPhraseOrNot()
+  s = notes()?
+  phrase = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Body, "\"late by a day\"")], Give: {N: n}}, s.Db)?
+  either = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Body, "nothing OR night")], Give: {N: n}, Sort: [n]}, s.Db)?
+  ids = list.Sort([s.C, s.D])
+  none = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Body, "late -delivery")], Give: {N: n}}, s.Db)?
+  value.Equal(phrase, [{N: s.B}]) and value.Equal([r.N for r in either], ids) and value.Equal(none, [{N: s.A}])
+end
+
+defn isMatchPrefixAndFuzzy()
+  s = notes()?
+  prefix = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Title, "deliv*")], Give: {N: n}}, s.Db)?
+  fuzzy = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Title, "holyday~")], Give: {N: n}}, s.Db)?
+  value.Equal(prefix, [{N: s.B}]) and value.Equal(fuzzy, [{N: s.D}])
+end
+
+defn isMatchFacets()
+  s = notes()?
+  (* the matching notes counted by their tag: a Group over the Match *)
+  rows = cepheus.Find(3, (n, tag, sc) -> {Where: [cepheus.Match(n, Jotting.Body, "invoice OR total", sc), [n, Jotting.Tag, tag]], Give: {Tag: tag, N: cepheus.Count()}, Sort: [tag]}, s.Db)?
+  value.Equal(rows, [{Tag: "billing", N: 2}, {Tag: "shipping", N: 1}])
+end
+
+defn isMatchRefusals()
+  s = notes()?
+  plain = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Tag, "billing")], Give: {N: n}}, s.Db)
+  empty = cepheus.Find(1, (n) -> {Where: [cepheus.Match(n, Jotting.Body, "-late")], Give: {N: n}}, s.Db)
+  plain.Error.Code == "invalid" and empty.Error.Code == "invalid"
+end
+
+defn isSnippetMarks()
+  sn = cepheus.Snippet("The delivery of the invoice was late by a day.", "late invoice", "en")?
+  value.Equal(sn.Marks, [[20, 27], [32, 36]]) and sn.Text == "The delivery of the invoice was late by a day."
+end

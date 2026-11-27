@@ -1206,27 +1206,28 @@ let link_ops current (links : (int * string * Schema.link) list) =
     links;
   match !bad with Some m -> Error m | None -> Ok (List.rev !ops)
 
-(* The operations that make text properties searchable: (p, its name, the language's name). One searchable in none
-   gets its fact, with an Expect that it still is searchable in none (a declaration that lost a race is refused, and
-   read again); one searchable in another language, or named with two in the list, is an Error: a change is a
-   migration (retract the fact first). The writer checks the rest (a text property, a known language). *)
-let search_ops (v : Store.view) (props : (int * string * string) list) =
+(* The operations that make text properties searchable: (p, its name, its type, the language's name), [current] the
+   language each is searchable in now (None for one declared in the same group). One searchable in none gets its
+   fact, with an Expect that it still is searchable in none (a declaration that lost a race is refused, and read
+   again); one searchable in another language, or named with two in the list, is an Error: a change is a migration
+   (retract the fact first). *)
+let search_ops current (props : (int * string * Value.typ * string) list) =
   let ops = ref [] and bad = ref None and seen = Hashtbl.create 4 in
   let say m = if !bad = None then bad := Some m in
   List.iter
-    (fun (p, name, lang) ->
-      match Analyze.of_name lang, Schema.find v.schema p with
-      | None, _ -> say (Printf.sprintf "%s: the languages of a search are %s, not %S" name (String.concat ", " Analyze.names) lang)
-      | _, Some d when d.typ <> Value.Ttext -> say (Printf.sprintf "%s is a %s: a search is of a text" name (Value.typ_name d.typ))
-      | Some l, _ -> (
+    (fun (p, name, typ, lang) ->
+      match Analyze.of_name lang with
+      | None -> say (Printf.sprintf "%s: the languages of a search are %s, not %S" name (String.concat ", " Analyze.names) lang)
+      | Some _ when typ <> Value.Ttext -> say (Printf.sprintf "%s is a %s: a search is of a text" name (Value.typ_name typ))
+      | Some l -> (
         match Hashtbl.find_opt seen p with
         | Some l' when l' <> lang -> say (Printf.sprintf "%s is named searchable in both %s and %s" name l' lang)
         | Some _ -> ()
         | None -> (
           Hashtbl.add seen p lang;
-          match Schema.search v.schema p with
-          | Some l0 when Analyze.code l0 = Analyze.code l -> ()
-          | Some l0 -> say (Printf.sprintf "%s is searchable in %s in this database, not in %s: retract its cepheus/search first" name (Analyze.name l0) lang)
+          match current p with
+          | Some l0 when l0 = Analyze.name l -> ()
+          | Some l0 -> say (Printf.sprintf "%s is searchable in %s in this database, not in %s: retract its cepheus/search first" name l0 lang)
           | None -> ops := Add (p, Schema.p_search, Value.Text lang) :: Expect (p, Schema.p_search, None) :: !ops)))
     props;
   match !bad with Some m -> Error m | None -> Ok (List.rev !ops)
