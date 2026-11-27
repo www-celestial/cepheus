@@ -31,6 +31,9 @@ type outcome = Pass | Fail of string
 let trips = ref 0
 let failed_trips = ref []
 let unwritable = ref 0
+let through_db = ref true
+let db_trips = ref 0
+let failed_db = ref []
 let writers = ref [ Rdf.Ntriples; Rdf.Nquads; Rdf.Turtle; Rdf.Trig; Rdf.Rdfxml; Rdf.Jsonld ]
 
 let run_rdf dir url syntax result_syntax =
@@ -81,6 +84,25 @@ let run_rdf dir url syntax result_syntax =
                       incr trips; if not ok then failed_trips := (name ^ " as " ^ Rdf.syntax_name w) :: !failed_trips
                     end)
                   !writers;
+                (* through a database: loaded into a fork, dumped, the same dataset (literals canonical) *)
+                if !through_db then begin
+                  let db = Cepheus.fork Cepheus.empty in
+                  let vo = Result.get_ok (Rdf_map.setup db) in
+                  let src = In_channel.with_open_bin (local action) In_channel.input_all in
+                  let ok =
+                    match Rdf_load.load_string db vo { (Rdf_load.default syntax) with base; scope = Some "t" } src with
+                    | Error (e, _) -> prerr_endline (name ^ ": " ^ Rdf_load.error_message e); false
+                    | Ok _ ->
+                      let back = ref [] in
+                      let w = { Rdf_out.quad = (fun q -> back := q :: !back); finish = ignore } in
+                      ignore (Rdf_dump.dump (Cepheus.view db) vo w);
+                      let canon q = { q with o = Rdf_map.canonical q.o } in
+                      let ok = Rdf_iso.iso (List.map canon want) !back in
+                      if (not ok) && !verbose then prerr_endline (name ^ " through the database:\n" ^ String.concat "\n" (List.map (fun q -> to_string q.s ^ " <" ^ q.p ^ "> " ^ to_string q.o) !back));
+                      ok
+                  in
+                  incr db_trips; if not ok then failed_db := name :: !failed_db
+                end;
                 Pass
               end
               else
@@ -134,4 +156,6 @@ let () =
     in
     Printf.printf "round trips through the writers: %d / %d (and %d a syntax cannot write, said by the writer)\n" (!trips - List.length !failed_trips) !trips !unwritable;
     List.iter (fun n -> Printf.printf "  FAIL round trip %s\n" n) (List.rev !failed_trips);
-    exit (if ok && !failed_trips = [] then 0 else 1)
+    Printf.printf "round trips through a database (loaded, dumped): %d / %d\n" (!db_trips - List.length !failed_db) !db_trips;
+    List.iter (fun n -> Printf.printf "  FAIL through the database %s\n" n) (List.rev !failed_db);
+    exit (if ok && !failed_trips = [] && !failed_db = [] then 0 else 1)

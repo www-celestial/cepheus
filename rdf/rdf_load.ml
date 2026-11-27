@@ -1,0 +1,302 @@
+(* A load: an RDF file into a database, streaming, in groups of [group] triples cut between statements, each group
+   atomic (G2) and holding the offset of the file it reached ([L rdf/loaded N], L the load's thing, named by the scope:
+   the digest of the file's bytes). So a load that stopped (a crash, an error) goes on from its last group when run
+   again, and a file loaded twice changes nothing: the same IRIs are the same things (the table [t rdf/iri "IRI"]), the
+   same blank nodes the same skolem names, and an Add of a fact that holds is nothing.
+
+   Memory is bounded whatever the file: the parser's buffer, one group's operations, and the IRIs the load keeps
+   (two generations of at most [cache] each; an IRI found in neither is looked up in the view). *)
+
+open Cepheus
+module T = Rdf_term
+module M = Rdf_map
+
+type graphs = Keep | Merge | Into of string
+
+type options = {
+  syntax : Rdf.syntax;
+  base : string;  (* the base IRI of relative IRIs ("" for none) *)
+  graphs : graphs;
+  group : int;  (* triples a group *)
+  scope : string option;  (* the blank nodes' scope; None: the digest of the file *)
+  again : bool;  (* load from the start even when the database holds the load whole *)
+  cache : int;  (* IRIs a generation of the cache holds *)
+  max_depth : int;
+  why : string;
+}
+
+let default syntax =
+  { syntax; base = ""; graphs = Keep; group = 250_000; scope = None; again = false; cache = 1_000_000; max_depth = 256; why = "rdf load" }
+
+type report = {
+  mutable triples : int;  (* the triples written (those of the groups confirmed) *)
+  mutable things : int;  (* things made *)
+  mutable properties : int;  (* properties made *)
+  mutable groups : int list;  (* the groups, newest first *)
+  mutable offset : int;  (* the offset of the file the confirmed groups reach *)
+  mutable resumed : int;  (* the offset the load started from (0, or where an earlier one stopped) *)
+  mutable already : bool;  (* the database held the load whole: nothing done *)
+  mutable seconds : float;
+}
+
+type error =
+  | Syntax of { line : int; col : int; msg : string }
+  | Refused of Cepheus.error  (* the database refused a group *)
+  | Failed of string  (* the file, a limit *)
+
+let error_message = function
+  | Syntax { line; col; msg } -> Printf.sprintf "line %d, column %d: %s" line col msg
+  | Refused e -> message e
+  | Failed m -> m
+
+exception Stop of error
+
+(* the scope of a file's blank nodes: its digest's first 16 hexadecimal digits (BLAKE2b, 128 bits) *)
+let digest_fd fd =
+  ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+  let ic = Unix.in_channel_of_descr fd in
+  let d = Digest.BLAKE128.channel ic (-1) in
+  ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+  String.sub (Digest.BLAKE128.to_hex d) 0 16
+
+(* the lines before an offset (a resumed load's errors name the file's lines) *)
+let lines_before fd off =
+  ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+  let b = Bytes.create 65536 and n = ref 0 and left = ref off in
+  while !left > 0 do
+    let k = Unix.read fd b 0 (min !left 65536) in
+    if k = 0 then left := 0
+    else begin
+      for i = 0 to k - 1 do if Bytes.unsafe_get b i = '\n' then incr n done;
+      left := !left - k
+    end
+  done;
+  !n
+
+let provisional = 1 lsl 40
+
+(* [src] read from [resume] on ([skip]: the bytes before it parsed again but not written, for the syntaxes whose state
+   (prefixes, base) a seek would lose) *)
+let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~skip (rep : report) =
+  let v0 = view db in
+  let o = vo.o in
+  let load_thing = ref (match things v0 vo.source (Text scope) with t :: _ -> Some t | [] -> None) in
+  (* ---- the properties of predicates: key pred ^ suffix -> id (or a provisional id of this group) ---- *)
+  let members = Hashtbl.create 1024 in
+  let sch = v0.schema in
+  for p = Schema.first_prop to Schema.count sch - 1 do
+    match Schema.find sch p with
+    | Some d -> (match M.parse_name d.name with Some (pred, suffix) -> Hashtbl.replace members (pred ^ suffix) p | None -> ())
+    | None -> ()
+  done;
+  List.iter (fun (pred, p) -> Hashtbl.replace members pred p) (M.mapped o);
+  let checked = Hashtbl.create 1024 in  (* the properties whose member this load has seen *)
+  (* ---- the IRI cache ---- *)
+  let cur = ref (Hashtbl.create 65536) and prev = ref (Hashtbl.create 1) in
+  let exact = ref true in
+  (* the IRIs of the database, if few: then an IRI the cache lacks is new, with no lookup *)
+  (try
+     Store.iter_prop v0 vo.iri (fun e w ->
+         if Hashtbl.length !cur >= opt.cache then raise Exit;
+         match Store.value v0 Ttext w with Text s -> Hashtbl.replace !cur s e | _ -> ())
+   with Exit -> exact := false; Hashtbl.reset !cur);
+  let cache_add name id =
+    if Hashtbl.length !cur >= opt.cache then begin prev := !cur; cur := Hashtbl.create 65536; exact := false end;
+    Hashtbl.replace !cur name id
+  in
+  let cache_find name =
+    match Hashtbl.find_opt !cur name with
+    | Some _ as r -> r
+    | None -> (match Hashtbl.find_opt !prev name with Some id -> cache_add name id; Some id | None -> None)
+  in
+  (* ---- the group being built ---- *)
+  let ops = ref [] and count = ref 0 and next = ref 0 in
+  let gnew = Hashtbl.create 65536 in  (* names made in this group: name -> -k *)
+  let anon = Hashtbl.create 1024 in  (* anonymous blank nodes of this group: label -> -k *)
+  let pending = ref [] in  (* properties to declare: (provisional id, prop, pred, suffix, default graph) *)
+  let fresh () = decr next; !next in
+  let add op = ops := op :: !ops in
+  let view_now = ref v0 in
+  let name_thing name =
+    match Hashtbl.find_opt gnew name with
+    | Some k -> k
+    | None -> (
+      match cache_find name with
+      | Some id -> id
+      | None ->
+        let found = if !exact then None else M.thing_of !view_now vo name in
+        match found with
+        | Some id -> cache_add name id; id
+        | None -> let k = fresh () in Hashtbl.replace gnew name k; add (Add (k, vo.iri, Text name)); k)
+  in
+  let skolem l = "_:" ^ scope ^ ":" ^ l in
+  let node = function
+    | T.Iri s -> name_thing s
+    | T.Blank l when String.length l > 0 && l.[0] = '#' -> (
+      match Hashtbl.find_opt anon l with
+      | Some k -> k
+      | None -> (
+        (* named already when a group was cut inside its statement *)
+        match Hashtbl.find_opt gnew (skolem l) with
+        | Some k -> k
+        | None -> (
+          match cache_find (skolem l) with
+          | Some id -> id
+          | None -> let k = fresh () in Hashtbl.replace anon l k; k)))
+    | T.Blank l -> name_thing (skolem l)
+    | T.Literal _ -> raise (Stop (Failed "a literal in a subject's place"))
+  in
+  (* the member thing of a property of the default graph, written when missing *)
+  let member_ops pred suffix p =
+    let t = name_thing pred in
+    let m = fresh () in
+    add (Add (m, vo.predicate, Link t)); add (Add (m, vo.kind, Text suffix)); add (Add (m, o.property, Link p))
+  in
+  let property pred suffix ~default_graph typ =
+    let key = pred ^ suffix in
+    match Hashtbl.find_opt members key with
+    | Some p ->
+      if default_graph && p < provisional && not (Hashtbl.mem checked p) then begin
+        Hashtbl.replace checked p ();
+        if M.member_of !view_now vo p = None then member_ops pred suffix p
+      end;
+      p
+    | None ->
+      if List.length !pending + Schema.count !view_now.schema >= 65536 - 64 then
+        raise (Stop (Failed (Printf.sprintf "the predicate <%s> needs a property, and the database's properties and rules are at their limit (65,520)" pred)));
+      let p = provisional + List.length !pending in
+      pending := (p, prop ~many:true (M.name_of ~pred ~suffix) typ, pred, suffix, default_graph) :: !pending;
+      Hashtbl.replace members key p;
+      p
+  in
+  let graph_suffix (q : T.quad) =
+    match opt.graphs, q.g with
+    | Merge, _ -> None
+    | Into g, None -> Some g
+    | Keep, None -> None
+    | (Keep | Into _), Some (T.Iri g) -> Some g
+    | (Keep | Into _), Some (T.Blank l) -> Some (skolem l)
+    | _, Some (T.Literal _) -> raise (Stop (Failed "a literal as a graph's name"))
+  in
+  let quad (q : T.quad) =
+    if (not skip) || Rdf_src.offset src > resume then begin
+      let g = graph_suffix q in
+      let s = node q.s in
+      (match q.o with
+       | T.Literal { lex; dt; lang } ->
+         let kind, typ, value = M.of_literal ~lex ~dt ~lang in
+         let p = property q.p (M.suffix_of kind g) ~default_graph:(g = None) typ in
+         add (Add (s, p, value))
+       | o ->
+         let x = node o in
+         let p = property q.p (M.suffix_of M.Link g) ~default_graph:(g = None) Tlink in
+         add (Add (s, p, Link x)));
+      incr count
+    end
+  in
+  let flush ~at =
+    if !ops <> [] || at <> None then begin
+      (* the new properties, in one group before the data's *)
+      let ops_now =
+        if !pending = [] then List.rev !ops
+        else begin
+          let ps = List.rev !pending in
+          let ids = match declare db (List.map (fun (_, d, _, _, _) -> d) ps) with Ok ids -> ids | Error e -> raise (Stop (Refused e)) in
+          rep.properties <- rep.properties + List.length ps;
+          let remap = Hashtbl.create 64 in
+          List.iter2
+            (fun (pv, _, pred, suffix, dg) id ->
+              Hashtbl.replace remap pv id;
+              Hashtbl.replace members (pred ^ suffix) id;
+              Hashtbl.replace checked id ();
+              if dg then member_ops pred suffix id)
+            ps ids;
+          pending := [];
+          let fix p = if p >= provisional then Hashtbl.find remap p else p in
+          List.rev_map (function Add (e, p, x) -> Add (e, fix p, x) | op -> op) !ops
+        end
+      in
+      let ops_now =
+        match at with
+        | None -> ops_now
+        | Some off -> (
+          match !load_thing with
+          | Some l -> Add (l, vo.loaded, Int off) :: ops_now
+          | None -> let k = fresh () in Add (k, vo.source, Text scope) :: Add (k, vo.loaded, Int off) :: ops_now)
+      in
+      (* a group cut inside a statement: its anonymous blank nodes named, for the statement's next triples *)
+      let named_anon = if at = None then Hashtbl.fold (fun l k acc -> (skolem l, k) :: acc) anon [] else [] in
+      let ops_now = List.map (fun (name, k) -> Add (k, vo.iri, Text name)) named_anon @ ops_now in
+      let r = match write db ~why:opt.why ops_now with Ok r -> r | Error e -> raise (Stop (Refused e)) in
+      let ids = Hashtbl.create (List.length r.things + 1) in
+      List.iter (fun (k, id) -> Hashtbl.replace ids k id) r.things;
+      let real k = if k < 0 then Hashtbl.find ids k else k in
+      Hashtbl.iter (fun name k -> cache_add name (real k)) gnew;
+      List.iter (fun (name, k) -> cache_add name (real k)) named_anon;
+      rep.things <- rep.things + List.length r.things;
+      (if !load_thing = None && at <> None then match things (view db) vo.source (Text scope) with t :: _ -> load_thing := Some t | [] -> ());
+      rep.triples <- rep.triples + !count;
+      rep.groups <- r.group :: rep.groups;
+      Option.iter (fun off -> rep.offset <- off) at;
+      Hashtbl.reset gnew; Hashtbl.reset anon;
+      ops := []; count := 0; next := 0;
+      view_now := view db
+    end
+  in
+  let boundary () =
+    if (not skip) || Rdf_src.offset src > resume then
+      if !count >= opt.group then flush ~at:(Some (Rdf_src.offset src))
+  in
+  let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None in
+  Rdf.parse ~base:opt.base ~max_depth:opt.max_depth opt.syntax src ~quad ~boundary;
+  flush ~at:(Some (Rdf_src.offset src))
+
+(* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
+let load_file db (vo : M.vocab) (opt : options) path : (report, error * report) result =
+  let t0 = Unix.gettimeofday () in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
+  match Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
+  | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (path ^ ": " ^ Unix.error_message e)))
+  | fd ->
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        try
+          let size = (Unix.fstat fd).st_size in
+          let scope = match opt.scope with Some s -> s | None -> digest_fd fd in
+          let v = view db in
+          let done_to = match things v vo.source (Text scope) with l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded) | [] -> 0 in
+          if done_to >= size && done_to > 0 && not opt.again then (rep.already <- true; rep.offset <- done_to; finish (Ok ()))
+          else begin
+            let resume = if opt.again then 0 else done_to in
+            rep.resumed <- resume;
+            let seekable = match opt.syntax with Rdf.Ntriples | Nquads -> true | _ -> false in
+            let src =
+              if seekable && resume > 0 then begin
+                let line = lines_before fd resume + 1 in
+                ignore (Unix.lseek fd resume Unix.SEEK_SET);
+                let s = Rdf_src.of_fd fd in
+                Rdf_src.set_offset s ~offset:resume ~line;
+                s
+              end
+              else (ignore (Unix.lseek fd 0 Unix.SEEK_SET); Rdf_src.of_fd fd)
+            in
+            run db vo opt ~scope ~src ~resume ~skip:(resume > 0 && not seekable) rep;
+            finish (Ok ())
+          end
+        with
+        | Stop e -> finish (Error e)
+        | Rdf_src.Error { line; col; msg } -> finish (Error (Syntax { line; col; msg }))
+        | Unix.Unix_error (e, f, _) -> finish (Error (Failed (path ^ ": " ^ f ^ ": " ^ Unix.error_message e))))
+
+(* load a string (for tests and small documents): no resume, the scope given or the string's digest *)
+let load_string db (vo : M.vocab) (opt : options) s : (report, error * report) result =
+  let t0 = Unix.gettimeofday () in
+  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0. } in
+  let scope = match opt.scope with Some sc -> sc | None -> String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string s)) 0 16 in
+  let r =
+    try run db vo opt ~scope ~src:(Rdf_src.of_string s) ~resume:0 ~skip:false rep; Ok rep with
+    | Stop e -> Error (e, rep)
+    | Rdf_src.Error { line; col; msg } -> Error (Syntax { line; col; msg }, rep)
+  in
+  rep.seconds <- Unix.gettimeofday () -. t0;
+  r
