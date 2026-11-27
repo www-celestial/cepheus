@@ -96,6 +96,8 @@ type t = {
   mutable conclusions : int;  (* processed, all domains *)
   mutable seconds : float;
   mutable domains : int;
+  everywhere : (int, unit) Hashtbl.t;  (* the ∃U.y broadcast to every context *)
+  every_m : Mutex.t;
 }
 
 let ctx t c = match Array.unsafe_get t.ctxs c with Some x -> x | None -> invalid_arg "El_sat: no context"
@@ -146,6 +148,11 @@ let[@inline] send w (c : ctx) x =
   end
 
 let[@inline] send_root w root x = send w (ctx w.t root) x
+
+let broadcast w k =
+  let t = w.t in
+  let fresh = Mutex.protect t.every_m (fun () -> if Hashtbl.mem t.everywhere k then false else (Hashtbl.replace t.everywhere k (); true)) in
+  if fresh then Array.iter (function Some c -> send w c (c_sub k) | None -> ()) w.t.ctxs
 
 let add_back (x : ctx) r y =
   let rec find i = if i >= x.nb then -1 else if Array.unsafe_get x.broles i = r then i else find (i + 1) in
@@ -216,6 +223,10 @@ let process w (x : ctx) conc =
           if iset_mem x.subs (Array.unsafe_get ix.conj_by.vals !j) then push w.stack (c_sub (Array.unsafe_get ix.conj_by.vals (!j + 1)));
           j := !j + 2
         done;
+        (* ∃U.y with U the universal property, in a context that is not empty (an individual's, ⊤'s): y has an
+           element, so everything is in ∃U.y *)
+        if ix.top_role >= 0 && Array.unsafe_get ix.kind k = k_some && ix.a1.(k) = ix.top_role
+           && (x.root = ix.top || ix.kind.(x.root) = k_nominal) then broadcast w k;
         (* R∃+: propagations of k *)
         let o = ix.some_by.off in
         let lo = Array.unsafe_get o k and hi = Array.unsafe_get o (k + 1) in
@@ -331,7 +342,7 @@ let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : int array option) (ix : 
   let need = roots ix in
   let ctxs = Array.make ix.n None in
   Bytes.iteri (fun c b -> if b <> '\000' then ctxs.(c) <- Some (new_ctx c)) need;
-  let t = { ix; ctxs; conclusions = 0; seconds = 0.; domains = threads } in
+  let t = { ix; ctxs; conclusions = 0; seconds = 0.; domains = threads; everywhere = Hashtbl.create 8; every_m = Mutex.create () } in
   let global = Atomic.make [] and pending = Atomic.make 0 and stop = Atomic.make None in
   let mk () = { t; stack = dyn (); here = new_ctx (-1); count = 0; global; pending; stop; caps; t0 } in
   let w0 = mk () in

@@ -140,17 +140,18 @@ let rec cls nm (t : term) : El_ast.cls =
   | App ("ObjectUnionOf", l) -> Or (List.map (cls nm) l)
   | App ("ObjectComplementOf", [ x ]) -> Not (cls nm x)
   | App ("ObjectOneOf", l) -> One (List.map (ind nm) l)
-  | App ("ObjectSomeValuesFrom", [ p; x ]) -> (match prop nm p with Some p -> Some_ (p, cls nm x) | None -> Other "ObjectInverseOf")
-  | App ("ObjectHasValue", [ p; a ]) -> (match prop nm p with Some p -> Value (p, ind nm a) | None -> Other "ObjectInverseOf")
-  | App ("ObjectHasSelf", [ p ]) -> (match prop nm p with Some p -> Self p | None -> Other "ObjectInverseOf")
+  | App ("ObjectSomeValuesFrom", [ p; x ]) -> (match prop nm p with Some p -> Some_ (p, cls nm x) | None -> Other (text t))
+  | App ("ObjectHasValue", [ p; a ]) -> (match prop nm p with Some p -> Value (p, ind nm a) | None -> Other (text t))
+  | App ("ObjectHasSelf", [ p ]) -> (match prop nm p with Some p -> Self p | None -> Other (text t))
   | App (("DataSomeValuesFrom" | "DataHasValue"), _) -> Data (text t)
-  | App (f, _) -> Other f
-  | Lit _ -> Other "a literal as a class"
+  | App (_, _) -> Other (text t)
+  | Lit _ -> Other (text t)
 
 and ind nm = function Atom s -> intern nm.ent nm.ent_names s | t -> intern nm.ent nm.ent_names (text t)
 
 and prop nm = function
-  | Atom s when s = owl ^ "topObjectProperty" || s = owl ^ "bottomObjectProperty" -> None
+  | Atom s when s = owl ^ "topObjectProperty" -> Some El_ast.top_property
+  | Atom s when s = owl ^ "bottomObjectProperty" -> Some El_ast.bottom_property
   | Atom s -> Some (intern nm.prop nm.prop_names s)
   | _ -> None
 

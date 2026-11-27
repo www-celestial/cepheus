@@ -42,6 +42,25 @@ type axiom =
 
 type item = { ax : axiom; src : int }
 
+(* owl:topObjectProperty and owl:bottomObjectProperty, in the space of properties (the caller's are >= 0) *)
+let top_property = -2
+let bottom_property = -3
+
+(* a class expression's text over its ints: the key of an expression outside EL, kept as an atomic class *)
+let rec text = function
+  | Named c -> string_of_int c
+  | Thing -> "T"
+  | Nothing -> "F"
+  | And l -> "and(" ^ String.concat " " (List.map text l) ^ ")"
+  | Some_ (p, c) -> Printf.sprintf "some(%d %s)" p (text c)
+  | Value (p, a) -> Printf.sprintf "value(%d %d)" p a
+  | One l -> "one(" ^ String.concat " " (List.map string_of_int l) ^ ")"
+  | Self p -> Printf.sprintf "self(%d)" p
+  | Or l -> "or(" ^ String.concat " " (List.map text l) ^ ")"
+  | Not c -> "not(" ^ text c ^ ")"
+  | Data s -> "data(" ^ s ^ ")"
+  | Other s -> "other(" ^ s ^ ")"
+
 type t = {
   items : item array;
   classes : int array;  (* the named classes to classify (every class of the signature, declared or used) *)

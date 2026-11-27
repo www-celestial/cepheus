@@ -93,6 +93,8 @@ type t = {
   comp_src : (int, int array) Hashtbl.t;  (* the same key -> the chain axiom src of each s, in the same order *)
   first : Bytes.t;  (* r can be the first link of a chain *)
   second : Bytes.t;  (* r can be the second *)
+  top_role : int;  (* owl:topObjectProperty's number, -1 if unused: reflexive, and what one individual makes true
+                     of ∃U.x holds of everything (El_sat broadcasts it) *)
   refl : int array;  (* reflexive properties *)
   refl_src : int array;
   role_sub_src : (int, int) Hashtbl.t;  (* r * nr + s for a told r ⊑ s: its src *)
@@ -128,6 +130,9 @@ type b = {
   b_named : (int, int) Hashtbl.t;
   b_nominal : (int, int) Hashtbl.t;
   rep : report;
+  mutable cur : int;  (* the src of the axiom being added *)
+  negated : (int, unit) Hashtbl.t;  (* complements whose disjointness is told *)
+  edge_set : (int, unit) Hashtbl.t;
 }
 
 let concept b k x y =
@@ -155,9 +160,19 @@ let fresh_role b = let i = b.rname.n in push b.rname (-1); i
 let pos = 1
 let neg = 2
 
-exception Outside of string
+(* an expression outside EL is an atomic class of its own, keyed by its text (structural reasoning: A ⊑ X ⊔ Y and
+   X ⊔ Y ⊑ B give A ⊑ B, as ELK's tests ask); what EL can say of it is told beside: each member of a union is below
+   it, a complement ¬x on a right side is disjoint from x, each individual of a one-of is in it *)
+let construct key = match String.index_opt key '(' with Some i -> String.sub key 0 i | None -> key
 
-(* a class expression, interned with polarity [pol]; [Outside name] for one EL cannot say there *)
+let note b name =
+  b.rep.skipped <- (match List.assoc_opt name b.rep.skipped with Some n -> (name, n + 1) :: List.remove_assoc name b.rep.skipped | None -> (name, 1) :: b.rep.skipped)
+
+let atom b key =
+  match Hashtbl.find_opt b.atoms key with
+  | Some i -> concept b k_atom i 0, false
+  | None -> let i = Hashtbl.length b.atoms in Hashtbl.replace b.atoms key i; concept b k_atom i 0, true
+
 let rec intern b pol (c : El_ast.cls) =
   let r =
     match c with
@@ -187,21 +202,49 @@ let rec intern b pol (c : El_ast.cls) =
       if pol land pos <> 0 && b.pol_d.a.(c) land pos = 0 then b.somes <- c :: b.somes;
       c
     | One [ a ] -> b.rep.nominals <- true; concept b k_nominal a 0
-    | One _ -> raise (Outside "ObjectOneOf of several individuals")
+    | One l ->
+      b.rep.nominals <- true;
+      let c, fresh = atom b (El_ast.text c) in
+      if fresh then begin
+        note b "ObjectOneOf";
+        List.iter (fun a -> let x = concept b k_nominal a 0 in mark b x (pos lor neg); b.told_l <- (x, c, b.cur) :: b.told_l) l
+      end;
+      c
     | Self p -> concept b k_self (role b p) 0
-    | Data s ->
-      b.rep.approximated <- b.rep.approximated + 1;
-      let i = match Hashtbl.find_opt b.atoms s with Some i -> i | None -> let i = Hashtbl.length b.atoms in Hashtbl.replace b.atoms s i; i in
-      concept b k_atom i 0
-    | Or _ -> raise (Outside "ObjectUnionOf")
-    | Not _ -> raise (Outside "ObjectComplementOf")
-    | Other s -> raise (Outside s)
+    | Data _ ->
+      let c, fresh = atom b (El_ast.text c) in
+      if fresh then b.rep.approximated <- b.rep.approximated + 1;
+      c
+    | Or l ->
+      let c, fresh = atom b (El_ast.text c) in
+      if fresh then begin
+        note b "ObjectUnionOf";
+        List.iter (fun x -> let x = intern b neg x in b.told_l <- (x, c, b.cur) :: b.told_l) l
+      end;
+      c
+    | Not x ->
+      let key = El_ast.text c in
+      let c, fresh = atom b key in
+      if fresh then note b "ObjectComplementOf";
+      if pol land pos <> 0 && not (Hashtbl.mem b.negated c) then begin
+        Hashtbl.replace b.negated c ();
+        let both = concept b k_conj (min c (intern b neg x)) (max c (intern b neg x)) in
+        mark b both neg;
+        b.told_l <- (both, concept b k_bottom 0 0, b.cur) :: b.told_l
+      end;
+      c
+    | Other key ->
+      let c, fresh = atom b key in
+      if fresh then note b (construct key);
+      c
   in
   mark b r pol;
   r
 
 (* the alternatives of a left side: a union on the left splits, inside conjunctions and existentials too
-   (∃r.(x ⊔ y) ⊑ z is ∃r.x ⊑ z and ∃r.y ⊑ z); a list of unions of more than 64 alternatives is outside *)
+   (∃r.(x ⊔ y) ⊑ z is ∃r.x ⊑ z and ∃r.y ⊑ z); past 64 alternatives, none (the structural form stays) *)
+exception Many
+
 let rec alternatives (c : El_ast.cls) : El_ast.cls list =
   match c with
   | Or l -> List.concat_map alternatives l
@@ -210,119 +253,85 @@ let rec alternatives (c : El_ast.cls) : El_ast.cls list =
     List.fold_right
       (fun x acc ->
         let xs = alternatives x in
-        if List.length xs * List.length acc > 64 then raise (Outside "a union with too many alternatives");
+        if List.length xs * List.length acc > 64 then raise Many;
         List.concat_map (fun a -> List.map (fun rest -> El_ast.And (a :: (match rest with El_ast.And r -> r | r -> [ r ]))) acc) xs)
       l [ El_ast.And [] ]
   | Some_ (p, x) -> List.map (fun a -> El_ast.Some_ (p, a)) (alternatives x)
   | c -> [ c ]
 
-(* the parts of a right side: a conjunction splits; ¬x on the right is (left ⊓ x) ⊑ ⊥ *)
-let rec parts (c : El_ast.cls) : [ `Sup of El_ast.cls | `Not of El_ast.cls ] list =
+let rec has_union (c : El_ast.cls) =
+  match c with
+  | Or _ | One (_ :: _ :: _) -> true
+  | And l -> List.exists has_union l
+  | Some_ (_, x) -> has_union x
+  | _ -> false
+
+(* the parts of a right side: a conjunction splits *)
+let rec parts (c : El_ast.cls) : El_ast.cls list =
   match c with
   | And l -> List.concat_map parts l
-  | Not x -> [ `Not x ]
   | Thing -> []
-  | c -> [ `Sup c ]
+  | c -> [ c ]
 
-let skip b name =
-  b.rep.skipped <- (match List.assoc_opt name b.rep.skipped with Some n -> (name, n + 1) :: List.remove_assoc name b.rep.skipped | None -> (name, 1) :: b.rep.skipped)
-
-(* x ⊑ y, rewritten into EL as far as it goes; true if anything of it is kept *)
-let sub b src (x : El_ast.cls) (y : El_ast.cls) =
-  let kept = ref false and out = ref None in
-  (try
-     let lefts = alternatives x in
-     List.iter
-       (fun l ->
-         List.iter
-           (fun part ->
-             try
-               match part with
-               | `Sup r ->
-                 let lc = intern b neg l in
-                 let rc = intern b pos r in
-                 b.told_l <- (lc, rc, src) :: b.told_l;
-                 kept := true
-               | `Not r ->
-                 let lc = intern b neg (El_ast.And [ l; r ]) in
-                 b.told_l <- (lc, concept b k_bottom 0 0, src) :: b.told_l;
-                 kept := true
-             with Outside s -> out := Some s)
-           (parts y))
-       lefts
-   with Outside s -> out := Some s);
-  (match !out with Some s -> skip b s | None -> ());
-  !kept
+(* x ⊑ y: told, its left side split on its unions (and kept whole beside, for the structural reading) *)
+let sub b (x : El_ast.cls) (y : El_ast.cls) =
+  let rights = List.map (intern b pos) (parts y) in
+  let lefts =
+    if not (has_union x) then [ x ]
+    else x :: (try alternatives x with Many -> [])
+  in
+  List.iter
+    (fun l ->
+      let lc = intern b neg l in
+      List.iter (fun rc -> b.told_l <- (lc, rc, b.cur) :: b.told_l) rights)
+    lefts
 
 let add_axiom b ({ ax; src } : El_ast.item) =
   b.rep.axioms <- b.rep.axioms + 1;
-  let ok k = if k then b.rep.kept <- b.rep.kept + 1 in
+  b.cur <- src;
   let pairs l f = List.iteri (fun i x -> List.iteri (fun j y -> if i < j then f x y) l) l in
-  match ax with
-  | Sub (x, y) -> ok (sub b src x y)
-  | Equiv l ->
-    let k = ref false in
-    pairs l (fun x y -> if sub b src x y then k := true; if sub b src y x then k := true);
-    ok !k
-  | Disjoint l ->
-    let k = ref false in
-    pairs l (fun x y -> if sub b src (El_ast.And [ x; y ]) Nothing then k := true);
-    ok !k
-  | Disjoint_union (c, l) ->
-    let k = ref false in
-    List.iter (fun x -> if sub b src x (Named c) then k := true) l;
-    pairs l (fun x y -> if sub b src (El_ast.And [ x; y ]) Nothing then k := true);
-    b.rep.union_parts <- b.rep.union_parts + 1;
-    ok !k
-  | Role_sub (r, s) -> b.rsub <- (role b r, role b s, src) :: b.rsub; ok true
-  | Role_equiv l ->
-    pairs l (fun r s -> b.rsub <- (role b r, role b s, src) :: (role b s, role b r, src) :: b.rsub);
-    ok true
-  | Chain ([], _) -> skip b "an empty property chain"
-  | Chain ([ r ], s) -> b.rsub <- (role b r, role b s, src) :: b.rsub; ok true
-  | Chain (r1 :: rest, s) ->
-    (* r1 ∘ r2 ⊑ f1, f1 ∘ r3 ⊑ f2, ..., f ∘ rn ⊑ s *)
-    let rec go acc = function
-      | [ last ] -> b.chains <- (acc, role b last, role b s, src) :: b.chains
-      | x :: rest -> let f = fresh_role b in b.chains <- (acc, role b x, f, src) :: b.chains; go f rest
-      | [] -> ()
-    in
-    go (role b r1) rest;
-    ok true
-  | Transitive r -> let r = role b r in b.chains <- (r, r, r, src) :: b.chains; ok true
-  | Reflexive r -> b.reflx <- (role b r, src) :: b.reflx; ok true
-  | Domain (r, c) -> ok (sub b src (Some_ (r, Thing)) c)
-  | Range (r, c) -> (
-    match parts c with
-    | parts ->
-      let k = ref false in
-      List.iter
-        (function
-          | `Sup c -> (
-            try let rc = intern b pos c in b.ranges <- (role b r, rc, src) :: b.ranges; k := true with Outside s -> skip b s)
-          | `Not _ -> skip b "ObjectComplementOf in a range")
-        parts;
-      ok !k)
-  | Inst (a, c) -> ok (sub b src (One [ a ]) c)
-  | Rel (a, r, c) ->
-    let x = concept b k_nominal a 0 and y = concept b k_nominal c 0 in
-    mark b x neg; mark b y pos;
-    let e = concept b k_edge (role b r) y in
-    mark b e pos;
-    if not (List.mem e b.edges) then b.edges <- e :: b.edges;
-    b.told_l <- (x, e, src) :: b.told_l;
-    ok true
-  | Same l ->
-    pairs l (fun x y ->
-        let cx = concept b k_nominal x 0 and cy = concept b k_nominal y 0 in
-        mark b cx (pos lor neg); mark b cy (pos lor neg);
-        b.told_l <- (cx, cy, src) :: (cy, cx, src) :: b.told_l);
-    ok true
-  | Different l ->
-    let k = ref false in
-    pairs l (fun x y -> if sub b src (El_ast.And [ One [ x ]; One [ y ] ]) Nothing then k := true);
-    ok !k
-  | Unsupported s -> skip b s
+  let kept = ref true in
+  (match ax with
+   | Sub (x, y) -> sub b x y
+   | Equiv l -> pairs l (fun x y -> sub b x y; sub b y x)
+   | Disjoint l -> pairs l (fun x y -> sub b (El_ast.And [ x; y ]) Nothing)
+   | Disjoint_union (c, l) ->
+     (* c ≡ ⊔l: its ⊔l ⊑ c part is EL (each member below c), c ⊑ ⊔l structural *)
+     sub b (Named c) (Or l);
+     List.iter (fun x -> sub b x (Named c)) l;
+     pairs l (fun x y -> sub b (El_ast.And [ x; y ]) Nothing)
+   | Role_sub (r, s) -> b.rsub <- (role b r, role b s, src) :: b.rsub
+   | Role_equiv l -> pairs l (fun r s -> b.rsub <- (role b r, role b s, src) :: (role b s, role b r, src) :: b.rsub)
+   | Chain ([], _) -> kept := false; note b "an empty property chain"
+   | Chain ([ r ], s) -> b.rsub <- (role b r, role b s, src) :: b.rsub
+   | Chain (r1 :: rest, s) ->
+     (* r1 ∘ r2 ⊑ f1, f1 ∘ r3 ⊑ f2, ..., f ∘ rn ⊑ s *)
+     let rec go acc = function
+       | [ last ] -> b.chains <- (acc, role b last, role b s, src) :: b.chains
+       | x :: rest -> let f = fresh_role b in b.chains <- (acc, role b x, f, src) :: b.chains; go f rest
+       | [] -> ()
+     in
+     go (role b r1) rest
+   | Transitive r -> let r = role b r in b.chains <- (r, r, r, src) :: b.chains
+   | Reflexive r -> b.reflx <- (role b r, src) :: b.reflx
+   | Domain (r, c) -> sub b (Some_ (r, Thing)) c
+   | Range (r, c) -> List.iter (fun c -> let rc = intern b pos c in b.ranges <- (role b r, rc, src) :: b.ranges) (parts c)
+   | Inst (a, c) -> sub b (One [ a ]) c
+   | Rel (a, r, c) ->
+     let x = concept b k_nominal a 0 and y = concept b k_nominal c 0 in
+     mark b x neg; mark b y pos;
+     let e = concept b k_edge (role b r) y in
+     mark b e pos;
+     if not (Hashtbl.mem b.edge_set e) then (Hashtbl.replace b.edge_set e (); b.edges <- e :: b.edges);
+     b.told_l <- (x, e, src) :: b.told_l
+   | Same l ->
+     pairs l (fun x y ->
+         let cx = concept b k_nominal x 0 and cy = concept b k_nominal y 0 in
+         mark b cx (pos lor neg); mark b cy (pos lor neg);
+         b.told_l <- (cx, cy, src) :: (cy, cx, src) :: b.told_l)
+   | Different l -> pairs l (fun x y -> sub b (El_ast.And [ One [ x ]; One [ y ] ]) Nothing)
+   | Unsupported s -> kept := false; note b s);
+  if !kept then b.rep.kept <- b.rep.kept + 1
 
 let set_bit (bs : Bytes.t) i = Bytes.unsafe_set bs (i lsr 3) (Char.unsafe_chr (Char.code (Bytes.unsafe_get bs (i lsr 3)) lor (1 lsl (i land 7))))
 
@@ -331,7 +340,8 @@ let build (o : El_ast.t) : t =
     { kind_d = dyn (); a1_d = dyn (); a2_d = dyn (); pol_d = dyn (); memo = Hashtbl.create 4096; atoms = Hashtbl.create 16;
       roles = Hashtbl.create 64; rname = dyn (); told_l = []; rsub = []; chains = []; trans = []; reflx = []; ranges = [];
       edges = []; somes = []; b_named = Hashtbl.create 4096; b_nominal = Hashtbl.create 64;
-      rep = { axioms = 0; kept = 0; skipped = []; approximated = 0; nominals = false; union_parts = 0 } }
+      rep = { axioms = 0; kept = 0; skipped = []; approximated = 0; nominals = false; union_parts = 0 }; cur = -1;
+      negated = Hashtbl.create 16; edge_set = Hashtbl.create 64 }
   in
   let top = concept b k_top 0 0 and bottom = concept b k_bottom 0 0 in
   Array.iter (fun c -> ignore (concept b k_named c 0)) o.classes;
@@ -414,6 +424,21 @@ let build (o : El_ast.t) : t =
       edge_ran.(e) <- Array.of_list (List.map fst l);
       edge_ran_src.(e) <- Array.of_list (List.map snd l))
     b.edges;
+  (* reflexive properties: every element is its own r-successor, so it is in ran*(r): ⊤ ⊑ ran*(r); the universal
+     property is reflexive; a property below owl:bottomObjectProperty is empty: ∃r.x, Self r and an assertion of r
+     are unsatisfiable, a reflexive one makes ⊤ unsatisfiable *)
+  let top_role = match Hashtbl.find_opt b.roles El_ast.top_property with Some r -> r | None -> -1 in
+  if top_role >= 0 then b.reflx <- (top_role, -1) :: b.reflx;
+  List.iter (fun (r, src) -> List.iter (fun (c, _) -> b.told_l <- (top, c, src) :: b.told_l) ran_star.(r)) b.reflx;
+  (match Hashtbl.find_opt b.roles El_ast.bottom_property with
+   | None -> ()
+   | Some bot ->
+     let empty r = Array.mem bot sups.(r) in
+     for c = 0 to b.kind_d.n - 1 do
+       let k = b.kind_d.a.(c) in
+       if (k = k_some || k = k_self || k = k_edge) && empty b.a1_d.a.(c) then b.told_l <- (c, bottom, -1) :: b.told_l
+     done;
+     List.iter (fun (r, src) -> if empty r then b.told_l <- (top, bottom, src) :: b.told_l) b.reflx);
   (* told, by the left side *)
   let told_rows = Array.make n [] in
   List.iter (fun (x, y, src) -> if x <> y then told_rows.(x) <- (y, src) :: told_rows.(x)) (List.rev b.told_l);
@@ -435,6 +460,6 @@ let build (o : El_ast.t) : t =
   let individuals = Array.map (fun a -> Hashtbl.find b.b_nominal a) o.individuals in
   ignore b.trans;
   { n; kind; a1; a2; pos = posb; neg = negb; told; conj_by = csr_of conj_rows ~width:2; some_by = csr_of some_rows ~width:2;
-    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; edge_ran; edge_ran_src; top; bottom; top_used; nr;
+    self_neg = Array.of_list !self_neg; filler; fill_src; fill_ran; edge_ran; edge_ran_src; top; bottom; top_used; nr; top_role;
     role_name = Array.sub b.rname.a 0 nr; le; sups; comp; comp_src; first; second; refl; refl_src; role_sub_src;
     named = b.b_named; nominal = b.b_nominal; classes; individuals; report = b.rep }
