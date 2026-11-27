@@ -126,7 +126,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
   let gnew = ref (Hashtbl.create 65536) in  (* names made in this group: name -> -k *)
   let inflight = ref None in
   let anon = Hashtbl.create 1024 in  (* anonymous blank nodes of this group: label -> -k *)
-  let pending = ref [] in  (* properties to declare: (provisional id, prop, pred, suffix, default graph) *)
+  let pending = ref [] and npending = ref 0 in  (* properties to declare: (provisional id, prop, pred, suffix, default graph) *)
   let fresh () = decr next; !next - (if !parity = 1 then 1 lsl 40 else 0) in
   let add op = ops := op :: !ops in
   let view_now = ref v0 in
@@ -195,9 +195,10 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
       end;
       p
     | None ->
-      if List.length !pending + Schema.count !view_now.schema >= 65536 - 64 then
+      if !npending + Schema.count !view_now.schema >= 65536 - 64 then
         raise (Stop (Failed (Printf.sprintf "the predicate <%s> needs a property, and the database's properties and rules are at their limit (65,520)" pred)));
-      let p = provisional + List.length !pending in
+      let p = provisional + !npending in
+      incr npending;
       pending := (p, prop ~many:true (M.name_of ~pred ~suffix) typ, pred, suffix, default_graph) :: !pending;
       Hashtbl.replace members key p;
       p
@@ -219,7 +220,7 @@ let run db (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~ski
             Hashtbl.replace checked id ();
             if dg then need_members := (pred, suffix, id) :: !need_members)
           ps ids;
-        pending := []
+        pending := []; npending := 0
       end;
       let tremap = Hashtbl.create 16 in
       if !need_members <> [] then begin

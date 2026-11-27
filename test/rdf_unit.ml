@@ -181,5 +181,42 @@ let () =
    | _ -> check "an IRI with a space is refused" false
    | exception Rdf.Error { line; col; _ } -> check (Printf.sprintf "an IRI with a space is refused at %d:%d" line col) (line = 1 && col = 17))
 
+(* ---- threats of RDF/XML and JSON-LD ---- *)
+let () =
+  let refused name syntax doc frag =
+    match Rdf.parse_string syntax doc with
+    | _ -> check (name ^ ": refused") false
+    | exception Rdf.Error { msg; _ } -> check (Printf.sprintf "%s: refused (%s)" name msg) (Rdf_util.find_sub msg frag <> None)
+  in
+  let laughs =
+    {|<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [ <!ENTITY a "ha"> <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"> <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;"> ]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/"><rdf:Description rdf:about="http://ex.org/s" e:p="&c;"/></rdf:RDF>|}
+  in
+  refused "billion laughs (an entity made of entities)" Rdf.Rdfxml laughs "holds a reference";
+  refused "an external entity (XXE)" Rdf.Rdfxml
+    {|<?xml version="1.0"?><!DOCTYPE r [ <!ENTITY x SYSTEM "file:///etc/passwd"> ]><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>|} "external entity";
+  refused "a parameter entity" Rdf.Rdfxml {|<?xml version="1.0"?><!DOCTYPE r [ <!ENTITY % x "y"> ]><r/>|} "parameter entity";
+  refused "an external DTD" Rdf.Rdfxml {|<?xml version="1.0"?><!DOCTYPE r SYSTEM "http://ex.org/x.dtd"><r/>|} "external DTD";
+  (* a flat entity, as OWL files write their namespaces, is read *)
+  (match Rdf.parse_string Rdf.Rdfxml
+           {|<?xml version="1.0"?><!DOCTYPE rdf:RDF [ <!ENTITY ex "http://ex.org/"> ]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="&ex;s"><rdf:type rdf:resource="&ex;C"/></rdf:Description></rdf:RDF>|} with
+   | [ q ] -> check "a flat entity is expanded" (q.s = T.Iri "http://ex.org/s" && q.o = T.Iri "http://ex.org/C")
+   | _ -> check "a flat entity is expanded" false);
+  let deep_xml = "<?xml version=\"1.0\"?><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:e=\"http://ex.org/\">"
+                 ^ String.concat "" (List.init 1000 (fun _ -> "<rdf:Description><e:p>")) in
+  refused "RDF/XML nested 1,000 deep" Rdf.Rdfxml deep_xml "nested deeper";
+  refused "JSON nested 1,000 deep" Rdf.Jsonld (String.make 1000 '[') "nested deeper";
+  refused "a JSON-LD remote context, no loader" Rdf.Jsonld {|{"@context": "https://schema.org/", "name": "x"}|} "remote context";
+  (* a predicate flood: the property ids run out with a message, before any group of the flood is written *)
+  let db = fork empty in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  let flood = Buffer.create (1 lsl 22) in
+  for i = 1 to 70_000 do Printf.bprintf flood "<http://ex.org/s> <http://ex.org/p%d> \"x\" .\n" i done;
+  (match Rdf_load.load_string db vo { (Rdf_load.default Rdf.Ntriples) with group = 1_000_000 } (Buffer.contents flood) with
+   | Error (Rdf_load.Failed m, r) -> check (Printf.sprintf "a flood of 70,000 predicates: %s; %d triples written" m r.triples) (Rdf_util.find_sub m "at their limit" <> None && r.triples = 0)
+   | _ -> check "a flood of 70,000 predicates is refused" false)
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"
