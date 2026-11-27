@@ -396,9 +396,62 @@ let run seed =
   check_entries seed !v;
   C.check (List.for_all (fun (p, l) -> Store.search_ready !v p l) (Schema.searches !v.schema)) "seed %d: a bottom merge leaves the index ready" seed
 
+(* ---- on a database: the engine's merges, large groups, closes, power losses, runs of format 10 ---- *)
+
+let ok = function Ok x -> x | Error e -> failwith (message e)
+
+let disk_checks = ref 0
+
+let disk_run seed =
+  let r = Rng.make ((seed * 31) + 7) in
+  let sim = Sim_disk.create (Rng.split r) in
+  let disk = Sim_disk.disk sim in
+  Engine.compact_min := 20 + Rng.int r 80;
+  Resolve.large_min := 30;
+  let old = Rng.int r 4 = 0 in
+  Snapshot.format10 := old;
+  let db = ref (ok (open_on disk "db")) in
+  let[@warning "-8"] [ note; tag; title ] = ok (declare !db props) in
+  let lang = if Rng.bool r then "fr" else "en" in
+  let early = Rng.bool r in
+  if early then ok (search !db [ (note, lang); (tag, "simple") ]);
+  let things = ref [] in
+  for i = 1 to 14 do
+    for _ = 1 to 1 + Rng.int r 4 do step r !db things note tag title done;
+    (* a large group: new things only, its documents analysed by the merge it makes *)
+    if Rng.int r 3 = 0 then begin
+      let ops = List.concat (List.init (20 + Rng.int r 20) (fun j -> [ Add (-(j + 1), note, Text (sentence r)); Add (-(j + 1), tag, Text (sentence r)) ])) in
+      match write !db ops with
+      | Ok rc -> List.iter (fun (_, id) -> things := id :: !things) rc.things
+      | Error e -> C.fail "seed %d: a large group: %s" seed (message e)
+    end;
+    if (not early) && i = 5 then ok (search !db [ (note, lang); (tag, "simple") ]);
+    if old && i = 7 then Snapshot.format10 := false;
+    (match Rng.int r 7 with
+     | 0 -> ok (snapshot !db)
+     | 1 -> close !db; db := ok (open_on disk "db")
+     | 2 ->
+       (* a power loss once the engine is idle (its background merges are its own: the simulated disk takes one
+          caller at a time): every confirmed group must come back *)
+       close !db;
+       Sim_disk.crash sim;
+       db := ok (open_on disk "db")
+     | _ -> ());
+    incr disk_checks;
+    check_entries seed (view !db);
+    check_questions seed r (view !db)
+  done;
+  ok (snapshot !db);
+  let v = view !db in
+  check_entries seed v;
+  check_questions seed r v;
+  C.check (List.for_all (fun (p, l) -> Store.search_ready v p l) (Schema.searches v.schema)) "seed %d: on the disk, a snapshot leaves the index ready" seed;
+  close !db;
+  Snapshot.format10 := false
+
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then run !one else for s = 1 to !seeds do run s done;
-  Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions\n" !list_checks !ready !unready !query_checks;
+  if !one >= 0 then (run !one; disk_run !one) else for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done;
+  Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions, %d steps on a disk\n" !list_checks !ready !unready !query_checks !disk_checks;
   C.finish "search"
