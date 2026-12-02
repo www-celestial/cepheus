@@ -3,6 +3,7 @@
    pages-after.svg (tutorial 4 and Cepheus from Cesia, pages) and report-groups.svg (Cepheus from Cesia, reports). *)
 
 open Cepheus
+open Cepheus_dl
 open Cepheus_server
 open Draw
 

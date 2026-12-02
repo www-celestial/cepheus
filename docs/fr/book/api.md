@@ -499,8 +499,9 @@ chaque « tout A est un B » entre ses classes est calculé, et ses individus so
 classe de chacun est calculée, dans ce groupe ; en arrière-plan sur une base sur le disque), `undefine db [ "dl/el" ]`
 l'arrête (ses faits s'en vont). Dès lors, chaque groupe tient les faits `dl/` exacts, comme les faits dérivés des
 règles ; `why` de l'un d'eux donne `By { rule = "dl/el"; from }`, `from` étant un ensemble minimal de faits de
-l'ontologie qui l'implique. L'écriture d'un fait `dl/` est refusée, et de même une règle qui en lit un. Le tout :
-[le reasoner EL](reasoner.md).
+l'ontologie qui l'implique. L'écriture d'un fait `dl/` est refusée, et de même une règle qui en lit un. Le code du
+reasoner est un plugin, chargé par le premier groupe qui en a besoin : un programme qui ne classifie jamais n'en tient
+rien ([son code, un plugin](reasoner.md#son-code-un-plugin)). Le tout : [le reasoner EL](reasoner.md).
 
 ## Lire
 

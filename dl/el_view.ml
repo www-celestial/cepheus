@@ -18,14 +18,13 @@
    vocabulary (owl:Class, owl:ObjectProperty, owl:NamedIndividual, owl:Axiom, ...) declares an entity and is no class
    assertion: the reasoner skips it. *)
 
-let reasoner_prop = "dl/Reasoner"
-let el = "el"
+(* the reasoner's names, its exception, and whether a view has it on: in the core (El_hook), which loads this code at
+   its first use *)
+let outputs = El_hook.outputs
+let enabled = El_hook.enabled
+let is_output = El_hook.is_output
 
-(* the outputs, in the order of Dl.vocabulary *)
-let outputs = [ "dl/SubClassOf"; "dl/DirectSubClassOf"; "dl/EquivalentClass"; "dl/Type"; "dl/DirectType" ]
-
-(* the inputs the reasoner adds to Owl's vocabulary (OWL 2 EL has them, OWL 2 RL's library does not) *)
-let extra_inputs = [ "owl/Reflexive"; "owl/HasSelf" ]
+exception Refused = El_hook.Refused
 
 type vocab = {
   type_ : int;
@@ -127,27 +126,6 @@ and vocab_ (v : Store.view) =
             out_direct_type = outs.(4); owl_props; iri = p "rdf/iri"; loader }
       with Not_found -> None)
     | _ -> None)
-
-(* ---- is the reasoner on ---- *)
-
-let rules_on : (int * bool) option Atomic.t = Atomic.make None
-
-let enabled (v : Store.view) =
-  let key = Schema.rules_key v.schema in
-  match Atomic.get rules_on with
-  | Some (k, b) when k = key -> b
-  | _ ->
-    let b =
-      List.exists
-        (fun (_, (name, text)) -> match Rules.of_text name text with Ok r -> Rules.is_reasoner v r | Error _ -> false)
-        (Schema.rules v.schema)
-    in
-    Atomic.set rules_on (Some (key, b));
-    b
-
-let is_output (v : Store.view) p =
-  p >= 0
-  && match Schema.find v.schema p with Some d -> List.mem d.name outputs | None -> false
 
 (* ---- the ontology of a view ---- *)
 
@@ -690,8 +668,6 @@ let nominal_types (o : vocab) (b : base) =
 
 (* ---- in a group ---- *)
 
-exception Refused of string
-
 let caps = ref { El_sat.max_conclusions = 200_000_000; max_seconds = 600. }
 let threads = ref 0  (* 0: Bulk.threads *)
 
@@ -839,3 +815,14 @@ let justification (v : Store.view) e p w =
       else srcs
     in
     List.sort_uniq compare (List.concat_map (fun i -> r.facts.(i)) srcs)
+
+(* ---- the reasoner, given to the core ---- *)
+
+let impl =
+  { El_hook.tbox_change = (fun v changes -> match vocab v with Some o -> tbox_change o changes | None -> false);
+    after;
+    justification }
+
+(* at the plugin's load, or at the start of a program that links this library: the core calls this code from then *)
+let install () = El_hook.install impl
+let () = install ()

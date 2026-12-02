@@ -4,6 +4,7 @@
    "UNSAT <A>". Usage: elclassify.exe FILE.ofn [THREADS] [OUT.tax] [realize] *)
 
 open Cepheus
+open Cepheus_dl
 
 let () =
   let file = Sys.argv.(1) in

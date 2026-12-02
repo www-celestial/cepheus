@@ -2,13 +2,7 @@ module Bulk = Bulk
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
-module El_ast = El_ast
-module El_index = El_index
-module El_sat = El_sat
-module El_tax = El_tax
-module El_abox = El_abox
-module El_just = El_just
-module El_view = El_view
+module El_hook = El_hook
 module Engine = Engine
 module Group = Group
 module Pack = Pack
@@ -222,7 +216,7 @@ module Owl = struct
   let description (t : t) (v : view) p = match Store.iter_things v t.property p (fun e -> raise_notrace (Found e)) with () -> None | exception Found e -> Some e
 end
 
-(* ---- the EL reasoner (src/el_*.ml) ---- *)
+(* ---- the EL reasoner: its vocabulary and its rule (its code: dl/, a plugin, El_hook) ---- *)
 
 module Dl = struct
   type t = {
@@ -239,7 +233,7 @@ module Dl = struct
 
   let vocabulary =
     let l n = n, Value.Tlink, true, false in
-    [ (El_view.reasoner_prop, Value.Ttext, false, false); l "dl/SubClassOf"; l "dl/DirectSubClassOf"; l "dl/EquivalentClass";
+    [ (El_hook.reasoner_prop, Value.Ttext, false, false); l "dl/SubClassOf"; l "dl/DirectSubClassOf"; l "dl/EquivalentClass";
       l "dl/Type"; l "dl/DirectType"; ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
 
   let setup db =
@@ -254,7 +248,7 @@ module Dl = struct
 
   let el t =
     { Rules.name = "dl/el"; vars = 0; where = []; ranges = [];
-      head = Give { e = Thing t.owl.thing; p = t.reasoner; v = Val (Text El_view.el) } }
+      head = Give { e = Thing t.owl.thing; p = t.reasoner; v = Val (Text El_hook.el) } }
 end
 
 type proof = Reason.proof =

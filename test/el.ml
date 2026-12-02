@@ -4,6 +4,7 @@
    justification, an inconsistent ontology is reported. *)
 
 open Cepheus
+open Cepheus_dl
 module C = Check
 
 let ok = function Ok x -> x | Error e -> failwith (message e)

@@ -118,9 +118,13 @@ stay as they are, or a later version reads and speaks both the old and the new.
   20,465 to 238,259 classes, each pinned to the same 4 logical CPUs, 5 rounds alternated: the fastest on all nine on 4
   threads (2.3 to 11 times ELK, 1.6 to 3.7 times Konclude where Konclude finishes: it crashed on two and ran out of
   memory on one; Konclude stays faster on one thread on ChEBI lite), 2 to 9 times less memory; ELK's classification on
-  all nine and on the 248 of ORE 2015's EL corpus; ELK's 71 tests (68 through the database). The paths that existed
-  before, against the version before it: no time differs beyond the noise, a process holds 0.55 to 0.75 MB more (the
-  reasoner's code). OWL 2 DL is not reasoned:
+  all nine and on the 248 of ORE 2015's EL corpus; ELK's 71 tests (68 through the database). The reasoner's code is a
+  plugin, `lib/cepheus/cepheus_dl.cmxs` beside the binary's `bin/` (install it with the binary: the
+  [quick start](docs/book/quickstart.md#1-build-and-install)), loaded once a process by the first group that needs it
+  (0.68 ms, 0.68 MB), checked before it is mapped (its place found from the program's file, no file or
+  folder writable by everyone, its owner) and before it runs (the CRCs of this build); missing, only that group is
+  refused. The paths that existed before, against the version before it: neither their time nor their memory differs
+  beyond the noise. OWL 2 DL is not reasoned:
   its plan, about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet)
   ([the reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
 

@@ -79,7 +79,8 @@ Following Raasveldt et al. [Raasveldt 2018] for fairness, and Hoefler and Belli 
 | `bench/sqlite/sqlite.sh load\|read ROOT ...` | SQLite's side, one file `ROOT/bench.db`: `load ROOT CSVDIR`, `read ROOT NCLIENTS` (`QS`, `RUNS`, `CACHE_MB`) |
 | `bench/ops.sh cepheus\|cepheus-replay\|pg\|pg-replay\|sqlite ROOT CSVDIR ...` | backup and restore on the three sides: `cepheus backup`, `verify`, `restore` to the end and to a group; `pg_basebackup`, `pg_verifybackup`, a restore and a point-in-time recovery; SQLite's `.backup`, `integrity_check`, `.restore`; the whole history replayed (`-replay`) |
 | `elclassify.exe FILE.ofn THREADS OUT [realize]` | the EL reasoner's calculus alone on an ontology in functional syntax (`bench/ofn.ml`): the time of its index, saturation and taxonomy, its conclusions, its peak memory, and its classification as the giants' harness writes it (`SUB`, `UNSAT`, `TYPE` lines) |
-| `eldb.exe FILE [OUT\|-] [DIR]` | an ontology file loaded by `Cepheus_rdf` into a fork (or a database on the disk, DIR), then the group that defines the reasoner's rule: the load, the group, the facts given |
+| `eldb.exe FILE [OUT\|-] [DIR]` | an ontology file loaded by `Cepheus_rdf` into a fork (or a database on the disk, DIR), then the group that defines the reasoner's rule: the load, the group, the facts given; the reasoner through its plugin, as in the server (`eldb_linked.exe`: the same, the reasoner linked in) |
+| `test/dl_plugin.exe cost` | the reasoner's plugin at a first classify: its load's time and the resident memory it adds, then the group's, as JSON |
 | `elwrite.exe FILE [WRITES] [SEED]` | groups of one new individual each on an ontology file's classes and properties: each group's time with its realisation, then every individual realised at once |
 | `bench/el_giants.sh OUT ROUNDS FILE.ofn...`, `bench/el_stats.py OUT/results.jsonl` | the reasoner against ELK, Konclude, HermiT and Openllet (their harness: `DLBENCH`), every process pinned to `LANE_CPUS`, the reasoners' order turned each round, each closure's hash and lines kept; the medians, extremes, ratios and Mann-Whitney tests |
 | `test/seats.exe DIR 0 SEED naive\|expect SEATS` | the sale of seats of the [case](case-seats.md): `BUYERS` threads sell out a hall of SEATS seats, the time and what went wrong |
@@ -246,15 +247,29 @@ out).
 
 ### The paths that existed before
 
-The reasoner hooks into every group with rules (Reason.run calls it after the rules) and its code is in every
-program that links the library: main 5d5b49e against this branch, the same machine, each pinned to the same 4
-logical CPUs inside a cgroup of 2 GB, 7 rounds alternated (the load average 5 to 9): `cepheus load --reason` (OWL 2 RL
-and the mapping's rules) of LUBM(1), LUBM(10) and schema.org; `bench.exe cpu` (20,000 groups of 5 facts, no rules);
-`bench.exe read` at 1 million facts (the open, Q1 to Q5). **No time differs beyond the noise** (every Mann-Whitney p
-0.56 or more; the medians' ratios 0.86 to 1.31, the slower and the faster on either side). **The peak memory of a
-process is 0.55 to 0.75 MB larger** (`bench.exe read`: 28.9 MB against 29.6 MB, `bench.exe cpu`: 39.8 MB against
-40.4 MB, medians of 7): the reasoner's code, 300 KB of instructions and 120 KB of data in the binary, mapped once a
-process; nothing a database or a fact adds.
+The reasoner hooks into every group with rules (Reason.run asks, after the rules, whether the reasoner's rule is
+defined: a lookup cached by the rules' key), and its code is a plugin that a process maps only at the first group that
+needs it ([the reasoner](reasoner.md#its-code-a-plugin)). Main 5d5b49e against this branch, the same machine, each
+pinned to the same 4 logical CPUs (2, 3, 6, 7) inside a cgroup of 3 GB, nice 15, 11 rounds alternated (the load
+average 3.3 to 6.2, median 4.8: other jobs ran on the other CPUs): `cepheus load --reason` (OWL 2 RL and the
+mapping's rules) of LUBM(1), LUBM(10) and schema.org; `bench.exe cpu` (20,000 groups of 5 facts, no rules);
+`bench.exe read` at 1 million facts (the open, Q1 to Q5). **Neither the times nor the memory differ beyond the
+noise.** Every Mann-Whitney p of the times is 0.057 or more, and every bootstrap 95 % interval of the change of a
+median holds 0. The peak memory of a process: `bench.exe read` 32,528 KB against 32,640 KB, `bench.exe cpu` 39,188 KB
+against 39,160 KB, the loads of LUBM(1) and LUBM(10) +1.4 % and +0.8 % (p 0.65), medians of 11; the load of
+schema.org was 53,148 KB against 54,012 KB in that series (+1.6 %, p 0.001), and measured again 53,188 KB against
+53,272 KB (21 rounds alternated, p 0.18) and 52,912 KB against 52,776 KB on one CPU (11 rounds, p 0.77): not a
+difference of the code. The binary holds 27 KB of instructions and 17 KB of data more than main's (the reasoner's
+names, its hook in the core, the plugin's loader). Linked in, the reasoner made it 300 KB and 120 KB larger and every
+process 0.55 to 0.75 MB larger, whether it classified or not: that is why it is a plugin.
+
+**What the plugin costs, on its own path.** At the first group that needs it, its load (its place found, the file and
+its folders checked, mapped, its CRCs checked against the program's, its code initialised) takes **0.68 ms** [0.65,
+1.12] and adds **680 KB** [616, 712] of resident memory (11 processes, `dl_plugin.exe cost`, its file in the system's
+cache; read from the disk, 4.4 ms once), once a process. The reasoner's own work through the plugin is that of the
+reasoner linked in: the Gene Ontology classified in its group in 2,979 ms against 2,944 ms, the process's peak
+886,820 KB against 892,040 KB (`eldb.exe` against `eldb_linked.exe`, 5 rounds alternated, p 0.84 and 0.55, the load
+average 4.8 to 7.8).
 
 ### The ORE 2015 corpus, and the test suites
 

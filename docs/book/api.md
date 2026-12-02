@@ -477,8 +477,9 @@ end
 (the ontology is classified and its individuals realised in that group, in the background on a database on disk),
 `undefine db [ "dl/el" ]` turns it off (its facts go). From then on every group keeps the `dl/` facts exact, as the
 rules' derived facts; `why` of one gives `By { rule = "dl/el"; from }`, `from` a minimal set of the ontology's facts
-that entails it. A write of a `dl/` fact is refused, and so is a rule that reads one. The whole:
-[the EL reasoner](reasoner.md).
+that entails it. A write of a `dl/` fact is refused, and so is a rule that reads one. The reasoner's code is a plugin,
+loaded by the first group that needs it: a program that never classifies holds none of it
+([its code, a plugin](reasoner.md#its-code-a-plugin)). The whole: [the EL reasoner](reasoner.md).
 
 ## Reading
 

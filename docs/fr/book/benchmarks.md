@@ -101,7 +101,8 @@ La méthode suit Raasveldt et al. [Raasveldt 2018] pour l'équité, et Hoefler e
 | `bench/sqlite/sqlite.sh load\|read ROOT ...` | le côté SQLite, un seul fichier `ROOT/bench.db` : `load ROOT CSVDIR`, `read ROOT NCLIENTS` (`QS`, `RUNS`, `CACHE_MB`) |
 | `bench/ops.sh cepheus\|cepheus-replay\|pg\|pg-replay\|sqlite ROOT CSVDIR ...` | la sauvegarde et la restauration des trois côtés : `cepheus backup`, `verify`, `restore` jusqu'à la fin et jusqu'à un groupe ; `pg_basebackup`, `pg_verifybackup`, une restauration et une restauration à un instant donné ; `.backup`, `integrity_check` et `.restore` de SQLite ; tout l'historique rejoué (`-replay`) |
 | `elclassify.exe FILE.ofn THREADS OUT [realize]` | le calcul du reasoner EL seul (le reasoner : le moteur qui déduit ce qu'implique une ontologie, c'est-à-dire des classes, des propriétés et les axiomes qui les relient), sur une ontologie en functional syntax (l'écriture d'OWL, le langage d'ontologies du W3C, en forme d'appels de fonctions ; `bench/ofn.ml`) : le temps de son index, de sa saturation (ses règles appliquées jusqu'à ce que rien de nouveau ne vienne) et de sa taxonomie (les parents directs de chaque classe), ses conclusions, son pic de mémoire, et sa classification (chaque classe rangée sous celles qui la contiennent) telle que l'écrit le harness des géants (le programme de mesure qui les lance), en lignes `SUB`, `UNSAT`, `TYPE` |
-| `eldb.exe FILE [OUT\|-] [DIR]` | un fichier d'ontologie chargé par `Cepheus_rdf` dans un fork (ou une base sur le disque, DIR), puis le groupe qui définit la règle du reasoner : le chargement, le groupe, les faits donnés |
+| `eldb.exe FILE [OUT\|-] [DIR]` | un fichier d'ontologie chargé par `Cepheus_rdf` dans un fork (ou une base sur le disque, DIR), puis le groupe qui définit la règle du reasoner : le chargement, le groupe, les faits donnés ; le reasoner par son plugin, comme dans le serveur (`eldb_linked.exe` : la même chose, le reasoner lié au programme) |
+| `test/dl_plugin.exe cost` | le plugin du reasoner à une première classification : le temps de son chargement et la mémoire résidente qu'il ajoute, puis ceux du groupe, en JSON |
 | `elwrite.exe FILE [WRITES] [SEED]` | des groupes d'un nouvel individu chacun, sur les classes et les propriétés d'un fichier d'ontologie : le temps de chaque groupe avec sa réalisation (les classes de chaque individu touché, trouvées de nouveau), puis chaque individu réalisé d'un coup |
 | `bench/el_giants.sh OUT ROUNDS FILE.ofn...`, `bench/el_stats.py OUT/results.jsonl` | le reasoner face à ELK, Konclude, HermiT et Openllet (leur harness : `DLBENCH`), chaque processus épinglé sur `LANE_CPUS` (il ne tourne que sur ces CPU), l'ordre des reasoners tourné à chaque tour, le hash (une courte empreinte de ses octets) et les lignes de chaque closure (la classification entière qu'un reasoner déduit) gardés ; les médianes, les extrêmes, les rapports et les tests de Mann-Whitney (le temps d'un côté tend-il à être plus petit, sans hypothèse sur sa loi) |
 | `test/seats.exe DIR 0 SEED naive\|expect SEATS` | la vente de places du [cas](case-seats.md) : `BUYERS` threads vendent toutes les places d'une salle de SEATS places ; le temps, et ce qui a mal tourné |
@@ -290,16 +291,30 @@ pendant deux tours du tableau ci-dessus, laissés de côté).
 
 ### Les chemins qui existaient avant
 
-Le reasoner s'accroche à chaque groupe qui a des règles (Reason.run l'appelle après les règles) et son code est dans
-tout programme qui lie la bibliothèque : main 5d5b49e contre cette branche, la même machine, chacun épinglé sur les 4
-mêmes CPU logiques dans un cgroup de 2 GB, 7 tours alternés (le load average de 5 à 9) : `cepheus load --reason` (OWL
-2 RL et les règles du mapping) de LUBM(1), LUBM(10) et schema.org ; `bench.exe cpu` (20 000 groupes de 5 faits, sans
-règle) ; `bench.exe read` à 1 million de faits (l'ouverture, Q1 à Q5). **Aucun temps ne diffère au-delà du bruit**
-(chaque valeur p du test de Mann-Whitney vaut 0,56 ou plus ; les rapports des médianes de 0,86 à 1,31, le plus lent et
-le plus rapide de chaque côté). **La mémoire au plus haut d'un processus est plus grande de 0,55 à 0,75 MB**
-(`bench.exe read` : 28,9 MB contre 29,6 MB, `bench.exe cpu` : 39,8 MB contre 40,4 MB, médianes de 7) : le code du
-reasoner, 300 KB d'instructions et 120 KB de données dans le binaire, chargés une fois par processus ; rien de ce
-qu'ajoute une base ou un fait.
+Le reasoner s'accroche à chaque groupe qui a des règles (Reason.run demande, après les règles, si la règle du reasoner
+est définie : une recherche gardée en cache par la clé des règles), et son code est un plugin qu'un processus ne met en
+mémoire qu'au premier groupe qui en a besoin ([le reasoner](reasoner.md#son-code-un-plugin)). Main 5d5b49e contre
+cette branche, la même machine, chacun épinglé sur les 4 mêmes CPU logiques (2, 3, 6, 7) dans un cgroup de 3 GB, nice
+15, 11 tours alternés (le load average de 3,3 à 6,2, médiane 4,8 : d'autres jobs tournaient sur les autres CPU) :
+`cepheus load --reason` (OWL 2 RL et les règles du mapping) de LUBM(1), LUBM(10) et schema.org ; `bench.exe cpu`
+(20 000 groupes de 5 faits, sans règle) ; `bench.exe read` à 1 million de faits (l'ouverture, Q1 à Q5). **Ni les temps
+ni la mémoire ne diffèrent au-delà du bruit.** Chaque valeur p du test de Mann-Whitney sur les temps vaut 0,057 ou
+plus, et chaque intervalle bootstrap à 95 % du changement d'une médiane contient 0. La mémoire au plus haut d'un
+processus : `bench.exe read` 32 528 KB contre 32 640 KB, `bench.exe cpu` 39 188 KB contre 39 160 KB, les chargements de
+LUBM(1) et LUBM(10) +1,4 % et +0,8 % (p 0,65), médianes de 11 ; le chargement de schema.org faisait 53 148 KB contre
+54 012 KB dans cette série (+1,6 %, p 0,001), et mesuré de nouveau 53 188 KB contre 53 272 KB (21 tours alternés, p
+0,18) et 52 912 KB contre 52 776 KB sur un seul CPU (11 tours, p 0,77) : pas une différence du code. Le binaire tient
+27 KB d'instructions et 17 KB de données de plus que celui de main (les noms du reasoner, son point d'accroche dans le
+cœur, le chargeur du plugin). Lié au programme, le reasoner le rendait plus grand de 300 KB et 120 KB, et chaque
+processus de 0,55 à 0,75 MB, qu'il classifie ou non : c'est pourquoi il est un plugin.
+
+**Ce que coûte le plugin, sur son propre chemin.** Au premier groupe qui en a besoin, son chargement (sa place trouvée,
+le fichier et ses dossiers vérifiés, mis en mémoire, ses CRC vérifiés contre ceux du programme, son code initialisé)
+prend **0,68 ms** [0,65, 1,12] et ajoute **680 KB** [616, 712] de mémoire résidente (11 processus, `dl_plugin.exe
+cost`, son fichier dans le cache du système ; lu depuis le disque, 4,4 ms une fois), une fois par processus. Le travail
+du reasoner lui-même, par le plugin, est celui du reasoner lié au programme : la Gene Ontology classifiée dans son
+groupe en 2 979 ms contre 2 944 ms, le pic du processus 886 820 KB contre 892 040 KB (`eldb.exe` contre
+`eldb_linked.exe`, 5 tours alternés, p 0,84 et 0,55, le load average de 4,8 à 7,8).
 
 ### Le corpus d'ORE 2015, et les suites de tests
 
