@@ -2,4 +2,13 @@
  (name main)
  (libraries cepheus cepheus_server cepheus_rdf cepheus_plugins unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
+ (link_deps order.ld)
+ (link_flags (:standard (:include order_flags)))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; order.ld where the C compiler's linker takes it (GNU ld 2.43 and later): elsewhere the default order
+(rule
+ (targets order_flags)
+ (action
+  (with-stdout-to order_flags
+   (system "if %{ocaml-config:c_compiler} -Wl,--help 2>/dev/null | grep -q -- --section-ordering-file; then echo '(-ccopt -Wl,--section-ordering-file=bin/order.ld)'; else echo '()'; fi"))))

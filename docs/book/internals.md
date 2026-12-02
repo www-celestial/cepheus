@@ -188,6 +188,28 @@ Match (Ask), a snapshot and an open whose journal needs it (Engine); its client 
 (`Client.local_for`) and stops following a database at the first group that writes a searchable property
 (`Follower.Unsearchable`).
 
+**Cesia's engine and the plugin.** Cesia reads and fingerprints the whole engine (`native/cepheus-TAG.cmxs`) at the
+first call of every program that uses Cepheus, about 6 ms a MB; the plugin would be 1 MB of it, a third more for
+that call (32.5 ms in `main`, 35.0 with it). So on Linux the engine holds none of it: it carries the plugin's digest
+(BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the file beside it,
+`native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine reads that file
+once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes the bytes it
+checked into a sealed memfd, which the loader maps: the file beside is never mapped, so a change to it after its
+check changes nothing, and a file another build or another hand wrote is refused before anything runs. Cesia loads
+the engine with its own loader, `RTLD_LOCAL`, so the engine first makes itself global (`dladdr`, then `dlopen` with
+`RTLD_NOLOAD | RTLD_GLOBAL`: it finds the engine already there by its name, or loads nothing) and reads its own
+units' CRCs from its header, which no map of the runtime holds, to check the plugin's against them. The engine
+exports the symbols the plugin binds to and no other (`engine.map`: about 47, from the plugin's own undefined
+symbols; `-Bsymbolic` binds the engine's own references inside it), and its build fails if it lacks one of them.
+Elsewhere than Linux, the engine links the plugin in.
+
+**The command's start.** Every unit's initialisation runs at each start, and each sits at the end of its unit's code;
+the kernel maps a program's code by 64 KB around each page that runs (fault-around), so these scattered few KB made
+about 60 such windows resident, 3.8 MB. The code is compiled with `-function-sections` and the command linked with
+`bin/order.ld` (GNU ld's `--section-ordering-file`, 2.43 and later; elsewhere the default order): the initialisations
+side by side, first. The bytes of the carried plugin sit first in the read-only data, on 64 KB boundaries, so that
+no read of the data a start needs brings them in.
+
 **The scores.** For a thing x and a query's term t, over the fields f of the Match with their weights $w_f$
 (Robertson, Zaragoza and Taylor 2004, BM25F; Robertson and Zaragoza 2009, eq. 3.15 and section 3.5):
 

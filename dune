@@ -3,5 +3,9 @@
  ; the runtime hashes them all into one table. So the release build has no -g: its debug information, which nothing
  ; reads (no backtraces are printed), gave every bounds check a call site of its own (7,370 in the server, piled up in
  ; the table's hash) and every descriptor 4 more bytes. Bounds checks stay, as before.
+ ; Every function in a section of its own (-function-sections, in every profile): so that the command's link puts the
+ ; units' initialisations side by side (bin/order.ld), where the start-up runs them.
  (release
-  (ocamlopt_flags ())))
+  (ocamlopt_flags (-function-sections)))
+ (_
+  (ocamlopt_flags (:standard -function-sections))))

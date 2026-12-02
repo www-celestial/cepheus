@@ -1,0 +1,15 @@
+(** Full-text search whose file beside the engine is missing or changed (test/cesia.sh runs it twice): Snippet and a
+    fork of a searchable kind refused, each naming the file and why; a fork of a plain kind written and read as ever.
+
+    cesia run --allow native=cepheus src/nosearch.ce *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
+
+Note = cepheus.Kind("note", {Title: cepheus.Text(search = "en")})
+Person = cepheus.Kind("person", {Name: cepheus.Text()})
+io.Print(cepheus.Snippet("The delivery of the invoice was late by a day.", "late invoice", "en"))
+io.Print(cepheus.Fork(cepheus.Empty, [Note]))
+people = result.Unwrap(cepheus.Fork(cepheus.Empty, [Person]))
+io.Print(cepheus.Insert(Person, {Name: "Ada"}, people))
+io.Print(cepheus.Find(1, (x) -> {Where: [[x, Person.Name, "Ada"]], Give: {N: 1}}, people))

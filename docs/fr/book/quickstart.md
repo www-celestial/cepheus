@@ -88,7 +88,9 @@ mkdir -p ~/todo/deps/www-celestial/cepheus/cesia ~/todo/deps/www-celestial/cephe
 cd ~/cepheus
 cp cesia.toml ~/todo/deps/www-celestial/cepheus/
 cp -R cesia/cepheus ~/todo/deps/www-celestial/cepheus/cesia/
-cp _build/default/cesia/native/cepheus.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus-$(cesia run tools/tag.ce).cmxs
+tag=$(cesia run tools/tag.ce)
+cp _build/default/cesia/native/cepheus.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
+cp _build/default/plugins/cepheus_search.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
 ```
 
 Puis créez `~/todo/cesia.toml` :

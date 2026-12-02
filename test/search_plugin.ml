@@ -171,6 +171,42 @@ let child kind args =
      release ();
      let t = notes_db (fork empty) in
      scored "then searched through it" t (view t.db)
+   | "beside", [] ->
+     (* the plugin from a file beside a library, as Cesia's engine loads it (Plugin.beside_of): the file read, checked
+        against the digest the library carries, and only the bytes checked loaded (a sealed file in memory); a file
+        missing, changed, a FIFO or a folder: refused before anything is mapped *)
+     let path, release = Option.get (!Plugin.carried "cepheus_search") in
+     let bytes = In_channel.with_open_bin path In_channel.input_all in
+     release ();
+     let dir = Filename.temp_dir ~temp_dir:tmp "cepheus-beside" "" in
+     let lib = dir // "cepheus-1-test.cmxs" and file = dir // "cepheus_search-1-test.cmxs" in
+     let digests = [ ("cepheus_search", Digest.BLAKE256.to_hex (Digest.BLAKE256.string bytes)) ] in
+     let refused_by what why =
+       match Plugin.beside_of lib digests "cepheus_search" with
+       | _ -> C.fail "%s: not refused" what
+       | exception Plugin.Refused m -> C.check (contains m why) "%s: refused (%s), nothing mapped %b" what m (not (mapped ()))
+     in
+     C.check (Plugin.beside_of lib digests "cepheus_other" = None) "a plugin whose digest the library does not carry: none";
+     refused_by "the file missing" (file ^ " is missing");
+     let changed = Bytes.of_string bytes in
+     Bytes.set changed 4096 (Char.chr (Char.code bytes.[4096] lxor 1));
+     Out_channel.with_open_bin file (fun oc -> output_bytes oc changed);
+     refused_by "one byte changed" "is not the plugin cepheus-1-test.cmxs was built with (their BLAKE2 digests differ)";
+     Sys.remove file;
+     Unix.mkfifo file 0o600;
+     refused_by "a FIFO, with no writer" "is not a regular file";
+     Sys.remove file;
+     Unix.mkdir file 0o700;
+     refused_by "a folder" "is not a regular file";
+     Unix.rmdir file;
+     Out_channel.with_open_bin file (fun oc -> output_string oc bytes);
+     Plugin.carried := Plugin.beside_of lib digests;
+     let t = notes_db (fork empty) in
+     scored "the file as built: searched through it" t (view t.db);
+     let maps = In_channel.with_open_bin "/proc/self/maps" In_channel.input_all in
+     C.check (mapped () && not (contains maps file)) "the bytes checked mapped, from memory, never the file beside";
+     Sys.remove file;
+     Unix.rmdir dir
    | "crc", [] -> (
      match List.find_opt (fun (g : Plugin.global) -> g.gname = "Cepheus__Store") (Plugin.ndl_getmap ()) with
      | Some { crc_intf = Some crc; _ } ->
@@ -391,7 +427,7 @@ let () =
     run_child "journal" [ journal ];
     run_child "concurrent" [];
     run_child "missing" [ merged; journal ];
-    List.iter (fun k -> run_child k []) [ "sealed"; "crc"; "magic" ];
+    List.iter (fun k -> run_child k []) [ "sealed"; "crc"; "magic"; "beside" ];
     Unix.mkdir (base // "server") 0o755;
     server (base // "server");
     C.rmrf base;

@@ -146,6 +146,7 @@ if [ -n "$CESIA_NATIVE" ]; then
   mkdir -p native
   tag=$(cesia run tools/tag.ce)
   install -m 644 _build/default/cesia/native/cepheus.cmxs "native/cepheus-$tag.cmxs"
+  install -m 644 _build/default/plugins/cepheus_search.cmxs "native/cepheus_search-$tag.cmxs"
   for path in "" --no-spec; do
     cesia test $path cesia/tests > "$tmp/cesia-tests.out" 2>&1 || true
     tail -1 "$tmp/cesia-tests.out" | sed "s/^/cesia tests $path: /"

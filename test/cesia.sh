@@ -71,7 +71,7 @@ dep=$app/deps/www-celestial/cepheus
 mkdir -p "$app/src" "$dep/cesia" "$dep/native"
 cp cesia.toml "$dep/"
 cp -R cesia/cepheus "$dep/cesia/"
-cp "native/cepheus-$tag.cmxs" "$dep/native/"
+cp "native/cepheus-$tag.cmxs" "native/cepheus_search-$tag.cmxs" "$dep/native/"
 printf '[project]\nname = "app"\nsrc = ["src"]\n\n[deps.cepheus]\nfrom = "github.com/www-celestial/cepheus"\nversion = "v0.1.0"\ntake = ["cesia/cepheus", "cesia/cepheus/owl"]\n' > "$app/cesia.toml"
 cd "$app"
 cesia run --allow read,write "$root/tools/lock.ce"
@@ -115,6 +115,21 @@ prog=""
 grep -q '^restart: 1500 writes answered Ok, 1500 in the database$' "$tmp/restart.out" || { cat "$tmp/restart.out"; exit 1; }
 grep -q '^restart watch: 1500 rows, groups growing: true$' "$tmp/restart.out" || { cat "$tmp/restart.out"; exit 1; }
 echo "cesia live: TLS, local reads, watches and a kill -9 of the server: $(grep -c . "$root/test/cesia-live.expected") lines as expected, 1500 writes once each, watched through the restart; a token per kind read at the server; files put, read, listed, deleted and erased"
+
+# full-text search's file beside the engine missing, then changed by one byte: Snippet and a searchable fork refused,
+# naming the file and why; a plain fork written and read as ever
+cp "$root/test/cesia-nosearch.ce" src/nosearch.ce
+side=$dep/native/cepheus_search-$tag.cmxs
+mv "$side" "$tmp/search.cmxs"
+timeout 60 cesia run --allow native=cepheus src/nosearch.ce < /dev/null > "$tmp/nosearch.out" 2>&1 || { cat "$tmp/nosearch.out"; exit 1; }
+python3 -I -c 'import sys; b = bytearray(open(sys.argv[1], "rb").read()); b[4096] ^= 1; open(sys.argv[2], "wb").write(b)' "$tmp/search.cmxs" "$side"
+timeout 60 cesia run --allow native=cepheus src/nosearch.ce < /dev/null > "$tmp/changed.out" 2>&1 || { cat "$tmp/changed.out"; exit 1; }
+mv "$tmp/search.cmxs" "$side"
+[ "$(grep -c "cepheus_search-$tag.cmxs is missing" "$tmp/nosearch.out")" = 2 ] && [ "$(grep -c '^Ok(' "$tmp/nosearch.out")" = 2 ] \
+  || { echo "cesia search, its file missing: not as expected"; cat "$tmp/nosearch.out"; exit 1; }
+[ "$(grep -c "cepheus_search-$tag.cmxs is not the plugin cepheus-$tag.cmxs was built with" "$tmp/changed.out")" = 2 ] && [ "$(grep -c '^Ok(' "$tmp/changed.out")" = 2 ] \
+  || { echo "cesia search, its file changed: not as expected"; cat "$tmp/changed.out"; exit 1; }
+echo "cesia search: its file missing, then changed: Snippet and a searchable fork refused, naming it; a plain fork as ever"
 cd "$root"
 stop
 trap - EXIT

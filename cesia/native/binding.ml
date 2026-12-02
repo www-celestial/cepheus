@@ -17,10 +17,6 @@ open Cepheus_server
    engine's and would link its threads into the client *)
 module Owl = Cepheus__Owl
 
-(* full-text search's engine (the library cepheus_search), linked into this one: a Match answered here (a fork, a
-   database read locally) and Snippet *)
-let () = Cepheus_search.Search.install ()
-
 (* ---- reading the arguments: a match each, and Cesia's message for a wrong one ---- *)
 
 let int ctx name = function C.Int i -> i | v -> C.need ctx name "an Int" v

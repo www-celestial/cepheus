@@ -3,12 +3,12 @@
    use: the first group that writes a searchable property, the first merge of one, the first Match, the first snippet.
    A program that never searches maps none of its code (it held 2,900 of the cepheus command's frame descriptors, which
    every start-up relocates and hashes: past 65,536 the runtime's table doubles). A program that links cepheus_search
-   itself (its tests and benches, an OCaml program that searches, Cesia's engine) has it installed when it starts, and
-   loads nothing.
+   itself (its tests and benches, an OCaml program that searches) has it installed when it starts, and loads nothing.
 
    The plugin comes the way a plugin of Cepheus comes (Plugin.ensure): inside the program that uses it (the cepheus
-   command carries it: the library cepheus_plugins), made a sealed file in memory at its first use, checked to be of
-   this very build, then run. A program that has it neither carried nor linked refuses what needs it, and says so: a
+   command carries it: the library cepheus_plugins), or beside Cesia's engine, which carries its digest
+   (Plugin.beside: Cesia fingerprints the engine's every byte at each program's first call), made a sealed file in
+   memory at its first use, checked to be of this very build, then run. A program that has it neither carried nor linked refuses what needs it, and says so: a
    group (Resolve), an open whose journal needs it (Engine), a Match (Ask).
 
    Here, below Store: what the delta needs, a field's document. Fulltext holds the rest (above Store). *)
