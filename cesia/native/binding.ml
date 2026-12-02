@@ -1674,7 +1674,7 @@ let snippet ctx a =
   match Lang.of_name lang with
   | None -> failure ctx "invalid" (Printf.sprintf "the languages of a search are %s, not %S" (String.concat ", " Lang.names) lang)
   | Some l -> (
-    match Cepheus.snippet ~width l q text with
+    match (Fulltext.get ()).snippet ~width l q text with
     | t, marks ->
       C.ok ctx (C.record ctx snippet_keys [| C.Text t; C.list ctx (Array.of_list (List.map (fun (s, e) -> C.list ctx [| C.Int s; C.Int e |]) marks)) |])
     | exception Query.Bad m -> failure ctx "invalid" m
