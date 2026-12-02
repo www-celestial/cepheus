@@ -143,7 +143,7 @@ let rec run ?(opts = default_options) (v : Cepheus.view) (text : string) : (answ
 and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answer, error) result =
   try
     let a, vars = Sparql_alg.query q in
-    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) v in
+    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) ~max_rows:opts.limits.max_rows v in
     let env = make_env { opts with base = (if q.qbase <> "" then q.qbase else opts.base) } d a ~from:q.from ~from_named:q.from_named in
     let sols = E.eval env env.ds.default a in
     match q.form with
@@ -168,6 +168,7 @@ and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answe
   | Sparql_alg.Bad m -> Error (Refused m)
   | D.Timeout -> Error Timeout
   | E.Limit m -> Error (Limit m)
+  | D.Too_many_rows n -> Error (Limit (Printf.sprintf "more than %d solutions in one step" n))
   | S.Error m -> Error (Refused m)
   | Failure m -> Error (Failed m)
   | Cepheus.Pages.Unreadable m -> Error (Failed m)

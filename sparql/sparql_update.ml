@@ -427,4 +427,5 @@ let run ?(opts = default_options) (target : M.backend) (text : string) : (summar
   | Stop e -> Error e
   | D.Timeout -> Error Timeout
   | E.Limit m -> Error (Limit m)
+  | D.Too_many_rows n -> Error (Limit (Printf.sprintf "more than %d solutions in one step" n))
   | S.Error m -> Error (Refused m)

@@ -18,7 +18,10 @@ type dataset = { default : D.gkey list; named : string list option (* None: ever
 
 type limits = { max_rows : int; bind_join : int; max_path_nodes : int }
 
-let default_limits = { max_rows = 10_000_000; bind_join = 256; max_path_nodes = 10_000_000 }
+(* the bounds of a query: the solutions a step may hold (each step's answer is held whole: this bounds a query's
+   memory, about 100 bytes a solution), the left side's size under which a join asks the right side row by row, the
+   nodes a path's closure may reach from one start *)
+let default_limits = { max_rows = 1_000_000; bind_join = 256; max_path_nodes = 1_000_000 }
 
 (* SERVICE: what asks a remote endpoint (Cepheus_sparql's, off unless its IRI is allowed): the pattern's text and
    the variables, the rows back *)
@@ -383,8 +386,8 @@ and eval_path env gs (p : Sparql_ast.path) (x : S.t option) (y : S.t option) : (
   let d = env.d in
   match p with
   | Link i ->
-    let out = ref [] in
-    D.triples d gs ?s:x ~p:(D.resolve d (S.Iri i)) ?o:y (fun s _ o -> out := (s, o) :: !out);
+    let out = ref [] and n = ref 0 in
+    D.triples d gs ?s:x ~p:(D.resolve d (S.Iri i)) ?o:y (fun s _ o -> out := (s, o) :: !out; incr n; if !n land 4095 = 0 then check env !n);
     List.rev !out
   | Inv q -> List.map (fun (a, b) -> b, a) (eval_path env gs q y x)
   | Seq (a, b) -> (
@@ -459,7 +462,15 @@ and closure env gs q x y ~zero =
   | None, Some b -> List.map (fun m -> m, b) (reach b false)
   | None, None ->
     let starts = if zero then nodes env gs else List.sort_uniq compare (List.map fst (eval_path env gs q None None)) in
-    List.concat_map (fun a -> List.map (fun m -> a, m) (reach a true)) starts
+    (* every start's reach: their pairs counted as they come, within the bound of a step *)
+    let total = ref 0 in
+    List.concat_map
+      (fun a ->
+        let r = reach a true in
+        total := !total + List.length r;
+        check env !total;
+        List.map (fun m -> a, m) r)
+      starts
 
 (* ---- groups and aggregates (18.5.1) ---- *)
 

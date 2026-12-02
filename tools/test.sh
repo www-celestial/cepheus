@@ -18,7 +18,8 @@
 # writing clients, cepheus verify, backup and restore (on files, then the restore drill on a real server killed), the
 # times of questions and writes (their histograms and window, the log of the slow ones with no value in it, cepheus
 # status and its Prometheus text parsed back, on a real server), RDF (its unit test; the W3C's suites of the six
-# syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh).
+# syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh), SPARQL (its threats, the protocol on a real
+# server, and the W3C's SPARQL 1.1 and 1.0 suites with RDF_SUITES).
 # Scratch databases go in $CEPHEUS_TMP (default: the system's temp dir).
 # The Cesia client, when a Cesia with its native interface is here: its engine, built against that Cesia's
 # cesia_v1.cmi (CESIA_NATIVE, its folder; found from the cesia command when unset: lib/native of a release, or the
@@ -95,8 +96,16 @@ step 1 env CEPHEUS_TMP="$tmp" $b/rdf_unit.exe
 rm -rf "$tmp/cepheus-rdf-server"
 step 1 sh test/rdf_server.sh "$tmp/cepheus-rdf-server"
 rm -rf "$tmp/cepheus-rdf-server"
+# SPARQL: its threats (test/sparql_unit.ml), the protocol on a real server with curl (test/sparql_http.sh)
+step 1 $b/sparql_unit.exe
+rm -rf "$tmp/cepheus-sparql-http"
+step 1 sh test/sparql_http.sh "$tmp/cepheus-sparql-http"
+rm -rf "$tmp/cepheus-sparql-http"
 if [ -n "$RDF_SUITES" ]; then
   step 9 $b/rdf_suite.exe "$RDF_SUITES"
+  # the W3C's SPARQL 1.1 and 1.0 suites (rdf-tests/sparql): each failure is a known one, or the step fails
+  step 2 $b/sparql_suite.exe "$RDF_SUITES/rdf-tests/sparql" sparql11
+  step 2 $b/sparql_suite.exe "$RDF_SUITES/rdf-tests/sparql" sparql10
 fi
 step 1 env CEPHEUS_TMP="$tmp" $b/server_unit.exe
 step 2 $b/server_sim.exe --seeds "${SERVER_SEEDS:-200}"

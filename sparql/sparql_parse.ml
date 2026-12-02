@@ -12,6 +12,8 @@ exception Syntax of int * int * string
 
 (* ---- limits: a query is text from anyone ---- *)
 let max_depth = ref 256  (* nested groups, expressions, paths, collections *)
+let max_path_steps = ref 1000  (* the steps of a sequence path, the alternatives of a path *)
+let max_triples = ref 10_000  (* the triple patterns of a query *)
 
 type tok =
   | IRI of string
@@ -47,6 +49,7 @@ type st = {
   mutable no_bnodes : string option;
   mutable no_vars : string option;
   mutable in_template : bool;  (* blank nodes stay blank nodes (CONSTRUCT, INSERT, DELETE templates) *)
+  mutable ntriples : int;  (* the triple patterns read so far *)
 }
 
 let line_col s pos =
@@ -243,7 +246,7 @@ let next st =
   st.tok <- t
 
 let make src = let st = { src; pos = 0; tok = EOF; tstart = 0; tend = 0; base = ""; prefixes = []; anon = 0; depth = 0; bgp = 0; next_bgp = 1;
-                          labels = Hashtbl.create 8; no_bnodes = None; no_vars = None; in_template = false } in next st; st
+                          labels = Hashtbl.create 8; no_bnodes = None; no_vars = None; in_template = false; ntriples = 0 } in next st; st
 
 let tok_text = function
   | IRI s -> "<" ^ s ^ ">" | PNAME (p, l) -> p ^ ":" ^ l | BNODE l -> "_:" ^ l | VAR v -> "?" ^ v | LANGTAG l -> "@" ^ l
@@ -353,12 +356,25 @@ let var st = match st.tok with VAR v -> next st; v | t -> fail st "a variable ex
 let rec path st = deeper st (fun () -> path_alt st)
 
 and path_alt st =
-  let p = path_seq st in
-  if st.tok = P "|" then (next st; Alt (p, path_alt st)) else p
+  let alts = ref [ path_seq st ] and n = ref 1 in
+  while st.tok = P "|" do
+    next st;
+    incr n;
+    if !n > !max_path_steps then fail st "a path of more than %d alternatives" !max_path_steps;
+    alts := path_seq st :: !alts
+  done;
+  List.fold_left (fun acc p -> Alt (p, acc)) (List.hd !alts) (List.tl !alts)
 
+(* a sequence of at most [max_path_steps] steps: read in a loop, never a recursion as long as the text *)
 and path_seq st =
-  let p = path_elt_or_inv st in
-  if st.tok = P "/" then (next st; Seq (p, path_seq st)) else p
+  let steps = ref [ path_elt_or_inv st ] and n = ref 1 in
+  while st.tok = P "/" do
+    next st;
+    incr n;
+    if !n > !max_path_steps then fail st "a path of more than %d steps" !max_path_steps;
+    steps := path_elt_or_inv st :: !steps
+  done;
+  List.fold_left (fun acc p -> Seq (p, acc)) (List.hd !steps) (List.tl !steps)
 
 and path_elt_or_inv st = if accept st "^" then Inv (path_elt st) else path_elt st
 
@@ -486,6 +502,8 @@ let triples_block st ~paths =
     if accept st "." && starts () then loop ()
   in
   if starts () then loop ();
+  st.ntriples <- st.ntriples + List.length !out;
+  if st.ntriples > !max_triples then fail st "more than %d triple patterns" !max_triples;
   List.rev !out
 
 let triples_starts st =

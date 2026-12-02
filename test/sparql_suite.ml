@@ -376,4 +376,21 @@ let () =
   Printf.printf "%s: %d / %d passed\n" which !tp !tt;
   let sk = List.sort_uniq compare !skipped in
   if sk <> [] then Printf.printf "not run: %s\n" (String.concat ", " (List.map (fun (f, t) -> f ^ " " ^ t) sk));
-  List.iter (fun (f, n, w) -> Printf.printf "  FAIL %s / %s: %s\n" f n w) (List.rev !failures)
+  (* the tests a store that holds literals by their values fails (as Oxigraph): a lexical form that is not its value's
+     canonical one comes back canonical ("01"^^xsd:integer as "1", "0"^^xsd:boolean as "false") *)
+  let canonical = "a literal of the data held by its value, its lexical form canonical" in
+  let known =
+    List.map (fun n -> ("cast", n), canonical) [ "xsd:boolean cast"; "xsd:integer cast"; "xsd:float cast"; "xsd:double cast"; "xsd:decimal cast"; "xsd:string cast" ]
+    @ List.map (fun (f, n) -> (f, n), canonical)
+        [ "distinct", "Numbers: Distinct"; "distinct", "All: Distinct"; "expr-builtin", "str-1"; "expr-builtin", "str-2";
+          "expr-builtin", "sameTerm-simple"; "expr-builtin", "sameTerm-eq"; "expr-builtin", "sameTerm-not-eq";
+          "expr-equals", "Equality 1-1 -- graph"; "expr-equals", "Equality 1-2 -- graph"; "open-world", "open-eq-01" ]
+  in
+  let unknown = ref 0 in
+  List.iter
+    (fun (f, n, w) ->
+      match List.assoc_opt (f, n) known with
+      | Some why -> Printf.printf "  known %s / %s: %s\n" f n why
+      | None -> incr unknown; Printf.printf "  FAIL %s / %s: %s\n" f n w)
+    (List.rev !failures);
+  if !unknown > 0 && only = None then exit 1
