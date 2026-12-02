@@ -12,6 +12,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   entrées par une fractional edge cover (une couverture fractionnaire des arêtes ; Atserias, Grohe, Marx 2008) :
   $N^{1{,}5}$ pour les triangles de $N$ liens. Un worst-case optimal join ne travaille jamais beaucoup au-delà.
   [théorie](theory.md#4-generic-join)
+- **analyzer** — ce qui change un texte en termes que garde un index de recherche : ses mots (les limites d'Unicode),
+  passés par le folding (en minuscules), les stop words retirés, réduits à leur stem, les accents retirés ; `fr`, `en`
+  ou `simple`. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
 - **anti-dependency** (rw edge) — dans une history (un historique de transactions), une arête d'une transaction qui a
   lu une version d'une donnée vers la transaction qui a écrit la version suivante : le lecteur a vu l'état d'avant
   l'écrivain. Un cycle qui passe par une telle arête est l'anomalie G2 d'Adya.
@@ -73,6 +76,10 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   propriétés à une valeur, et des colonnes pour les autres) ou 128 lignes d'une propriété (par propriété : valeurs et
   choses) ; n'importe quelle valeur d'un bloc se lit sans décoder les autres.
   [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+- **BM25**, **BM25F** — le classement d'une recherche : un mot pèse plus quand il est rare parmi les documents (son idf)
+  et fréquent dans la chose (son tf, avec moins pour chaque répétition), moins dans un long texte ; BM25F ajoute
+  plusieurs champs avec leurs poids (Robertson et Zaragoza 2009). Celui de Lucene, de Tantivy et du `Match` de Cepheus.
+  [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
 - **body** (d'une règle ; le corps) — ses patterns et ses intervalles : la question dont les réponses donnent la tête.
   [règles](rules.md#une-règle-est-une-question-avec-une-conclusion)
 - **bottom run** — un run qui ne repose sur rien (son nom commence par 20 zéros) : il contient tout l'état à son
@@ -238,6 +245,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   pas encore est dirty ; le writeback, c'est le noyau qui l'écrit sur le disque, à un fsync ou en arrière-plan. La frame
   d'un grand groupe est forcée par morceaux pendant que son run est fait, pour que son writeback se fasse en même temps
   que le merge. [architecture](architecture.md#grands-groupes)
+- **document** (d'une recherche) — les valeurs d'une chose pour une propriété cherchable, prises ensemble : ce qu'une
+  recherche classe. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
 - **domain** — l'unité de parallélisme d'OCaml 5 : un fil d'exécution sur son propre cœur, avec son propre jeune tas
   et son propre runtime lock ; les threads d'un même domain se relaient.
   [architecture](architecture.md#un-seul-writer-threads-et-domains)
@@ -274,6 +283,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [concepts](concepts.md#les-groupes--une-écriture-est-une-transaction)
 - **F1, F2, F3, F4** — les pannes couvertes : un crash du processus, une coupure de courant, un dommage silencieux
   d'octets durables, une écriture ou un fsync qui échoue. [garanties](guarantees.md#les-pannes)
+- **facet** — un compte à côté des résultats d'une recherche, par un champ (« paid 1, unpaid 2 ») : un `Count` groupé
+  par le champ sur le même `Match`.
+  [tutoriel 16](tutorials.md#16-chercher-dans-les-notes-des-factures-et-les-noms-des-clients-par-rang-avec-les-mots-surlignés-et-des-facets)
 - **fact** (un fait) — un triplet (chose, propriété, valeur).
   [concepts](concepts.md#les-faits--le-modèle-entityattributevalue)
 - **failed fsync**, **marked clean** — quand un fsync échoue, Linux marque comme clean (propres, rien à écrire) les
@@ -326,6 +338,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   (AddressSanitizer : une lecture ou une écriture hors de son bloc) ou à chaque opération que C laisse indéfinie
   (UndefinedBehaviorSanitizer). Les fichiers C du CRC et de TLS sont fuzzés avec les deux.
   [tester](testing.md#le-fichier-c-fuzzé)
+- **fuzzy word** (un mot approché) — un mot d'une requête qui trouve aussi les mots à 1 ou 2 modifications de lui (une
+  lettre ajoutée, retirée, changée, ou deux lettres échangées) : `delivry~` trouve « delivery ». [Cesia](cesia.md#match--une-recherche-classée)
 - **galloping search** (exponential search) — une recherche qui essaie 1, 2, 4, 8... places plus loin avant de couper
   en deux, pour que trouver une place à $k$ pas coûte $O(\log k)$ (Bentley et Yao 1976) ; c'est ainsi que cherche le
   leapfrog. [théorie](theory.md#8-merges-écrits-dans-un-fichier)
@@ -377,6 +391,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [architecture](architecture.md#le-journal--un-write-ahead-log)
 - **I/O domain** — un des k domains OCaml sur lesquels le serveur répartit ses connexions, chacun avec son propre
   runtime lock, pour que k requêtes tournent en même temps. [serveur](server.md#ce-que-cest-et-pourquoi)
+- **inverted index** (un index inversé) — pour chaque mot, les choses dont les textes le tiennent (et combien de fois,
+  et où) : ce que lit une recherche au lieu de chaque texte. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
 - **isolation** — ce qu'une transaction peut voir des autres qui tournent en même temps.
   [concepts](concepts.md#lisolation--exactement-ce-que-voient-un-lecteur-et-un-writer)
 - **journal** — le write-ahead log de Cepheus : des segments faits de frames de groupes.
@@ -387,6 +403,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **kind** (client Cesia) — une sorte de chose dans un programme Cesia : un nom et des champs, chacun une propriété d'un
   type (`client/City` pour le champ `City` du kind `client`) ; `Insert` et `Get` écrivent et lisent les champs d'une
   chose pour un kind sous la forme d'une map. [Cesia](cesia.md#les-kinds-et-les-valeurs-quils-tiennent)
+- **Levenshtein automaton** (un automate de Levenshtein) — un automate qui accepte exactement les mots à d
+  modifications près d'un mot (Schulz et Mihov 2002) : parcouru sur les mots de l'index, il trouve les candidats d'un
+  mot mal écrit sans les comparer un par un. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
 - **link that names a kind**, **of a kind** (un lien qui nomme un kind, d'un kind) — une propriété de lien avec un
   kind (`cepheus/to`) : ses valeurs sont des choses de ce kind. Une chose est d'un kind tant qu'elle a un fait d'une
   des propriétés du kind qu'une écriture a affirmé. [API](api.md#les-liens-qui-nomment-un-kind--les-foreign-keys)
@@ -469,6 +488,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **native package** (un package natif) — un package Cesia dont les fonctions sont, sous leur code Cesia, un moteur en
   OCaml compilé une fois : la façon dont Cesia fait tourner de l'OCaml qui vient d'un autre projet ; en faire tourner un
   demande la permission `native=LABEL`, une confiance totale, comme `ffi=` pour le C. [Cesia](cesia.md#le-package)
+- **nDCG@10** — une mesure d'un classement contre des réponses jugées : les documents pertinents parmi les dix premiers,
+  chacun compté d'autant moins qu'il vient plus bas, rapportés au meilleur classement possible (1 : parfait ; Järvelin
+  et Kekäläinen 2002). [benchmarks](benchmarks.md)
 - **net** (run ; un run net) — un run n'ajoute que des faits absents en dessous de lui et ne retire que des faits
   présents en dessous de lui, donc chaque compte d'une vue est une somme de comptes exacts.
   [architecture](architecture.md#les-index--les-runs-et-le-delta)
@@ -675,6 +697,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   entre-temps (first committer wins, le premier qui valide gagne) ; elle laisse passer le write skew.
 - **SNI** (Server Name Indication) — le nom du serveur, envoyé par le client au début d'un handshake TLS.
   [serveur](server.md#tls)
+- **snippet**, **highlight** (un extrait, les mots surlignés) — la partie d'un texte autour des mots qu'une recherche a
+  trouvés, ces mots marqués (montrés en gras) : `Snippet`. [Cesia](cesia.md#match--une-recherche-classée)
 - **socket** — un canal du noyau entre deux processus, qu'on écrit et qu'on lit comme un fichier.
   [serveur](server.md#ce-que-cest-et-pourquoi)
 - **space amplification** — l'espace disque utilisé divisé par la taille des données : la chaîne seule après un merge
@@ -695,6 +719,11 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   leur moyenne : la variance est la moyenne des carrés des écarts (divisée par n - 1 pour un échantillon, par n pour
   toute une population), l'écart type sa racine carrée, dans l'unité des valeurs : `Variance(x)`, `Stddev(x)`.
   [Cesia](cesia.md#les-rapports--avg-countx-values-quantile-variance-stddev-trunc)
+- **stem**, **stemmer** (la racine) — la racine commune qu'un stemmer donne aux formes d'un mot (« delayed »,
+  « delays » : « delay »), pour qu'une recherche les trouve toutes ; Cepheus fait tourner les stemmers français et
+  anglais de Snowball (Porter 1980). [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+- **stop word** — un mot trop courant pour qu'on cherche par lui (« the », « le ») : pas indexé, sa place comptée, pour
+  qu'une phrase garde ses trous. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
 - **strict serializability** — serializable dans un ordre qui respecte le temps réel.
   [garanties](guarantees.md#g4-strict-serializability)
 - **strong component** (une composante fortement connexe) — un plus grand ensemble de choses qui s'atteignent toutes
@@ -714,6 +743,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   une intersection). [règles](rules.md#templates--des-règles-sur-des-listes)
 - **term** (Raft ; le term) — le numéro d'une élection ; il augmente à chacune, et un term a au plus un leader. Un
   serveur force son term et son vote avant de répondre. [serveur](server.md#les-élections)
+- **tf**, **df**, **idf**, **dl** — le compte d'un mot dans un document (term frequency), les documents qui le tiennent
+  (document frequency), son poids selon sa rareté ($\log(1 + (N - \mathit{df} + 0{,}5) / (\mathit{df} + 0{,}5))$),
+  la longueur du document en mots. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
 - **thing** (une chose) — l'entité d'un fait : un numéro, à partir de 65 536.
   [concepts](concepts.md#les-faits--le-modèle-entityattributevalue)
 - **threat to validity** (une menace sur la validité) — une façon dont la preuve ou la mesure pourrait être fausse, à

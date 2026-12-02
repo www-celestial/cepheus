@@ -351,6 +351,72 @@ invalid: invoice/date is ordered within invoice/client in this database, not wit
 after the retraction: within none
 ```
 
+### Recherche : un index de mots
+
+```ocaml signature
+val search : db -> (int * string) list -> (unit, error) result
+module Search : sig
+  val snippet : ?width:int -> Analyze.lang -> string -> string -> string * (int * int) list
+end
+```
+
+`search db [ (notes, "en") ]` rend chaque propriété de texte cherchable dans sa langue, en un seul groupe
+(`~why:"cepheus: search"`), sous la forme du fait `[notes cepheus/search "en"]` de sa chose propriété (la propriété 10,
+que chaque base connaît) : `"fr"` et `"en"` (les limites de mots d'Unicode, le folding qui met tout en minuscules, les
+stop words et le stemmer Snowball de la langue, les accents retirés) ou `"simple"` (ni stop word ni stemmer : des noms,
+des codes). Les stop words sont les mots trop courants pour qu'on les cherche (« the », « le ») ; un stemmer ramène les
+formes d'un mot à leur **stem**, leur racine commune. Chaque run garde alors, pour chaque mot de ses valeurs (son stem),
+les choses qui le tiennent, combien de fois et où (le format de run 11, [les entrées de
+recherche](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), et le delta garde la même chose pour ses
+changements. Une propriété déjà cherchable dans sa langue n'écrit rien. `Invalid` : une propriété qui n'existe pas, une
+propriété du système ou qui n'est pas un texte, une langue inconnue, ou une propriété cherchable dans une autre langue
+(un changement est une migration : retirer le fait, puis la déclarer de nouveau). `Schema.search v.schema p` est la
+langue de p dans une vue.
+
+`Question.Match (s, x, fields, query)` lie la variable de chose x à chaque chose dont les valeurs des champs
+correspondent à la requête, et s, une variable calculée comme celle d'un `Trunc` (numérotée après celles de la
+question, avec les Truncs, dans leur ordre), à son score : BM25F sur les champs avec leurs poids
+(`[ (title, 2.); (notes, 1.) ]`), une `Money` de 6 chiffres ; `-1` pour aucun score. BM25 est le classement des
+moteurs de recherche (un mot pèse plus quand il est rare parmi les choses et fréquent dans la chose, moins dans un long
+texte), BM25F son extension à plusieurs champs. La requête : des mots, qui doivent tous correspondre ;
+`"une phrase"` ; `a OR b` ; `-mot` (les choses qui le contiennent écartées) ; `mot*` (un préfixe) ; `mot~`, `mot~1`, `mot~2` (un mot à 1 ou 2
+modifications près ; `~` seul : 0 pour 1 ou 2 lettres, 1 de 3 à 5, 2 à partir de 6). Un Match est en haut de
+`items` ; le reste de la question joint x comme le fait tout pattern, si bien que `sort` par s décroissant avec `limit`
+donne la meilleure page (les choses parcourues dans l'ordre de leurs scores, sans trier le reste), et `after` la
+suivante. Le Match d'une vue lit les entrées de la propriété dès que chaque run les tient ; les runs écrits avant la
+déclaration n'en tiennent aucune jusqu'à ce qu'un merge les réécrive (`snapshot` les réécrit tous), et jusque-là le
+Match analyse les faits de la propriété, avec les mêmes lignes et les mêmes scores. `Search.snippet lang query text`
+donne la fenêtre d'au plus `width` octets (200) qui tient le plus de mots trouvés, et leurs intervalles d'octets dans
+cette fenêtre.
+
+```ocaml
+open Cepheus
+
+let () =
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ notes ]) = declare db [ prop "invoice/notes" Ttext ] in
+  ignore (search db [ (notes, "en") ]);
+  ignore (write db [ Add (-1, notes, Text "Late payment again: a late fee added to the next invoice.");
+                     Add (-2, notes, Text "Payment promised after a late validation.");
+                     Add (-3, notes, Text "Paid on time.") ]);
+  (* the things that hold both words, the best first: x is variable 0, its score variable 1 *)
+  let q = { Question.vars = 1; items = [ Question.Match (1, 0, [ (notes, 1.) ], "late payment") ];
+            give = [| 0; 1 |]; sort = [ { col = 1; desc = true } ]; limit = 10; after = None } in
+  List.iter
+    (fun row -> match row with [| x; Money m |] -> Printf.printf "%s %.3f\n" (Value.to_string x) (float m /. 1e6) | _ -> ())
+    (Result.get_ok (ask (view db) q));
+  let text, marks = Search.snippet (Option.get (Analyze.of_name "en")) "late payment" "Late payment again: a late fee." in
+  Printf.printf "%s: %s\n" text (String.concat ", " (List.map (fun (a, z) -> String.sub text a (z - a)) marks));
+  match search db [ (notes, "fr") ] with Ok () -> () | Error e -> print_endline (message e)
+```
+
+```output
+#65537 0.971
+#65536 0.926
+Late payment again: a late fee.: Late, payment, late
+invalid: invoice/notes is searchable in en in this database, not in fr: retract its cepheus/search first
+```
+
 ## Règles
 
 ```ocaml signature
@@ -648,7 +714,7 @@ module Question : sig
   type item = Pattern of pattern | Range of int * value * value | In of int * value list | Prefix of int * string
             | Not of item list | Or of item list list
             | Less of int * int | Less_or_equal of int * int | Optional of pattern
-            | Trunc of int * int * string * string
+            | Trunc of int * int * string * string | Match of int * int * (int * float) list * string
   type key = { col : int; desc : bool }
   type t = { vars : int; items : item list; give : int array; sort : key list; limit : int; after : value array option }
 end

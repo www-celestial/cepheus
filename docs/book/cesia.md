@@ -157,6 +157,13 @@ index, which its questions read once its runs are merged again (the server merge
 it, the same rows). A field ordered within another field already, at `Connect`, is an `Err` (a change is a migration).
 A write of either field costs 0.5 to 0.9 µs more a fact; a write of the kind's other fields, nothing.
 
+`cepheus.Text(search = "en")` makes a text field **searchable** in a language: `"fr"`, `"en"`, or `"simple"` (no
+stemmer, no stop word: names, codes). The database keeps an **inverted index** of its words (for each word, the
+things whose values hold it), which `Match` reads ([Match](#match-search-ranked)). `Connect` (and `Fork`) declares it
+with the kind, in the same group; a database that has the field already gets the index at its next full merge, and
+until then `Match` reads the field's values, with the same rows. A field searchable in another language already, at
+`Connect`, is an `Err` (a change is a migration).
+
 ## Insert, Get, Update
 
 ```cesia norun
@@ -472,6 +479,67 @@ format 9, [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)): t
 are one stretch of it, found by two binary searches; with the few texts written since the last merge, they are the
 candidates of x, as an `In` of them. The work is that of the matching texts and their things, not of every text of
 the database; and it reads the texts of x's property only.
+
+## Match: search, ranked
+
+`cepheus.Match(x, fields, query, score)` in `Where`: x is a thing whose values of the fields hold the query's words,
+and score, a variable, its rank (BM25; a Float, the higher the better), to give and to sort by. fields is a
+searchable field, or a list of fields and `[field, weight]` pairs (`[[Note.Title, 2], Note.Body]`: a word in the
+title counts twice). `cepheus.Snippet(text, query, language, width = 200)` cuts a text around the words the query
+matches and says where they are (byte spans), for a screen to show them in bold; it runs in the program, with no
+round trip. Here on a [fork](#forks), so that the database of the examples keeps its ids:
+
+```cesia norun
+Note = cepheus.Kind("note", {Title: cepheus.Text(search = "en"), Body: cepheus.Text(search = "en")})
+notes = result.Unwrap(cepheus.Fork(cepheus.Empty, [Note]))
+for n in [["Late invoices", "Three invoices are late: the client paid none of them."], ["Delivery", "The delivery of the invoice was late by a day."], ["Holiday", "Nothing to say."]]
+  result.Unwrap(cepheus.Insert(Note, {Title: n[1], Body: n[2]}, notes))
+end
+best = result.Unwrap(cepheus.Find(3, (x, t, s) -> {
+  Where: [cepheus.Match(x, [[Note.Title, 2], Note.Body], "late invoice", s), [x, Note.Title, t]],
+  Give: {Title: t, Score: s}, Sort: [cepheus.Desc(s)], Limit: 10,
+}, notes))
+io.Print([r.Title for r in best])
+io.Print(cepheus.Snippet("The delivery of the invoice was late by a day.", "late invoice", "en"))
+```
+
+```text
+["Late invoices", "Delivery"]
+Ok({Text: "The delivery of the invoice was late by a day.", Marks: [[20, 27], [32, 36]]})
+```
+
+"Late invoices" comes first: both words are in its title, which weighs twice, and "invoices" is "invoice" to the
+stemmer; "Holiday" holds neither. The marks are the bytes of "invoice" (20 to 27) and "late" (32 to 36).
+
+The query, as a search engine reads one:
+
+| Query | Matches |
+|---|---|
+| `late invoice` | both words, anywhere in the fields, in any form the stemmer joins ("invoices", "Invoice") |
+| `"late by a day"` | the words side by side, in this order |
+| `late OR overdue` | either word |
+| `late -delivery` | "late" and not "delivery" |
+| `deliv*` | a word that starts with "deliv": a search as one types |
+| `delivry~`, `delivry~1`, `delivry~2` | a word within 1 or 2 edits (a letter added, removed or changed); `~` alone: 0 for 1 or 2 letters, 1 for 3 to 5, 2 from 6 |
+
+- Each word of the query is analysed as the field's values are: "Invoices" finds "invoice". A query needs a word
+  that is not after `-`; it takes at most 1,024 bytes and 64 words, phrases and alternatives; a prefix stands for at
+  most 128 words of the index that start with it (the most frequent of the first 512 in byte order), a misspelt word
+  for the 128 most frequent within its edits ([limits](limits.md#questions)).
+- A Match is at the top of `Where`; the rest of the question joins x as any pattern does: `Sort: [cepheus.Desc(s)]`
+  and `Limit` give the best page (the matching things walked in the order of their scores, the rest of the question
+  asked on them only), `After` the next page, a `Count` by a field the **facets** (the counts beside a search's
+  results, [tutorial 16](tutorials.md#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets)).
+- A search's counts (how many things hold a word, their lengths) are those of the question's view: the same view gives
+  the same scores, and a search at an older group gives that group's.
+- `Watch` refuses a question with a `Match`: every write of the field moves every score.
+
+**How it is answered.** Each run holds, for each searchable field, its words (stems, folded, accents removed), each
+with the things that hold it, how often and where; the recent changes hold the same for theirs. A word's things are
+read from each run and merged, the newest place deciding ([formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)); a
+phrase checks the positions; a prefix or a misspelt word reads the stretch of the index's words that can match (a
+Levenshtein automaton walks it for the misspelt one). Each matching thing is scored once, then the question runs on
+x as on an `In` of those things.
 
 ## Sort, Limit and After: pages
 
@@ -1518,6 +1586,8 @@ linearizable without it.
 - A change of the kind a link names, or of its `onDelete`, on a database that has it (a migration); `Delete` as an
   operation of `Write`, beside others in one group; a default value for a link (SQL's `SET DEFAULT`); erasing a
   deleted thing from the history.
+- Search: languages other than French and English (each is a stop list and a stemmer to add), synonyms, a field
+  searchable in two languages, a score that a write of the field updates in a `Watch`.
 - Windows: `RANGE` frames (rows equal in the order counted together, and frames of a span of dates), `Next` (SQL's
   `lead`: `Prev` in the reverse order), `ntile`, `percent_rank`, a moving `Variance`, `Stddev` or quantile, and a
   watch of a question with windows or `Each`.

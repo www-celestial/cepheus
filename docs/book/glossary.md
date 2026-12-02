@@ -8,6 +8,8 @@ the usual one, both are given.
 - **AGM bound** — the largest answer a conjunctive query can have, computed from the sizes of its inputs by a
   fractional edge cover (Atserias, Grohe, Marx 2008): $N^{1.5}$ for the triangles of $N$ links. A worst-case optimal join
   never works much beyond it. [theory](theory.md#4-generic-join)
+- **analyzer** — what turns a text into the terms a search index keeps: its words (Unicode's boundaries), folded,
+  stop words dropped, stemmed, accents removed; `fr`, `en` or `simple`. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
 - **anti-dependency** (rw edge) — in a history, an edge from a transaction that read a version of an item to the
   transaction that wrote the next version: the reader saw the state before the writer. A cycle through one is Adya's
   G2 anomaly. [case](case-seats.md#real-crashes-and-a-checker-of-the-whole-history)
@@ -59,6 +61,9 @@ the usual one, both are given.
   others) or 128 rows of a property (by property: values and
   things); any value of a block is read without decoding the others.
   [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+- **BM25**, **BM25F** — the ranking of a search: a word weighs more when it is rare among the documents (its idf) and
+  frequent in the thing (its tf, with less for each repeat), less in a long text; BM25F adds several fields with their
+  weights (Robertson and Zaragoza 2009). Lucene's, Tantivy's and Cepheus' `Match`. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
 - **body** (of a rule) — its patterns and ranges: the question whose answers give the head. [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **bottom run** — a run that rests on nothing (its name starts with 20 zeros): it holds the whole state at its last
   group and no retraction.
@@ -194,6 +199,8 @@ the usual one, both are given.
 - **dirty page**, **writeback** — a page of the kernel's page cache that a program wrote and the disk does not hold yet
   is dirty; writeback is the kernel writing it to the disk, at an fsync or in the background. A large group's frame
   is forced by pieces while its run is made, so that its writeback overlaps the merge. [architecture](architecture.md#large-groups)
+- **document** (of a search) — a thing's values of a searchable property, taken together: what a search ranks.
+  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
 - **domain** — OCaml 5's unit of parallelism: a thread of execution on its own core, with its own young heap and
   runtime lock; the threads of one domain take turns. [architecture](architecture.md#one-writer-threads-and-domains)
 - **DRed** (delete and rederive) — the maintenance algorithm that deletes every consequence of the deleted facts, then
@@ -223,6 +230,8 @@ the usual one, both are given.
   writer checks it, and the group fails with `Conflict` otherwise. [concepts](concepts.md#groups-a-write-is-a-transaction)
 - **F1, F2, F3, F4** — the faults covered: a process crash, a power loss, silent damage of durable bytes, a failed
   write or fsync. [guarantees](guarantees.md#the-faults)
+- **facet** — a count beside a search's results, by a field ("paid 1, unpaid 2"): a `Count` grouped by the field over
+  the same `Match`. [tutorial 16](tutorials.md#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets)
 - **fact** — a triple (thing, property, value). [concepts](concepts.md#facts-the-entityattributevalue-model)
 - **failed fsync**, **marked clean** — when an fsync fails, Linux marks the pages it could not write as clean although
   they never reached the disk: ext4 and XFS keep their new bytes in memory, readable until a reboot, and a later fsync
@@ -269,6 +278,8 @@ the usual one, both are given.
   check the compiler adds to every memory access (AddressSanitizer: a read or write outside its block) or to every
   operation C leaves undefined (UndefinedBehaviorSanitizer). The C files of the CRC and of TLS are fuzzed with both.
   [testing](testing.md#the-c-file-fuzzed)
+- **fuzzy word** — a query's word that also finds the words within 1 or 2 edits of it (a letter added, removed,
+  changed, or two swapped): `delivry~` finds "delivery". [Cesia](cesia.md#match-search-ranked)
 - **galloping search** (exponential search) — a search that tries 1, 2, 4, 8... places ahead before halving, so that
   finding a place $k$ steps away costs $O(\log k)$ (Bentley and Yao 1976); the leapfrog seeks so.
   [theory](theory.md#8-merges-written-to-a-file)
@@ -314,6 +325,8 @@ the usual one, both are given.
   into `crc32cx` on arm64). OCaml's compiler has none for these, hence the C file. [architecture](architecture.md#the-journal-a-write-ahead-log)
 - **I/O domain** — one of the k OCaml domains over which the server spreads its connections, each with its own runtime
   lock, so that k requests run at once. [server](server.md#what-it-is-and-why)
+- **inverted index** — for each word, the things whose texts hold it (and how often, and where): what a search reads
+  instead of every text. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
 - **isolation** — what one transaction can see of the others running at the same time.
   [concepts](concepts.md#isolation-exactly-what-a-reader-and-a-writer-see)
 - **journal** — Cepheus' write-ahead log: segments of frames of groups. [architecture](architecture.md#the-journal-a-write-ahead-log)
@@ -322,6 +335,8 @@ the usual one, both are given.
 - **kind** (Cesia client) — a sort of thing in a Cesia program: a name and fields, each a property of a type
   (`client/City` for the field `City` of the kind `client`); `Insert` and `Get` read and write a thing's fields of a
   kind as a map. [Cesia](cesia.md#kinds-and-the-values-they-hold)
+- **Levenshtein automaton** — an automaton that accepts exactly the words within d edits of a word (Schulz and Mihov
+  2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
 - **link that names a kind**, **of a kind** — a link property with a kind (`cepheus/to`): its values are things of
   that kind. A thing is of a kind while it has a fact of one of the kind's properties that a write asserted.
   [API](api.md#links-that-name-a-kind-foreign-keys)
@@ -393,6 +408,9 @@ the usual one, both are given.
 - **native package** — a Cesia package whose functions are, under their Cesia code, an engine in OCaml compiled once:
   the way Cesia runs OCaml that comes from another project; running one needs the permission `native=LABEL`, total
   trust, as `ffi=` for C. [Cesia](cesia.md#the-package)
+- **nDCG@10** — a measure of a ranking against judged answers: the relevant documents of the first ten, each counted
+  less the lower it comes, over the best ranking possible (1: perfect; Järvelin and Kekäläinen 2002).
+  [benchmarks](benchmarks.md)
 - **net** (run) — a run adds only facts absent below it and retracts only facts present below it, so every count of a
   view is a sum of exact counts. [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **no-op** (Raft) — a new leader's first entry, empty, of its own term: its commit commits every entry before it.
@@ -561,6 +579,8 @@ the usual one, both are given.
   meanwhile (first committer wins); it lets write skew through.
 - **SNI** (Server Name Indication) — the server's name, sent by the client at the start of a TLS handshake.
   [server](server.md#tls)
+- **snippet**, **highlight** — the part of a text around the words a search matched, those words marked (shown in
+  bold): `Snippet`. [Cesia](cesia.md#match-search-ranked)
 - **socket** — a channel of the kernel between two processes, written and read like a file.
   [server](server.md#what-it-is-and-why)
 - **space amplification** — disk space used over the size of the data: the chain alone after a merge (1, as the runs
@@ -578,6 +598,10 @@ the usual one, both are given.
 - **standard deviation**, **variance** — how far a group's values spread around their mean: the variance is the mean
   of the squared distances (divided by n - 1 for a sample, by n for a whole population), the standard deviation its
   square root, in the values' unit: `Variance(x)`, `Stddev(x)`. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
+- **stem**, **stemmer** — the common root a stemmer gives the forms of a word ("delayed", "delays": "delay"), so that a
+  search finds them all; Cepheus runs Snowball's French and English stemmers (Porter 1980). [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+- **stop word** — a word too common to search by ("the", "le"): not indexed, its place counted, so that a phrase keeps
+  its gaps. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
 - **strict serializability** — serializable in an order that respects real time. [guarantees](guarantees.md#g4-strict-serializability)
 - **strong component** — a largest set of things that all reach one another through a graph's edges; every member
   of one reaches the same things. Found by Tarjan's algorithm (1972). [rules](rules.md#transitive-closures-the-closure-module)
@@ -592,6 +616,9 @@ the usual one, both are given.
   RL's cls-int1 over an intersection). [rules](rules.md#templates-rules-over-lists)
 - **term** (Raft) — the number of an election; it grows at each one, and a term has at most one leader. A server
   forces its term and its vote before it answers. [server](server.md#elections)
+- **tf**, **df**, **idf**, **dl** — a word's count in a document (term frequency), the documents that hold it
+  (document frequency), its weight from how rare it is ($\log(1 + (N - \mathit{df} + 0.5) / (\mathit{df} + 0.5))$),
+  the document's length in words. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
 - **thing** — the entity of a fact: a number, from 65,536 up. [concepts](concepts.md#facts-the-entityattributevalue-model)
 - **threat to validity** — a way the proof or the measure could be wrong, to be named and ruled out.
   [case](case-seats.md#threats-to-validity)

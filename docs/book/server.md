@@ -436,10 +436,10 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | request body | reply body |
 |---|---|---|
-| 1 Hello | version varint (1 to 10), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; a second Hello on a connection is `invalid` (its token stays the first's) |
+| 1 Hello | version varint (1 to 11), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; a second Hello on a connection is `invalid` (its token stays the first's) |
 | 2 Open | database name | Opened: handle, newest group, the properties (id, name, type code, many, unique); past the frame limit, in frames of about 1 MiB of properties, all but the last with `more`, each with its handle, group and count |
 | 3 Get | handle, thing | Facts: the view's group, count, (property, value)...; past the frame limit, in frames of about 1 MiB of facts, all but the last with `more`, each with its group and count |
-| 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
+| 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9; 10 Match: its score's variable (zigzag, -1 for none), its thing's variable, a count of fields, each a property and its weight (the float's 8 bytes), the query (a text), from version 11), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
 | 5 Write | handle, serial, floor, by (zigzag), why, count, operations | Receipt: the group, count, (new thing's temporary id, its id)... |
 | 6 Ping | any bytes | Pong: the same bytes |
 | 7 Admin | "status" | Status: count, (key, value)... |
@@ -477,7 +477,13 @@ On a follow stream the server pushes (request id 0):
   group's first row; 1 `Rank`, the keys of Sort it ranks by and a byte 1 for dense; 2 `Prev`, a column and `back`); each
   window's column comes after its rows' own, in that order ([windows](cesia.md#windows-running-rank-prev-each)). At
   most 64 windows and 64 columns of Each; an `Over` of an `Over` is refused when it is read.
-- **Versions.** Version 10 adds the windows and Each (tag 2 of the select) and nothing else: a program of version 10
+- **Versions.** Version 11 adds the searches (`Match`, tag 10 of the operators) and the declaration of a searchable
+  property (the fact `cepheus/search`, property 10, a write as any) and nothing else: a program of version 11 connects
+  to a server of 10 in 10, and a question with a `Match`, or a `Connect` that declares a searchable field, is refused
+  in the program (`invalid`: "this server speaks protocol 10: Match and searchable properties need a server of
+  protocol 11") before it is sent, since an older server refuses the request whole and knows no property 10; a
+  question without them is coded as before. A `Watch` with a `Match` is refused by every server (every write of the
+  field moves every score: ask again). Version 10 adds the windows and Each (tag 2 of the select) and nothing else: a program of version 10
   connects to a server of 9 in 9, and a question with them is refused in the program (`invalid`: "this server speaks
   protocol 9: Running, Rank, Prev and Each need a server of protocol 10") before it is sent, since an older server
   cannot read the select; a question without them is coded as before. A `Watch` with them is refused by every server
@@ -506,7 +512,7 @@ On a follow stream the server pushes (request id 0):
   older: Incr needs a server of protocol 4") before it is sent. Version 3 adds the files (Put, Piece, Load, Erase) and
   nothing else: a program of version 3 connects to a server of 2 in 2 (as below), and a file is refused in the program
   (`invalid`: "this server speaks protocol 2 or older: files need a server of protocol 3"). Version 2 adds the
-  question's operators and order (below) and nothing else; a server speaks 1 to 10, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
+  question's operators and order (below) and nothing else; a server speaks 1 to 11, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
   and closes, and the library connects again in 1: its questions of patterns and ranges are answered as before, and
   one with `Not`, `Or`, `In`, `Prefix`, Sort, Limit or After is refused in the program (`invalid`: "this server speaks
   protocol 1: ... need a server of protocol 2") rather than sent. A program of version 1 is served by a server of 2

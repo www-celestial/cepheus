@@ -410,6 +410,53 @@ Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparis
   `rank`, `dense_rank`, `row_number`, `lag`, `LATERAL` et `DISTINCT ON`, les formes que les tutoriels mettent à côté
   de celles de Cepheus.
 
+## La recherche plein texte
+
+- **[Robertson 2009]** S. Robertson, H. Zaragoza. The Probabilistic Relevance Framework: BM25 and Beyond. *Foundations
+  and Trends in Information Retrieval* 3(4), 333–389, 2009. https://doi.org/10.1561/1500000019
+  — BM25 (l'équation 3.15) et ses champs (la section 3.5) : le score de `Match`, avec l'idf de Lucene,
+  $\log(1 + (N - \mathit{df} + 0{,}5) / (\mathit{df} + 0{,}5))$, qui n'est jamais négatif, et $k_1 = 1{,}2$,
+  $b = 0{,}75$.
+- **[Robertson 2004]** S. Robertson, H. Zaragoza, M. Taylor. Simple BM25 Extension to Multiple Weighted Fields. *CIKM*
+  2004, 42–49. https://doi.org/10.1145/1031171.1031181
+  — BM25F : les comptes des champs pondérés et normalisés chacun par sa longueur, puis saturés une seule fois ; le
+  score d'un mot n'est pas une somme des scores de ses champs (qui compterait un mot deux fois quand deux champs le
+  tiennent).
+- **[Zobel 2006]** J. Zobel, A. Moffat. Inverted Files for Text Search Engines. *ACM Computing Surveys* 38(2), article
+  6, 2006. https://doi.org/10.1145/1132956.1132959
+  — Les listes inversées de choses, de comptes et de positions, compressées par leurs écarts ; l'inversion en mémoire
+  en une seule passe qu'un merge fait tourner sur les documents d'un grand groupe, par morceaux de mémoire bornée.
+- **[Porter 1980]** M. F. Porter. An Algorithm for Suffix Stripping. *Program* 14(3), 130–137, 1980.
+  https://doi.org/10.1108/eb046814
+  — Le stemmer ; Cepheus fait tourner ses descendants Snowball pour le français et l'anglais (Porter2), vérifiés mot
+  par mot contre les vocabulaires de Snowball.
+- **[UAX #29]** Unicode Standard Annex #29, Unicode Text Segmentation, revision 45 (Unicode 16.0), 2024.
+  https://www.unicode.org/reports/tr29/tr29-45.html
+  — Les limites de mots (les règles WB1 à WB999), vérifiées sur chaque ligne de WordBreakTest.txt.
+- **[UAX #15]** Unicode Standard Annex #15, Unicode Normalization Forms (Unicode 16.0), 2024.
+  https://www.unicode.org/reports/tr15/
+  — NFC et NFKC : des textes canoniquement équivalents donnent les mêmes mots ; vérifiés sur chaque ligne de
+  NormalizationTest.txt.
+- **[Wu 1992]** S. Wu, U. Manber. Fast Text Searching Allowing Errors. *Communications of the ACM* 35(10), 83–91, 1992.
+  https://doi.org/10.1145/135239.135244
+  — L'automate bit-parallel (qui avance sur tous ses états à la fois, un bit chacun) des mots à k modifications près
+  d'un motif : `Fuzzy`.
+- **[Baeza-Yates 1999]** R. Baeza-Yates, G. Navarro. Faster Approximate String Matching. *Algorithmica* 23(2),
+  127–158, 1999. https://doi.org/10.1007/PL00009253
+  — Les pas bit-parallel du même automate, que `Fuzzy` garde sur une bande de 2d + 1 positions.
+- **[Schulz 2002]** K. U. Schulz, S. Mihov. Fast String Correction with Levenshtein Automata. *International Journal
+  on Document Analysis and Recognition* 5(1), 67–85, 2002. https://doi.org/10.1007/s10032-002-0082-8
+  — Un automate déterministe des mots à d modifications près, parcouru sur un dictionnaire trié : les candidats d'un
+  mot mal écrit sans une comparaison par mot. `Fuzzy` fait ses états à mesure qu'il les rencontre.
+- **[Järvelin 2002]** K. Järvelin, J. Kekäläinen. Cumulated Gain-Based Evaluation of IR Techniques. *ACM Transactions
+  on Information Systems* 20(4), 422–446, 2002. https://doi.org/10.1145/582415.582418
+  — nDCG : la façon dont les benchmarks notent le classement de chaque côté contre les questions jugées.
+- **[Zhang 2023]** X. Zhang, N. Thakur, O. Ogundepo, E. Kamalloo, D. Alfonso-Hermelo, X. Li, Q. Liu, M. Rezagholizadeh,
+  J. Lin. MIRACL: A Multilingual Retrieval Dataset Covering 18 Diverse Languages. *Transactions of the Association for
+  Computational Linguistics* 11, 1114–1131, 2023. https://doi.org/10.1162/tacl_a_00595
+  — Le corpus des benchmarks (des passages de Wikipédia en français et en anglais, sous Apache 2.0) et ses questions
+  jugées.
+
 ## Les transactions et l'isolation
 
 - **[Codd 1970]** E. F. Codd. A Relational Model of Data for Large Shared Data Banks. *Communications of the ACM*

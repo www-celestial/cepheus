@@ -169,6 +169,15 @@ jusque-là, sans lui, les mêmes lignes). Un champ déjà rangé dans un autre c
 changement est une migration). Une écriture de l'un des deux champs coûte 0,5 à 0,9 µs de plus par fait ; une écriture
 des autres champs de la kind, rien.
 
+`cepheus.Text(search = "en")` rend un champ de texte **cherchable** dans une langue : `"fr"`, `"en"`, ou `"simple"` (ni
+stemmer ni stop word : pour des noms, des codes ; un stemmer ramène les formes d'un mot à leur racine, « delays » à
+« delay », et les stop words sont les mots trop courants pour qu'on les cherche, comme « the »). La base garde un
+**inverted index** de ses mots (un index inversé : pour chaque mot, les choses dont les valeurs le tiennent), que lit
+`Match` ([Match](#match--une-recherche-classée)). `Connect` (et `Fork`) le déclare avec la kind, dans le même groupe ;
+une base qui a déjà le champ reçoit l'index à son prochain merge complet, et jusque-là `Match` lit les valeurs du champ,
+avec les mêmes lignes. Un champ déjà cherchable dans une autre langue, au `Connect`, est un `Err` (un changement est une
+migration).
+
 ## Insert, Get, Update
 
 ```cesia norun
@@ -505,6 +514,72 @@ les textes qui commencent par le préfixe en forment un seul tronçon, trouvé p
 par moitiés successives) ; avec les quelques textes écrits depuis le dernier merge (la fusion des runs en un seul), ils
 sont les candidats de x, comme un `In` d'eux. Le travail est celui des textes qui correspondent et de leurs choses, pas
 de chaque texte de la base ; et il ne lit que les textes de la propriété de x.
+
+## Match : une recherche classée
+
+`cepheus.Match(x, fields, query, score)` dans `Where` : x est une chose dont les valeurs des champs tiennent les mots
+de la requête, et score, une variable, son rang (BM25, le classement des moteurs de recherche ; un Float, d'autant
+meilleur qu'il est haut), à donner et par lequel trier. fields est un champ cherchable, ou une liste de champs et de
+paires `[champ, poids]` (`[[Note.Title, 2], Note.Body]` : un mot du titre compte deux fois).
+`cepheus.Snippet(text, query, language, width = 200)` coupe un texte autour des mots que la requête trouve et dit où
+ils sont (des intervalles d'octets), pour qu'un écran les montre en gras ; il tourne dans le programme, sans round
+trip. Ici sur un [fork](#les-forks), pour que la base des exemples garde ses ids :
+
+```cesia norun
+Note = cepheus.Kind("note", {Title: cepheus.Text(search = "en"), Body: cepheus.Text(search = "en")})
+notes = result.Unwrap(cepheus.Fork(cepheus.Empty, [Note]))
+for n in [["Late invoices", "Three invoices are late: the client paid none of them."], ["Delivery", "The delivery of the invoice was late by a day."], ["Holiday", "Nothing to say."]]
+  result.Unwrap(cepheus.Insert(Note, {Title: n[1], Body: n[2]}, notes))
+end
+best = result.Unwrap(cepheus.Find(3, (x, t, s) -> {
+  Where: [cepheus.Match(x, [[Note.Title, 2], Note.Body], "late invoice", s), [x, Note.Title, t]],
+  Give: {Title: t, Score: s}, Sort: [cepheus.Desc(s)], Limit: 10,
+}, notes))
+io.Print([r.Title for r in best])
+io.Print(cepheus.Snippet("The delivery of the invoice was late by a day.", "late invoice", "en"))
+```
+
+```text
+["Late invoices", "Delivery"]
+Ok({Text: "The delivery of the invoice was late by a day.", Marks: [[20, 27], [32, 36]]})
+```
+
+« Late invoices » vient en premier : les deux mots sont dans son titre, qui pèse double, et « invoices » est
+« invoice » pour le stemmer ; « Holiday » ne tient ni l'un ni l'autre. Les marks sont les octets de « invoice » (20 à
+27) et de « late » (32 à 36).
+
+La requête, telle que la lit un moteur de recherche :
+
+| Requête | Ce qu'elle trouve |
+|---|---|
+| `late invoice` | les deux mots, n'importe où dans les champs, sous toute forme que le stemmer réunit (« invoices », « Invoice ») |
+| `"late by a day"` | les mots côte à côte, dans cet ordre |
+| `late OR overdue` | l'un ou l'autre mot |
+| `late -delivery` | « late » et pas « delivery » |
+| `deliv*` | un mot qui commence par « deliv » : une recherche pendant qu'on tape |
+| `delivry~`, `delivry~1`, `delivry~2` | un mot à 1 ou 2 modifications près (une lettre ajoutée, retirée ou changée) ; `~` seul : 0 pour 1 ou 2 lettres, 1 de 3 à 5, 2 à partir de 6 |
+
+- Chaque mot de la requête est analysé comme le sont les valeurs du champ : « Invoices » trouve « invoice ». Une
+  requête demande un mot qui ne soit pas après `-` ; elle prend au plus 1 024 octets et 64 mots, phrases et
+  alternatives ; un préfixe vaut pour au plus 128 mots de l'index qui commencent par lui (les plus fréquents des 512
+  premiers dans l'ordre des octets), un mot mal écrit pour les 128 plus fréquents à portée de ses modifications
+  ([limites](limits.md#les-questions)).
+- Un Match est en haut de `Where` ; le reste de la question joint x comme le fait tout pattern :
+  `Sort: [cepheus.Desc(s)]` et `Limit` donnent la meilleure page (les choses qui correspondent, parcourues dans l'ordre
+  de leurs scores, le reste de la question posé sur elles seules), `After` la page suivante, un `Count` par un champ les
+  **facets** (les comptes à côté des résultats d'une recherche,
+  [tutoriel 16](tutorials.md#16-chercher-dans-les-notes-des-factures-et-les-noms-des-clients-par-rang-avec-les-mots-surlignés-et-des-facets)).
+- Les comptes d'une recherche (combien de choses tiennent un mot, leurs longueurs) sont ceux de la vue de la
+  question : la même vue donne les mêmes scores, et une recherche à un groupe plus ancien donne ceux de ce groupe.
+- `Watch` refuse une question avec un `Match` : chaque écriture du champ bouge chaque score.
+
+**Comment on y répond.** Chaque run tient, pour chaque champ cherchable, ses mots (des stems, en minuscules, sans
+accents), chacun avec les choses qui le tiennent, combien de fois et où ; les changements récents tiennent la même
+chose pour les leurs. Les choses d'un mot sont lues dans chaque run et fusionnées, la place la plus récente décidant
+([formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)) ; une phrase vérifie les positions ; un préfixe
+ou un mot mal écrit lit le tronçon des mots de l'index qui peuvent correspondre (un Levenshtein automaton, un automate
+qui accepte exactement les mots à quelques modifications près d'un mot, le parcourt pour le mot mal écrit). Chaque
+chose qui correspond reçoit son score une fois, puis la question tourne sur x comme sur un `In` de ces choses.
 
 ## Sort, Limit et After : des pages
 
@@ -1642,6 +1717,9 @@ linearizable sans cela.
 - Un changement du kind qu'un lien nomme, ou de son `onDelete`, sur une base qui l'a (une migration) ; `Delete` comme
   opération de `Write`, à côté d'autres dans un même groupe ; une valeur par défaut pour un lien (le `SET DEFAULT` de
   SQL) ; l'effacement d'une chose supprimée de l'historique.
+- La recherche : d'autres langues que le français et l'anglais (chacune est une liste de stop words et un stemmer à
+  ajouter), les synonymes, un champ cherchable dans deux langues, un score qu'une écriture du champ met à jour dans un
+  `Watch`.
 - Les fenêtres : les frames `RANGE` (les lignes égales dans l'ordre comptées ensemble, et les frames d'une durée de
   dates), `Next` (le `lead` de SQL : `Prev` dans l'ordre inverse), `ntile`, `percent_rank`, une `Variance`, un
   `Stddev` ou un quantile mobiles, et un watch d'une question avec des fenêtres ou `Each`.

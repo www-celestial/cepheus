@@ -1481,6 +1481,157 @@ benchmarks](benchmarks.md#each-over-an-index-of-two-properties-its-rows-laid-fla
 one key; Cepheus orders a field within one other field at most, so a second order of the dates (within the zone, say)
 reads every invoice, as tutorial 14 does.
 
+## 16. Search the invoices' notes and the clients' names, ranked, with highlights and facets
+
+**The problem.** The account managers type a few words, as in a search engine: "late payment", the start of a
+client's name ("mor" for Moreau), a word misspelt ("delivry"). They want the invoices whose notes say so, the best
+first, the words shown in bold, and how many there are of each status. `Prefix` finds a text by its first bytes,
+exactly as written: "Payment" is not "payment", and a word in the middle of a note is not found.
+
+**The Cepheus solution.** A text field declared **searchable** in a language: `cepheus.Text(search = "en")`. Each
+value is cut into words (Unicode's word boundaries), each word folded (lower case, accents removed) and reduced to its
+**stem** by the language's stemmer ("delayed" and "delays" both give "delay"), and the database keeps, for each stem,
+the things whose values hold it and where: an **inverted index**, in every run and in the recent changes, as each of
+Cepheus's indexes. `Match(i, fields, query, score)` in `Where` binds `i` to each thing whose fields match the query
+and `score` to its rank, BM25 (a word weighs more when it is rare in the field and frequent in the thing, less in a
+long text); the rest of the question joins `i` as any pattern does, so `Sort: [cepheus.Desc(score)]` and `Limit` give
+the best page, and a `Count` by status gives the **facets**, the counts beside a search's results. `Snippet` cuts
+the text around the matched words and says where they are, for the screen to show them in bold.
+
+```cesia norun
+Noted = cepheus.Kind("invoice", {
+  Client: cepheus.Link(to = "client"), Number: cepheus.Int(unique = true), Total: cepheus.Money(2), Status: cepheus.Text(),
+  Date: cepheus.Date(within = "Client"), Due: cepheus.Date(), PaidAt: cepheus.Date(), Notes: cepheus.Text(search = "en"),
+})
+Named = cepheus.Kind("client", {Name: cepheus.Text(search = "simple"), City: cepheus.Text(), Phone: cepheus.Text(many = true), Closed: cepheus.Bool()})
+found = connect([Named, Noted])
+noted = [
+  [ada, 9001, "paid", "Paid late: the bank transfer arrived two weeks after the due date."],
+  [bo, 9002, "disputed", "Delivery delayed by the carrier; the client asks for a discount on the next order."],
+  [cy, 9003, "unpaid", "Late payment again. Third reminder sent, and a late fee of 40 euros added to the next invoice."],
+  [ada, 9004, "paid", "Paid on time by bank transfer."],
+  [bo, 9005, "disputed", "The client disputes the delivery date: the parcel was left with a neighbour."],
+  [cy, 9006, "unpaid", "Payment promised for next week, after a late validation by the bank."],
+]
+for n in noted
+  result.Unwrap(cepheus.Insert(Noted, {Client: n[1], Number: n[2], Total: 100, Status: n[3], Date: 1846454400, Notes: n[4]}, found))
+end
+defn bold(t, marks)
+  (** The text with its marked bytes between ** and **. *)
+  parts = []
+  at = 0
+  for m in marks
+    parts = list.Concat(parts, [text.ByteSlice(at + 1, m[1], t), "**", text.ByteSlice(m[1] + 1, m[2], t), "**"])
+    at = m[2]
+  end
+  text.Join("", list.Concat(parts, [text.ByteSlice(at + 1, text.ByteLength(t), t)]))
+end
+defn search(query)
+  (** The invoices whose notes match the query, the best first, with their client and their notes in bold. *)
+  rows = result.Unwrap(cepheus.Find(5, (i, c, n, o, s) -> {
+    Where: [cepheus.Match(i, Noted.Notes, query, s), [i, Noted.Client, c], [c, Named.Name, n], [i, Noted.Notes, o]],
+    Give: {Name: n, Notes: o, Score: s},
+    Sort: [cepheus.Desc(s)],
+    Limit: 3,
+  }, found))
+  for r in rows
+    sn = result.Unwrap(cepheus.Snippet(r.Notes, query, "en"))
+    io.Print(r.Name, math.Round(r.Score * 1000) / 1000, bold(sn.Text, sn.Marks))
+  end
+end
+search("late payment")
+search("delivry~")
+search("\"bank transfer\" -late")
+```
+
+```text
+Cy Moreau 1.801 **Payment** promised for next week, after a **late** validation by the bank.
+Cy Moreau 1.675 **Late** **payment** again. Third reminder sent, and a **late** fee of 40 euros added to the next invoice.
+Bo Lind 0.942 The client disputes the **delivery** date: the parcel was left with a neighbour.
+Bo Lind 0.893 **Delivery** delayed by the carrier; the client asks for a discount on the next order.
+Ada Martin 2.154 Paid on time by **bank** **transfer**.
+```
+
+"late payment" finds the two notes that hold both words, whatever their case ("Payment" is "payment"). The one that
+says "late" twice comes second: a word's second time in a text counts less than its first (BM25 saturates), and its
+note is longer, which weighs each of its words less. "delivry~" is a word within one or two edits (a letter added,
+removed or changed) of a word of the index: "delivery". A phrase in quotes needs its words side by side and in order,
+and `-late` leaves out the notes that hold "late": Ada's first note, paid late, is not there.
+
+A client's name is searchable in `simple`, no stemmer (a name is not a word of English): typed `mor*`, its prefix finds
+the words of the index that start with it. The facets are a `Count` by the status over the same `Match`:
+
+```cesia norun
+typed = result.Unwrap(cepheus.Find(2, (c, n) -> {Where: [cepheus.Match(c, Named.Name, "mor*"), [c, Named.Name, n]], Give: {Name: n}}, found))
+io.Print([r.Name for r in typed])
+facets = result.Unwrap(cepheus.Find(3, (i, st, s) -> {
+  Where: [cepheus.Match(i, Noted.Notes, "late OR delayed", s), [i, Noted.Status, st]],
+  Give: {Status: st, Invoices: cepheus.Count()},
+  Sort: [st],
+}, found))
+for r in facets
+  io.Print(r.Status, r.Invoices)
+end
+```
+
+```text
+["Cy Moreau"]
+disputed 1
+paid 1
+unpaid 2
+```
+
+**PostgreSQL** keeps a `tsvector` of each note (its stems and their positions) in a generated column, a GIN index on
+it, and reads a query in the same syntax with `websearch_to_tsquery`; `ts_rank_cd` ranks, `ts_headline` marks the
+words:
+
+```sql
+ALTER TABLE invoice ADD COLUMN notes text,
+  ADD COLUMN notes_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(notes, ''))) STORED;
+CREATE INDEX invoice_notes ON invoice USING gin (notes_tsv);
+SELECT c.name, round(ts_rank_cd(i.notes_tsv, q)::numeric, 3) AS rank,
+       ts_headline('english', i.notes, q, 'StartSel=**, StopSel=**, HighlightAll=true') AS notes
+  FROM invoice i JOIN client c ON c.id = i.client, websearch_to_tsquery('english', 'late payment') q
+ WHERE i.notes_tsv @@ q ORDER BY rank DESC LIMIT 3;
+SELECT name FROM client WHERE to_tsvector('simple', name) @@ to_tsquery('simple', 'mor:*');
+SELECT status, count(*) FROM invoice WHERE notes_tsv @@ websearch_to_tsquery('english', 'late or delayed')
+ GROUP BY status ORDER BY status;
+```
+
+```text
+   name    | rank  |                                                   notes
+-----------+-------+------------------------------------------------------------------------------------------------------------
+ Cy Moreau | 0.114 | **Late** **payment** again. Third reminder sent, and a **late** fee of 40 euros added to the next invoice.
+ Cy Moreau | 0.014 | **Payment** promised for next week, after a **late** validation by the bank.
+
+   name
+-----------
+ Cy Moreau
+
+  status  | count
+----------+-------
+ disputed |     1
+ paid     |     1
+ unpaid   |     2
+```
+
+The same notes and the same counts, in another order: `ts_rank_cd` puts first the note where "late" and "payment"
+stand side by side. PostgreSQL has no fuzzy word: "delivry" finds nothing.
+
+**The difference.** The same idea, an inverted index of stems kept with the rows, and the same query syntax. Cepheus
+ranks by BM25, the ranking of the search engines (Lucene, Tantivy, Elasticsearch), where PostgreSQL's `ts_rank_cd`
+scores how close the words are and knows neither how rare a word is in the table nor how long the text is; Cepheus
+finds a word misspelt and a word's prefix from the index (PostgreSQL's `:*` prefix goes through the stemmer first, and
+it has no fuzzy word: `pg_trgm` on a table of the words would be needed); a search's counts and scores are those of
+the question's view, exact at every group (PostgreSQL's are those of its transaction too). Measured on 2 million
+Wikipedia passages in French and English ([the benchmarks](benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)):
+RESULTS.
+
+**Where PostgreSQL still wins**: its text search has a dictionary for each of twenty-odd languages, thesauruses and
+synonyms (`ALTER TEXT SEARCH CONFIGURATION`); Cepheus has French, English and `simple`, and no synonyms. A
+`tsvector` can be any expression of a row (several columns, weighted with `setweight`); Cepheus searches the fields a
+`Match` names, each with its weight, and nothing computed.
+
 ## What it costs
 
 Measured on the benchmarks' data at 1 million facts (11,363 clients, 227,260 invoices, 56,797 follow links), the same
@@ -1575,3 +1726,4 @@ benchmarks](benchmarks.md#rows-with-every-value-made-and-cascades-2026-11-26-at-
 | [a running total, a moving mean, a paged statement](#13-a-monthly-balance-with-a-running-total-the-change-from-last-month-and-a-3-month-moving-average) | `Running(Sum(...))`, `Running(Avg(...), last = 3)`, `Prev` | `sum(...) OVER`, `avg(...) OVER (ROWS ...)`, `lag` | rows counted one by one in a total order; a page's balance goes on from the page before, with no subquery |
 | [the 3 latest of each client, a leaderboard](#14-the-3-latest-invoices-of-each-client-the-last-one-of-each-a-leaderboard-of-clients-by-revenue) | `Each` with `Limit`, `Rank`, `Running(Count())` | `LATERAL`, `row_number()`, `DISTINCT ON`, `rank()` | no index or outer table needed; ties ordered the same at each run |
 | [the latest of each client, off an index](#15-the-latest-invoices-of-each-client-read-off-an-index-of-two-fields) | `Date(within = "Client")`, the same `Each` and pages | `CREATE INDEX ON invoice (client, date)`, `LATERAL`, a keyset | the same question, k rows a client read; the index kept in every run, read once every run has it |
+| [search the notes, ranked](#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets) | `Text(search = "en")`, `Match`, `Snippet`, a `Count` by status | `tsvector`, GIN, `websearch_to_tsquery`, `ts_rank_cd`, `ts_headline` | BM25; a prefix and a misspelt word found in the index; counts exact at every group |

@@ -140,25 +140,27 @@ nomment dans les anciens segments ne servent donc jamais.
 
 Un run tient les changements des groupes lo+1 .. hi par-dessus l'état au groupe lo (lo = 0 : un bottom run, tout
 l'état à hi). L'état de la base sur disque est une chaîne de runs depuis 0, chacun reposant sur la fin de celui d'en
-dessous, plus le journal après le plus récent. Le format 10 tient chaque fait trois fois : par chose, par propriété et
+dessous, plus le journal après le plus récent. Le format 11 tient chaque fait trois fois : par chose, par propriété et
 valeur, et par propriété et chose (le **column order** : les lignes de chaque propriété à part, dans l'ordre des
 choses), et, pour chaque propriété texte, ses textes distincts dans l'ordre de leurs octets (le **text order** :
 `Prefix`), et, pour chaque paire de propriétés déclarée (`cepheus/within`,
 [`Cepheus.within`](api.md#un-index-de-deux-propriétés--within)), les choses de chaque valeur de l'une dans l'ordre de
-leurs valeurs de l'autre (les **pairs**, les paires). Il code chaque section en **frame of reference** (Goldstein et al. 1998,
+leurs valeurs de l'autre (les **pairs**, les paires), et, pour chaque propriété texte cherchable (`cepheus/search`,
+[`Cepheus.search`](api.md#recherche--un-index-de-mots)), les choses dont les valeurs tiennent chaque mot (les **search
+entries**, les entrées de recherche). Il code chaque section en **frame of reference** (Goldstein et al. 1998,
 Zukowski et al. 2006) : un bloc de valeurs est rangé comme une base et, pour chaque valeur, sa différence avec la base
 en autant de bits qu'en demande la plus grande différence du bloc (le bit packing des colonnes du journal, plus haut) ;
 toute valeur se lit en $O(1)$ sans décoder ses voisines.
 
 ```text
-header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (10) | 8 database id, 16 bytes
+header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (11) | 8 database id, 16 bytes
   | then u64 fields from 24: hi | lo | level | next thing | journal segment | journal offset | journal group at that
     offset | first text id s0
-  | part a: rows n | thing range ne | things k | properties np | texts ns | text bytes | hash bits | its 25 section
+  | part a: rows n | thing range ne | things k | properties np | texts ns | text bytes | hash bits | its 26 section
     offsets (below, the last one the part's end)
-  | part t: rows n | thing range ne | things k | properties np | its 25 section offsets
+  | part t: rows n | thing range ne | things k | properties np | its 26 section offsets
   | layout length | file pages P
-  | 592 CRC of the page table u32 | 596 CRC of bytes 0..596 u32 | zeros to 4096
+  | 608 CRC of the page table u32 | 612 CRC of bytes 0..612 u32 | zeros to 4096
 pages: P pages of 16 KiB at 4096 + 16384 f
 page table, at 4096 + 16384 P: for each page k of the layout (ceil(layout length / 16384) of them), 8 bytes: the file
   page f that holds it (u32; 0xFFFFFFFF: none, the page reads as zeros) | the page's CRC-32C (u32)
@@ -203,6 +205,8 @@ tord    (np + 1) u64, then u32s   the text order: each property's first entry (t
                                   distinct texts of each text property's rows in the part, as text ids, in the order
                                   of their bytes (part t: only the np + 1 zeros)
 pairs   8 + 96 q bytes, tables    the pairs (format 10): their count q, an entry each, then each one's tables (below)
+search  16 + 64 q bytes, ...      the search entries (format 11): their count q, an entry each, each one's segments,
+                                  then the segments' term blocks (below)
 ```
 
 **Le text order** (format 9). Le merge rassemble les numéros de texte distincts de chaque propriété texte pendant
@@ -226,7 +230,7 @@ chaque valeur de p1 dans l'ordre de leurs valeurs de p2, à égalité par chose 
 2011 : une clé de deux colonnes).
 
 ```text
-pairs (at the part's 24th offset, to its end):
+pairs (at the part's 24th offset, to the 25th):
   0 q u64                      the pairs the part holds, by p2
   8 q entries of 12 u64:       p1 | p2 | rows n | groups g | w1 headers | w1 bits | first rows' headers | first rows'
                                bits | dir | data | 0 | 0  (each table's byte in the run; g = 0 when n = 0)
@@ -249,6 +253,55 @@ t et que le delta n'a aucun changement du p1 ou du p2 de e ; celles du delta lui
 puis deux offsets), celles à partir d'une valeur de w2 par une autre dans les lignes du groupe ; « les 3 dernières
 factures de chaque client » lit 3 lignes par client. 245 000 factures prennent 1,9 Mo (7,8 octets par ligne : des dates
 de 38 bits, des choses de 18).
+
+**Les entrées de recherche** (format 11). Pour chaque propriété texte que le schéma déclare cherchable quand le merge
+écrit le run (`p cepheus/search "fr"` : [`Cepheus.search`](api.md#recherche--un-index-de-mots)), les valeurs de p
+d'une chose sont son **document**, que l'analyzer (ce qui change un texte en termes) coupe en termes (des stems, la
+racine commune des formes d'un mot, passés par le folding :
+[internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)). Le run tient les **entrées** du
+document : pour chaque terme t du document, (t, chose) avec le compte du terme dans le document, tf, la longueur du
+document, dl, et les positions du terme ; pour la norme, le terme "", ("", chose) avec dl ; pour chaque mot tel qu'il
+est écrit, passé par le folding mais sans stemmer (les recherches par préfixe et les recherches fuzzy, qui tolèrent
+quelques fautes, le cherchent), (clé du mot, chose) sans rien de plus. Comme les faits et les paires : la partie a
+tient les entrées des choses dont le run change le document, telles qu'elles sont à sa fin, quand elles diffèrent de
+celles d'en dessous du run ; la partie t ces entrées telles qu'elles sont en dessous du run, quand elles diffèrent à sa
+fin. Un run n'ajoute
+donc que des entrées absentes en dessous de lui et ne retire que des entrées présentes en dessous de lui, et chaque
+compte dont un score a besoin (les choses qui tiennent un terme, les documents, la somme de leurs longueurs) est une
+somme des comptes des runs et de ceux du delta, exacte à chaque vue, quelle que soit la disposition des runs.
+
+```text
+search (at the part's 25th offset, to its end; empty when no property is searchable):
+  0 q u64                      the properties it indexes, by id
+  8 H u64                      the byte of its body from the section's start
+  16 q entries of 8 u64:       p | its analyzer's code (fr 1, en 2, simple 3) | the analyzer's version | segments m |
+                               the byte of its first segment's entry from the section's start | 0 | 0 | 0
+  then each segment's entry, 8 u64: terms T | term blocks B | the byte of their directory from the body | its least
+                               thing | its greatest thing | 0 | 0 | 0
+  H the body: each segment's term blocks, then their directory (B u64: each block's byte from the body)
+term block (up to 64 terms in the order of their bytes):
+  count c (varint) | the records' bytes (varint) | c records: the term, coded from the one before it (the bytes it
+  shares with it, the rest's length, the rest: varint, varint, bytes; the block's first shares none) | its entries n |
+  a sum (dl for the norm "", tf otherwise) | its list's bytes (varints) | then the c lists, one after the other
+a word's key:  0x01 | the word | 0x00 | k, the bytes the term shares with the word's start (u8) | the term's rest
+a list of n entries:
+  n <= 4   n, then each entry: its thing's difference from the one before (the first whole) | tf | dl | its
+           positions, each its difference from the one before (varints; a word's: its thing alone)
+  n > 4    n, then the things, tf, dl as columns (blocks of 128, a frame of reference or deltas, as the journal's
+           columns), P the positions (varint), and every entry's positions as differences in one column
+           (a word's list: its things alone; the norm's: tf 0 and no position)
+```
+
+Les segments d'une partie tiennent des intervalles de choses croissants et disjoints, si bien que les entrées d'un
+terme dans une partie sont ses listes dans l'ordre des segments. Un merge qui prend des runs qui tiennent tous les
+entrées de p les copie, terme après terme, la place la plus récente d'une entrée décidant de son état, comme pour les
+faits : un terme qu'un seul run tient est copié tel que sont ses octets, les autres décodés, fusionnés et codés de
+nouveau ; les nouveaux documents d'un grand groupe sont analysés par le merge sur jusqu'à 4 domains. Un bottom merge
+qui prend un run sans les entrées de p (écrit avant que p soit déclarée cherchable, ou du format 10) analyse de nouveau
+chaque document de p, 16 MiB de texte à la fois, un segment chacun. Une vue ne lit les entrées de p que quand chacun
+de ses runs les tient dans sa langue et sa version ; jusque-là, un `Match` sur p analyse ses faits (les mêmes lignes
+et les mêmes scores, plus lentement). La place de la section est sa taille exacte : elle est faite avant que le run
+soit disposé, dans un spool (en mémoire, puis dans un fichier à côté du run au-delà de 16 MiB).
 
 La partie a tient les faits que le run ajoute, la partie t les faits des runs d'en dessous qu'il retire (vide dans un
 bottom run) ; un run n'ajoute que des faits absents en dessous de lui et ne retire que des faits présents en dessous de
@@ -414,6 +467,20 @@ récent est un dommage (le groupe du run était durable avant que son fichier re
 Une page est l'unité du cache : elle est lue du fichier en entier (16 384 octets à 4096 + 16384 f, f venant de la page
 table), vérifiée contre son CRC, et servie seulement ensuite. Un champ de 2, 4 ou 8 octets dans une table est aligné sur
 sa taille, donc aucun ne traverse une page ; un champ serré au bit près le peut, et il est alors lu dans les deux pages.
+
+Le **format 10** (le format 11 sans les entrées de recherche : 25 offsets de section par partie, les CRC de l'en-tête
+à 592 et 596) est lu tel qu'il est, à l'ouverture, sans rien rejouer : ses parties ne tiennent aucune entrée de
+recherche, donc un `Match` sur une vue qui tient un tel run analyse les faits, et le bottom merge suivant
+(`Cepheus.snapshot`) écrit les entrées. Une version qui lit le format 10 met de côté un run du format 11 (elle dit "an
+earlier format (11)") et rejoue le journal, dont le format n'a pas changé ; une base dont le journal tient un fait de
+`cepheus/search` (la propriété 10) s'arrête au groupe de la déclaration ("damaged: group N uses property 10, which does
+not exist") après avoir rejoué les groupes d'avant, les runs du format 11 retirés ; rien n'est perdu : la version qui
+connaît `search` ouvre la base à nouveau, les mêmes faits et les mêmes réponses. Vérifié avec le binaire de main
+(0b44b84) et celui-ci sur des copies d'une base de 700 groupes (un run du format 11 et des groupes après lui dans le
+journal) : avec une propriété cherchable, l'ouverture par main s'arrête au groupe de la déclaration comme plus haut, et
+cette version ouvre ensuite la copie avec les mêmes 2 000 faits (la même empreinte de chaque fait) ; sans propriété
+cherchable, main l'ouvre (le run mis de côté, le journal rejoué) avec les mêmes faits, et cette version de nouveau
+après lui.
 
 Le **format 9** (le format 10 sans les paires : 24 offsets de section par partie, les CRC de l'en-tête à 576 et 580)
 est lu tel qu'il est, à l'ouverture, sans rien rejouer : ses parties ne tiennent aucune paire, donc une vue qui tient un

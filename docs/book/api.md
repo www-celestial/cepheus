@@ -338,6 +338,65 @@ invalid: invoice/date is ordered within invoice/client in this database, not wit
 after the retraction: within none
 ```
 
+### Search: an index of words
+
+```ocaml signature
+val search : db -> (int * string) list -> (unit, error) result
+module Search : sig
+  val snippet : ?width:int -> Analyze.lang -> string -> string -> string * (int * int) list
+end
+```
+
+`search db [ (notes, "en") ]` makes each text property searchable in its language, in one group (`~why:"cepheus:
+search"`), as the fact `[notes cepheus/search "en"]` of its property thing (property 10, which every database knows):
+`"fr"` and `"en"` (Unicode's word boundaries, folding, the Snowball stop words and stemmer of the language, accents
+removed) or `"simple"` (no stop word, no stemmer: names, codes). Each run then keeps, for each word of its values (its
+stem), the things that hold it, how often and where (run format 11, [the search
+entries](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), and the delta keeps the same for its changes. A
+property searchable in its language already writes nothing. `Invalid`: a property that is none, a system one or not a
+text, an unknown language, or a property searchable in another language (a change is a migration: retract the fact,
+then declare it again). `Schema.search v.schema p` is p's language in a view.
+
+`Question.Match (s, x, fields, query)` binds the thing variable x to each thing whose values of the fields match the
+query, and s, a variable computed as a `Trunc`'s (numbered after the question's, with the Truncs, in their order), to
+its score, BM25F over the fields with their weights (`[ (title, 2.); (notes, 1.) ]`), a `Money` of 6 digits; `-1`
+for no score. The query: words, all of which must match; `"a phrase"`; `a OR b`; `-word` (the things that hold it left out); `word*` (a
+prefix); `word~`, `word~1`, `word~2` (a word within 1 or 2 edits; `~` alone: 0 for 1 or 2 letters, 1 for 3 to 5, 2
+from 6). A Match is at the top of `items`; the rest of the question joins x as any pattern does, so `sort` by s
+descending with `limit` gives the best page (the things walked in their scores' order, no sort of the rest), and
+`after` the next one. A view's Match reads the property's entries once every run holds them; runs written before the
+declaration hold none until a merge rewrites them (`snapshot` rewrites them all), and until then the Match analyses
+the property's facts, with the same rows and the same scores. `Search.snippet lang query text` gives the window of at
+most `width` bytes (200) that holds the most matched words, and their byte spans in it.
+
+```ocaml
+open Cepheus
+
+let () =
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ notes ]) = declare db [ prop "invoice/notes" Ttext ] in
+  ignore (search db [ (notes, "en") ]);
+  ignore (write db [ Add (-1, notes, Text "Late payment again: a late fee added to the next invoice.");
+                     Add (-2, notes, Text "Payment promised after a late validation.");
+                     Add (-3, notes, Text "Paid on time.") ]);
+  (* the things that hold both words, the best first: x is variable 0, its score variable 1 *)
+  let q = { Question.vars = 1; items = [ Question.Match (1, 0, [ (notes, 1.) ], "late payment") ];
+            give = [| 0; 1 |]; sort = [ { col = 1; desc = true } ]; limit = 10; after = None } in
+  List.iter
+    (fun row -> match row with [| x; Money m |] -> Printf.printf "%s %.3f\n" (Value.to_string x) (float m /. 1e6) | _ -> ())
+    (Result.get_ok (ask (view db) q));
+  let text, marks = Search.snippet (Option.get (Analyze.of_name "en")) "late payment" "Late payment again: a late fee." in
+  Printf.printf "%s: %s\n" text (String.concat ", " (List.map (fun (a, z) -> String.sub text a (z - a)) marks));
+  match search db [ (notes, "fr") ] with Ok () -> () | Error e -> print_endline (message e)
+```
+
+```output
+#65537 0.971
+#65536 0.926
+Late payment again: a late fee.: Late, payment, late
+invalid: invoice/notes is searchable in en in this database, not in fr: retract its cepheus/search first
+```
+
 ## Rules
 
 ```ocaml signature
@@ -619,7 +678,7 @@ module Question : sig
   type item = Pattern of pattern | Range of int * value * value | In of int * value list | Prefix of int * string
             | Not of item list | Or of item list list
             | Less of int * int | Less_or_equal of int * int | Optional of pattern
-            | Trunc of int * int * string * string
+            | Trunc of int * int * string * string | Match of int * int * (int * float) list * string
   type key = { col : int; desc : bool }
   type t = { vars : int; items : item list; give : int array; sort : key list; limit : int; after : value array option }
 end

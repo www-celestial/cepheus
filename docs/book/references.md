@@ -388,6 +388,48 @@ cited on the [comparison](comparison.md) page.
   — `OVER`, `PARTITION BY`, the frames `ROWS` and `RANGE` (`RANGE UNBOUNDED PRECEDING` the default with an `ORDER BY`),
   `rank`, `dense_rank`, `row_number`, `lag`, `LATERAL` and `DISTINCT ON`, the forms the tutorials set beside Cepheus's.
 
+## Full-text search
+
+- **[Robertson 2009]** S. Robertson, H. Zaragoza. The Probabilistic Relevance Framework: BM25 and Beyond. *Foundations
+  and Trends in Information Retrieval* 3(4), 333–389, 2009. https://doi.org/10.1561/1500000019
+  — BM25 (eq. 3.15) and its fields (section 3.5): `Match`'s score, with Lucene's idf, $\log(1 + (N - \mathit{df} +
+  0.5) / (\mathit{df} + 0.5))$, which is never negative, and $k_1 = 1.2$, $b = 0.75$.
+- **[Robertson 2004]** S. Robertson, H. Zaragoza, M. Taylor. Simple BM25 Extension to Multiple Weighted Fields. *CIKM*
+  2004, 42–49. https://doi.org/10.1145/1031171.1031181
+  — BM25F: the fields' counts weighted and normalised each by its length, then saturated once; a word's score is not a
+  sum of its fields' scores (which counts a word twice when two fields hold it).
+- **[Zobel 2006]** J. Zobel, A. Moffat. Inverted Files for Text Search Engines. *ACM Computing Surveys* 38(2), article
+  6, 2006. https://doi.org/10.1145/1132956.1132959
+  — Inverted lists of things, counts and positions, compressed by their gaps; the single-pass in-memory inversion that
+  a merge runs on a large group's documents, in chunks of bounded memory.
+- **[Porter 1980]** M. F. Porter. An Algorithm for Suffix Stripping. *Program* 14(3), 130–137, 1980.
+  https://doi.org/10.1108/eb046814
+  — The stemmer; Cepheus runs its Snowball descendants for French and English (Porter2), checked word by word against
+  Snowball's vocabularies.
+- **[UAX #29]** Unicode Standard Annex #29, Unicode Text Segmentation, revision 45 (Unicode 16.0), 2024.
+  https://www.unicode.org/reports/tr29/tr29-45.html
+  — The word boundaries (rules WB1 to WB999), checked on every line of WordBreakTest.txt.
+- **[UAX #15]** Unicode Standard Annex #15, Unicode Normalization Forms (Unicode 16.0), 2024.
+  https://www.unicode.org/reports/tr15/
+  — NFC and NFKC: canonically equivalent texts give the same words; checked on every line of NormalizationTest.txt.
+- **[Wu 1992]** S. Wu, U. Manber. Fast Text Searching Allowing Errors. *Communications of the ACM* 35(10), 83–91, 1992.
+  https://doi.org/10.1145/135239.135244
+  — The bit-parallel automaton of the words within k edits of a pattern: `Fuzzy`.
+- **[Baeza-Yates 1999]** R. Baeza-Yates, G. Navarro. Faster Approximate String Matching. *Algorithmica* 23(2),
+  127–158, 1999. https://doi.org/10.1007/PL00009253
+  — The same automaton's bit-parallel steps, which `Fuzzy` keeps on a band of 2d + 1 positions.
+- **[Schulz 2002]** K. U. Schulz, S. Mihov. Fast String Correction with Levenshtein Automata. *International Journal
+  on Document Analysis and Recognition* 5(1), 67–85, 2002. https://doi.org/10.1007/s10032-002-0082-8
+  — A deterministic automaton of the words within d edits, walked over a sorted dictionary: a misspelt word's
+  candidates without a comparison a word. `Fuzzy` makes its states as it meets them.
+- **[Järvelin 2002]** K. Järvelin, J. Kekäläinen. Cumulated Gain-Based Evaluation of IR Techniques. *ACM Transactions
+  on Information Systems* 20(4), 422–446, 2002. https://doi.org/10.1145/582415.582418
+  — nDCG: how the benchmarks score each side's ranking against the judged questions.
+- **[Zhang 2023]** X. Zhang, N. Thakur, O. Ogundepo, E. Kamalloo, D. Alfonso-Hermelo, X. Li, Q. Liu, M. Rezagholizadeh,
+  J. Lin. MIRACL: A Multilingual Retrieval Dataset Covering 18 Diverse Languages. *Transactions of the Association for
+  Computational Linguistics* 11, 1114–1131, 2023. https://doi.org/10.1162/tacl_a_00595
+  — The corpus of the benchmarks (French and English Wikipedia passages, Apache 2.0) and its judged questions.
+
 ## Transactions and isolation
 
 - **[Codd 1970]** E. F. Codd. A Relational Model of Data for Large Shared Data Banks. *Communications of the ACM*
