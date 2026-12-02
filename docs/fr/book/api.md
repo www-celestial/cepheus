@@ -839,7 +839,10 @@ date 1802250000000 date 1801436400000
 ## Le cache
 
 `set_cache bytes` fixe combien d'octets de pages de runs le processus garde en mémoire, pour toutes ses bases à la fois
-(1 GiB par défaut ; au moins 16 pages de 16 KiB). Il prend effet à mesure que les pages arrivent (un cache plus petit
+(au moins 16 pages de 16 KiB). Par défaut : 1 GiB, ou un huitième de la mémoire que le processus peut prendre quand
+c'est moins (le plus petit `memory.max` de ses control groups, les groupes de contrôle du noyau qui bornent un
+conteneur ou un scope systemd, et la mémoire de la machine), décidé quand la première page demande de la place, jamais
+au démarrage : 384 MiB dans un conteneur de 3 GB. Il prend effet à mesure que les pages arrivent (un cache plus petit
 évince à mesure que les pages suivantes sont lues) et à l'ouverture suivante (un run qui tient dans le cache est lu et
 vérifié en entier à l'ouverture ; un plus grand, ses tables à l'ouverture et ses autres pages selon les besoins des
 questions).

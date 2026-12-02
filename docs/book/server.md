@@ -80,7 +80,7 @@ key = "/etc/cepheus/srv1.key"      # its private key, readable by the server's u
 
 [storage]
 data = "/var/lib/cepheus"          # one directory a database inside it, and the server's own files
-cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G
+cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G, or 1/8 of the memory limit
 
 [log]
 slow_ms = 200                      # a question or a write of this many ms or more gets a line; 0: none; default 200

@@ -90,7 +90,9 @@ end
 
 let none = { b = { tid = -1; tframes = [||]; thot = [||]; tfreq = Bytes.empty }; k = 0 }
 let lock = Mutex.create ()
-let capacity = ref (65536 (* pages: 1 GiB *))
+(* The cache's room in pages: [set_capacity], or by default 1 GiB or an eighth of the memory the process may use when
+   that is less ([default_capacity]), decided at the first page that needs room, not at start-up (-1 until then). *)
+let capacity = ref (-1)
 let small = Ring.make none
 let main = Ring.make none
 let ghost = Ring.make (-1)
@@ -108,8 +110,55 @@ let freq e = Char.code (Bytes.unsafe_get e.b.tfreq e.k)
 
 let set_capacity bytes = capacity := max 16 (bytes / size)
 
+let read_file f =
+  match open_in_bin f with
+  | ic -> Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () -> Some (In_channel.input_all ic))
+  | exception Sys_error _ -> None
+
+let read_int f = Option.bind (read_file f) (fun s -> int_of_string_opt (String.trim s))
+
+(* The bytes of memory the process may use: the smallest limit of its control groups (cgroup v2: memory.max of its group
+   and of each group above it; v1: memory.limit_in_bytes of its memory group) and the machine's memory (MemTotal);
+   max_int where none of them can be read (a system without /proc). *)
+let memory_limit () =
+  let lim = ref max_int in
+  let take n = if n > 0 then lim := min !lim n in
+  (match read_file "/proc/self/cgroup" with
+   | None -> ()
+   | Some s ->
+     List.iter
+       (fun l ->
+         match String.split_on_char ':' l with
+         | [ "0"; ""; path ] ->
+           let rec up p =
+             Option.iter take (read_int ("/sys/fs/cgroup" ^ p ^ "/memory.max"));
+             if p <> "/" && p <> "" && p <> "." then up (Filename.dirname p)
+           in
+           up path
+         | [ _; ctrls; path ] when List.mem "memory" (String.split_on_char ',' ctrls) ->
+           Option.iter take (read_int ("/sys/fs/cgroup/memory" ^ path ^ "/memory.limit_in_bytes"))
+         | _ -> ())
+       (String.split_on_char '\n' s));
+  (match read_file "/proc/meminfo" with
+   | None -> ()
+   | Some s ->
+     List.iter
+       (fun l -> match Scanf.sscanf_opt l "MemTotal: %d kB" Fun.id with Some kb -> take (kb * 1024) | None -> ())
+       (String.split_on_char '\n' s));
+  !lim
+
+(* The default room: 1 GiB, or an eighth of [memory_limit ()] when that is less (at least 16 pages). The pages live in
+   the OCaml heap, where the collector lets garbage reach 1.2 times the live data before a cycle frees it
+   (space_overhead 120), and evicted pages wait for a full collection (a quarter of the cache): a cache of C holds up
+   to about 2.75 C at worst, so an eighth leaves the process two thirds of its limit for the rest (merges, changes,
+   questions). A database of 2 million passages loaded in a 3 GB container passed its limit with a cache of 1 GiB. *)
+let default_capacity () = max 16 (min (1 lsl 30) (memory_limit () / 8) / size)
+
+let[@inline never] decide () = if !capacity < 0 then capacity := default_capacity ()
+let[@inline] cap () = if !capacity < 0 then decide (); !capacity
+
 (* for cepheus status: the room in pages, and the pages in memory now (read without the lock: a moment's count) *)
-let room_pages () = !capacity
+let room_pages () = cap ()
 let resident_pages () = !resident
 
 let forget_ghost g =
@@ -138,7 +187,7 @@ let fresh = ref none
 
 (* one page out, under the lock *)
 let rec make_room () =
-  if small.n > 0 && (small.n >= !capacity / 10 || main.n = 0) then begin
+  if small.n > 0 && (small.n >= cap () / 10 || main.n = 0) then begin
     let e = Ring.pop small in
     if e.b.tframes.(e.k) == absent then make_room ()
     else if freq e > 0 then begin
@@ -152,7 +201,7 @@ let rec make_room () =
       let g = key e in
       Ring.push ghost g;
       Hashtbl.replace ghosts g (1 + Option.value (Hashtbl.find_opt ghosts g) ~default:0);
-      if ghost.n > !capacity then forget_ghost (Ring.pop ghost)
+      if ghost.n > cap () then forget_ghost (Ring.pop ghost)
     end
   end
   else if main.n > 0 then begin
@@ -204,11 +253,11 @@ let record b k =
 
 (* under the lock: room for one more page *)
 let room () =
-  while !resident >= !capacity && (small.n > 0 || main.n > 0) do make_room () done;
+  while !resident >= cap () && (small.n > 0 || main.n > 0) do make_room () done;
   (* the bytes of evicted pages go back to the system only when a collection finds them: one full collection after
      each quarter of the cache evicted keeps the pages in memory under 1.25 times the cache (and at least 256 pages,
      4 MB, for a tiny cache, where a full collection every few pages costs more than the pages) *)
-  if !evicted >= max 256 (!capacity / 4) then begin
+  if !evicted >= max 256 (cap () / 4) then begin
     evicted := 0;
     Gc.full_major ()
   end

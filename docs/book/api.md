@@ -799,8 +799,10 @@ date 1802250000000 date 1801436400000
 
 ## The cache
 
-`set_cache bytes` sets how many bytes of run pages the process keeps in memory, for all its databases at once (1 GiB
-by default; at least 16 pages of 16 KiB). It takes effect as pages come in (a smaller cache evicts as the next pages
+`set_cache bytes` sets how many bytes of run pages the process keeps in memory, for all its databases at once (at
+least 16 pages of 16 KiB). By default: 1 GiB, or an eighth of the memory the process may use when that is less (the
+smallest `memory.max` of its control groups, as in a container or a systemd scope, and the machine's memory),
+decided when the first page needs room, never at start-up: 384 MiB in a 3 GB container. It takes effect as pages come in (a smaller cache evicts as the next pages
 are read) and at the next open (a run that fits in the cache is read and checked whole at open; a larger one, its
 tables at open and its other pages as questions need them). [operations](operations.md#memory).
 

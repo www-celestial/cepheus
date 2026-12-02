@@ -204,7 +204,8 @@ a closed database's journal and returns the number of groups or `Damaged`.
 
 A database's runs (its facts merged, sorted and coded, about 5.4 bytes a fact at 10 M facts) are read in pages of 16
 KiB through one cache
-for the process, `Cepheus.set_cache bytes` (1 GiB by default). A run that fits in the cache is read whole at open,
+for the process, `Cepheus.set_cache bytes` (1 GiB by default, or an eighth of the memory the process may use when
+that is less: its control groups' `memory.max`, the machine's memory). A run that fits in the cache is read whole at open,
 every page checked; a larger one is read page by page as questions need it, each page checked against its CRC when it
 arrives. Pages in memory stay under 1.25 times the cache: a full collection runs after each quarter of the cache has
 been evicted, so that the evicted pages go back to the system. Measured at 10 M facts (one run of 245 MB, the one-level
@@ -222,6 +223,18 @@ a process capped at 128 MB (peak 99 MB). A large group needs its operations (the
 additions), 26 bytes a fact of compact arrays and its receipt: 1.46 GB at the peak of a load of 10 M facts in two
 groups (2.6 GB before 2026-11-08); its frame is written by pieces, never built whole. A caller that drops its list
 once `write` has it lets the collector reclaim it while the group is merged.
+
+A load into searchable properties ([full-text search](tutorials.md)) analyses its texts in the merges (a large group's
+documents 4 MiB of text at a time, on up to 4 domains) and copies the runs' term lists: it allocates fast, about 60 GB
+for a million passages, faster than OCaml 5's collector frees what the analysing domains leave (they end before the
+collector has done their share), and the heap reached five times its live data. So after each chunk of analysis and
+every 1,024 terms of a copy, a full collection runs when the heap has grown 256 MiB since the last, and malloc's free
+pages go back to the system. Measured on 2026-12-02: 2,009,644 Wikipedia passages (768 MB of text, French and English,
+title and text searchable), groups of 50,000, in a 3 GB container with the default settings (a cache of 384 MiB, an
+eighth of the limit): a peak of 1.65 GB resident, 538 s to load and 178 s for the snapshot, 2.2 GB on disk (2.83 times
+the text), on a machine that other jobs shared (a load average of 5 to 12). Before, the same load was killed at the
+3 GB limit at 1.55 million passages (a cache of 1 GiB, the heap at five times its live data); without the search, the
+same passages peak at 1.19 GB for a million.
 
 ## Disk space and merges
 

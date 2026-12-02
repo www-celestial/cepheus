@@ -302,7 +302,7 @@ Measured: see [benchmarks](benchmarks.md#the-load-in-parallel-and-without-copies
 ## Pages and the cache
 
 The runs are read in **pages** of 16 KiB through one cache for the process, Cepheus' own (a **buffer pool**: the
-database, not the kernel, decides which pages stay in memory). Its size is `set_cache` (1 GiB by default). Why not let
+database, not the kernel, decides which pages stay in memory). Its size is `set_cache` (1 GiB by default, or an eighth of the process's memory limit when that is less). Why not let
 the kernel do it with `mmap`: a mapped file turns a disk error into a signal that kills the process, gives the
 database no say in what is evicted, and stalls unpredictably beyond memory (Crotty, Leis, Pavlo, CIDR 2022). With its
 own cache Cepheus checks every page against its CRC when it arrives from the disk (a damaged page is never served, even

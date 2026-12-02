@@ -719,7 +719,7 @@ let serve (cfg : Config.t) =
       else None
     in
     let join_checker () = Option.iter Thread.join checker; !checked in
-    Pages.set_capacity cfg.cache;
+    Option.iter Pages.set_capacity cfg.cache;
     let tokens_file = Config.tokens_path cfg in
     match Tokens.load tokens_file with
     | Error m -> Error m

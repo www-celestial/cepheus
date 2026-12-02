@@ -992,6 +992,39 @@ let paged_query r v facts =
     | exception Pages.Unreadable _ -> some
     | exception _ -> None)
 
+(* the cache's default room: 1 GiB or an eighth of the memory the process may use, read from its control groups and
+   the machine's memory; decided at the first page that needs room, and never at start-up *)
+let () =
+  section "the cache's default room: an eighth of the memory limit, at most 1 GiB";
+  let lim = Pages.memory_limit () in
+  let total =
+    match Pages.read_file "/proc/meminfo" with
+    | Some s -> List.fold_left (fun a l -> match Scanf.sscanf_opt l "MemTotal: %d kB" Fun.id with Some k -> k * 1024 | None -> a) max_int (String.split_on_char '\n' s)
+    | None -> max_int
+  in
+  C.check (lim > 0 && lim <= total) "the memory limit (%d MB) is at most the machine's (%d MB)" (lim lsr 20) (total lsr 20);
+  (* the process's own group, when cgroup v2 says its memory.max *)
+  (match Pages.read_file "/proc/self/cgroup" with
+   | Some s ->
+     List.iter
+       (fun l ->
+         match String.split_on_char ':' l with
+         | [ "0"; ""; path ] -> (
+           match Pages.read_int ("/sys/fs/cgroup" ^ path ^ "/memory.max") with
+           | Some m -> C.check (lim <= m) "the memory limit (%d MB) is at most the group's memory.max (%d MB)" (lim lsr 20) (m lsr 20)
+           | None -> ())
+         | _ -> ())
+       (String.split_on_char '\n' s)
+   | None -> ());
+  let d = Pages.default_capacity () in
+  C.check (d = max 16 (min 65536 (lim / 8 / Pages.size))) "the default room: %d pages (%d MB) for a limit of %d MB" d (d * Pages.size lsr 20) (lim lsr 20);
+  let cap = !Pages.capacity in
+  Pages.capacity := -1;
+  C.check (Pages.room_pages () = d && !Pages.capacity = d) "decided at the first need: %d pages" d;
+  Pages.set_capacity (64 lsl 20);
+  C.check (Pages.room_pages () = 4096) "set_capacity wins: 4096 pages";
+  Pages.capacity := cap
+
 let () =
   section "a base larger than the cache: pages read and checked as needed, by several domains; damage after open";
   let cap = !Pages.capacity in

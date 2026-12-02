@@ -332,7 +332,7 @@ let read dir facts only =
   let asked q = match only with None -> true | Some l -> List.mem q (String.split_on_char ',' l) in
   (match Sys.getenv_opt "CEPHEUS_DOMAINS" with Some d -> Query.domains := int_of_string d | None -> ());
   cache_from_env ();
-  Printf.printf "questions on up to %d domains, cache %d MB\n" !Query.domains (!Pages.capacity * Pages.size / 1048576);
+  Printf.printf "questions on up to %d domains, cache %d MB\n" !Query.domains (Pages.room_pages () * Pages.size / 1048576);
   let nclients = facts / facts_per_client in
   let t0 = now () in
   let db = ok (open_ dir) in

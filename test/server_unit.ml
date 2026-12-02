@@ -46,7 +46,7 @@ let config () =
   (match Config.of_toml "/etc/cepheus/cluster.toml" (Toml.parse base) with
    | c ->
      check (c.data = "/etc/cepheus/data" && c.socket = Some "/etc/cepheus/run") "config: paths beside the file";
-     check (c.cache = 64 lsl 20 && c.port = 7400 && c.databases = [ "shop" ]) "config: values";
+     check (c.cache = Some (64 lsl 20) && c.port = 7400 && c.databases = [ "shop" ]) "config: values";
      check (Config.socket_path c = Some "/etc/cepheus/run/.s.cepheus.7400") "config: the socket's name";
      check (Config.tokens_path c = "/etc/cepheus/tokens.toml") "config: tokens beside";
      check (c.max_connections = 512 && c.idle_timeout = 600 && c.question_timeout = 30) "config: the limits' defaults"

@@ -231,7 +231,8 @@ d'une base fermée et renvoie le nombre de groupes ou `Damaged`.
 ## La mémoire
 
 Les runs d'une base (ses faits fusionnés, triés et codés, environ 5,4 octets par fait à 10 M de faits) sont lus par
-pages de 16 KiB à travers un seul cache pour le processus, `Cepheus.set_cache bytes` (1 GiB par défaut). Un run qui
+pages de 16 KiB à travers un seul cache pour le processus, `Cepheus.set_cache bytes` (1 GiB par défaut, ou un huitième de la mémoire que le processus peut prendre quand c'est
+moins : le `memory.max` de ses control groups, la mémoire de la machine). Un run qui
 tient dans le cache est lu en entier à l'ouverture, chaque page vérifiée ; un run plus grand est lu page par page selon
 les besoins des questions, chaque page vérifiée contre son CRC à son arrivée. Les pages en mémoire restent sous
 1,25 fois le cache : une collection complète du garbage collector (la partie qui libère la mémoire que plus rien
@@ -254,6 +255,20 @@ l'appelant : 883 MB pour 9,4 M d'ajouts), de 26 octets par fait de tableaux comp
 d'un chargement de 10 M de faits en deux groupes (2,6 GB avant le 2026-11-08) ; sa frame est écrite par morceaux,
 jamais construite en entier. Un appelant qui lâche sa liste une fois que `write` l'a reçue laisse le garbage collector
 la reprendre pendant que le groupe est fusionné.
+
+Un chargement dans des propriétés cherchables ([la recherche plein texte](tutorials.md)) analyse ses textes dans les
+merges (les documents d'un grand groupe 4 MiB de texte à la fois, sur jusqu'à 4 domains) et copie les listes de termes
+des runs : il alloue vite, environ 60 GB pour un million de passages, plus vite que le garbage collector d'OCaml 5 ne
+libère ce que laissent les domains qui analysent (ils finissent avant que le collecteur ait fait leur part), et le tas
+(heap) a atteint cinq fois ses données vivantes. Alors, après chaque morceau d'analyse et tous les 1 024 termes d'une
+copie, une collection complète passe quand le tas a grandi de 256 MiB depuis la dernière, et les pages libres de
+malloc retournent au système. Mesuré le 2026-12-02 : 2 009 644 passages de Wikipédia (768 MB de texte, français et
+anglais, titre et texte cherchables), en groupes de 50 000, dans un conteneur de 3 GB avec les réglages par défaut (un
+cache de 384 MiB, un huitième de la limite) : un pic de 1,65 GB résidents, 538 s de chargement et 178 s pour le
+snapshot, 2,2 GB sur le disque (2,83 fois le texte), sur une machine que d'autres travaux partageaient (une charge
+moyenne de 5 à 12). Avant, le même chargement était tué à la limite de 3 GB à 1,55 million de passages (un cache de
+1 GiB, le tas à cinq fois ses données vivantes) ; sans la recherche, les mêmes passages culminent à 1,19 GB pour un
+million.
 
 ## L'espace disque et les merges
 

@@ -79,12 +79,13 @@ defaults, and the cache's size (`set_cache`).
 
 | what | limit or default | where |
 |---|---|---|
-| the cache | 1 GiB (65,536 pages) for the whole process | `Pages.capacity`, `set_cache` |
+| the cache | 1 GiB (65,536 pages) for the whole process, or an eighth of its memory limit when less | `Pages.capacity`, `Pages.default_capacity`, `set_cache` |
 | smallest cache | 16 pages (256 KiB): `set_cache` rounds below up | `Pages.set_capacity` |
 | S3-FIFO's small queue | a tenth of the cache | `Pages.make_room` |
 | ghost queue | as many keys as the cache has pages | `Pages.make_room` |
 | a page's counter | 2 bits (0 to 3) | `Pages.touch` |
 | pages in memory | under 1.25 times the cache: a full collection after each quarter of the cache evicted (256 pages, 4 MiB, at least) | `Pages.room` |
+| the heap during a search build | a full collection when the major heap has grown 256 MiB past its size after the last one, checked after each chunk of analysis, every 1,024 terms of a copy and at the build's end; then malloc's free pages go back to the system | `Sbuild.tidy` |
 | a run read whole at open | when its pages fit in the cache | `Snapshot.check_and_build` |
 | a larger run's tables read at open | when their pages fit in the room the cache has left; read in the file's order, up to 64 file pages (1 MiB) a read, by up to 4 domains from 64 pages | `Snapshot.check_and_build` |
 | a merge | the cache, at most 2 page buffers for each of the 18 streams of the pass by property (11 measured), 25 bytes a page of the new run's layout, the block being coded, and the new run's text hash table (8 bytes a text) | [theory](theory.md#8-merges-written-to-a-file) |
@@ -158,7 +159,7 @@ defaults, and the cache's size (`set_cache`).
 | tokens.toml | read again within a second of a change | `Net.serve`'s ticker |
 | a token | 32 random bytes, `cph_` and 43 characters of base64url; at most 256 characters are looked at | `Tokens.generate`, `Tokens.check` |
 | I/O domains | `[clients] domains`, 1 to 64; default $\min(4, \text{cores} / 2)$ | `Config.default_domains` |
-| the page cache | `[storage] cache`, default 1 GiB | `Config.of_toml` |
+| the page cache | `[storage] cache`, default 1 GiB or an eighth of the memory limit when less | `Config.of_toml` |
 | the Unix socket | `.s.cepheus.PORT`, PORT the port of `listen` or 7400; its whole path at most 107 bytes (Linux's `sun_path` holds 108 with its final zero: unix(7)), else the server does not start, and a program's connection is refused, each naming the path and its length | `Config.socket_name`, `Net.unix_listener`, `Client.open_socket` |
 | databases a server | no bound of their own: 200 tested (each a writer and a syncer thread in the writers' domains, its journal and runs open); the process's descriptors (`ulimit -n`) and threads bound them | `Writers.run`, `test/server_limits.ml` |
 | peers | 1: a single server; 2: a primary and its replica; 3 or more: a Raft cluster ([below](#a-raft-cluster)) | `Config.of_toml`, `Cluster.is_raft` |

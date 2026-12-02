@@ -16,7 +16,7 @@ type t = {
   port : int;  (* the port that names the socket: listen's, or 7400 *)
   tls : tls option;
   data : string;
-  cache : int;  (* bytes of run pages kept in memory *)
+  cache : int option;  (* bytes of run pages kept in memory; None: Pages' default (1 GiB, or an eighth of the memory limit) *)
   domains : int;  (* I/O domains *)
   max_connections : int;  (* connections open at once, the local readers' included *)
   idle_timeout : int;  (* seconds a connection may go without a whole request (from its accept); 0: no limit *)
@@ -218,8 +218,8 @@ let of_toml file (doc : (string * Toml.value) list) =
   let data = path (need "storage" st "data") in
   let cache =
     match str "storage" st "cache" with
-    | None -> 1 lsl 30
-    | Some s -> ( match size s with Some n -> n | None -> bad "[storage] cache %S: a size such as 4G, 256M was expected" s)
+    | None -> None
+    | Some s -> ( match size s with Some n -> Some n | None -> bad "[storage] cache %S: a size such as 4G, 256M was expected" s)
   in
   let lg = Option.value (table "log") ~default:[] in
   known "log" lg [ "slow_ms" ];

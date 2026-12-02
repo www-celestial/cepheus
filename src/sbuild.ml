@@ -774,6 +774,29 @@ let head (pt : part) =
 
 let size (pt : part) = if pt.props = [] then 0 else Buffer.length (head pt) + length pt.sp
 
+(* ---- the collector's room ---- *)
+
+(* A merge's search work allocates fast (its inversions' arrays on the domains of Bulk.parallel, which end before the
+   collector has done their share, and a copy's decoded lists: 59 GB for a load of 1 million passages in groups of
+   50,000), faster than OCaml 5's collector frees it: the heap reached 5 times the live data (392 MB live, the cache's
+   384 MB of it; 2.0 GB of heap, as much resident, which the process never gives back). After each chunk of analysis,
+   every 1,024 terms of a copy and at a build's end, a full collection when the major heap has grown 256 MB past its
+   size after the last one: the heap stays within the live data and 256 MB plus what a check's stretch allocates
+   (peak 1.5 GB for the same load, 50 collections); then malloc's free pages go back to the system. *)
+let after_last = ref 0
+
+(* the free pages of malloc's arenas given back to the system (src/trim_stubs.c) *)
+external malloc_trim : unit -> unit = "cepheus_malloc_trim"
+
+let tidy () =
+  let heap = (Gc.quick_stat ()).heap_words * (Sys.word_size / 8) in
+  if heap > !after_last + (256 lsl 20) then begin
+    Gc.full_major ();
+    malloc_trim ();
+    after_last := (Gc.quick_stat ()).heap_words * (Sys.word_size / 8);
+    say "a full collection: the heap from %d MB to %d MB" (heap lsr 20) (!after_last lsr 20)
+  end
+
 (* ---- the build ---- *)
 
 (* does a run part hold p's entries in lang, at this version: its entry's index, or -1 *)
@@ -811,7 +834,8 @@ let chunked sp p lang (all : int array) (texts : int -> string list) =
       ts;
     segs := seg_finish sg :: !segs;
     say "property %d: %d documents (%d bytes) inverted into a segment" p (!j - !i) !bytes;
-    i := !j
+    i := !j;
+    tidy ()
   done;
   List.rev !segs
 
@@ -861,13 +885,19 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           let srcs = Array.of_list (List.rev !srcs) in
           let wa = segw pa.sp and wt = segw pt.sp in
           let oa = eout () and ot = eout () and ba = Buffer.create 65536 and bt = Buffer.create 4096 in
-          let go = ref true in
+          let go = ref true and terms = ref 0 and sel = if Array.length srcs = 0 then [||] else Array.make (Array.length srcs) srcs.(0) in
           while !go do
-            let t = Array.fold_left (fun m s -> match s.cur, m with Some x, None -> Some x | Some x, Some y when String.compare x y < 0 -> Some x | _ -> m) None srcs in
-            match t with
-            | None -> go := false
-            | Some t ->
-              let at = Array.of_list (List.filter (fun s -> s.cur = Some t) (Array.to_list srcs)) in
+            (* the least term under the sources' cursors, and the sources at it (no list, no option a source) *)
+            let t = ref "" and some = ref false in
+            Array.iter (fun s -> match s.cur with Some x when (not !some) || String.compare x !t < 0 -> t := x; some := true | _ -> ()) srcs;
+            if not !some then go := false
+            else begin
+              let t = !t in
+              let k = ref 0 in
+              Array.iter (fun s -> match s.cur with Some x when String.equal x t -> sel.(!k) <- s; incr k | _ -> ()) srcs;
+              let at = Array.sub sel 0 !k in
+              incr terms;
+              if !terms land 1023 = 0 then tidy ();
               (match at with
                | [| s |] when s.kind = 2 || (s.kind = 3 && not bottom) -> (
                  (* the term in one run's segment alone: no other place has an entry of it, so its entries are the
@@ -900,6 +930,7 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
                  if oa.on > 0 then (encode ~word oa ba; seg_term wa t ~n:oa.on ~sum:oa.osum ~lo:oa.oe.(0) ~hi:oa.oe.(oa.on - 1) ba);
                  if ot.on > 0 then (encode ~word ot bt; seg_term wt t ~n:ot.on ~sum:ot.osum ~lo:ot.oe.(0) ~hi:ot.oe.(ot.on - 1) bt));
               Array.iter (fun s -> s.cur <- s.next ()) at
+            end
           done;
           let sa = seg_finish wa and st = seg_finish wt in
           say "property %d: copied from %d sources, %d terms, in %.0f ms (since the build's start)" p (Array.length srcs) sa.terms ((clock () -. t_start) *. 1000.);
@@ -917,6 +948,7 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
         end
       end)
     (Schema.searches v.schema);
+  tidy ();
   pa, pt
 
 let close (pt : part) = close_spool pt.sp

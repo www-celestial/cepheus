@@ -79,12 +79,13 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 
 | quoi | limite ou valeur par défaut | où |
 |---|---|---|
-| le cache | 1 GiB (65 536 pages) pour tout le processus | `Pages.capacity`, `set_cache` |
+| le cache | 1 GiB (65 536 pages) pour tout le processus, ou un huitième de sa limite de mémoire quand c'est moins | `Pages.capacity`, `Pages.default_capacity`, `set_cache` |
 | plus petit cache | 16 pages (256 KiB) : `set_cache` arrondit vers le haut ce qui est en dessous | `Pages.set_capacity` |
 | la petite file de S3-FIFO | un dixième du cache | `Pages.make_room` |
 | ghost queue | autant de clés que le cache a de pages | `Pages.make_room` |
 | le compteur d'une page | 2 bits (de 0 à 3) | `Pages.touch` |
 | pages en mémoire | sous 1,25 fois le cache : une collection complète après chaque quart du cache évincé (256 pages, 4 MiB, au moins) | `Pages.room` |
+| le tas (heap) pendant une construction de recherche | une collection complète quand le tas majeur a grandi de 256 MiB depuis sa taille après la dernière, regardé après chaque morceau d'analyse, tous les 1 024 termes d'une copie et à la fin de la construction ; puis les pages libres de malloc rendues au système | `Sbuild.tidy` |
 | un run lu en entier à l'ouverture | quand ses pages tiennent dans le cache | `Snapshot.check_and_build` |
 | les tables d'un run plus grand, lues à l'ouverture | quand leurs pages tiennent dans la place qui reste au cache ; lues dans l'ordre du fichier, jusqu'à 64 pages du fichier (1 MiB) par lecture, par jusqu'à 4 domains à partir de 64 pages | `Snapshot.check_and_build` |
 | un merge | le cache, au plus 2 buffers de page pour chacun des 18 flux de la passe par propriété (11 mesurés), 25 octets par page de la disposition du nouveau run, le bloc en cours de codage, et la table de hachage des textes du nouveau run (8 octets par texte) | [théorie](theory.md#8-merges-écrits-dans-un-fichier) |
@@ -158,7 +159,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | tokens.toml | relu moins d'une seconde après un changement | le ticker de `Net.serve` |
 | un token | 32 octets aléatoires, `cph_` et 43 caractères de base64url ; au plus 256 caractères sont regardés | `Tokens.generate`, `Tokens.check` |
 | I/O domains | `[clients] domains`, de 1 à 64 ; par défaut $\min(4, \text{cœurs} / 2)$ | `Config.default_domains` |
-| le page cache | `[storage] cache`, 1 GiB par défaut | `Config.of_toml` |
+| le page cache | `[storage] cache`, 1 GiB par défaut, ou un huitième de la limite de mémoire quand c'est moins | `Config.of_toml` |
 | le socket Unix | `.s.cepheus.PORT`, PORT étant le port de `listen` ou 7400 ; son chemin entier au plus 107 octets (le `sun_path` de Linux en tient 108 avec son zéro final : unix(7)), sinon le serveur ne démarre pas, et la connexion d'un programme est refusée, chacun nommant le chemin et sa longueur | `Config.socket_name`, `Net.unix_listener`, `Client.open_socket` |
 | bases d'un serveur | pas de borne à elles : 200 testées (chacune un thread writer et un thread syncer dans les domains des writers, son journal et ses runs ouverts) ; les descripteurs du processus (`ulimit -n`) et ses threads les bornent | `Writers.run`, `test/server_limits.ml` |
 | peers | 1 : un serveur seul ; 2 : un primary et sa replica ; 3 ou plus : un cluster Raft ([plus bas](#un-cluster-raft)) | `Config.of_toml`, `Cluster.is_raft` |

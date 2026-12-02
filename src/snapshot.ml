@@ -1751,7 +1751,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
        checks below read (both parts' rank tables, directories and offsets, not their rows), read so beforehand
        rather than one at a time as the checks come to them, when the cache has room for them all (else they would
        push one another out before the checks read them) *)
-    if phys <= !Pages.capacity then read_in (List.init npages Fun.id)
+    if phys <= Pages.cap () then read_in (List.init npages Fun.id)
     else begin
       let want = Bytes.make npages '\000' in
       let add lo hi = if hi > lo then for k = lo lsr Pages.bits to min (npages - 1) ((hi - 1) lsr Pages.bits) do Bytes.set want k '\001' done in
@@ -1760,7 +1760,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
           add b.o_erank b.o_tdata; add b.o_poff b.o_vdata; add b.o_smh b.o_sblob; add b.o_cp b.o_cdata; add b.o_cmh b.len)
         [ a; t ];
       let ks = List.filter (fun k -> Bytes.get want k <> '\000' && map.(k) >= 0) (List.init npages Fun.id) in
-      if List.length ks <= !Pages.capacity - !Pages.resident then read_in ks
+      if List.length ks <= Pages.cap () - !Pages.resident then read_in ks
     end;
     (* bounds: the rank tables count right, every offset table in order and within its rows and its room; a row's
        ids are checked by its page's CRC, and a read out of a run's pages fails, it never reads outside *)
@@ -2049,5 +2049,5 @@ let check_pages disk dir file =
 let verify disk dir ((_, _, file) as r) id =
   let _, _, pos = check_and_build disk dir r id in
   let phys = file_pages disk (Filename.concat dir file) in
-  if phys > !Pages.capacity then check_pages disk dir file;
+  if phys > Pages.cap () then check_pages disk dir file;
   pos, phys

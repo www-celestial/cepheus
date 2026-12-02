@@ -347,7 +347,7 @@ Mesuré : voir les [benchmarks](benchmarks.md#le-chargement-en-parallèle-et-san
 
 Les runs sont lus par **pages** de 16 KiB à travers un seul cache pour le processus, celui de Cepheus (un **buffer
 pool** : c'est la base, pas le noyau, qui décide quelles pages restent en mémoire). Sa taille est `set_cache` (1 GiB par
-défaut). Pourquoi ne pas laisser le noyau le faire avec `mmap` : un fichier mappé change une erreur de disque en un
+défaut, ou un huitième de la limite de mémoire du processus quand c'est moins). Pourquoi ne pas laisser le noyau le faire avec `mmap` : un fichier mappé change une erreur de disque en un
 signal qui tue le processus, ne laisse à la base aucun mot à dire sur ce qui est évincé, et cale de façon imprévisible
 au-delà de la mémoire (Crotty, Leis, Pavlo, CIDR 2022). Avec son propre cache, Cepheus vérifie chaque page contre son
 CRC quand elle arrive du disque (une page endommagée n'est jamais servie, même une page endommagée après l'ouverture),
