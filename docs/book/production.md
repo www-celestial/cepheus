@@ -22,6 +22,7 @@ cluster whose certificate names the machine's host name and address:
 ```sh
 sudo useradd --system --home-dir /var/lib/cepheus --shell /usr/sbin/nologin cepheus
 sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus
+sudo install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs /usr/local/lib/cepheus/cepheus_dl.cmxs
 sudo cepheus cluster init prod --dir /etc/cepheus --host db1.example.com --host 10.0.0.5
 ```
 
@@ -562,8 +563,12 @@ database, a statvfs and a copy of the slices, with no lock of the server held.
 
 1. Read what the new version changes in [the file formats](formats.md) and [the server](server.md), and run the
    [restore drill](#the-restore-drill) on the newest backup.
-2. Build it, and install it over the old binary (the running server keeps its own copy open):
-   `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus`.
+2. Build it, and install it over the old binary, its reasoner's plugin with it (the running server keeps its own
+   copies open; one that had not loaded the plugin yet refuses the new one, of another build, until step 3):
+   `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus` and
+   `sudo install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs /usr/local/lib/cepheus/cepheus_dl.cmxs`. `install`
+   writes a new file in place of the old, never the old one over: a server that has the plugin mapped keeps reading
+   the old one (`cp` would write over it).
 3. `sudo systemctl restart cepheus`: a clean stop, which forces every journal and empties the commit buffer, then a
    start of the new version.
 4. `journalctl -u cepheus -n 1 -o cat`: the ready line, every database at its group. An open that converts a format is

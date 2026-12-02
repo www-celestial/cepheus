@@ -27,6 +27,9 @@ the usual one, both are given.
 - **back-pressure** — a slow side slowing the fast one down instead of being flooded: at its limit of writes in flight
   a connection is no longer read, the kernel's buffers fill, and the program's writes wait. Nothing is dropped.
   [server](server.md#order-pipelining-and-back-pressure)
+- **backward link** — in the EL reasoner, the conclusion y ⊑ ∃r.x kept in the context x: y has an r-successor that is
+  an x; what a context's subsumers are propagated back along (rule R∃+).
+  [reasoner](reasoner.md#how-it-works-the-calculus)
 - **Backward/Forward** (B/F) — the algorithm that keeps derived facts right when facts go (Motik et al. 2015): a fact
   that lost a derivation is checked backward (is it asserted, or proved by a rule instance whose body facts are
   proved?), each fact once; proofs propagate forward among the facts checked; a fact without proof goes, and the facts
@@ -93,6 +96,8 @@ the usual one, both are given.
 - **chunk** (of a large group) — 65,536 operations of a large group (`Bulk.chunk`), the unit of work that the domains
   take in turn while the group is mapped, checked and sorted (morsel-driven scheduling, [Leis 2014]).
   [architecture](architecture.md#large-groups)
+- **classification** — the computation of every subsumption between the named classes of an ontology (A ⊑ B: every A
+  is a B), and of the unsatisfiable ones; with its direct subsumptions, the taxonomy. [reasoner](reasoner.md)
 - **clean close**, **marker** — `close` leaves `DIR/closed` once everything is durable, and the next open can skip the
   fsyncs a recovery needs. [operations](operations.md#opening-and-recovery)
 - **client** — a program connected to the server: it proves who it is with a token and sends requests.
@@ -128,10 +133,16 @@ the usual one, both are given.
 - **connection limit** — the most connections the server keeps open at once (`max_connections`, 512 by default); a
   new one over it takes the slot of the oldest connection that has shown no token, or is closed at its accept.
   [server](server.md#clustertoml)
+- **consequence-based reasoning** — reasoning that derives the consequences of an ontology by rules over its axioms
+  until nothing new comes (a saturation), rather than by building models (tableau); ELK's way for OWL 2 EL,
+  polynomial. [reasoner](reasoner.md#how-it-works-the-calculus)
 - **constant-time comparison** — comparing two secrets byte by byte to the end, whatever the first difference, so that
   the time taken tells an attacker nothing about how much of a guess was right. [server](server.md#tokens)
 - **constraint** — a rule whose head is `Never`: an answer of its body refuses the group (G18).
   [rules](rules.md#constraints-never)
+- **context** — in the EL reasoner, a concept whose conclusions are kept together (each named class, individual, and
+  existential's filler): its subsumers, its backward and forward links, its propagations; one domain works on it at a
+  time. [reasoner](reasoner.md#how-it-works-the-calculus)
 - **coordinated omission** — the error of a closed-loop measure: a client stalled by a slow write sends nothing
   meanwhile, so the writes that would have waited are never counted (Tene 2015). [benchmarks](benchmarks.md#method)
 - **copy of the databases** (catch-up) — in a Raft cluster, what a follower takes when the leader can no longer send it
@@ -223,6 +234,9 @@ the usual one, both are given.
   and spread the same on any number of cores and in a watch. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **`Expect`** — a precondition of a group: a fact that must hold (or a value that must be absent) just before it; the
   writer checks it, and the group fails with `Conflict` otherwise. [concepts](concepts.md#groups-a-write-is-a-transaction)
+- **existential restriction** — the class ∃r.C of the things with an r-related thing in C (OWL's ObjectSomeValuesFrom,
+  `owl/SomeValuesFrom`): on the right side of an axiom it says something exists, which rules cannot make and the EL
+  reasoner reasons with. [reasoner](reasoner.md)
 - **F1, F2, F3, F4** — the faults covered: a process crash, a power loss, silent damage of durable bytes, a failed
   write or fsync. [guarantees](guarantees.md#the-faults)
 - **fact** — a triple (thing, property, value). [concepts](concepts.md#facts-the-entityattributevalue-model)
@@ -323,6 +337,9 @@ the usual one, both are given.
 - **journal** — Cepheus' write-ahead log: segments of frames of groups. [architecture](architecture.md#the-journal-a-write-ahead-log)
 - **journal window** — the 4 MiB of a segment recovery holds at once: a frame that fits is decoded where it lies, a
   longer one checked by pieces and read whole only to replay it. [architecture](architecture.md#recovery-torn-writes-and-damage)
+- **justification** — a minimal set of an ontology's axioms that entails a conclusion (removing any one loses it);
+  what `why` gives for the EL reasoner's facts, found by the reachability-based module and deletion by halves.
+  [reasoner](reasoner.md#in-the-database)
 - **kind** (Cesia client) — a sort of thing in a Cesia program: a name and fields, each a property of a type
   (`client/City` for the field `City` of the kind `client`); `Insert` and `Get` read and write a thing's fields of a
   kind as a map. [Cesia](cesia.md#kinds-and-the-values-they-hold)
@@ -407,10 +424,15 @@ the usual one, both are given.
   view is a sum of exact counts. [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **no-op** (Raft) — a new leader's first entry, empty, of its own term: its commit commits every entry before it.
   [server](server.md#elections)
+- **nominal** — the class {a} of one individual a (OWL's ObjectOneOf of one, or the filler of ObjectHasValue);
+  reasoned with as ELK does. [reasoner](reasoner.md#the-vocabulary)
 - **optimistic concurrency control** — read without locks, and check at the end that what was read still holds
   (Kung and Robinson 1981): `Expect`.
 - **Optional** — a pattern of a question that may have no fact: SPARQL's `OPTIONAL` and SQL's `LEFT JOIN` of one
   property. [Cesia](cesia.md#less-lessorequal-and-optional)
+- **OWL 2 EL** — the profile of OWL made for the large ontologies of medicine and biology: conjunctions, existential
+  restrictions, property chains, ranges, nominals; polynomial reasoning; what the EL reasoner reasons with.
+  [reasoner](reasoner.md)
 - **OWL 2 RL** — the part of the W3C's ontology language OWL 2 that rules compute completely: 78 rules in six tables
   (OWL 2 Profiles, section 4.3); in Cepheus a library of rules, `Cepheus.Owl`. [rules](rules.md#owl-2-rl-a-library-of-rules)
 - **origin** — the token's name, session, serial and floor that a group written through the server carries in its
@@ -437,6 +459,9 @@ the usual one, both are given.
   many replies come back in one system call. [server](server.md#order-pipelining-and-back-pressure)
 - **plan** (of a rule) — the rule compiled to closures with one atom matched to a given fact, the others joined in an
   order chosen from the store's counts. [rules](rules.md#how-the-writer-keeps-it-semi-naive-evaluation)
+- **polarity** — where a class expression occurs: positive on a right side (it is decomposed), negative on a left side
+  (it is composed); the EL reasoner indexes each expression with its polarity, as ELK does.
+  [reasoner](reasoner.md#how-it-works-the-calculus)
 - **population count** (popcount) — the number of bits set in a word; a rank table's lookup is one.
 - **pre-vote** — a Raft server's question to the others before it stands for election: would you vote for me? It
   raises its term only with a majority of yeses, so a server cut off and back does not disrupt the cluster (Ongaro's
@@ -470,11 +495,16 @@ the usual one, both are given.
   [theory](theory.md#3-indexes)
 - **RDF** — the W3C's Resource Description Framework: data as triples `subject predicate object`, in six syntaxes
   (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD); a triple is a fact of Cepheus. [rdf](rdf.md)
+- **reachability-based module** — the axioms reachable from a signature, each axiom reached when its left side's
+  symbols are: every justification of a subsumption of EL+ lies in the module of its left side (Suntisrivaraporn
+  2008). [reasoner](reasoner.md#in-the-database)
 - **read amplification** — how many runs a read must visit: one a level under leveling, at most 3 at 10 M facts.
   [architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)
 - **read your writes** — a session guarantee (Terry et al. 1994): a read sent after a write's receipt arrived sees
   that write. [server](server.md#order-pipelining-and-back-pressure)
 - **read-then-write** — a client transaction that reads a view, then writes a group; validated by its `Expect`s.
+- **realisation** — the computation of every class of each individual of an ontology, and of its most specific ones
+  (`dl/Type`, `dl/DirectType`). [reasoner](reasoner.md)
 - **recovery** — what an open does after a crash: the newest chain of runs that checks, then the journal after it,
   whose newest frame it writes again first. [operations](operations.md#opening-and-recovery)
 - **recursive rule** — a rule whose head's property is read by its own body, directly or through other rules:
@@ -534,6 +564,8 @@ the usual one, both are given.
   et al. 2023). [architecture](architecture.md#pages-and-the-cache)
 - **same** — the server's answer to a watch resumed `from` a group when nothing the question reads changed since: the
   program's rows are still right, and nothing is sent.
+- **saturation** — the application of a calculus's rules until nothing new is derived; the EL reasoner saturates its
+  contexts, on several domains. [reasoner](reasoner.md#how-it-works-the-calculus)
 - **schedule** — one order in which the steps of concurrent transactions interleave.
   [case](case-seats.md#correctness-on-generated-inputs)
 - **schema** — the properties and their types; in Cepheus, facts like the rest. [concepts](concepts.md#properties-and-the-schema)
@@ -598,8 +630,12 @@ the usual one, both are given.
 - **structural sharing** — a new version of a persistent structure shares every untouched part with the old one.
 - **subjectAltName** — the field of a certificate that lists the names (DNS) and addresses (IP) it is valid for; a
   client checks the host it connected to against it. [server](server.md#tls)
+- **subsumption** — A ⊑ B: every A is a B, in every model of the ontology; `[A dl/SubClassOf B]`.
+  [reasoner](reasoner.md#the-vocabulary)
 - **syncer** — the thread that writes and forces the frames, beside the writer.
 - **system property** — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (1 to 4).
+- **taxonomy** — the direct subsumptions between an ontology's classes, over their equivalence classes (the Hasse
+  diagram of subsumption): what Protégé shows; `dl/DirectSubClassOf`. [reasoner](reasoner.md#the-vocabulary)
 - **template** — (1) the questions that differ only by their constants (the unpaid invoices of each client), kept as one
   with the constants as parameters: a fact's change is computed once and its rows routed by the parameters' values.
   (2) A rule with a list pattern `[c, every L, m]`, written once for each member of c's L when it is unfolded (OWL 2

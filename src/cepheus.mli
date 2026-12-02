@@ -287,6 +287,45 @@ module Owl : sig
   (** AllDisjointProperties of (description thing, property) pairs, as its pairs ([owl/PropertyDisjointWith]). *)
 end
 
+(** {2 The EL reasoner}
+
+    A reasoner for OWL 2 EL (OWL 2 Profiles, section 2), the profile of the large ontologies of medicine and biology
+    (SNOMED CT, the Gene Ontology, GALEN): classification (every subsumption between named classes), consistency and
+    realisation (every class of each individual), by ELK's consequence-based calculus (Kazakov, Krötzsch, Simančík,
+    2014) on several domains. The ontology is the facts of {!Owl}'s vocabulary, the reasoner is a rule ({!Dl.el}),
+    and what it finds are derived facts of properties of its own, kept up to date at each group as any derived fact:
+    a question reads them, {!why} gives a justification. [docs/book/reasoner.md] tells the whole of it. *)
+
+module Dl : sig
+  type t = {
+    owl : Owl.t;
+    reasoner : int;  (** [dl/Reasoner]: the head of the reasoner's rule *)
+    sub_class_of : int;  (** [[A dl/SubClassOf B]]: A ⊑ B is entailed, A and B named, A ≠ B, A satisfiable, B not owl:Thing *)
+    direct_sub_class_of : int;  (** the taxonomy: B is a direct super-class of A (owl:Thing for the highest) *)
+    equivalent_class : int;  (** A ≡ B, both ways; an unsatisfiable class: [[A dl/EquivalentClass owl:Nothing]] *)
+    type_ : int;  (** [[x dl/Type C]]: every named class of the individual x (owl:Thing excepted) *)
+    direct_type : int;  (** its most specific ones *)
+    reflexive : int;  (** [owl/Reflexive], on a property's description: ReflexiveObjectProperty *)
+    has_self : int;  (** [owl/HasSelf], on a restriction with [owl/OnProperty]: ObjectHasSelf *)
+  }
+
+  val vocabulary : (string * typ * bool * bool) list
+  (** The properties {!setup} declares beside {!Owl.vocabulary}: name, type, many, unique. *)
+
+  val setup : db -> (t, error) result
+  (** {!Owl.setup}, and the reasoner's vocabulary declared (what is there already is kept). *)
+
+  val el : t -> rule
+  (** The reasoner's rule, [dl/el]: define it with {!define} to turn the reasoner on (the database is classified
+      in the group that defines it, in the background on a database on disk), {!undefine} it to turn it off (its
+      facts go). An inconsistent ontology gives only [[owl:Thing dl/EquivalentClass owl:Nothing]].
+
+      The reasoner's code is a plugin, [lib/cepheus/cepheus_dl.cmxs] in the folder above the program's own, loaded by
+      the first group that needs it ({!El_hook}); a program that links the library [cepheus_dl] and calls
+      [Cepheus_dl.El_view.install ()] has it from its start. Missing or not trusted, that group is refused ([Invalid],
+      saying where it looked and why). *)
+end
+
 type proof = Reason.proof =
   | Given of { e : int; p : int; v : value }  (** an asserted fact *)
   | By of { rule : string; e : int; p : int; v : value; from : proof list }
@@ -395,6 +434,7 @@ module Bulk = Bulk
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
+module El_hook = El_hook
 module Engine = Engine
 module Group = Group
 module Pack = Pack

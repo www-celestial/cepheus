@@ -25,6 +25,7 @@ machine :
 ```sh
 sudo useradd --system --home-dir /var/lib/cepheus --shell /usr/sbin/nologin cepheus
 sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus
+sudo install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs /usr/local/lib/cepheus/cepheus_dl.cmxs
 sudo cepheus cluster init prod --dir /etc/cepheus --host db1.example.com --host 10.0.0.5
 ```
 
@@ -603,8 +604,12 @@ un statvfs et une copie des tranches, sans tenir aucun verrou du serveur.
 
 1. Lisez ce que la nouvelle version change dans [les formats de fichiers](formats.md) et dans [le serveur](server.md),
    et faites l'[exercice de restauration](#lexercice-de-restauration) sur la sauvegarde la plus récente.
-2. Construisez-la, et installez-la par-dessus l'ancien binaire (le serveur qui tourne garde sa propre copie ouverte) :
-   `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus`.
+2. Construisez-la, et installez-la par-dessus l'ancien binaire, avec le plugin de son reasoner (le serveur qui tourne
+   garde ses propres copies ouvertes ; un serveur qui n'avait pas encore chargé le plugin refuse le nouveau, d'un autre
+   build, jusqu'à l'étape 3) : `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus` et
+   `sudo install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs /usr/local/lib/cepheus/cepheus_dl.cmxs`.
+   `install` écrit un nouveau fichier à la place de l'ancien, jamais par-dessus : un serveur qui a le plugin en mémoire
+   continue de lire l'ancien (`cp` écrirait par-dessus).
 3. `sudo systemctl restart cepheus` : un arrêt propre, qui force chaque journal sur le disque et vide le commit buffer,
    puis un démarrage de la nouvelle version.
 4. `journalctl -u cepheus -n 1 -o cat` : la ligne « ready » (prêt), chaque base à son groupe. Une ouverture qui
