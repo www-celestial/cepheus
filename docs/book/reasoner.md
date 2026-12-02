@@ -328,7 +328,7 @@ axioms. Computed when asked; nothing is stored at write time.
 
 The reasoner's code is not in every program that links Cepheus: it is a library of its own (`dl/`, `Cepheus_dl`),
 built as a plugin, `cepheus_dl.cmxs` (an OCaml plugin: a shared library the running program links to itself,
-@@DLSIZE@@), which the core loads at the first group that needs it: the group that defines `dl/el`, a later group
+426 KB, linked with only its loader's symbols exported, and stripped), which the core loads at the first group that needs it: the group that defines `dl/el`, a later group
 of a database whose reasoner is on, or `why` of one of its facts. A program that never classifies (a server whose
 databases have no `dl/el`, the commands, a program of yours that does not use it) maps none of it: its memory and its
 times are those of a Cepheus without the reasoner ([benchmarks](benchmarks.md#the-paths-that-existed-before)). Opening a
@@ -349,8 +349,8 @@ database whose reasoner is on loads nothing, nor does reading the reasoner's fac
   asked for it so. In a database whose reasoner is on, every group that writes is such a group (the reasoner keeps its
   facts exact at each one, its removal included): such a program reads that database, it does not write it. `why` of
   a reasoner's fact raises `Failure` with the same words.
-- **Its cost, once a process**: at the first group that needs it, @@DLLOAD@@ to make its file, check and load it, and
-  @@DLMEM@@ more memory; @@DLDISK@@ more on the disk for `cepheus`, which no start reads
+- **Its cost, once a process**: at the first group that needs it, 0.68 ms to make its file, check and load it, and
+  508 KB more memory; 416 KB more on the disk for `cepheus`, which no start reads
   ([benchmarks](benchmarks.md#the-paths-that-existed-before)).
 - **A program of yours** that links the library `cepheus_dl` (dune: `(libraries cepheus cepheus_dl)`) and calls
   `Cepheus_dl.El_view.install ()` has the reasoner from its start and loads no plugin: the reasoner's own tests and

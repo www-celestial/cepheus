@@ -121,9 +121,9 @@ stay as they are, or a later version reads and speaks both the old and the new.
   all nine and on the 248 of ORE 2015's EL corpus; ELK's 71 tests (68 through the database). The reasoner's code is a
   plugin that the `cepheus` command carries inside itself, as SPARQL's engine (the one way a plugin comes: `Plugin`,
   `plugins/`; nothing to install beside the binary), loaded once a process by the first group that needs it
-  (@@CLDL@@) from a file in memory sealed against any write, and checked before it runs (the CRCs of this build); a
-  program that does not carry it refuses only that group. The paths that existed before, against the version before it: neither their time nor their memory differs
-  beyond the noise. OWL 2 DL is not reasoned:
+  (0.68 ms and 508 KB of memory, once) from a file in memory sealed against any write, and checked before it runs (the
+  CRCs of this build); a program that does not carry it refuses only that group. The paths that existed before,
+  against the version before it: neither their time nor their memory differs beyond the noise. OWL 2 DL is not reasoned:
   its plan, about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet)
   ([the reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
 

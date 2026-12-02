@@ -308,10 +308,13 @@ LUBM(1) et LUBM(10) +1,4 % et +0,8 % (p 0,65), médianes de 11 ; le chargement d
 cœur, le chargeur du plugin). Lié au programme, le reasoner le rendait plus grand de 300 KB et 120 KB, et chaque
 processus de 0,55 à 0,75 MB, qu'il classifie ou non : c'est pourquoi il est un plugin.
 
-**Ce que coûte le plugin, sur son propre chemin.** Au premier groupe qui en a besoin, son chargement (sa place trouvée,
-le fichier et ses dossiers vérifiés, mis en mémoire, ses CRC vérifiés contre ceux du programme, son code initialisé)
-prend **0,68 ms** [0,65, 1,12] et ajoute **680 KB** [616, 712] de mémoire résidente (11 processus, `dl_plugin.exe
-cost`, son fichier dans le cache du système ; lu depuis le disque, 4,4 ms une fois), une fois par processus. Le travail
+**Ce que coûte le plugin, sur son propre chemin.** Au premier groupe qui en a besoin, son chargement (ses octets, portés
+dans le programme, écrits dans un memfd scellé et leurs pages rendues, mis en mémoire, ses CRC vérifiés contre ceux du
+programme, son code initialisé) prend **0,68 ms** [0,61, 0,89] et ajoute **508 KB** [476, 556] de mémoire résidente,
+une fois par processus ; depuis un fichier à côté du programme, comme avant, 0,68 ms [0,63, 0,82] (p 0,77) et 680 KB
+[616, 744] (11 processus de chaque côté, alternés, `dl_plugin.exe cost`, la lane des CPU 2, 3, 6, 7, le load average
+de 2,2 à 2,6). Le fichier du programme est plus grand de 416 KB, qu'aucun démarrage ne lit ; le fichier à côté de lui
+(630 KB) n'existe plus. Le travail
 du reasoner lui-même, par le plugin, est celui du reasoner lié au programme : la Gene Ontology classifiée dans son
 groupe en 2 979 ms contre 2 944 ms, le pic du processus 886 820 KB contre 892 040 KB (`eldb.exe` contre
 `eldb_linked.exe`, 5 tours alternés, p 0,84 et 0,55, le load average de 4,8 à 7,8).

@@ -368,7 +368,7 @@ k log₂(m / k) saturations d'au plus m axiomes. Calculée quand on la demande ;
 
 Le code du reasoner n'est pas dans chaque programme qui lie Cepheus : c'est une bibliothèque à part (`dl/`,
 `Cepheus_dl`), construite en plugin, `cepheus_dl.cmxs` (un plugin OCaml : une bibliothèque partagée que le programme en
-cours lie à lui-même, @@DLSIZEFR@@), que le cœur charge au premier groupe qui en a besoin : le groupe qui définit
+cours lie à lui-même, 426 Ko, lié en n'exportant que les symboles de son chargeur, et strippé), que le cœur charge au premier groupe qui en a besoin : le groupe qui définit
 `dl/el`, un groupe suivant d'une base dont le reasoner est actif, ou `why` d'un de ses faits. Un programme qui ne
 classifie jamais (un serveur dont les bases n'ont pas `dl/el`, les commandes, un programme à vous qui ne s'en sert pas)
 n'en met rien en mémoire : sa mémoire et ses temps sont ceux d'un Cepheus sans reasoner
@@ -392,8 +392,8 @@ rien, lire les faits du reasoner non plus : ce sont des faits.
   répond ainsi à l'écriture qui l'a demandé. Dans une base dont le reasoner est actif, chaque groupe qui écrit est un
   tel groupe (le reasoner garde ses faits exacts à chacun, son retrait compris) : un tel programme lit cette base, il
   ne l'écrit pas. `why` d'un fait du reasoner lève `Failure` avec les mêmes mots.
-- **Son coût, une fois par processus** : au premier groupe qui en a besoin, @@DLLOADFR@@ pour faire son fichier, le
-  vérifier et le charger, et @@DLMEMFR@@ de mémoire en plus ; @@DLDISKFR@@ de plus sur le disque pour `cepheus`,
+- **Son coût, une fois par processus** : au premier groupe qui en a besoin, 0,68 ms pour faire son fichier, le
+  vérifier et le charger, et 508 Ko de mémoire en plus ; 416 Ko de plus sur le disque pour `cepheus`,
   qu'aucun démarrage ne lit ([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)).
 - **Un programme à vous** qui lie la bibliothèque `cepheus_dl` (dune : `(libraries cepheus cepheus_dl)`) et appelle
   `Cepheus_dl.El_view.install ()` a le reasoner dès son démarrage et ne charge aucun plugin : les tests et les

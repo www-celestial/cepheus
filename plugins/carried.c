@@ -3,18 +3,20 @@
    (plugins/dune; carried.h holds their checksums, so that a new plugin compiles this file again). A plugin's file for
    the runtime's loader, made at its first use: on Linux a memfd (memfd_create(2)) sealed against any write, growth or
    shrink (fcntl(2) F_ADD_SEALS) once written, loaded as /proc/self/fd/N; elsewhere a file of mkstemp(3) under TMPDIR
-   (else /tmp), mode 0600, which the caller removes once it is loaded. */
+   (else /tmp), mode 0600, which the caller removes once it is loaded. The program's own pages of the bytes, read to
+   write the file, are given back at once (madvise(2) MADV_DONTNEED on the whole pages they fill: clean pages of the
+   program's file, read again from it if ever touched), so that a plugin costs a process its loaded code alone, as
+   when it came from a file. */
 
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#ifdef __linux__
 #include <sys/mman.h>
-#endif
+#include <unistd.h>
 #include <caml/alloc.h>
 #include <caml/fail.h>
 #include <caml/memory.h>
@@ -52,6 +54,21 @@ static int write_all(int fd, const char *p, size_t n)
   return 0;
 }
 
+/* the whole pages of [start, end) out of the process's resident memory: they are of the program's read-only data, a
+   private mapping of its file never written, so the kernel drops them and reads them again from the file if touched */
+static void give_back(const char *start, const char *end)
+{
+#ifdef MADV_DONTNEED
+  long pg = sysconf(_SC_PAGESIZE);
+  if (pg <= 0) return;
+  uintptr_t a = ((uintptr_t)start + (uintptr_t)pg - 1) & ~((uintptr_t)pg - 1), b = (uintptr_t)end & ~((uintptr_t)pg - 1);
+  if (b > a) (void)madvise((void *)a, b - a, MADV_DONTNEED);
+#else
+  (void)start;
+  (void)end;
+#endif
+}
+
 /* Some (path, fd, temporary) for a plugin this program carries, None for another name: the file to load; fd >= 0 to
    close once loaded; temporary, to remove once loaded */
 CAMLprim value cepheus_plugin_open(value vname)
@@ -74,6 +91,7 @@ CAMLprim value cepheus_plugin_open(value vname)
     errno = e;
     caml_uerror("memfd", vname);
   }
+  give_back(start, end);
   snprintf(file, sizeof file, "/proc/self/fd/%d", fd);
 #else
   const char *dir = getenv("TMPDIR");
@@ -88,6 +106,7 @@ CAMLprim value cepheus_plugin_open(value vname)
     errno = e;
     caml_uerror("write", vname);
   }
+  give_back(start, end);
   temporary = 1;
 #endif
   path = caml_copy_string(file);
