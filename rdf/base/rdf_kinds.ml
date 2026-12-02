@@ -4,13 +4,14 @@
    - An IRI, or a blank node a document names, is a thing with the fact [t rdf/iri "IRI"] (unique: the table IRI <->
      thing, kept in the database); a named blank node's text is "_:" ^ scope ^ ":" ^ label, the scope naming the load
      (no IRI starts with "_:", a scheme starting with a letter). An anonymous blank node is a thing with no name.
-   - A predicate is one property a kind of object it takes: "rdf/P" for IRIs and blank nodes (a link), "rdf/P @" for
-     its texts in a language, every language in one property (the value is the tag in lower case, as RDF 1.1's value
-     space holds it, '@', then the text: "en@Hello", so that the texts of one language are one Prefix of it), "rdf/P ^^D" for a literal of datatype D (a decimal of
-     at most 6 digits after its point in one property, Money of 6 digits), "rdf/P ^^D SHAPE" when its value needs a
-     shape (a date's zone as written, "lex" for a literal Cepheus holds as its text), and " graph G" after any of them
-     for a named graph's triples. IRIs hold no space, so a name parses back. The OWL vocabulary's link predicates of
-     the default graph are the OWL library's own properties (rdf:type is owl/Type).
+   - A predicate is one property a kind of object it takes: "rdf/P" for IRIs and blank nodes (a link), "rdf/P @tag"
+     for its texts in a language (the tag in lower case, as RDF 1.1's value space holds it: "Hi"@EN and "Hi"@en are
+     one term; a thing's text in one language is one lookup, the slot of (thing, property)), "rdf/P ^^D" for a
+     literal of datatype D (a decimal of at most 6 digits after its point in one property, Money of 6 digits),
+     "rdf/P ^^D SHAPE" when its value needs a shape (a date's zone as written, "lex" for a literal Cepheus holds as
+     its text), and " graph G" after any of them for a named graph's triples. IRIs and tags hold no space, so a name
+     parses back. The OWL vocabulary's link predicates of the default graph are the OWL library's own properties
+     (rdf:type is owl/Type).
    - Each property of the default graph has a member thing m, the OWL library's description of it:
      [m rdf/predicate t_P] [m rdf/kind "<the name's suffix>"] [m owl/Property p]. The rules [rules] give the members
      the axioms written about P, kind by kind.
@@ -106,9 +107,9 @@ let parse_name n =
     | None -> Some (r, "")
   else None
 
-(* a suffix's parts: the object kind (Link, Lang: a text in a language, its tag in the value; Typed (dt, shape)) and
-   the graph *)
-type okind = Link | Lang | Typed of string * string
+(* a suffix's parts: the object kind (Link, Lang tag: a text in that language, the tag in lower case; Typed (dt,
+   shape)) and the graph *)
+type okind = Link | Lang of string | Typed of string * string
 
 let split_suffix s =
   let graph, s =
@@ -118,7 +119,7 @@ let split_suffix s =
   in
   let kind =
     if s = "" then Link
-    else if s = " @" then Lang
+    else if String.length s > 2 && s.[1] = '@' then Lang (String.sub s 2 (String.length s - 2))
     else if String.length s > 3 && String.sub s 0 3 = " ^^" then
       let r = String.sub s 3 (String.length s - 3) in
       match String.index_opt r ' ' with
@@ -129,7 +130,7 @@ let split_suffix s =
   kind, graph
 
 let suffix_of kind graph =
-  (match kind with Link -> "" | Lang -> " @" | Typed (d, "") -> " ^^" ^ d | Typed (d, sh) -> " ^^" ^ d ^ " " ^ sh)
+  (match kind with Link -> "" | Lang l -> " @" ^ l | Typed (d, "") -> " ^^" ^ d | Typed (d, sh) -> " ^^" ^ d ^ " " ^ sh)
   ^ match graph with Some g -> " graph " ^ g | None -> ""
 
 (* ---- literals and values ---- *)
@@ -355,7 +356,7 @@ let date_text ~time ms zone =
     let frac = if ms = 0 then "" else (let f = Printf.sprintf ".%03d" ms in let k = ref (String.length f) in while f.[!k - 1] = '0' do decr k done; String.sub f 0 !k) in
     Printf.sprintf "%s-%02d-%02dT%02d:%02d:%02d%s%s" ys m d (s / 3600) (s / 60 mod 60) (s mod 60) frac z
 
-(* a language tag as a value's start can hold it: BCP 47's characters (letters, digits, '-'), never '@' *)
+(* a language tag as a property's name can hold it: BCP 47's characters (letters, digits, '-'), never a space *)
 let tag_ok l = l <> "" && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' -> true | _ -> false) l
 
 exception Bad_tag of string
@@ -364,7 +365,7 @@ exception Bad_tag of string
    not of BCP 47's characters (RDF 1.1 asks a well-formed one; RDF/XML's xml:lang and JSON-LD's @language can write
    any text) *)
 let of_literal ~lex ~dt ~lang : okind * Value.typ * Value.t =
-  if lang <> "" then if tag_ok lang then Lang, Ttext, Text (String.lowercase_ascii lang ^ "@" ^ lex) else raise (Bad_tag lang)
+  if lang <> "" then if tag_ok lang then Lang (String.lowercase_ascii lang), Ttext, Text lex else raise (Bad_tag lang)
   else
     let lexical () = Typed (dt, "lex"), Value.Ttext, Value.Text lex in
     if dt = T.xsd_string then Typed (dt, ""), Ttext, Text lex
@@ -393,7 +394,7 @@ let of_literal ~lex ~dt ~lang : okind * Value.typ * Value.t =
 (* the type of a property of a kind *)
 let typ_of = function
   | Link -> Value.Tlink
-  | Lang -> Ttext
+  | Lang _ -> Ttext
   | Typed (_, "lex") -> Ttext
   | Typed (dt, _) ->
     if dt = T.xsd_string then Ttext
@@ -407,10 +408,7 @@ let typ_of = function
 (* a value of a property of that kind, as an RDF literal *)
 let to_literal kind (x : Value.t) : T.t =
   match kind, x with
-  | Lang, Text s -> (
-    match String.index_opt s '@' with
-    | Some k -> Literal { lex = String.sub s (k + 1) (String.length s - k - 1); dt = T.lang_string; lang = String.sub s 0 k }
-    | None -> Literal { lex = s; dt = T.xsd_string; lang = "" })
+  | Lang l, Text s -> Literal { lex = s; dt = T.lang_string; lang = l }
   | Typed (dt, _), Text s -> Literal { lex = s; dt; lang = "" }
   | Typed (dt, _), Int n -> Literal { lex = string_of_int n; dt; lang = "" }
   | Typed (dt, _), Money m -> Literal { lex = decimal_text m decimal_digits; dt; lang = "" }

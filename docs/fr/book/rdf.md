@@ -118,7 +118,7 @@ let () =
 babbage: http://example.org/Person, http://example.org/Professor
 a Person by owl/prp-dom, from 3 facts
 babbage advises http://example.org/ada
-<name> @ is property rdf/http://example.org/name @
+<name> @en is property rdf/http://example.org/name @en
 <name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -153,7 +153,7 @@ ns1:ada a ns1:Person ;
 | un blank node (un nœud sans IRI) que le document nomme (`_:b1`) | une chose nommée `"_:" ^ scope ^ ":" ^ label`, le scope étant les 16 premiers chiffres hexadécimaux du digest du fichier (BLAKE2b) : stable dans un chargement et d'un chargement du même fichier à l'autre |
 | un blank node anonyme (`[ ]`, les nœuds d'une collection, un nœud JSON-LD sans `@id`) | une chose sans nom |
 | un prédicat qui a des IRI ou des blank nodes pour objets | la propriété `rdf/P` (un lien, plusieurs valeurs) |
-| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, ou `rdf/P ^^D FORME` ; `rdf/P @` pour ses textes dans toutes les langues, le tag à côté du texte (`"en@Hello"`) |
+| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, `rdf/P ^^D FORME`, ou `rdf/P @tag` pour une langue (le tag en minuscules) |
 | un triple d'un named graph (un graphe nommé) G | le même, avec ` graph G` après le nom |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... avec des liens | les propriétés de la bibliothèque OWL elles-mêmes (`owl/Type`, `owl/SubClassOf`, ...) |
 | une propriété d'un prédicat, du graphe par défaut | une chose **membre**, sa description pour OWL : `[m rdf/predicate t_P] [m rdf/kind "suffixe"] [m owl/Property p]` |
@@ -168,7 +168,7 @@ s'épuisent, avec un message, avant que le groupe qui demande le suivant soit é
 | datatype | valeur | la forme de la propriété |
 |---|---|---|
 | `xsd:string` | `Text` | aucune |
-| `rdf:langString` (un texte dans une langue) | `Text` : le tag, `@`, le texte (`"Hello"@en` est `Text "en@Hello"`) : toutes les langues d'un prédicat dans une propriété `rdf/P @`, les textes d'une langue un préfixe de celle-ci (`en@`) | aucune |
+| `rdf:langString` (un texte dans une langue) | `Text` (`"Hello"@en` est `Text "Hello"` dans la propriété `rdf/P @en`) | aucune (la langue est dans le nom) |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` et les autres entiers | `Int` (63 bits, dans l'étendue du type) | aucune |
 | `xsd:decimal` | `Money` de 6 chiffres après la virgule (de -4,6 x 10^12 à 4,6 x 10^12, au millionième) : `12.50` est `Money 12500000` | aucune |
 | `xsd:double`, `xsd:float` | `Float` (un float arrondi à 32 bits) | aucune |
@@ -184,15 +184,19 @@ les rend. Tout autre literal revient tel qu'il a été écrit (une date garde so
 minuscules (`"Hi"@EN` en `"Hi"@en` : RDF 1.1 compare les tags sans la casse, son espace de valeurs les tient en
 minuscules), si bien que `"Hi"@EN` et `"Hi"@en` sont un seul terme.
 
-Pourquoi une propriété pour toutes les langues et une pour les décimaux : une propriété est une section de chaque run,
-ses tables de rangs et ses mots ; les labels d'un dataset en des centaines de langues, une propriété chacune, faisaient
-des 6 801 prédicats de Wikidata (dans ses 3 premiers millions de triples) 10 860 propriétés. Dans une propriété, les
-textes d'un prédicat dans toutes les langues sont une section, et `FILTER(lang(?l) = "en")` est le préfixe `en@` de
-ses textes triés. Un tag de langue doit être fait des lettres, chiffres et `-` de BCP 47 (la grammaire de RDF 1.1 ; un
-tag du `xml:lang` de RDF/XML ou du `@language` de JSON-LD qui tient un autre caractère est refusé, avec sa ligne). Les 6
-chiffres des décimaux : le plus de décimaux d'une tranche de 3 millions de triples de Wikidata qu'une seule échelle
-tient exactement (98,3 % : 6 en tient 20 969 sur 21 342, 9 en tient 20 795, 2 en tient 19 802) ; les autres sont leur
-texte, exact lui aussi.
+Pourquoi une propriété par langue, et une pour les décimaux. Le texte d'une chose dans une langue est une lecture,
+comme toute valeur d'une propriété : un rang, deux offsets, le texte (le label français d'une chose de Wikidata,
+0,5 µs). Toutes les langues d'un prédicat dans une propriété ont été essayées : les labels de Wikidata en des
+centaines de langues font ainsi moins de propriétés, et ses 3 premiers millions de triples se chargeaient plus vite,
+en moins de mémoire et de disque (6 846 propriétés au lieu de 10 634, 32 s au lieu de 43, 717 Mo de mémoire au lieu de 989, 409 Mo sur le disque au lieu de 676) ; mais une chose y tient 57 labels en moyenne, et son label dans
+une langue les lisait tous, 5 µs au lieu de 0,5 : une lecture plus lente que celle-ci, donc pas gardée. Une propriété
+est une section de chaque run, avec une rank table (la table des rangs) sur les choses de sa première à sa dernière :
+des centaines de propriétés clairsemées coûtent leurs sections à chaque run ([la tranche de Wikidata](#face-aux-géants)
+plus bas). Un tag de langue doit être fait des lettres, chiffres et `-` de BCP 47 (la grammaire de RDF 1.1 ; un tag du
+`xml:lang` de RDF/XML ou du `@language` de JSON-LD qui tient un autre caractère est refusé, avec sa ligne), pour tenir
+dans le nom d'une propriété. Les 6 chiffres des décimaux : le plus de décimaux d'une tranche de 3 millions de triples
+de Wikidata qu'une seule échelle tient exactement (98,3 % : 6 en tient 20 969 sur 21 342, 9 en tient 20 795, 2 en
+tient 19 802) ; les autres sont leur texte, exact lui aussi.
 
 **Les doublons et la reprise.** Le même IRI est la même chose, un blank node nommé du même fichier le même nom de
 skolem (le nom qui remplace un blank node), et un `Add` d'un fait qui existe ne change rien : un fichier chargé deux
@@ -329,14 +333,14 @@ le plus à LUBM(100).
 | LUBM(1), n = 21 | 142 009 | **0,780 s** [0,676, 1,007] | 0,840 s [0,740, 0,981] | 0,925 s [0,630, 1,281] | 6,006 s [5,096, 6,700] |
 | LUBM(10), n = 7 | 1 281 238 | **5,388 s** [4,855, 13,397] | 6,014 s [4,363, 7,474] | 6,966 s [5,920, 13,241] | 19,249 s [15,611, 20,456] |
 | LUBM(100), n = 3 | 12 619 077 | 124,011 s [56,614, 335,230] | 111,827 s [97,917, 250,360] | **98,012 s** [94,255, 111,853] | 337,953 s [334,927, 408,478] |
-| Wikidata 3 M, n = 3 (Cepheus), 1 | 3 000 000 | 32,251 s [31,751, 35,078] | | **21,595 s** | 58,977 s |
+| Wikidata 3 M, n = 3 (Cepheus), 1 | 3 000 000 | 43,1 s [41,7, 43,4] | | **21,595 s** | 58,977 s |
 
 | données | Cepheus : mémoire, disque | + OWL 2 RL | Oxigraph | Jena TDB2 |
 |---|---|---|---|---|
 | LUBM(1) | 81 Mo, 7,2 Mo | 135 Mo, 8,1 Mo | 140 Mo, 12,0 Mo | 523 Mo, 203,7 Mo |
 | LUBM(10) | 216 Mo, 61,6 Mo | 401 Mo, 68,6 Mo | 1 107 Mo, 105,3 Mo | 2 002 Mo, 390,2 Mo |
 | LUBM(100) | 1 357 Mo, 574,6 Mo | 1 537 Mo, 625,6 Mo | 2 987 Mo, 1 035,5 Mo | 4 337 Mo, 2 206,7 Mo |
-| Wikidata, 3 M | 717 Mo, 409,4 Mo | | 1 845 Mo, 267,5 Mo | 2 263 Mo, 664,4 Mo |
+| Wikidata, 3 M | 989 Mo, 676 Mo | | 1 845 Mo, 267,5 Mo | 2 263 Mo, 664,4 Mo |
 
 ![Des barres sur une échelle logarithmique du temps médian de chaque côté pour LUBM(1), LUBM(10), LUBM(100) et la tranche de Wikidata : Cepheus, Cepheus avec OWL 2 RL, Oxigraph et Jena TDB2 ; Cepheus le plus court jusqu'à LUBM(10), Oxigraph à LUBM(100) et sur Wikidata, Jena le plus long partout](images/bench-rdf.svg)
 
@@ -353,23 +357,24 @@ le plus à LUBM(100).
   tour, 56,6 s, a battu chaque tour d'Oxigraph, et son pire (335 s) est le prix de ce travail disque à côté des autres
   jobs de la machine. Jena perd partout, ralenti par sa JVM et la construction de ses index.
 - **Où Oxigraph gagne : beaucoup de prédicats.** Les 3 premiers millions de triples de Wikidata nomment 6 813
-  prédicats, avec des labels en des centaines de langues. Avant que le mapping mette toutes les langues d'un prédicat
-  dans une propriété (et ses décimaux dans une), ils faisaient 10 860 propriétés, et Cepheus les chargeait en 104 s,
-  971 Mo de mémoire, 673 Mo sur le disque ; ils en font 6 846 maintenant, et il les charge en 32 s, 717 Mo, 409 Mo
-  (Oxigraph 22 s, 1 845 Mo, 268 Mo ; Jena 59 s, 2 263 Mo, 664 Mo). Oxigraph reste devant en temps et en disque : les
-  runs de Cepheus sont rangés par propriété (chacune ses sections, ses rank tables), si bien que 6 846 propriétés sont
-  autant de sections dans chaque run, son journal garde chaque texte une fois de plus, et chacun de ses 13 groupes est
-  durable. La tranche entière (15 564 651 triples, les 100 premiers Mo du dump compressé : 9 370 prédicats, 668
-  langues), dans une borne de 2,7 Go de mémoire (la machine n'a jamais eu les 4,5 Go libres que demande une borne de 3
-  Go à côté de ses autres jobs) : Cepheus a atteint la borne après 31 de ses groupes, 7,75 millions de triples, la
-  moitié de la tranche, en 104 s, et la borne l'a arrêté (il dépassait 5,2 Go avant le changement du mapping). Sa
-  mémoire grandit avec ce qu'il a chargé : son pic 289 Mo à 1 million de triples, 725 Mo à 3 millions, 1 869 Mo à 7
-  millions (avant le changement du mapping, mesuré de même : 340, 1 008 et 2 970 Mo), presque tout dans le tas d'OCaml
-  (1 779 Mo à 7 millions) : le cache de pages du chargement (1 Gio par défaut, comme celui d'un serveur, que
-  `cepheus load` n'a pas d'option pour baisser) se remplit à mesure que les runs s'écrivent, son cache d'IRI en tient
-  jusqu'à 2 millions, et les merges ajoutent leur travail par-dessus (pendant l'un d'eux la mémoire est montée
-  d'environ 450 Mo, puis redescendue) ; la borne compte aussi les pages des fichiers qu'il écrit. Borner un chargement
-  par la mémoire qu'on lui donne est la prochaine étape.
+  prédicats, avec des labels en des centaines de langues : une propriété par langue d'un prédicat (et ses décimaux dans
+  une) en fait 10 634 propriétés, et Cepheus les charge en 43 s, 989 Mo de mémoire, 676 Mo
+  sur le disque (Oxigraph 22 s, 1 845 Mo, 268 Mo ; Jena 59 s, 2 263 Mo, 664 Mo). Oxigraph reste devant en temps et en
+  disque : les runs de Cepheus sont rangés par propriété (chacune ses sections, et une rank table, la table des rangs,
+  sur les choses de sa première à sa dernière), si bien que les labels d'une langue, tenus par quelques choses
+  dispersées sur toute la tranche, coûtent dans chaque run une table aussi longue que les choses de la tranche ; son
+  journal garde chaque texte une fois de plus, et chacun de ses 13 groupes est durable. Toutes les langues
+  d'un prédicat dans une propriété faisaient 6 846 propriétés, chargées en 32 s, 717 Mo, 409 Mo, mais lisaient le label
+  d'une chose dans une langue en 5 µs au lieu de 0,5 ([le mapping](#le-mapping)) : une propriété dont la table ne
+  coûte que ses choses donnerait les deux, la prochaine étape, avec la mémoire ci-dessous. La tranche entière
+  (15 564 651 triples, les 100 premiers Mo du dump compressé : 9 370 prédicats, 668 langues), dans une borne de 2,7 Go
+  de mémoire (la machine n'a jamais eu les 4,5 Go libres que demande une borne de 3 Go à côté de ses autres jobs) :
+  la borne a arrêté Cepheus après 123 s, 1,49 Go écrits (toutes les langues dans une propriété : après 104 s, 31 groupes, 7,75 millions de triples, la moitié de la tranche). Sa mémoire grandit avec ce qu'il a chargé : son pic 353 Mo à 1 million de triples, 989 Mo à 3
+  millions, et à 7 millions il a dépassé la borne de 3 Go après 139 s (toutes les langues dans une propriété, mesuré de
+  même : 289, 725 et 1 869 Mo), presque tout dans le tas d'OCaml (897 Mo des 989) : le cache de pages du chargement (1 Gio par défaut, comme
+  celui d'un serveur, que `cepheus load` n'a pas d'option pour baisser) se remplit à mesure que les runs s'écrivent,
+  son cache d'IRI en tient jusqu'à 2 millions, et les merges ajoutent leur travail par-dessus ; la borne compte aussi
+  les pages des fichiers qu'il écrit. Borner un chargement par la mémoire qu'on lui donne est la prochaine étape.
 - **Aucun des deux géants ne raisonne.** Oxigraph n'a pas de raisonneur ; celui de Jena (un modèle d'inférence en
   mémoire) ne matérialise pas dans TDB2 au chargement ; RDFox, le système dont Cepheus suit la matérialisation, n'a pas
   de licence gratuite pour être mesuré ici, et GraphDB Free demande une inscription pour être téléchargé : aucun des

@@ -39,9 +39,10 @@ let () =
   check "a decimal of any digits up to 6 is one property" (kind "12.50" "decimal" = " ^^" ^ x ^ "decimal" && kind "1.123456" "decimal" = " ^^" ^ x ^ "decimal");
   check "a decimal of 7 digits is its text" (kind "0.1234567" "decimal" = " ^^" ^ x ^ "decimal lex");
   check "a decimal past 4.6 x 10^12 is its text" (kind "4611687000000" "decimal" = " ^^" ^ x ^ "decimal lex");
-  (* a language's texts: one property for every language, the tag beside the text *)
+  (* a language's texts: one property a language, its tag in lower case in the property's name *)
   let lk, _, lv = Rdf_map.of_literal ~lex:"Bonjour @ vous" ~dt:T.lang_string ~lang:"fr-CA" in
-  check "every language is one property" (Rdf_map.suffix_of lk None = " @" && lv = Text "fr-ca@Bonjour @ vous");
+  check "a language is one property" (Rdf_map.suffix_of lk None = " @fr-ca" && lv = Text "Bonjour @ vous");
+  check "its name parses back" (fst (Rdf_map.split_suffix " @fr-ca") = lk);
   check "a language's text back, its tag in lower case" (Rdf_map.to_literal lk lv = T.Literal { lex = "Bonjour @ vous"; dt = T.lang_string; lang = "fr-ca" });
   check "a tag that is not BCP 47's characters is refused"
     (match Rdf_map.of_literal ~lex:"x" ~dt:T.lang_string ~lang:"a@b" with exception Rdf_map.Bad_tag _ -> true | _ -> false);
@@ -112,8 +113,8 @@ let () =
   let label = Rdf_map.property_of v vo ~pred:(T.rdfs ^ "label") ~suffix:(" ^^" ^ T.xsd_string) in
   check "a data property's superproperty of the same kind: ada's label is Ada"
     (match label with Some p -> List.mem (Text "Ada") (values v (th "ada") p) | None -> false);
-  let label_en = Rdf_map.property_of v vo ~pred:(T.rdfs ^ "label") ~suffix:" @" in
-  check "and of its own kind: bob's label is Bob@en" (match label_en with Some p -> List.mem (Text "en@Bob") (values v (th "bob") p) | None -> false);
+  let label_en = Rdf_map.property_of v vo ~pred:(T.rdfs ^ "label") ~suffix:" @en" in
+  check "and of its own kind: bob's label is Bob@en" (match label_en with Some p -> List.mem (Text "Bob") (values v (th "bob") p) | None -> false);
   (* a disjointness broken: refused, naming the rule *)
   (match Rdf_load.load_string db vo { opt with scope = Some "bad" } "<http://ex.org/c1> a <http://ex.org/Student> ." with
    | Error (Rdf_load.Refused e, _) -> check ("AllDisjointClasses refuses: " ^ message e) (Rdf_util.find_sub (message e) "cax-dw" <> None)

@@ -180,9 +180,10 @@ Ada
    of a property for each pattern whose variables agree on their kinds is one Cepheus question, answered by Generic
    Join over the engine's indexes (`?x a ub:Student . ?x ub:takesCourse ?c` is one question of two patterns). A
    predicate that is a variable is read by index lookups from each solution. A `FILTER(lang(?x) = "en")` on the
-   pattern is asked of the question too, as the prefix `en@` of the sorted texts of the predicate's property of
-   languages ([the mapping](rdf.md#the-mapping)): only the texts in English are read (the French labels of Wikidata's
-   first 3 million triples: 10,098 read in 0.2 s, where all 583,203 labels took 5.8 s).
+   pattern chooses the predicate's property of that language, `rdf/P @en` ([the mapping](rdf.md#the-mapping)): one
+   question, where the predicate's hundreds of languages are as many choices, and only the texts in English are read
+   (the French labels of Wikidata's first 3 million triples: 10,098 read by one question in 70 ms, the command taking 1.6 s, 1.4 s of
+   it opening the database; all 583,203 labels take 5.8 s).
 4. **The operators above** work on solution sequences (bag semantics): joins by hash, or, when the left side is small
    and the right a pattern, the right asked once for each left solution with its values in place (a bind join: "the
    courses of this student" is an index lookup); `EXISTS` substitutes the row's values in its pattern; a path's
@@ -380,6 +381,10 @@ Mann-Whitney test finds at 5 %).
 ## Limits
 
 - **Lexical forms**: a literal is held by its value, so a non-canonical lexical form comes back canonical (above).
+- **A basic graph pattern of more than 256 choices of properties** (a predicate's texts in hundreds of languages,
+  each its property, with no `FILTER(lang(?x) = "...")` to choose one) is read a pattern at a time, by index lookups
+  from each solution, not as Cepheus questions: the same rows, more slowly (Wikidata's 583,203 labels in every
+  language: 5.8 s).
 - **From a program off the server's machine**, Cesia's `Sparql` answers Code `remote`: SPARQL reads where the
   database is read in the program (a fork, the server's machine); elsewhere, the HTTP endpoint.
 - **Time travel** (`--at-group`) replays the journal from its start: its time grows with the journal.

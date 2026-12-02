@@ -111,7 +111,7 @@ let () =
 babbage: http://example.org/Person, http://example.org/Professor
 a Person by owl/prp-dom, from 3 facts
 babbage advises http://example.org/ada
-<name> @ is property rdf/http://example.org/name @
+<name> @en is property rdf/http://example.org/name @en
 <name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -145,7 +145,7 @@ ns1:ada a ns1:Person ;
 | a blank node the document names (`_:b1`) | a thing named `"_:" ^ scope ^ ":" ^ label`, the scope the first 16 hexadecimal digits of the file's digest (BLAKE2b): stable within a load and across loads of the same file |
 | an anonymous blank node (`[ ]`, a collection's nodes, a JSON-LD node with no `@id`) | a thing with no name |
 | a predicate with IRIs or blank nodes as objects | the property `rdf/P` (a link, many values) |
-| a predicate with literals | one property a datatype: `rdf/P ^^D`, or `rdf/P ^^D SHAPE`; `rdf/P @` for its texts in every language, the tag beside the text (`"en@Hello"`) |
+| a predicate with literals | one property a datatype: `rdf/P ^^D`, `rdf/P ^^D SHAPE`, or `rdf/P @tag` for a language (the tag in lower case) |
 | a triple of a named graph G | the same, with ` graph G` after the name |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... with links | the OWL library's own properties (`owl/Type`, `owl/SubClassOf`, ...) |
 | a predicate's property of the default graph | a **member** thing, its description for OWL: `[m rdf/predicate t_P] [m rdf/kind "suffix"] [m owl/Property p]` |
@@ -160,7 +160,7 @@ a message, before the group that needs the next one is written.
 | datatype | value | the property's shape |
 |---|---|---|
 | `xsd:string` | `Text` | none |
-| `rdf:langString` (a text in a language) | `Text`: the tag, `@`, the text (`"Hello"@en` is `Text "en@Hello"`): every language of a predicate in one property `rdf/P @`, the texts of one language a prefix of it (`en@`) | none |
+| `rdf:langString` (a text in a language) | `Text` (`"Hello"@en` is `Text "Hello"` in the property `rdf/P @en`) | none (the language is in the name) |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` and the other integers | `Int` (63 bits, in the type's range) | none |
 | `xsd:decimal` | `Money` of 6 digits after the point (from -4.6 x 10^12 to 4.6 x 10^12, to the millionth): `12.50` is `Money 12500000` | none |
 | `xsd:double`, `xsd:float` | `Float` (a float rounded to 32 bits) | none |
@@ -176,14 +176,17 @@ same value, as Oxigraph gives them back. Every other literal comes back as it wa
 language tag comes back in lower case (`"Hi"@EN` as `"Hi"@en`: RDF 1.1 compares tags without case, its value space
 holds them in lower case), so that `"Hi"@EN` and `"Hi"@en` are one term.
 
-Why one property for every language and one for the decimals: a property is a section of each run, its rank tables
-and its words; a dataset's labels in hundreds of languages, one property each, made Wikidata's 6,801 predicates (in
-its first 3 million triples) 10,860 properties. In one property, a predicate's texts in every language are one
-section, and `FILTER(lang(?l) = "en")` is the prefix `en@` of its sorted texts. A language tag must be BCP 47's
-letters, digits and `-` (RDF 1.1's grammar; a tag of RDF/XML's `xml:lang` or JSON-LD's `@language` holding another
-character is refused, with its line). The 6 digits of the decimals: the most of a 3-million-triple slice of Wikidata
-that one scale holds exactly (98.3 %: 6 holds 20,969 of its 21,342 decimals, 9 holds 20,795, 2 holds 19,802); the
-others are their text, exact too.
+Why one property a language, and one for the decimals. A thing's text in one language is one lookup, as any value
+of a property: one rank, two offsets, the text (a thing's French label of Wikidata, 0.5 µs). All of a predicate's
+languages in one property were tried: Wikidata's labels in hundreds of languages make fewer properties that way, and
+its first 3 million triples loaded faster, in less memory and disk (6,846 properties instead of 10,634, 32 s instead of 43, 717 MB of memory instead of 989, 409 MB on the disk instead of 676); but a thing holds 57 labels on
+average there, and its label in one language read them all, 5 µs instead of 0.5: a read slower than this one, so not
+kept. A property is a section of each run, with a rank table over the things from its first to its last: hundreds of
+sparse properties cost their sections at every run ([the Wikidata slice](#against-the-giants) below). A language tag must be
+BCP 47's letters, digits and `-` (RDF 1.1's grammar; a tag of RDF/XML's `xml:lang` or JSON-LD's `@language` holding
+another character is refused, with its line), so that it can stand in a property's name. The 6 digits of the
+decimals: the most of a 3-million-triple slice of Wikidata that one scale holds exactly (98.3 %: 6 holds 20,969 of its
+21,342 decimals, 9 holds 20,795, 2 holds 19,802); the others are their text, exact too.
 
 **Duplicates and resuming.** The same IRI is the same thing, a named blank node of the same file the same skolem
 name, and an `Add` of a fact that holds changes nothing: a file loaded twice changes nothing; the second
@@ -313,14 +316,14 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 | LUBM(1), n = 21 | 142,009 | **0.780 s** [0.676, 1.007] | 0.840 s [0.740, 0.981] | 0.925 s [0.630, 1.281] | 6.006 s [5.096, 6.700] |
 | LUBM(10), n = 7 | 1,281,238 | **5.388 s** [4.855, 13.397] | 6.014 s [4.363, 7.474] | 6.966 s [5.920, 13.241] | 19.249 s [15.611, 20.456] |
 | LUBM(100), n = 3 | 12,619,077 | 124.011 s [56.614, 335.230] | 111.827 s [97.917, 250.360] | **98.012 s** [94.255, 111.853] | 337.953 s [334.927, 408.478] |
-| Wikidata 3 M, n = 3 (Cepheus), 1 | 3,000,000 | 32.251 s [31.751, 35.078] | | **21.595 s** | 58.977 s |
+| Wikidata 3 M, n = 3 (Cepheus), 1 | 3,000,000 | 43.1 s [41.7, 43.4] | | **21.595 s** | 58.977 s |
 
 | data | Cepheus: memory, disk | + OWL 2 RL | Oxigraph | Jena TDB2 |
 |---|---|---|---|---|
 | LUBM(1) | 81 MB, 7.2 MB | 135 MB, 8.1 MB | 140 MB, 12.0 MB | 523 MB, 203.7 MB |
 | LUBM(10) | 216 MB, 61.6 MB | 401 MB, 68.6 MB | 1,107 MB, 105.3 MB | 2,002 MB, 390.2 MB |
 | LUBM(100) | 1,357 MB, 574.6 MB | 1,537 MB, 625.6 MB | 2,987 MB, 1,035.5 MB | 4,337 MB, 2,206.7 MB |
-| Wikidata, 3 M | 717 MB, 409.4 MB | | 1,845 MB, 267.5 MB | 2,263 MB, 664.4 MB |
+| Wikidata, 3 M | 989 MB, 676 MB | | 1,845 MB, 267.5 MB | 2,263 MB, 664.4 MB |
 
 ![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100) and on Wikidata, Jena the longest everywhere](images/bench-rdf.svg)
 
@@ -336,21 +339,22 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
   beat every round of Oxigraph's, and its worst (335 s) is the price of that disk work beside the machine's other jobs.
   Jena loses everywhere, slowed by its JVM and its index building.
 - **Where Oxigraph wins: many predicates.** Wikidata's first 3 million triples name 6,813 predicates, with labels in
-  hundreds of languages. Before the mapping put every language of a predicate in one property (and its decimals in
-  one), they made 10,860 properties, and Cepheus loaded them in 104 s, 971 MB of memory, 673 MB on the disk; they make
-  6,846 now, and it loads them in 32 s, 717 MB, 409 MB (Oxigraph 22 s, 1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664 MB).
-  Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by property (each its sections, its rank tables),
-  so 6,846 properties are as many sections in every run, its journal keeps every text once more, and each of its 13
-  groups is durable. The whole slice (15,564,651 triples, the first 100 MB of the compressed dump: 9,370 predicates,
-  668 languages), in a bound of 2.7 GB of memory (the machine never had the 4.5 GB free that a bound of 3 GB asks
-  beside its other jobs): Cepheus reached the bound after 31 of its groups, 7.75 million triples, half the slice, in
-  104 s, and the bound stopped it (it went past 5.2 GB before the mapping's change). Its memory grows with what it has
-  loaded: its peak 289 MB at 1 million triples, 725 MB at 3 million, 1,869 MB at 7 million (before the mapping's
-  change, measured the same way: 340, 1,008 and 2,970 MB), almost all of it OCaml's heap (1,779 MB at 7 million): the
-  load's cache of pages (1 GiB by default, as a server's, which `cepheus load` has no option to lower) fills as the
-  runs are written, its cache of IRIs holds up to 2 million, and the merges add their work on top (during one of them
-  the memory rose by about 450 MB, then fell back); the bound counts the pages of the files it writes too. Bounding a
-  load by the memory it is given is the next step.
+  hundreds of languages: one property a language of a predicate (its decimals in one) makes them 10,634
+  properties, and Cepheus loads them in 43 s, 989 MB of memory, 676 MB on the disk (Oxigraph 22 s,
+  1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664 MB). Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by
+  property (each its sections, and a rank table over the things from its first to its last), so that a language's
+  labels, held by a few things spread over the whole slice, cost a table as long as the slice's things in every run;
+  its journal keeps every text once more, and each of its 13 groups is durable. Every language of a predicate
+  in one property made 6,846 properties, loaded in 32 s, 717 MB, 409 MB, but read a thing's label in one language in
+  5 µs instead of 0.5 ([the mapping](#the-mapping)): a property whose table costs only its things would give both, the
+  next step, with the memory below. The whole slice (15,564,651 triples, the first 100 MB of the compressed dump: 9,370
+  predicates, 668 languages), in a bound of 2.7 GB of memory (the machine never had the 4.5 GB free that a bound of 3
+  GB asks beside its other jobs): the bound stopped Cepheus after 123 s, 1.49 GB written (every language in one property: after 104 s, 31 groups, 7.75 million triples, half the slice). Its memory grows with what it has loaded: its peak 353 MB at 1 million
+  triples, 989 MB at 3 million, and at 7 million it passed the bound of 3 GB after 139 s (every language in one
+  property, measured the same way: 289, 725 and 1,869 MB), almost all of it OCaml's heap (897 MB of the 989): the load's cache of pages (1 GiB by
+  default, as a server's, which `cepheus load` has no option to lower) fills as the runs are written, its cache of
+  IRIs holds up to 2 million, and the merges add their work on top; the bound counts the pages of the files it writes
+  too. Bounding a load by the memory it is given is the next step.
 - **Neither giant reasons.** Oxigraph has no reasoner; Jena's (an in-memory inference model) does not materialise into
   TDB2 at load time; RDFox, the system whose materialisation Cepheus follows, has no free licence to measure here, and
   GraphDB Free asks for a registration to be downloaded: neither is measured (their published numbers:

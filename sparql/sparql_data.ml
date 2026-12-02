@@ -36,25 +36,9 @@ let rows_capped ?stop ~cap (v : view) (q : Query.t) =
     if n > cap then raise (Too_many_rows cap);
     List.rev rows
 
-(* the same with conditions beside the patterns (a Prefix: the texts of one language), through the engine's Ask *)
-let rows_ask ?stop ~cap (v : view) (q : Query.t) (extra : Cepheus.Question.Ask.item list) =
-  let module A = Cepheus.Question.Ask in
-  match A.compile v q extra with
-  | exception Query.No_answer -> []
-  | t ->
-    let ty = A.typs_of t in
-    let n, rows =
-      A.fold ?stop v t
-        ~init:(fun () -> 0, [])
-        ~merge:(fun (na, a) (nb, b) -> na + nb, b @ a)
-        ~step:(fun (n, acc) env -> if n >= cap then raise (Too_many_rows cap); n + 1, Array.init q.vars (fun i -> Store.value v ty.(i) env.(i)) :: acc)
-    in
-    if n > cap then raise (Too_many_rows cap);
-    List.rev rows
-
-let find ?timeout ?(cap = max_int) ?(extra = []) ?(gone = fun () -> false) (v : view) (q : Query.t) =
+let find ?timeout ?(cap = max_int) ?(gone = fun () -> false) (v : view) (q : Query.t) =
   let stop = match timeout with Some t -> Some (Query.stop ~gone t) | None -> Some (Query.stop ~gone 0.) in
-  try Ok (if extra = [] then rows_capped ?stop ~cap v q else rows_ask ?stop ~cap v q extra) with
+  try Ok (rows_capped ?stop ~cap v q) with
   | Query.Timeout _ -> Error `Timeout
   | Query.Cancelled -> Error `Cancelled
   | Query.Bad m -> Error (`Failed m)
@@ -297,9 +281,9 @@ let props_in d (g : gkey) = Option.value (Hashtbl.find_opt d.sch.by_graph g) ~de
 
 let pred_term d pred = resolve d (S.Iri pred)
 
-let rows_of_find ?(extra = []) d q =
+let rows_of_find d q =
   check_time d;
-  match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) ~cap:d.max_rows ~extra ~gone:d.gone d.view q with
+  match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) ~cap:d.max_rows ~gone:d.gone d.view q with
   | Ok rows -> rows
   | Error `Timeout -> raise Timeout
   | Error `Cancelled -> raise Cancelled
@@ -371,8 +355,8 @@ let explain_question d (q : Query.t) nrows ~ms =
     f (Printf.sprintf "question %s: %d rows in %.3f ms" (String.concat " " (List.map (fun (pt : Query.pattern) -> Printf.sprintf "[%s %s %s]" (term pt.e) (name pt.p) (term pt.v)) q.where)) nrows ms)
 
 (* [langs]: variables whose values the query keeps only in one language ([FILTER(lang(?x) = "en")], the evaluator's
-   pushdown): a choice of kinds where such a variable is no text in a language gives nothing, and the question asks
-   the language's texts alone, a Prefix "en@" of the property's sorted texts *)
+   pushdown): such a variable takes only the property of that language's texts (rdf/P @en), so that a predicate of
+   600 languages is one question, not 600 choices of kinds; the filter still applies after *)
 let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array list =
   check_time d;
   (* a constant subject or object that no thing or value can be: nothing matches *)
@@ -386,7 +370,14 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
         (fun pt ->
           let pred = match pt.pp with C t -> iri_of d t | V _ -> None in
           let props = match pred with Some pr -> List.concat_map (fun g -> props_of d g pr) gs | None -> [] in
-          let props = match pt.po with C ot -> (match kind_of_term ot with Some k -> List.filter (fun pr -> pr.kind = k) props | None -> []) | V _ -> props in
+          let props =
+            match pt.po with
+            | C ot -> (match kind_of_term ot with Some k -> List.filter (fun pr -> pr.kind = k) props | None -> [])
+            | V x -> (
+              match List.assoc_opt x langs with
+              | Some tag -> let k = M.Lang (String.lowercase_ascii tag) in List.filter (fun pr -> pr.kind = k) props
+              | None -> props)
+          in
           pt, props)
         const_pred
     in
@@ -395,7 +386,10 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
       (* the choices of a property for each pattern whose variables agree on their kinds *)
       let kinds = Array.make nv Kany in
       let combos = ref [] and count = ref 0 in
+      (* a variable kept in one language is a text of it, never a thing *)
       let set x k =
+        (match List.assoc_opt x langs with Some tag -> k = Klit (M.Lang (String.lowercase_ascii tag)) | None -> true)
+        &&
         match kinds.(x), k with
         | Kany, _ -> kinds.(x) <- k; true
         | a, b -> a = b
@@ -447,22 +441,11 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
                      chosen
                  in
                  let ground_ok () = List.for_all (fun (a, p, x) -> List.exists (fun y -> Value.equal x y) (values d.view a p)) !ground in
-                 (* a variable of the question only (one a variable predicate binds is read later, unfiltered) *)
-                 let lang_kinds_ok = List.for_all (fun (x, _) -> local.(x) < 0 || kinds.(x) = Klit M.Lang) langs in
-                 (* not for a text of a given thing (a constant subject: a bind join's row, a VALUES): the engine would
-                    gather every text of the prefix first (5.5 ms for the French labels of Wikidata's 3 M triples),
-                    where the thing's few texts, filtered after, take microseconds *)
-                 let of_a_thing l = List.exists (fun (pt : Query.pattern) -> pt.v = Query.Var l && (match pt.e with Query.Thing _ -> true | _ -> false)) where in
-                 let extra =
-                   List.filter_map
-                     (fun (x, tag) -> if local.(x) >= 0 && not (of_a_thing local.(x)) then Some (Cepheus.Question.Ask.Prefix (local.(x), String.lowercase_ascii tag ^ "@")) else None)
-                     langs
-                 in
-                 if (not !ok) || (not lang_kinds_ok) || not (ground_ok ()) then []
+                 if (not !ok) || not (ground_ok ()) then []
                  else if where = [] then [ Array.make nv None ]
                  else begin
                    let t0 = if !explain = None then 0. else Unix.gettimeofday () in
-                   let rows = rows_of_find ~extra d { vars = !n; where; ranges = [] } in
+                   let rows = rows_of_find d { vars = !n; where; ranges = [] } in
                    explain_question d { vars = !n; where; ranges = [] } (List.length rows) ~ms:((Unix.gettimeofday () -. t0) *. 1000.);
                    let back = Array.make !n (-1) in
                    Array.iteri (fun x l -> if l >= 0 then back.(l) <- x) local;

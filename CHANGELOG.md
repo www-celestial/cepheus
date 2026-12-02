@@ -139,12 +139,10 @@ stay as they are, or a later version reads and speaks both the old and the new.
   `--reason` defines OWL 2 RL once; `cepheus load DB FILE... --config FILE` loads into a running server's database, as
   any program writes. **`cepheus dump DIR`**: the database as RDF, with `--derived` its closure.
 - **The mapping**: an IRI is a thing (`[t rdf/iri "IRI"]`, the table kept in the database), a named blank node a
-  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P @`
-  for its texts in every language, the tag beside the text: `"en@Hello"`, ` graph G` for a named graph), a literal
-  the exact value of its datatype (a decimal Money of 6 digits after the point, a date with its zone) or else its
-  text: no literal lost. One property for every language and one for the decimals: Wikidata's labels in hundreds of
-  languages no longer make a property each: the first 3 million triples of Wikidata make 6,846 properties (for 6,813
-  predicates) instead of 10,860, and load in 32 s instead of 104, in 717 MB of memory instead of 971.
+  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P @tag`
+  for a language, its tag in lower case, ` graph G` for a named graph), a literal the exact value of its datatype (a
+  decimal Money of 6 digits after the point in one property, a date with its zone) or else its text: no literal
+  lost.
 - **SPARQL 1.1** ([docs/book/sparql.md](docs/book/sparql.md)), our own parser, algebra and evaluator: Query (every
   form, pattern, function, aggregate, path, subquery, `SERVICE`), Update (one Cepheus group a request, all or
   nothing), the JSON, XML, CSV and TSV results; a basic graph pattern is Cepheus questions (Generic Join). The W3C's

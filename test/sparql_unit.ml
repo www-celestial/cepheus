@@ -144,7 +144,17 @@ let () =
   (* a given thing's texts: its own read and filtered, no prefix gathered *)
   check "a constant subject's text in a language" (rows (Q.run v "SELECT ?l WHERE { <urn:a> <urn:l> ?l FILTER(lang(?l) = \"fr\") }") = 1);
   check "a VALUES' subjects' texts in a language"
-    (rows (Q.run v "SELECT ?s ?l WHERE { VALUES ?s { <urn:a> <urn:b> } ?s <urn:l> ?l FILTER(lang(?l) = \"en\") }") = 1)
+    (rows (Q.run v "SELECT ?s ?l WHERE { VALUES ?s { <urn:a> <urn:b> } ?s <urn:l> ?l FILTER(lang(?l) = \"en\") }") = 1);
+  (* a predicate in 300 languages: the filter chooses the property of its language, one question, where the
+     predicate's 300 properties were past the bound of choices (the patterns then read one at a time) *)
+  ignore (update db ("INSERT DATA { " ^ String.concat " " (List.init 300 (fun i -> Printf.sprintf "<urn:z> <urn:n> \"t%d\"@x-%d ." i i)) ^ " }"));
+  let v = view db and asked = ref 0 in
+  S.Sparql_data.explain := Some (fun _ -> incr asked);
+  let r = rows (Q.run v "SELECT ?l WHERE { ?s <urn:n> ?l FILTER(lang(?l) = \"x-7\") }") in
+  S.Sparql_data.explain := None;
+  check "300 languages, the filter's own: one question" (r = 1 && !asked = 1);
+  check "and the 300 without it" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:n> ?l }") = 300);
+  check "a language of none: no row" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:n> ?l FILTER(lang(?l) = \"de\") }") = 0)
 
 (* SERVICE and LOAD: off unless allowed *)
 let () =

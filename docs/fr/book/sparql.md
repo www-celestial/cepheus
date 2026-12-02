@@ -190,9 +190,10 @@ Ada
    leurs sortes est une question de Cepheus, à laquelle Generic Join répond sur les index du moteur
    (`?x a ub:Student . ?x ub:takesCourse ?c` est une question de deux patterns). Un prédicat qui est une variable se
    lit par des lookups d'index (des recherches dans un index) depuis chaque solution. Un `FILTER(lang(?x) = "en")` sur
-   le pattern est demandé à la question aussi, comme le préfixe `en@` des textes triés de la propriété des langues du
-   prédicat ([le mapping](rdf.md#le-mapping)) : seuls les textes en anglais sont lus (les labels en français des 3
-   premiers millions de triples de Wikidata : 10 098 lus en 0,2 s, là où les 583 203 labels prenaient 5,8 s).
+   le pattern choisit la propriété du prédicat dans cette langue, `rdf/P @en` ([le mapping](rdf.md#le-mapping)) : une
+   question, là où les centaines de langues du prédicat sont autant de choix, et seuls les textes en anglais sont lus
+   (les labels en français des 3 premiers millions de triples de Wikidata : 10 098 lus par une question en 70 ms, la commande
+   prenant 1,6 s, dont 1,4 s pour ouvrir la base ; les 583 203 labels prennent 5,8 s).
 4. **Les opérateurs au-dessus** travaillent sur des suites de solutions (bag semantics : une même solution peut revenir
    plusieurs fois) : des joins par hash (une table de hachage d'un côté), ou, quand le côté gauche est petit et le
    droit un pattern, le droit demandé une fois pour chaque solution de gauche avec ses valeurs en place (un bind join :
@@ -406,6 +407,10 @@ Mann-Whitney trouve à 5 %).
 
 - **Les formes lexicales** : un literal est tenu par sa valeur, si bien qu'une forme lexicale non canonique revient
   canonique (plus haut).
+- **Un basic graph pattern de plus de 256 choix de propriétés** (les textes d'un prédicat en des centaines de
+  langues, chacune sa propriété, sans `FILTER(lang(?x) = "...")` pour en choisir une) se lit un pattern à la fois, par
+  des lookups d'index depuis chaque solution, pas en questions de Cepheus : les mêmes lignes, plus lentement (les
+  583 203 labels de Wikidata dans toutes les langues : 5,8 s).
 - **Depuis un programme hors de la machine du serveur**, le `Sparql` de Cesia répond Code `remote` : SPARQL lit là où
   la base est lue dans le programme (un fork, la machine du serveur) ; ailleurs, l'endpoint HTTP.
 - **Le time travel** (`--at-group`) rejoue le journal depuis son début : son temps croît avec le journal.
