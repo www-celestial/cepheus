@@ -384,8 +384,9 @@ left open; more than 64 descriptors are refused; the page shows the server's sto
   every time, and every file finished before a crash reads back exact (G22);
 - **group commit**: four threads put files at once on the simulated disk (one call at a time, the threads
   interleaved at each, an fsync lasting while the others run, packs closed while another thread forces them), cut
-  by a power loss at a random moment, 40 seeds: every file confirmed before it reads back, with fewer fsyncs than
-  puts;
+  by a power loss at a call of the disk drawn among the puts' own (a moment of their progress, not of the clock),
+  40 seeds: every file confirmed before it reads back, and at least a tenth of the puts confirmed by another
+  thread's fsync, none of their own (about 60 % here);
 - **a kill, then a power loss**: a process killed in the middle of a put of 6 MB (its chunks in the page cache, not
   forced), the vault opened again, the file put again (its chunks found stored), then a power loss: it reads back,
   30 seeds;

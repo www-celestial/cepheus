@@ -448,8 +448,10 @@ les fichiers, découpés en chunks, des morceaux, puis compressés et scellés, 
   chaque fichier fini avant un crash se relit exact (G22) ;
 - **group commit** (confirmer plusieurs puts par un seul fsync) : quatre threads déposent des fichiers en même temps
   sur le disque simulé (un appel à la fois, les threads entrelacés à chacun, un fsync qui dure pendant que les autres
-  tournent, des packs fermés pendant qu'un autre thread les force), coupés par une coupure de courant à un moment au
-  hasard, 40 seeds : chaque fichier confirmé avant elle se relit, avec moins de fsyncs que de puts ;
+  tournent, des packs fermés pendant qu'un autre thread les force), coupés par une coupure de courant à un appel du
+  disque tiré parmi ceux des puts (un moment de leur avancée, pas de l'horloge), 40 seeds : chaque fichier confirmé
+  avant elle se relit, et au moins un dixième des puts confirmés par le fsync d'un autre thread, sans fsync à eux
+  (environ 60 % ici) ;
 - **un kill, puis une coupure de courant** : un processus tué au milieu d'un put de 6 MB (ses chunks dans le page
   cache, pas forcés), le vault rouvert, le fichier déposé de nouveau (ses chunks trouvés déjà stockés), puis une
   coupure de courant : il se relit, 30 seeds ;
