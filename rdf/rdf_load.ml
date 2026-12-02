@@ -338,7 +338,10 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
       let s = node q.s in
       (match q.o with
        | T.Literal { lex; dt; lang } ->
-         let kind, typ, value = M.of_literal ~lex ~dt ~lang in
+         let kind, typ, value =
+           try M.of_literal ~lex ~dt ~lang
+           with M.Bad_tag l -> raise (Stop (Failed (Printf.sprintf "the language tag %S is not BCP 47's letters, digits and '-'" l)))
+         in
          let p = property_k q.p kind g typ in
          add (Add (s, p, value))
        | o ->

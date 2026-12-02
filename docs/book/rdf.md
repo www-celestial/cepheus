@@ -111,7 +111,7 @@ let () =
 babbage: http://example.org/Person, http://example.org/Professor
 a Person by owl/prp-dom, from 3 facts
 babbage advises http://example.org/ada
-<name> @en is property rdf/http://example.org/name @en
+<name> @ is property rdf/http://example.org/name @
 <name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -145,7 +145,7 @@ ns1:ada a ns1:Person ;
 | a blank node the document names (`_:b1`) | a thing named `"_:" ^ scope ^ ":" ^ label`, the scope the first 16 hexadecimal digits of the file's digest (BLAKE2b): stable within a load and across loads of the same file |
 | an anonymous blank node (`[ ]`, a collection's nodes, a JSON-LD node with no `@id`) | a thing with no name |
 | a predicate with IRIs or blank nodes as objects | the property `rdf/P` (a link, many values) |
-| a predicate with literals | one property a datatype: `rdf/P ^^D`, `rdf/P ^^D SHAPE`, or `rdf/P @tag` for a language |
+| a predicate with literals | one property a datatype: `rdf/P ^^D`, or `rdf/P ^^D SHAPE`; `rdf/P @` for its texts in every language, the tag beside the text (`"en@Hello"`) |
 | a triple of a named graph G | the same, with ` graph G` after the name |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... with links | the OWL library's own properties (`owl/Type`, `owl/SubClassOf`, ...) |
 | a predicate's property of the default graph | a **member** thing, its description for OWL: `[m rdf/predicate t_P] [m rdf/kind "suffix"] [m owl/Property p]` |
@@ -159,19 +159,30 @@ a message, before the group that needs the next one is written.
 
 | datatype | value | the property's shape |
 |---|---|---|
-| `xsd:string`, `rdf:langString` | `Text` | the language, for `rdf:langString` (`@en`) |
+| `xsd:string` | `Text` | none |
+| `rdf:langString` (a text in a language) | `Text`: the tag, `@`, the text (`"Hello"@en` is `Text "en@Hello"`): every language of a predicate in one property `rdf/P @`, the texts of one language a prefix of it (`en@`) | none |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` and the other integers | `Int` (63 bits, in the type's range) | none |
-| `xsd:decimal` | `Money` of as many digits as the literal writes after its point (0 to 18): `12.50` is `Money 1250` of 2 digits | its digits (`2`) |
+| `xsd:decimal` | `Money` of 6 digits after the point (from -4.6 x 10^12 to 4.6 x 10^12, to the millionth): `12.50` is `Money 12500000` | none |
 | `xsd:double`, `xsd:float` | `Float` (a float rounded to 32 bits) | none |
 | `xsd:boolean` | `Bool` | none |
 | `xsd:dateTime`, `xsd:date` | `Date`: a dateTime with a zone its instant, a date its day | its zone as written: `Z`, `local` (none), `+02:00` |
 | any other (`xsd:time`, `gYear`, `duration`, `anyURI`, `rdf:HTML`, `rdf:JSON`, a datatype of one's own) | `Text`, its lexical form | none |
-| a literal its datatype's value cannot hold (an integer past 63 bits, a decimal of 19 digits, a time finer than a millisecond, an ill-typed literal) | `Text`, its lexical form | `lex` |
+| a literal its datatype's value cannot hold (an integer past 63 bits, a decimal of 7 digits after its point or past 4.6 x 10^12, a time finer than a millisecond, an ill-typed literal) | `Text`, its lexical form | `lex` |
 
 What changes on the way back is only a lexical form that is not canonical: `"01"^^xsd:integer` comes back as `"1"`,
-`"1e10"^^xsd:double` as `"1.0E10"`, `"true"` stays `"true"` and `"1"^^xsd:boolean` comes back `"true"`: the same
-value, as Apache Jena TDB2, Oxigraph and RDFox give them back. Every other literal comes back as it was written
-(a decimal keeps its digits, a date its zone).
+`"1e10"^^xsd:double` as `"1.0E10"`, `"12.50"^^xsd:decimal` as `"12.5"` and `"+3"` as `"3.0"` (XSD's canonical
+decimal: a digit each side of the point), `"true"` stays `"true"` and `"1"^^xsd:boolean` comes back `"true"`: the
+same value, as Oxigraph gives them back. Every other literal comes back as it was written (a date keeps its zone, a
+language tag its case).
+
+Why one property for every language and one for the decimals: a property is a section of each run, its rank tables
+and its words; a dataset's labels in hundreds of languages, one property each, made Wikidata's 6,801 predicates (in
+its first 3 million triples) 10,860 properties. In one property, a predicate's texts in every language are one
+section, and `FILTER(lang(?l) = "en")` is the prefix `en@` of its sorted texts. A language tag must be BCP 47's
+letters, digits and `-` (RDF 1.1's grammar; a tag of RDF/XML's `xml:lang` or JSON-LD's `@language` holding another
+character is refused, with its line). The 6 digits of the decimals: the most of a 3-million-triple slice of Wikidata
+that one scale holds exactly (98.3 %: 6 holds 20,969 of its 21,342 decimals, 9 holds 20,795, 2 holds 19,802); the
+others are their text, exact too.
 
 **Duplicates and resuming.** The same IRI is the same thing, a named blank node of the same file the same skolem
 name, and an `Add` of a fact that holds changes nothing: a file loaded twice changes nothing; the second

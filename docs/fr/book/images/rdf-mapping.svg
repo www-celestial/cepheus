@@ -38,7 +38,7 @@ text{fill:#e6edf3}
 <rect class="row" x="514" y="40" width="576" height="192" rx="6"/>
 <text class="c s" xml:space="preserve" x="526" y="64">#65602  owl/Type                 #65604 :Student</text>
 <text class="c" xml:space="preserve" x="526" y="83">#65602  rdf/iri                  "http://ex.org/ada"</text>
-<text class="c" xml:space="preserve" x="526" y="102">#65602  rdf/:name @en            "Ada"</text>
+<text class="c" xml:space="preserve" x="526" y="102">#65602  rdf/:name @              "en@Ada"</text>
 <text class="c" xml:space="preserve" x="526" y="121">#65602  rdf/:name ^^xsd:string   "Ada L."</text>
 <text class="c" xml:space="preserve" x="526" y="140">#65602  rdf/:age ^^xsd:integer   36</text>
 <text class="c" xml:space="preserve" x="526" y="159">#65602  rdf/:advisor             #65603 :bob</text>

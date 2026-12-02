@@ -118,7 +118,7 @@ let () =
 babbage: http://example.org/Person, http://example.org/Professor
 a Person by owl/prp-dom, from 3 facts
 babbage advises http://example.org/ada
-<name> @en is property rdf/http://example.org/name @en
+<name> @ is property rdf/http://example.org/name @
 <name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -153,7 +153,7 @@ ns1:ada a ns1:Person ;
 | un blank node (un nœud sans IRI) que le document nomme (`_:b1`) | une chose nommée `"_:" ^ scope ^ ":" ^ label`, le scope étant les 16 premiers chiffres hexadécimaux du digest du fichier (BLAKE2b) : stable dans un chargement et d'un chargement du même fichier à l'autre |
 | un blank node anonyme (`[ ]`, les nœuds d'une collection, un nœud JSON-LD sans `@id`) | une chose sans nom |
 | un prédicat qui a des IRI ou des blank nodes pour objets | la propriété `rdf/P` (un lien, plusieurs valeurs) |
-| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, `rdf/P ^^D FORME`, ou `rdf/P @tag` pour une langue |
+| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, ou `rdf/P ^^D FORME` ; `rdf/P @` pour ses textes dans toutes les langues, le tag à côté du texte (`"en@Hello"`) |
 | un triple d'un named graph (un graphe nommé) G | le même, avec ` graph G` après le nom |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... avec des liens | les propriétés de la bibliothèque OWL elles-mêmes (`owl/Type`, `owl/SubClassOf`, ...) |
 | une propriété d'un prédicat, du graphe par défaut | une chose **membre**, sa description pour OWL : `[m rdf/predicate t_P] [m rdf/kind "suffixe"] [m owl/Property p]` |
@@ -167,19 +167,30 @@ s'épuisent, avec un message, avant que le groupe qui demande le suivant soit é
 
 | datatype | valeur | la forme de la propriété |
 |---|---|---|
-| `xsd:string`, `rdf:langString` | `Text` | la langue, pour `rdf:langString` (`@en`) |
+| `xsd:string` | `Text` | aucune |
+| `rdf:langString` (un texte dans une langue) | `Text` : le tag, `@`, le texte (`"Hello"@en` est `Text "en@Hello"`) : toutes les langues d'un prédicat dans une propriété `rdf/P @`, les textes d'une langue un préfixe de celle-ci (`en@`) | aucune |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` et les autres entiers | `Int` (63 bits, dans l'étendue du type) | aucune |
-| `xsd:decimal` | `Money` d'autant de chiffres que le literal en écrit après sa virgule (0 à 18) : `12.50` est `Money 1250` à 2 chiffres | ses chiffres (`2`) |
+| `xsd:decimal` | `Money` de 6 chiffres après la virgule (de -4,6 x 10^12 à 4,6 x 10^12, au millionième) : `12.50` est `Money 12500000` | aucune |
 | `xsd:double`, `xsd:float` | `Float` (un float arrondi à 32 bits) | aucune |
 | `xsd:boolean` | `Bool` | aucune |
 | `xsd:dateTime`, `xsd:date` | `Date` : un dateTime avec un fuseau, son instant ; une date, son jour | son fuseau tel qu'écrit : `Z`, `local` (aucun), `+02:00` |
 | tout autre (`xsd:time`, `gYear`, `duration`, `anyURI`, `rdf:HTML`, `rdf:JSON`, un datatype à soi) | `Text`, sa forme lexicale | aucune |
-| un literal que la valeur de son datatype ne peut tenir (un entier au-delà de 63 bits, un décimal de 19 chiffres, une heure plus fine que la milliseconde, un literal mal typé) | `Text`, sa forme lexicale | `lex` |
+| un literal que la valeur de son datatype ne peut tenir (un entier au-delà de 63 bits, un décimal de 7 chiffres après sa virgule ou au-delà de 4,6 x 10^12, une heure plus fine que la milliseconde, un literal mal typé) | `Text`, sa forme lexicale | `lex` |
 
 Ce qui change au retour, c'est seulement une forme lexicale qui n'est pas canonique : `"01"^^xsd:integer` revient en
-`"1"`, `"1e10"^^xsd:double` en `"1.0E10"`, `"1"^^xsd:boolean` en `"true"` : la même valeur, comme Apache Jena TDB2,
-Oxigraph et RDFox les rendent. Tout autre literal revient tel qu'il a été écrit (un décimal garde ses chiffres, une date
-son fuseau).
+`"1"`, `"1e10"^^xsd:double` en `"1.0E10"`, `"12.50"^^xsd:decimal` en `"12.5"` et `"+3"` en `"3.0"` (le décimal
+canonique de XSD : un chiffre de chaque côté du point), `"1"^^xsd:boolean` en `"true"` : la même valeur, comme Oxigraph
+les rend. Tout autre literal revient tel qu'il a été écrit (une date garde son fuseau, un tag de langue sa casse).
+
+Pourquoi une propriété pour toutes les langues et une pour les décimaux : une propriété est une section de chaque run,
+ses tables de rangs et ses mots ; les labels d'un dataset en des centaines de langues, une propriété chacune, faisaient
+des 6 801 prédicats de Wikidata (dans ses 3 premiers millions de triples) 10 860 propriétés. Dans une propriété, les
+textes d'un prédicat dans toutes les langues sont une section, et `FILTER(lang(?l) = "en")` est le préfixe `en@` de
+ses textes triés. Un tag de langue doit être fait des lettres, chiffres et `-` de BCP 47 (la grammaire de RDF 1.1 ; un
+tag du `xml:lang` de RDF/XML ou du `@language` de JSON-LD qui tient un autre caractère est refusé, avec sa ligne). Les 6
+chiffres des décimaux : le plus de décimaux d'une tranche de 3 millions de triples de Wikidata qu'une seule échelle
+tient exactement (98,3 % : 6 en tient 20 969 sur 21 342, 9 en tient 20 795, 2 en tient 19 802) ; les autres sont leur
+texte, exact lui aussi.
 
 **Les doublons et la reprise.** Le même IRI est la même chose, un blank node nommé du même fichier le même nom de
 skolem (le nom qui remplace un blank node), et un `Add` d'un fait qui existe ne change rien : un fichier chargé deux

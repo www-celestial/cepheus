@@ -109,7 +109,8 @@ let iri (v : Cepheus.view) (vo : vocab) e =
   | _ -> Blank ("b" ^ string_of_int e)
 
 (* a predicate's properties: (suffix, property), the suffix "" for IRIs and blank nodes (the default graph's),
-   " @tag", " ^^D", " ^^D SHAPE", and " graph G" for a named graph's *)
+   " @" (its texts in every language, the tag beside the text: "en@Hello"), " ^^D", " ^^D SHAPE", and " graph G" for a
+   named graph's *)
 let properties (v : Cepheus.view) (vo : vocab) pred =
   let sch = v.schema and l = ref [] in
   for p = Cepheus.Schema.first_prop to Cepheus.Schema.count sch - 1 do

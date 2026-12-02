@@ -118,9 +118,11 @@ stay as they are, or a later version reads and speaks both the old and the new.
   `--reason` defines OWL 2 RL once; `cepheus load DB FILE... --config FILE` loads into a running server's database, as
   any program writes. **`cepheus dump DIR`**: the database as RDF, with `--derived` its closure.
 - **The mapping**: an IRI is a thing (`[t rdf/iri "IRI"]`, the table kept in the database), a named blank node a
-  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P
-  @tag`, ` graph G` for a named graph), a literal the exact value of its datatype (a decimal Money of its digits, a
-  date with its zone) or else its text: no literal lost.
+  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P @`
+  for its texts in every language, the tag beside the text: `"en@Hello"`, ` graph G` for a named graph), a literal
+  the exact value of its datatype (a decimal Money of 6 digits after the point, a date with its zone) or else its
+  text: no literal lost. One property for every language and one for the decimals: Wikidata's labels in hundreds of
+  languages no longer make a property each.
 - **OWL's RDF form reasoned on**: rules give the members of a predicate its domains, ranges, characteristics and
   property axioms kind by kind, and restrictions their properties; a load's last step writes lists, keys, chains of
   any length and the n-ary axioms' pairs, and lists what no rule reasons on (minCardinality, hasSelf, data ranges...).
