@@ -54,6 +54,7 @@ let expected facts (q : Query.t) (sel : Wire.select) =
   | Wire.Give g ->
     let g = if Array.length g = 0 then Array.init q.vars Fun.id else g in
     List.sort compare (List.map (fun b -> Array.map (fun x -> b.(x)) g) bs)
+  | Over _ -> assert false (* a window's answer: Find's rows (check_now) *)
   | Group (keys, aggs) ->
     let tbl = Hashtbl.create 16 in
     List.iter
@@ -116,7 +117,7 @@ let run seed =
     w.view
   in
   (* a report's rows: Find's on that group's view *)
-  let report w = w.extra <> [] || match w.sel with Wire.Group (_, a) -> Array.exists Agg.is_new a | Give _ -> false in
+  let report w = w.extra <> [] || match w.sel with Wire.Group (_, a) -> Array.exists Agg.is_new a | Give _ -> false | Over _ -> true in
   let find_rows ?(order = Top.none) w g =
     let v = Hashtbl.find views g in
     let a = Answer.answer ~order ~extra:w.extra v w.q w.sel in

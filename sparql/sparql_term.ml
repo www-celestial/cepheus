@@ -11,9 +11,9 @@
      error, an unbound variable, a division by zero) is [Error] in expressions: a FILTER drops the row, a BIND leaves
      the variable unbound (section 17.3). *)
 
-module R = Cepheus_rdf
+module R = Cepheus_rdf_base
 module T = R.Rdf_term
-module M = R.Rdf_map
+module M = R.Rdf_kinds
 
 type lit = { lex : string; dt : string; lang : string }
 type t = Thing of int | Iri of string | Bnode of string | Lit of lit

@@ -81,7 +81,7 @@ let make_env (opts : options) (d : D.t) (a : alg) ~from ~from_named =
   let named = match named with Some l -> Some (List.filter (fun g -> opts.may_read_graph (Some g)) l) | None -> None in
   let fctx =
     { Sparql_func.resolve = D.resolve d; base = opts.base;
-      now = S.Lit { lex = (let t = Unix.gettimeofday () in let ms = int_of_float (t *. 1000.) in Cepheus_rdf.Rdf_map.date_text ~time:true ms "Z"); dt = S.xsd_date_time; lang = "" };
+      now = S.Lit { lex = (let t = Unix.gettimeofday () in let ms = int_of_float (t *. 1000.) in Cepheus_rdf_base.Rdf_kinds.date_text ~time:true ms "Z"); dt = S.xsd_date_time; lang = "" };
       bnodes = Hashtbl.create 8; fresh = 0; is_iri = D.is_iri d; is_blank = D.is_blank d; iri_text = D.iri_of d; rand = Random.State.make_self_init () }
   in
   { E.d; gs = default_keys; vars; nv; fctx; ds = { default = default_keys; named }; fixed = None; limits = opts.limits; service = opts.service }
@@ -170,4 +170,4 @@ and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answe
   | E.Limit m -> Error (Limit m)
   | S.Error m -> Error (Refused m)
   | Failure m -> Error (Failed m)
-  | Cepheus.Unreadable m -> Error (Failed m)
+  | Cepheus.Pages.Unreadable m -> Error (Failed m)

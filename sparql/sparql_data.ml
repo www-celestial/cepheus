@@ -4,10 +4,28 @@
    kinds of objects that agree on the variables they share. Nothing is copied out of the database: a query reads the
    view, an immutable state, so that it sees one group's state from start to end. *)
 
-open Cepheus
-module R = Cepheus_rdf
-module M = R.Rdf_map
+module R = Cepheus_rdf_base
+module M = R.Rdf_kinds
 module S = Sparql_term
+module Store = Cepheus.Store
+module Schema = Cepheus.Schema
+module Query = Cepheus.Query
+module Value = Cepheus.Value
+
+type view = Cepheus.view
+type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
+
+let values = M.values
+let things = M.things
+let property = M.property
+
+(* a question's rows (as Cepheus.find): Query.rows, its stop by the deadline *)
+let find ?timeout (v : view) (q : Query.t) =
+  let stop = Option.map (fun t -> Query.stop t) timeout in
+  try Ok (Query.rows ?stop v q) with
+  | Query.Timeout _ -> Error `Timeout
+  | Query.Bad m -> Error (`Failed m)
+  | Cepheus.Pages.Unreadable m -> Error (`Failed m)
 
 exception Timeout
 
@@ -42,7 +60,7 @@ let vocab_of_view (v : view) : M.vocab option =
   let p n = property v n in
   match p "rdf/iri", p "rdf/predicate", p "rdf/kind", p "rdf/source", p "rdf/loaded", p "rdf/disjointPair", p "rdf/differentPair", p "rdf/disjointPropertyPair" with
   | Some iri, Some predicate, Some kind, Some source, Some loaded, Some disjoint_pair, Some different_pair, Some pdw_pair -> (
-    let ids = List.map (fun (n, _, _, _) -> p n) Owl.vocabulary in
+    let ids = List.map (fun (n, _, _, _) -> p n) Cepheus__Owl.vocabulary in
     if List.exists Option.is_none ids then None
     else
       let ids = List.map Option.get ids in
@@ -148,7 +166,7 @@ let name d t =
   | None ->
     let x =
       match d.vo with
-      | Some vo -> (match R.iri d.view vo t with R.Iri s -> S.Iri s | _ -> S.Bnode ("b" ^ string_of_int t))
+      | Some vo -> (match M.term_of_thing d.view vo t with R.Rdf_term.Iri s -> S.Iri s | _ -> S.Bnode ("b" ^ string_of_int t))
       | None -> S.Bnode ("b" ^ string_of_int t)
     in
     if Hashtbl.length d.names > 1_000_000 then Hashtbl.reset d.names;
@@ -170,7 +188,7 @@ let term_of_value d (kind : M.okind) (x : Value.t) : S.t option =
   | M.Link, Link t -> if Hashtbl.mem d.internal t then None else Some (S.Thing t)
   | _, x -> (
     match M.to_literal kind x with
-    | R.Literal { lex; dt; lang } -> Some (S.Lit { lex; dt; lang })
+    | R.Rdf_term.Literal { lex; dt; lang } -> Some (S.Lit { lex; dt; lang })
     | _ -> None)
 
 (* a term as the value of a property of a kind: Some value when that kind holds it *)
@@ -241,8 +259,8 @@ let rows_of_find d q =
   check_time d;
   match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) d.view q with
   | Ok rows -> rows
-  | Error (Timeout _) -> raise Timeout
-  | Error e -> failwith (message e)
+  | Error `Timeout -> raise Timeout
+  | Error (`Failed m) -> failwith m
 
 (* every triple (s, p, o) of the graphs that matches the given parts *)
 let triples d (gs : gkey list) ?s ?p ?o (f : S.t -> S.t -> S.t -> unit) =

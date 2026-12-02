@@ -3,9 +3,9 @@
    suites, and a client of a remote SERVICE). A row's terms are named already (no Thing): IRIs, blank nodes, literals. *)
 
 module S = Sparql_term
-module T = Cepheus_rdf.Rdf_term
-module X = Cepheus_rdf.Rdf_xml
-module J = Cepheus_rdf.Rdf_json
+module T = Cepheus_rdf_base.Rdf_term
+module X = Cepheus_rdf_base.Rdf_xml
+module J = Cepheus_rdf_base.Rdf_json
 
 type rows = { vars : string list; rows : S.t option list list }
 
@@ -178,7 +178,7 @@ let unreadable fmt = Printf.ksprintf (fun s -> raise (Unreadable s)) fmt
 let sr_ns = "http://www.w3.org/2005/sparql-results#"
 
 let read_xml (text : string) : answer =
-  let src = Cepheus_rdf.Rdf_src.of_string text in
+  let src = Cepheus_rdf_base.Rdf_src.of_string text in
   let x = { X.s = src; b = Buffer.create 64; entities = Hashtbl.create 4; expanded = 0; max_depth = 64 } in
   X.prolog x;
   let root = X.element x [ "xml", X.xml_ns ] 0 in
@@ -226,7 +226,7 @@ let read_xml (text : string) : answer =
     Rows_of { vars; rows }
 
 let read_json (text : string) : answer =
-  let j = J.parse_json (Cepheus_rdf.Rdf_src.of_string text) in
+  let j = J.parse_json (Cepheus_rdf_base.Rdf_src.of_string text) in
   let get k = function J.Obj m -> List.assoc_opt k m | _ -> None in
   let str = function Some (J.Str s) -> Some s | _ -> None in
   match get "boolean" j with
@@ -260,7 +260,7 @@ let read_tsv (text : string) : answer =
       if s = "" then None
       else
         let doc = "<urn:s> <urn:p> " ^ s ^ " ." in
-        match Cepheus_rdf.Rdf.parse_string Cepheus_rdf.Rdf.Turtle doc with
+        match Cepheus_rdf_base.Rdf.parse_string Cepheus_rdf_base.Rdf.Turtle doc with
         | [ q ] -> Some (match q.o with T.Iri i -> S.Iri i | T.Blank l -> S.Bnode l | T.Literal { lex; dt; lang } -> S.Lit { lex; dt; lang })
         | _ -> unreadable "a TSV term %s" s
     in

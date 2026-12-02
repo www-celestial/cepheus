@@ -853,7 +853,7 @@ let to_rdf (o : options) (expanded : json) ~(quad : quad -> unit) ~(boundary : u
         let f = float_of_string n in
         if Float.is_integer f && Float.abs f < 1e21 && dt <> Some xsd_double then
           Some (Literal { lex = (if f = 0. then "0" else Printf.sprintf "%.0f" f); dt = Option.value dt ~default:xsd_integer; lang = "" }), []
-        else Some (Literal { lex = Rdf_map.float_text f; dt = Option.value dt ~default:xsd_double; lang = "" }), []
+        else Some (Literal { lex = Rdf_kinds.float_text f; dt = Option.value dt ~default:xsd_double; lang = "" }), []
       | Str s -> (
         match dir, o.rdf_direction with
         | Some d, Some "i18n-datatype" ->

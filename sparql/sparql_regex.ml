@@ -20,7 +20,7 @@ let decode s =
   let n = String.length s in
   let out = ref [] and offs = ref [] and i = ref 0 in
   while !i < n do
-    let c, k = Cepheus_rdf.Rdf_term.utf8_at s !i in
+    let c, k = Cepheus_rdf_base.Rdf_term.utf8_at s !i in
     out := (if c < 0 then Char.code s.[!i] else c) :: !out;
     offs := !i :: !offs;
     i := !i + k

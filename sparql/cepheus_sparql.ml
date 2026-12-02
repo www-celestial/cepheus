@@ -4,7 +4,7 @@
 
      Cepheus_sparql.query view "SELECT ?s WHERE { ?s a <http://...> }"      Ok (Rows { vars; rows }) | Ok (Bool _) | Ok (Graph _)
      Cepheus_sparql.answer view text print_string ~format:"json"            the answer written in a results format
-     Cepheus_sparql.update (Cepheus_rdf.backend db) "INSERT DATA { ... }"   one group of the database
+     Cepheus_sparql.update (Cepheus_rdf.backend db, from the library cepheus_rdf) "INSERT DATA { ... }"   one group of the database
      Cepheus_sparql.query ~params:[ "name", Cepheus_sparql.str "Ada" ] view "SELECT ... WHERE { ?p :name ?name }"
                                                                            typed parameters: never text concatenated *)
 
@@ -66,20 +66,20 @@ let media_type = function
   | _ -> "application/octet-stream"
 
 let rdf_syntax = function
-  | "nt" -> Some Cepheus_rdf.Rdf.Ntriples
-  | "ttl" -> Some Cepheus_rdf.Rdf.Turtle
-  | "nq" -> Some Cepheus_rdf.Rdf.Nquads
-  | "trig" -> Some Cepheus_rdf.Rdf.Trig
-  | "rdfxml" | "xml" -> Some Cepheus_rdf.Rdf.Rdfxml
-  | "jsonld" -> Some Cepheus_rdf.Rdf.Jsonld
+  | "nt" -> Some Cepheus_rdf_base.Rdf.Ntriples
+  | "ttl" -> Some Cepheus_rdf_base.Rdf.Turtle
+  | "nq" -> Some Cepheus_rdf_base.Rdf.Nquads
+  | "trig" -> Some Cepheus_rdf_base.Rdf.Trig
+  | "rdfxml" | "xml" -> Some Cepheus_rdf_base.Rdf.Rdfxml
+  | "jsonld" -> Some Cepheus_rdf_base.Rdf.Jsonld
   | _ -> None
 
-let term_rdf (t : term) : Cepheus_rdf.Rdf_term.t =
+let term_rdf (t : term) : Cepheus_rdf_base.Rdf_term.t =
   match t with
-  | Iri i -> Cepheus_rdf.Rdf_term.Iri i
-  | Bnode b -> Cepheus_rdf.Rdf_term.Blank b
-  | Thing x -> Cepheus_rdf.Rdf_term.Blank ("b" ^ string_of_int x)
-  | Lit l -> Cepheus_rdf.Rdf_term.Literal { lex = l.lex; dt = l.dt; lang = l.lang }
+  | Iri i -> Cepheus_rdf_base.Rdf_term.Iri i
+  | Bnode b -> Cepheus_rdf_base.Rdf_term.Blank b
+  | Thing x -> Cepheus_rdf_base.Rdf_term.Blank ("b" ^ string_of_int x)
+  | Lit l -> Cepheus_rdf_base.Rdf_term.Literal { lex = l.lex; dt = l.dt; lang = l.lang }
 
 (* the format of an answer: the one asked if it fits, else JSON for rows and booleans, N-Triples for graphs *)
 let format_for (a : answer) asked =
@@ -95,7 +95,7 @@ let write (a : answer) fmt (out : string -> unit) =
   | Rows r -> (match fmt with "xml" -> W.write_xml out r | "csv" -> W.write_csv out r | "tsv" -> W.write_tsv out r | _ -> W.write_json out r)
   | Bool b -> (match fmt with "xml" -> W.write_xml_bool out b | "csv" -> W.write_csv_bool out b | "tsv" -> W.write_tsv_bool out b | _ -> W.write_json_bool out b)
   | Graph ts ->
-    let w = Cepheus_rdf.writer (Option.get (rdf_syntax fmt)) out in
+    let w = Cepheus_rdf_base.Rdf_out.writer (Option.get (rdf_syntax fmt)) out in
     List.iter (fun (s, p, o) -> w.quad { s = term_rdf s; p = (match p with Iri i -> i | _ -> ""); o = term_rdf o; g = None }) ts;
     w.finish ()
 

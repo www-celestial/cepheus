@@ -3,7 +3,7 @@
    that do not evaluate all their arguments (BOUND, IF, COALESCE, EXISTS, ||, &&) are the evaluator's. *)
 
 module S = Sparql_term
-module T = Cepheus_rdf.Rdf_term
+module T = Cepheus_rdf_base.Rdf_term
 module Re = Sparql_regex
 
 let err = S.error
@@ -127,7 +127,7 @@ let xpath_float_string ~single f =
   else if f = neg_infinity then "-INF"
   else if f = 0. then (if 1. /. f < 0. then "-0" else "0")
   else if Float.abs f >= 1e-6 && Float.abs f < 1e6 then begin
-    let back s = let g = float_of_string s in if single then Cepheus_rdf.Rdf_map.round32 g = f else g = f in
+    let back s = let g = float_of_string s in if single then Cepheus_rdf_base.Rdf_kinds.round32 g = f else g = f in
     let rec find p = let s = Printf.sprintf "%.*f" p f in if p >= 20 || back s then s else find (p + 1) in
     let s = find 0 in
     if String.contains s '.' then begin
@@ -201,7 +201,7 @@ let cast dt (t : S.t) ctx : S.t =
       | _ when from_string () -> (match S.parse_double (ws_trim l.lex) with Some f -> f | None -> err "not a double")
       | _ -> err "no cast to a double"
     in
-    S.of_num (if dt = S.xsd_float then S.F (Cepheus_rdf.Rdf_map.round32 f) else S.Db f)
+    S.of_num (if dt = S.xsd_float then S.F (Cepheus_rdf_base.Rdf_kinds.round32 f) else S.Db f)
   else if dt = S.xsd_date_time || dt = S.xsd_date || dt = S.xsd_time then
     match v with
     | S.Vdt (d, odt) when odt = dt -> ignore d; S.Lit { l with lang = "" }
@@ -301,7 +301,7 @@ let call ctx name (args : S.t list) : S.t =
   | "SHA512", [ t ] -> S.str (Sparql_hash.sha512 (simple_arg t))
   | "STRLANG", [ a; b ] ->
     let s = simple_arg a and l = simple_arg b in
-    if not (Cepheus_rdf.Rdf_map.tag_ok l) then err "not a language tag";
+    if not (Cepheus_rdf_base.Rdf_kinds.tag_ok l) then err "not a language tag";
     S.lit ~lang:l s
   | "STRDT", [ a; d ] -> (
     let s = simple_arg a in

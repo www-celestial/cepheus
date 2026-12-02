@@ -13,22 +13,50 @@
    - Limits: the operations a request may change ([max_changes], 1,000,000 by default: a DELETE of a whole graph past it
      is refused, nothing written), LOAD only through [load] (none by default: no file, no network). *)
 
-open Cepheus
 open Sparql_ast
-module R = Cepheus_rdf
-module M = R.Rdf_map
+module R = Cepheus_rdf_base
+module M = R.Rdf_kinds
 module T = R.Rdf_term
 module S = Sparql_term
 module D = Sparql_data
 module E = Sparql_eval
 module Q = Sparql_query
+module Store = Cepheus.Store
+module Value = Cepheus.Value
+module Resolve = Cepheus.Resolve
+module Schema = Cepheus.Schema
+
+type view = Cepheus.view
+type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
+type op = M.op = Add of int * int * Value.t | Retract of int * int * Value.t | Expect of int * int * Value.t option
+  | Incr of int * int * int * (int * int) option | Delete of int * string
+type cerror = M.error_ = Conflict of string | Invalid of string | Not_unique of string | Damaged of string | Io of string | Busy of string | Closed | Timeout of string
+
+let values = M.values
+let property = M.property
+let prop = M.prop
+let describe (v : view) p = Schema.find v.schema p
+let message = function
+  | Conflict m | Invalid m | Not_unique m | Damaged m | Io m | Busy m | Timeout m -> m
+  | Closed -> "the database is closed"
+
+(* a fork of a view, written with the database's checks, in this process only (as Cepheus.fork) *)
+type fork = { mutable fv : view }
+
+let fork_write f ~why ops : (M.receipt, cerror) result =
+  match Resolve.resolve f.fv ~n:(f.fv.group + 1) ~time:(Cepheus.Disk.real.now ()) ~by:0 ~why ops with
+  | Ok (v', _, temps) -> f.fv <- v'; Ok { M.group = v'.group; things = temps }
+  | Error (Resolve.Conflict m) -> Error (Conflict m)
+  | Error (Resolve.Invalid m) -> Error (Invalid m)
+  | Error (Resolve.Not_unique m) -> Error (Not_unique m)
+  | exception Cepheus.Pages.Unreadable m -> Error (Damaged m)
 
 exception Bad of string
 
 type error =
   | Syntax of int * int * string
   | Refused of string  (* an operation that may not be done: a graph that exists (CREATE), that does not (DROP)... *)
-  | Write of Cepheus.error  (* the database refused the group *)
+  | Write of M.error  (* the database refused the group *)
   | Timeout
   | Limit of string
 
@@ -58,7 +86,6 @@ let default_options =
 
 type summary = { group : int option;  (* None: nothing changed, nothing written *) added : int; removed : int }
 
-let local db = R.backend db
 
 (* the checks no grammar rule makes: none beyond the parser's for now *)
 let check (u : update) = u
@@ -71,9 +98,9 @@ let stop e = raise (Stop e)
 
 type work = {
   vo : M.vocab;
-  fork : Cepheus.db;  (* the fork the operations are applied to *)
+  fork : fork;  (* the fork the operations are applied to *)
   base_max : int;  (* the things of the database's view: higher ids are the fork's own *)
-  mutable ops : Cepheus.op list;  (* every change, in order, newest first, things of the fork *)
+  mutable ops : op list;  (* every change, in order, newest first, things of the fork *)
   mutable count : int;
   mutable added : int;
   mutable removed : int;
@@ -81,7 +108,7 @@ type work = {
   opts : options;
 }
 
-let view w = Cepheus.view w.fork
+let view w = w.fork.fv
 
 let gname_of_node = function Some (Const t) -> (match t with S.Iri s -> Some s | _ -> None) | _ -> None
 
@@ -93,11 +120,11 @@ let prop_for w ~pred kind graph =
   | None -> Hashtbl.replace w.missing (pred, suffix) (M.typ_of kind); None
 
 (* one group of changes on the fork: its new things' ids *)
-let apply w (ops : Cepheus.op list) =
+let apply w (ops : op list) =
   if ops <> [] then begin
     w.count <- w.count + List.length ops;
     if w.count > w.opts.max_changes then stop (Limit (Printf.sprintf "an update of more than %d changes (its group would be too large)" w.opts.max_changes));
-    match Cepheus.write w.fork ~why:w.opts.why ops with
+    match fork_write w.fork ~why:w.opts.why ops with
     | Ok r ->
       let real k = if k < 0 then (match List.assoc_opt k r.things with Some x -> x | None -> k) else k in
       let fix = function
@@ -110,7 +137,7 @@ let apply w (ops : Cepheus.op list) =
   end
 
 (* a builder of one group's operations: new things for new IRIs and blank nodes *)
-type batch = { mutable bops : Cepheus.op list; mutable next : int; iris : (string, int) Hashtbl.t; blanks : (string, int) Hashtbl.t }
+type batch = { mutable bops : op list; mutable next : int; iris : (string, int) Hashtbl.t; blanks : (string, int) Hashtbl.t }
 
 let batch () = { bops = []; next = 0; iris = Hashtbl.create 16; blanks = Hashtbl.create 16 }
 
@@ -363,7 +390,7 @@ let run ?(opts = default_options) (target : M.backend) (text : string) : (summar
     let rec pass k =
       let v = target.view () in
       let w =
-        { vo; fork = Cepheus.fork v; base_max = Store.max_thing v; ops = []; count = 0; added = 0; removed = 0; missing = Hashtbl.create 4; opts }
+        { vo; fork = { fv = Store.fork v }; base_max = Store.max_thing v; ops = []; count = 0; added = 0; removed = 0; missing = Hashtbl.create 4; opts }
       in
       (* an operation refused while properties are missing may only be refused for want of them (a graph its
          operation before did not fill): declared, the request is worked out again *)

@@ -6,7 +6,7 @@
 
 open Sparql_ast
 module S = Sparql_term
-module T = Cepheus_rdf.Rdf_term
+module T = Cepheus_rdf_base.Rdf_term
 
 exception Syntax of int * int * string
 

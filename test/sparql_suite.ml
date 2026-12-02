@@ -295,7 +295,7 @@ let run_update_test feature name g action result =
     (objs g action (ut ^ "graphData"));
   let text = read_file (Option.get (local_of req)) in
   let opts = { U.default_options with base = req; load = (fun iri -> match local_of iri with Some p when Sys.file_exists p -> Ok (syntax_of p, read_file p) | _ -> Error "not a file of the suite") } in
-  let r = U.run ~opts (U.local db) text in
+  let r = U.run ~opts (R.backend db) text in
   let want_default = List.concat_map (fun d -> let f = iri_text d in R.Rdf.parse_string ~base:f (syntax_of (Option.get (local_of f))) (read_file (Option.get (local_of f)))) (objs g result (ut ^ "data")) in
   let want_named =
     List.filter_map

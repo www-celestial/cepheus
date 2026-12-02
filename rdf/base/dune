@@ -1,0 +1,7 @@
+; RDF without the engine: the six syntaxes read and written, the mapping's terms and values, the reads of a view and
+; the setup through a backend; what a program that links no writer (the Cesia package's engine) can link.
+(library
+ (name cepheus_rdf_base)
+ (libraries cepheus unix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
