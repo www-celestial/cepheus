@@ -202,7 +202,9 @@ pas, et les sorties du reasoner :
   (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ... : les faits `owl/` les redisent) ne nomment rien. Un type dont
   la classe est de ces vocabulaires (`owl:Class`, `owl:NamedIndividual`, `owl:Axiom`, ...) déclare une entité et est
   sauté ; une propriété d'objets est une propriété que nomment une restriction, une chaîne ou un axiome de sa
-  description (un chargement décrit chaque prédicat qu'il rencontre). `owl:ReflexiveProperty` et `owl:hasSelf true`
+  description (un chargement décrit chaque prédicat qu'il rencontre). Une expression que les faits `owl/` ne
+  définissent pas (une restriction de données, une cardinalité : un blank node qui n'a que les triples du chargement)
+  est une classe atomique repérée par ces triples, pour que la même restriction écrite deux fois soit une seule classe. `owl:ReflexiveProperty` et `owl:hasSelf true`
   deviennent `owl/Reflexive` et `owl/HasSelf` quand `Dl.setup` les a déclarées avant que les règles du mapping soient
   définies.
 - **Les classes classifiées** sont les classes nommées que nomment les axiomes de l'ontologie. Une classe que seules
@@ -374,9 +376,11 @@ k log₂(m / k) saturations d'au plus m axiomes. Calculée quand on la demande ;
 
 **Les suites de tests d'ELK** : 66 tests de classification et 5 tests de réalisation, du dépôt d'ELK (chacun une
 ontologie en functional syntax, l'écriture d'OWL en forme d'appels de fonctions, et sa taxonomie attendue). Le reasoner
-seul en passe 71 sur 71, sur 1, 4 et 8 domains ; à travers la base (l'ontologie chargée comme des faits, classifiée par
-la règle), 69 : les deux autres emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne
-peut pas nommer. Sur la même suite, à travers l'OWL API (la bibliothèque Java qui lit les ontologies et appelle les
+seul en passe 71 sur 71, sur 1, 4 et 8 domains. À travers la base, par la seule voie qui fait d'un fichier
+d'ontologie des faits (chaque test converti en RDF/XML par l'OWL API dans le harness, chargé par Cepheus_rdf, classifié
+par la règle), 68 : deux emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne peut pas
+nommer, et la conversion de l'OWL API perd l'axiome de DisjointSelf (`DisjointClasses(:A :A)` : elle tient les
+opérandes comme un ensemble, l'axiome n'a donc qu'une classe et ne dit rien). Sur la même suite, à travers l'OWL API (la bibliothèque Java qui lit les ontologies et appelle les
 reasoners ; [mesuré par le harness](benchmarks.md#the-el-reasoner-2026-12-02), le programme de mesure) : ELK 0.6.0 67,
 HermiT 1.4.5 68, Konclude 0.7.0 68, Openllet 2.6.5 63.
 

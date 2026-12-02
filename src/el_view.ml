@@ -216,11 +216,29 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
       not !own
   in
   let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
-  (* an object property of the ontology: a property of links, not of the owl/ vocabulary, the reasoner's or the RDF
-     loader's own *)
+  (* an object property of the ontology: a property of links, not of the owl/ vocabulary or the reasoner's (an RDF
+     load's own link properties count: the middle links of its long chains are) *)
   let role p =
-    if is_link p && not (Hashtbl.mem o.owl_props p || Hashtbl.mem o.loader p || Array.mem p o.outs) then (Hashtbl.replace roles p (); true)
+    if is_link p && not (Hashtbl.mem o.owl_props p || Array.mem p o.outs) then (Hashtbl.replace roles p (); true)
     else false
+  in
+  (* an expression an RDF load left without a defining owl/ fact (a data restriction, a cardinality, ...): a blank
+     node with only the loader's facts, among them a triple of the OWL, RDF or RDFS vocabulary. An atomic class keyed
+     by those facts (the same restriction written twice is one class: structural reasoning), no named class *)
+  let blank = Hashtbl.create 64 in
+  let rdf_expression x =
+    o.iri >= 0
+    &&
+    match Hashtbl.find_opt blank x with
+    | Some k -> k <> None
+    | None ->
+      let own = ref false and w3c = ref false and l = ref [] in
+      Store.iter_facts v x (fun p w ->
+          if names v o p w then own := true
+          else if Hashtbl.mem o.loader p then (w3c := true; l := (p, w) :: !l));
+      let k = if !own || not !w3c then None else Some (String.concat " " (List.map (fun (p, w) -> Printf.sprintf "%d:%d" p w) (List.sort compare !l))) in
+      Hashtbl.replace blank x k;
+      k <> None
   in
   (* an expression's class and the defining facts it reads *)
   let rec cls depth facts x : El_ast.cls =
@@ -228,6 +246,11 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
     else if x = o.nothing then Nothing
     else if anonymous x && depth < 64 then begin
       let c = def (depth + 1) facts x in
+      Hashtbl.replace nodes x c;
+      c
+    end
+    else if rdf_expression x then begin
+      let c = El_ast.Other ("rdf " ^ Option.get (Hashtbl.find blank x)) in
       Hashtbl.replace nodes x c;
       c
     end

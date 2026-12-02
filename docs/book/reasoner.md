@@ -186,7 +186,9 @@ not, and the reasoner's outputs:
   triples of the OWL, RDF and RDFS predicates as loaded (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ...: the `owl/`
   facts say them again) name nothing. A type whose class is of those vocabularies (`owl:Class`,
   `owl:NamedIndividual`, `owl:Axiom`, ...) declares an entity and is skipped; an object property is one that a
-  restriction, a chain or an axiom of its description names (a load describes every predicate it meets).
+  restriction, a chain or an axiom of its description names (a load describes every predicate it meets). An
+  expression the `owl/` facts do not define (a data restriction, a cardinality: a blank node with only the load's
+  triples) is an atomic class keyed by those triples, so that the same restriction written twice is one class.
   `owl:ReflexiveProperty` and `owl:hasSelf true` become `owl/Reflexive` and `owl/HasSelf` when `Dl.setup` declared
   them before the mapping's rules were defined.
 - **The classes classified** are the named classes the ontology's axioms name. A class only the data names (an
@@ -333,9 +335,11 @@ axioms. Computed when asked; nothing is stored at write time.
 | a wrong answer | the suites, and the realisation group by group against a saturation of everything | ELK's tests through the database; 2,000 random ontologies and data of 25 groups each |
 
 **ELK's test suites**: 66 classification tests and 5 realisation tests, from the ELK repository (each an ontology in
-functional syntax and its expected taxonomy). The reasoner alone passes 71 of 71, on 1, 4 and 8 domains; through the
-database (the ontology loaded as facts, classified by the rule), 69: the two others use `owl:topObjectProperty` and
-`owl:bottomObjectProperty`, which the vocabulary cannot name. On the same suite, through the OWL API ([measured by
+functional syntax and its expected taxonomy). The reasoner alone passes 71 of 71, on 1, 4 and 8 domains. Through the
+database, the one way an ontology file becomes facts (each test converted to RDF/XML by the OWL API in the harness,
+loaded by Cepheus_rdf, classified by the rule), 68: two use `owl:topObjectProperty` and `owl:bottomObjectProperty`,
+which the vocabulary cannot name, and the OWL API's conversion drops the axiom of DisjointSelf (`DisjointClasses(:A
+:A)`: it holds the operands as a set, so the axiom has one class and says nothing). On the same suite, through the OWL API ([measured by
 the harness](benchmarks.md#the-el-reasoner-2026-12-02)): ELK 0.6.0 67, HermiT 1.4.5 68, Konclude 0.7.0 68,
 Openllet 2.6.5 63.
 
