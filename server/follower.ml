@@ -28,10 +28,16 @@ type t = {
   hl : Mutex.t;  (* the newest state and the live questions' hub, between the stream and a new watch *)
   mutable hub : Live.hub option;  (* the live questions of this program on this database, evaluated here *)
   mutable last_vseq : int;  (* the number of the newest frame applied *)
+  mutable refused : string option;
+      (* why this program cannot apply the stream: a searchable property, and no full-text search's plugin here *)
   mutable replaced : Store.run list;  (* the runs the last new base replaced: their pages leave the cache again at the next *)
 }
 
 exception Stream of string
+
+(* a group writes a searchable property, which this program cannot apply: it has no full-text search's plugin
+   (Search_hook, which a group's analysis loads at its first need); its reads then go to the server *)
+exception Unsearchable of string
 
 let stream fmt = Printf.ksprintf (fun m -> raise (Stream m)) fmt
 
@@ -128,7 +134,7 @@ let chain t names files =
 let create ~id ~word ~names ~files =
   let t =
     { id; word; built = []; building = Store.empty (); log = []; states = Atomic.make []; sm = Mutex.create (); sc = Condition.create ();
-      dead = false; applied = 0; hl = Mutex.create (); hub = None; last_vseq = 0; replaced = [] }
+      dead = false; applied = 0; hl = Mutex.create (); hub = None; last_vseq = 0; replaced = []; refused = None }
   in
   t.building <- fst (chain t names files);
   t
@@ -152,7 +158,7 @@ let apply ?(applied = ignore) v (first, count, body) ~upto =
     if g.n <> first + k then stream "group %d where %d was expected" g.n (first + k);
     if g.n > !v.group && g.n <= upto then begin
       if g.n <> !v.group + 1 then stream "group %d after %d: a gap" g.n !v.group;
-      v := (try Resolve.replay !v g with Journal.Damaged m -> stream "%s" m);
+      v := (try Resolve.replay !v g with Journal.Damaged m -> stream "%s" m | Search_hook.Unavailable m -> raise (Unsearchable m));
       applied g
     end
   done;
@@ -263,6 +269,10 @@ let view t =
     r
 
 let dead t = t.dead
+
+(* the stream stopped for good: a group this program cannot apply (Unsearchable) *)
+let refuse t m = t.refused <- Some m
+let refused t = t.refused
 
 (* The hub of this program's live questions on the database, made at the first: at the newest state applied, once the
    follower holds the state visible now (a watch never starts from a state older than a read could see) *)

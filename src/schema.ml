@@ -73,7 +73,7 @@ type t = {
   links : link IM.t;
   within : int IM.t;  (* p2 -> p1: the declared pairs (p2 cepheus/within p1) *)
   paired : Bytes.t;  (* by property id: 1 when it is the p1 or the p2 of a declared pair; empty when none *)
-  search : Analyze.lang IM.t;  (* p -> its analyzer: the searchable properties (p cepheus/search "fr") *)
+  search : Lang.lang IM.t;  (* p -> its analyzer: the searchable properties (p cepheus/search "fr") *)
   searched : Bytes.t;  (* by property id: 1 when it is searchable; empty when none is *)
   ix : index option Atomic.t;  (* made at the first use, for this table of properties and links *)
 }
@@ -167,7 +167,7 @@ let[@inline] searched s p = p >= 0 && p < Bytes.length s.searched && Bytes.unsaf
 let set_search s p lang =
   match IM.find_opt p s.search, lang with
   | None, None -> s
-  | Some a, Some b when Analyze.code a = Analyze.code b -> s
+  | Some a, Some b when Lang.code a = Lang.code b -> s
   | _ ->
     let search = match lang with Some l -> IM.add p l s.search | None -> IM.remove p s.search in
     let searched =

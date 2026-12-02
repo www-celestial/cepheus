@@ -669,17 +669,15 @@ let strip s = strip_in (tables ()) s
 
 (* ---- Languages ---- *)
 
-type lang = Fr | En | Simple
+(* the languages are the core's (Lang): their names and the numbers the runs store *)
+type lang = Lang.lang = Fr | En | Simple
 
-let names = [ "fr"; "en"; "simple" ]
-let of_name = function "fr" -> Some Fr | "en" -> Some En | "simple" -> Some Simple | _ -> None
-let name = function Fr -> "fr" | En -> "en" | Simple -> "simple"
-
-(* the numbers stored on disk: never reused for another language *)
-let code = function Fr -> 1 | En -> 2 | Simple -> 3
-let of_code = function 1 -> Some Fr | 2 -> Some En | 3 -> Some Simple | _ -> None
-
-let version = 1
+let names = Lang.names
+let of_name = Lang.of_name
+let name = Lang.name
+let code = Lang.code
+let of_code = Lang.of_code
+let version = Lang.version
 let max_bytes = 1_048_576
 let max_word = 255
 

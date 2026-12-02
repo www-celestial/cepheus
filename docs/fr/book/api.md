@@ -355,9 +355,7 @@ after the retraction: within none
 
 ```ocaml signature
 val search : db -> (int * string) list -> (unit, error) result
-module Search : sig
-  val snippet : ?width:int -> Analyze.lang -> string -> string -> string * (int * int) list
-end
+val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int) list
 ```
 
 `search db [ (notes, "en") ]` rend chaque propriété de texte cherchable dans sa langue, en un seul groupe
@@ -385,9 +383,20 @@ modifications près ; `~` seul : 0 pour 1 ou 2 lettres, 1 de 3 à 5, 2 à partir
 donne la meilleure page (les choses parcourues dans l'ordre de leurs scores, sans trier le reste), et `after` la
 suivante. Le Match d'une vue lit les entrées de la propriété dès que chaque run les tient ; les runs écrits avant la
 déclaration n'en tiennent aucune jusqu'à ce qu'un merge les réécrive (`snapshot` les réécrit tous), et jusque-là le
-Match analyse les faits de la propriété, avec les mêmes lignes et les mêmes scores. `Search.snippet lang query text`
-donne la fenêtre d'au plus `width` octets (200) qui tient le plus de mots trouvés, et leurs intervalles d'octets dans
-cette fenêtre.
+Match analyse les faits de la propriété, avec les mêmes lignes et les mêmes scores. `snippet lang query text` donne la
+fenêtre d'au plus `width` octets (200) qui tient le plus de mots trouvés, et leurs intervalles d'octets dans cette
+fenêtre ; `Lang.of_name "en"` est une langue.
+
+L'analyseur, la construction de l'index et les requêtes sont un plugin, `cepheus_search` (un **plugin** est du code
+chargé dans le programme qui tourne, au moment où il sert), chargé à leur premier usage (le premier groupe qui écrit
+une propriété cherchable, le premier merge de l'une d'elles, le premier Match, le premier `snippet`), si bien qu'un
+programme qui ne cherche jamais n'en tient pas le code. La commande `cepheus` le porte ; un programme OCaml lie la
+bibliothèque `cepheus_plugins` pour le porter comme la commande, ou `cepheus_search` et appelle
+`Cepheus_search.Search.install ()` pour l'avoir dès son départ. Dans un programme qui ne l'a d'aucune de ces façons, un
+groupe qui laisse une propriété cherchable est refusé (`Invalid`, qui dit pourquoi), comme le sont un Match, un
+snapshot et une ouverture dont le journal en a besoin ; son client (`Cepheus_server.Client`) envoie ses Matches au
+serveur, qui y répond, et cesse de suivre une base au premier groupe qui écrit une propriété cherchable (le serveur
+répond à ses lectures à partir de là).
 
 ```ocaml
 open Cepheus
@@ -405,7 +414,7 @@ let () =
   List.iter
     (fun row -> match row with [| x; Money m |] -> Printf.printf "%s %.3f\n" (Value.to_string x) (float m /. 1e6) | _ -> ())
     (Result.get_ok (ask (view db) q));
-  let text, marks = Search.snippet (Option.get (Analyze.of_name "en")) "late payment" "Late payment again: a late fee." in
+  let text, marks = snippet (Option.get (Lang.of_name "en")) "late payment" "Late payment again: a late fee." in
   Printf.printf "%s: %s\n" text (String.concat ", " (List.map (fun (a, z) -> String.sub text a (z - a)) marks));
   match search db [ (notes, "fr") ] with Ok () -> () | Error e -> print_endline (message e)
 ```

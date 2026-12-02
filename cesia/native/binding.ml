@@ -17,6 +17,10 @@ open Cepheus_server
    engine's and would link its threads into the client *)
 module Owl = Cepheus__Owl
 
+(* full-text search's engine (the library cepheus_search), linked into this one: a Match answered here (a fork, a
+   database read locally) and Snippet *)
+let () = Cepheus_search.Search.install ()
+
 (* ---- reading the arguments: a match each, and Cesia's message for a wrong one ---- *)
 
 let int ctx name = function C.Int i -> i | v -> C.need ctx name "an Int" v
@@ -145,9 +149,9 @@ let kind ctx a =
           let search =
             match search with
             | C.Missing -> None
-            | C.Text l when Analyze.of_name l <> None && typ = Value.Ttext -> Some l
+            | C.Text l when Lang.of_name l <> None && typ = Value.Ttext -> Some l
             | C.Text l when typ <> Value.Ttext -> C.panic ctx (Printf.sprintf "%s: %s: search is for a Text, not search = %S" name pname l)
-            | C.Text l -> C.panic ctx (Printf.sprintf "%s: %s: search names a language, %s, not %S" name pname (String.concat ", " Analyze.names) l)
+            | C.Text l -> C.panic ctx (Printf.sprintf "%s: %s: search names a language, %s, not %S" name pname (String.concat ", " Lang.names) l)
             | v -> C.need ctx name "the name of a language for search, as Text(search = \"fr\")" v
           in
           { fname; pname; typ; unique = bool ctx name unique; many = bool ctx name many; link; within; search }
@@ -840,7 +844,7 @@ let question ?(uses = []) ctx name d qv nvars =
         match C.fields match_keys m with
         | [| x; _; _; sc |] ->
           (match var x with Some j -> vtyp.(j) <- Some Value.Tlink | None -> ());
-          (match var sc with Some j -> vtyp.(j) <- Some (Value.Tmoney Search.score_digits) | None -> ())
+          (match var sc with Some j -> vtyp.(j) <- Some (Value.Tmoney Fulltext.score_digits) | None -> ())
         | _ -> ())
       | C.List l when C.length l = 3 -> ignore (pattern_of l)
       | (C.Map m | C.Struct m) when (match C.fields optional_keys m with [| C.List l |] -> C.length l = 3 | _ -> false) ->
@@ -1420,7 +1424,7 @@ let fork ctx a =
           | Ok wops -> (
             let typ_of n = (List.find (fun (d : Schema.prop) -> d.name = n) props).typ in
             match
-              Resolve.search_ops (fun p -> Option.map Analyze.name (Schema.search from.schema p))
+              Resolve.search_ops (fun p -> Option.map Lang.name (Schema.search from.schema p))
                 (List.map (fun (n, l) -> id_of n, n, typ_of n, l) searches)
             with
             | Error m -> refuse "invalid" "%s" m
@@ -1667,13 +1671,14 @@ let snippet ctx a =
   let name = "cepheus.Snippet" in
   let text = text ctx name a.(0) and q = text ctx name a.(1) and lang = text ctx name a.(2) in
   let width = match a.(3) with C.Missing -> 200 | C.Int w when w >= 1 -> w | v -> C.need ctx name "a width of 1 byte or more" v in
-  match Analyze.of_name lang with
-  | None -> failure ctx "invalid" (Printf.sprintf "the languages of a search are %s, not %S" (String.concat ", " Analyze.names) lang)
+  match Lang.of_name lang with
+  | None -> failure ctx "invalid" (Printf.sprintf "the languages of a search are %s, not %S" (String.concat ", " Lang.names) lang)
   | Some l -> (
-    match Search.snippet ~width l q text with
+    match Cepheus.snippet ~width l q text with
     | t, marks ->
       C.ok ctx (C.record ctx snippet_keys [| C.Text t; C.list ctx (Array.of_list (List.map (fun (s, e) -> C.list ctx [| C.Int s; C.Int e |]) marks)) |])
-    | exception Query.Bad m -> failure ctx "invalid" m)
+    | exception Query.Bad m -> failure ctx "invalid" m
+    | exception Search_hook.Unavailable m -> failure ctx "invalid" m)
 
 let watch_field = C.keys [| "Watch" |]
 

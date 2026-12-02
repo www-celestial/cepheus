@@ -20,7 +20,7 @@ let invalid fmt = Printf.ksprintf (fun s -> fail (Invalid s)) fmt
 
 (* What a schema thing is, from its facts in v: a property (a name and a type, the kind its links name, the property
    it is ordered within), a rule (a name and a definition), or nothing yet. *)
-type thing = Prop of Schema.prop * Schema.link option * int option * Analyze.lang option | Rule of string * string | Nothing
+type thing = Prop of Schema.prop * Schema.link option * int option * Lang.lang option | Rule of string * string | Nothing
 
 (* p2 cepheus/within p1, checked on the facts of both property things (p1 may be declared in the same group): both
    one-valued, of one kind, p2 an inline value, whose words keep the order of its values *)
@@ -74,8 +74,8 @@ let read_thing (v : Store.view) p =
         | None -> Ok None
         | Some lw -> (
           let name = Store.text v lw in
-          match Analyze.of_name name with
-          | None -> Error (Printf.sprintf "%s: cepheus/search names a language, %s, not %S" d.name (String.concat ", " Analyze.names) name)
+          match Lang.of_name name with
+          | None -> Error (Printf.sprintf "%s: cepheus/search names a language, %s, not %S" d.name (String.concat ", " Lang.names) name)
           | Some _ when typ <> Value.Ttext -> Error (Printf.sprintf "%s is a %s: cepheus/search is for a text" d.name (Value.typ_name typ))
           | Some l -> Ok (Some l))
       in
@@ -110,7 +110,7 @@ let refresh (v : Store.view) p =
   let schema = install_thing v.schema p (read_thing v p) in
   let v' = { v with schema } in
   let v' = if Schema.within schema p <> Schema.within v.schema p then Store.pairs_reset v' p else v' in
-  let code s = Option.map Analyze.code (Schema.search s p) in
+  let code s = Option.map Lang.code (Schema.search s p) in
   if code schema <> code v.schema then Store.search_reset v' p else v'
 
 let desc (v : Store.view) p =
@@ -554,9 +554,14 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
               if not (is_kind v ix w k) then invalid "%s cannot link to %s things only: #%d links to #%d, which is not one" name l.kind e w)
         | _ -> ())
       touched;
+    (* full-text search needs its plugin (Search_hook): a group that leaves a searchable property is refused in a
+       program without it, a declaration on a property without values too *)
+    if Schema.has_search v.schema then (match Search_hook.ready () with Ok () -> () | Error m -> invalid "%s" m);
     let temps = List.rev_map (fun t -> t, Hashtbl.find temps t) !order in
     Ok ({ v with group = n }, { Group.n; time; by; why; first_new; count_new; changes }, temps)
-  with Fail e -> Error e
+  with
+  | Fail e -> Error e
+  | Search_hook.Unavailable m -> Error (Invalid m)
 
 (* Replay: the resolved changes of a group, from the journal. *)
 let replay (v : Store.view) (g : Group.t) =
@@ -669,7 +674,9 @@ let catch_up ?limit ?stop (v : Store.view) (d : Store.view) (gs : Group.t list) 
       changes;
     let last = List.fold_left (fun n (g : Group.t) -> max n g.n) v.group gs in
     Ok ({ v with group = last }, changes)
-  with Fail e -> Error e
+  with
+  | Fail e -> Error e
+  | Search_hook.Unavailable m -> Error (Conflict m)
 
 let error_message = function
   | Conflict m -> "conflict: " ^ m
@@ -733,6 +740,8 @@ let far = Int32.to_int Int32.min_int
 
 let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
   try
+    (* without full-text search's plugin, the ordinary way, which says why it refuses the group *)
+    if Schema.has_search v0.schema && Result.is_error (Search_hook.ready ()) then raise Slow;
     let ch = !Bulk.chunk in
     (* the chunks of the list: their first cells, found by one walk *)
     let starts = ref [] and nops = ref 0 in
@@ -1216,8 +1225,8 @@ let search_ops current (props : (int * string * Value.typ * string) list) =
   let say m = if !bad = None then bad := Some m in
   List.iter
     (fun (p, name, typ, lang) ->
-      match Analyze.of_name lang with
-      | None -> say (Printf.sprintf "%s: the languages of a search are %s, not %S" name (String.concat ", " Analyze.names) lang)
+      match Lang.of_name lang with
+      | None -> say (Printf.sprintf "%s: the languages of a search are %s, not %S" name (String.concat ", " Lang.names) lang)
       | Some _ when typ <> Value.Ttext -> say (Printf.sprintf "%s is a %s: a search is of a text" name (Value.typ_name typ))
       | Some l -> (
         match Hashtbl.find_opt seen p with
@@ -1226,7 +1235,7 @@ let search_ops current (props : (int * string * Value.typ * string) list) =
         | None -> (
           Hashtbl.add seen p lang;
           match current p with
-          | Some l0 when l0 = Analyze.name l -> ()
+          | Some l0 when l0 = Lang.name l -> ()
           | Some l0 -> say (Printf.sprintf "%s is searchable in %s in this database, not in %s: retract its cepheus/search first" name l0 lang)
           | None -> ops := Add (p, Schema.p_search, Value.Text lang) :: Expect (p, Schema.p_search, None) :: !ops)))
     props;

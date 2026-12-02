@@ -2,7 +2,8 @@
    stemmers, diacritics stripped (the order and the details are in analyze.ml). Every function may be called from
    several domains at once. *)
 
-type lang
+(* the core's languages (Lang) *)
+type lang = Lang.lang = Fr | En | Simple
 
 (* "fr", "en", "simple" *)
 val of_name : string -> lang option

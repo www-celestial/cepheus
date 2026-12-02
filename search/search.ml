@@ -23,7 +23,7 @@ let bad = Query.bad
 
 let k1 = 1.2
 let b = 0.75
-let max_query = 1024
+let max_query = Fulltext.max_query
 let max_clauses = 64
 let max_expansions = 128
 let max_candidates = 512
@@ -233,7 +233,7 @@ let slots (f : fx) (ws : word list) =
   match l with [] -> [] | s0 :: _ -> List.map (fun s -> { s with rel = s.rel - s0.rel }) l
 
 (* a scored set of things: sorted, each its score *)
-type scored = { es : int array; sc : float array }
+type scored = Fulltext.scored = { es : int array; sc : float array }
 
 let empty = { es = [||]; sc = [||] }
 
@@ -456,9 +456,9 @@ let run ?stop (v : Store.view) (fields : (int * float) list) (q : string) =
     let r = List.fold_left inter first rest in
     List.fold_left minus r negs
 
-(* the score as a question gives it: Money of 6 digits (millionths), whose words keep its order *)
-let score_digits = 6
-let score_word s = Float.to_int (Float.round (s *. 1e6))
+(* the score as a question gives it (Fulltext) *)
+let score_digits = Fulltext.score_digits
+let score_word = Fulltext.score_word
 
 (* ---- highlights: the matched words of a text, and its best window ---- *)
 
@@ -521,3 +521,19 @@ let snippet ?(width = 200) lang q text =
     let inside = List.filter_map (fun (a, z) -> if a >= start && z <= stop then Some (a - start, z - start) else None) (Array.to_list ms) in
     String.sub text start (stop - start), inside
   end
+
+(* ---- the plugin's place in the core (Search_hook, Fulltext): installed as this module starts, loaded as the plugin
+   or linked in; a program that links the library calls [install ()], so that the module is linked ---- *)
+
+let install () =
+  Search_hook.install { analyze = Doc.analyze };
+  Fulltext.install
+    { build =
+        (fun disk ~dir ~name v src ~bottom bulk ->
+          let a, t = Sbuild.build disk ~dir ~name v src ~bottom bulk in
+          Sbuild.as_part a, Sbuild.as_part t);
+      parse = (fun q -> ignore (parse q));
+      run = (fun ?stop v fields q -> run ?stop v fields q);
+      snippet = (fun ?width lang q text -> snippet ?width lang q text) }
+
+let () = install ()

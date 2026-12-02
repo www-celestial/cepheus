@@ -1,0 +1,43 @@
+; The plugins of Cepheus (src/plugin.ml), the way a part of it loads on its first use: full-text search's engine
+; (search/). Each is built whole from its own library and none of the program's, linked with only the symbols the
+; runtime's loader asks for exported (on Linux: plugin.map; every other reference bound inside the file, so that its
+; load looks up no symbol), and stripped. A program that links the library cepheus_plugins carries them in its
+; read-only data (carried.c) and registers them as it starts (Carried): the cepheus command, and the tests that load
+; them as it does.
+
+(rule
+ (targets plugin_ldflags)
+ (action
+  (with-stdout-to plugin_ldflags
+   (system "if [ '%{ocaml-config:system}' = linux ]; then printf -- '-ccopt\\n-Wl,--version-script=plugin.map\\n'; fi"))))
+
+(rule
+ (targets cepheus_search.cmxs)
+ (deps
+  plugin.map
+  ../search/cepheus_search.cmxa
+  ../search/cepheus_search.a
+  (glob_files ../search/.cepheus_search.objs/native/*.cmx))
+ (action
+  (progn
+   (run %{ocamlopt} -shared -linkall %{read-lines:plugin_ldflags} -o cepheus_search.cmxs ../search/cepheus_search.cmxa)
+   (run strip cepheus_search.cmxs))))
+
+; its checksum in a header that carried.c includes, so that a new plugin compiles the C file again (a C file of a
+; folder depends on the folder's headers)
+(rule
+ (targets carried.h)
+ (deps cepheus_search.cmxs)
+ (action
+  (with-stdout-to carried.h
+   (progn
+    (echo "/* the plugins that carried.c carries (POSIX cksum):\n")
+    (run cksum cepheus_search.cmxs)
+    (echo "*/\n")))))
+
+(library
+ (name cepheus_plugins)
+ (libraries cepheus unix)
+ (library_flags (-linkall))
+ (foreign_stubs (language c) (names carried) (flags (:standard -O2 -Wall -Wa,-I,plugins -Wa,-I,.)))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

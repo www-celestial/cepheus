@@ -28,9 +28,9 @@
      of the other variables gives a row for each value of e's p, or one row where y is missing (bit y of the mask
      after the variables, below). So the rows are those of the question without it, each once a value, or once.
    - Match (s, x, fields, query): x is a thing whose fields' values match the search query (Search: words, phrases,
-     OR, -words, prefixes, fuzzy words), and s its score (BM25F), a variable computed from x as a Trunc's (numbered
+     OR, -words, prefixes, fuzzy words: the plugin cepheus_search), and s its score (BM25F), a variable computed from x as a Trunc's (numbered
      with them, after the question's variables; -1: no score), Money of 6 digits. The matches are found once a view
-     (Search.run), every matching thing and its score: x's set as an In's (x need be in no pattern), its score read
+     (Fulltext.run), every matching thing and its score: x's set as an In's (x need be in no pattern), its score read
      from x's word as a row is given. At the top only.
    - Trunc (y, x, unit, zone): y is the start of the unit (a day, a month...) of the date x in the zone's local time
      (Zone.trunc): a variable computed from x, as SPARQL's BIND, numbered after the question's variables (vars, vars
@@ -52,6 +52,9 @@ type item =
   | Match of int * int * (int * float) list * string  (** s, x, the fields and their weights, the query *)
 
 let bad = Query.bad
+
+(* full-text search's functions (Fulltext, the plugin cepheus_search): a Match refused when the plugin did not load *)
+let search () = try Fulltext.get () with Search_hook.Unavailable m -> bad "%s" m
 
 let pattern_terms (pt : Query.pattern) = (match pt.e with Var x -> [ x ] | _ -> []) @ (match pt.v with Var x -> [ x ] | _ -> [])
 
@@ -115,7 +118,7 @@ type t = {
   words : (Store.view * (int * Value.t list * int array) list) option Atomic.t;
       (* the words of its Ins' values in the view last asked, found once for all its conjunctions, Nots and windows *)
   matches : mspec array;  (* its Matches, at the top: every conjunction's *)
-  found : (Store.view * Search.scored array) option Atomic.t;  (* their things and scores in the view last asked *)
+  found : (Store.view * Fulltext.scored array) option Atomic.t;  (* their things and scores in the view last asked *)
 }
 
 let max_prefix = 1024
@@ -280,7 +283,7 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
   let matches = Array.of_list (List.filter_map (function Match (_, x, fields, query) -> Some { mx = x; fields; query } | _ -> None) extra) in
   if Array.length matches > 4 then bad "a question takes at most 4 Matches, not %d" (Array.length matches);
   (* a Match's query read now, so that a malformed one is refused before any work *)
-  Array.iter (fun m -> ignore (Search.parse m.query); if m.fields = [] then bad "a Match names one field at least") matches;
+  Array.iter (fun m -> (search ()).parse m.query; if m.fields = [] then bad "a Match names one field at least") matches;
   let add c (a : item list) =
     List.fold_left
       (fun c -> function
@@ -339,7 +342,7 @@ let found_of ?stop (t : t) (v : Store.view) =
   match Atomic.get t.found with
   | Some (v', f) when v' == v -> f
   | _ ->
-    let f = Array.map (fun m -> Search.run ?stop v m.fields m.query) t.matches in
+    let f = Array.map (fun m -> (search ()).run ?stop v m.fields m.query) t.matches in
     Atomic.set t.found (Some (v, f));
     f
 
@@ -475,7 +478,7 @@ let dense ?range ?words ?stop (v : Store.view) (t : t) (c : conj) =
   in
   let window = match words with Some (x, ws) -> [ (dense.(x), ws) ] | None -> [] in
   let less = List.map (fun (x, y, strict) -> { Query.lx = V dense.(x); ly = V dense.(y); strict }) c.less in
-  let found = if Array.length t.matches = 0 then [] else Array.to_list (Array.mapi (fun i m -> dense.(m.mx), (found_of ?stop t v).(i).Search.es) t.matches) in
+  let found = if Array.length t.matches = 0 then [] else Array.to_list (Array.mapi (fun i m -> dense.(m.mx), (found_of ?stop t v).(i).Fulltext.es) t.matches) in
   q, dense, back, window @ List.map (fun (x, l) -> dense.(x), words_of t v x l) c.ins @ List.map (fun (x, p) -> dense.(x), prefix x p) c.prefixes @ found, less
 
 (* the rows of a binding [b] (of [vars + 1] words, its mask 0) with its Optionals bound, each given to [step]: a row
@@ -615,11 +618,11 @@ let ranked ?stop (t : t) (v : Store.view) ~vars (computed : item list) y =
       Array.iteri (fun i m -> if !k < 0 && m.mx = x && m.fields = fields && m.query = query then k := i) t.matches;
       match !k with
       | -1 -> None
-      | k -> Some (x, fun () -> let r = (found_of ?stop t v).(k) in r.Search.es, Array.map Search.score_word r.sc))
+      | k -> Some (x, fun () -> let r = (found_of ?stop t v).(k) in r.Fulltext.es, Array.map Fulltext.score_word r.sc))
     | _ -> None
 
-(* their types: a Trunc's a date, a score money of Search.score_digits *)
-let computed_typs items = Array.of_list (List.map (function Match _ -> Value.Tmoney Search.score_digits | _ -> Value.Tdate) items)
+(* their types: a Trunc's a date, a score money of Fulltext.score_digits *)
+let computed_typs items = Array.of_list (List.map (function Match _ -> Value.Tmoney Fulltext.score_digits | _ -> Value.Tdate) items)
 
 (* The Truncs of a question of [vars] variables of types [ty] (a variable of the question when [outer]), checked:
    each (x, its function of x's word); the i-th gives variable vars + i. Raises Query.Bad. *)
@@ -638,10 +641,10 @@ let derived ?(name = Printf.sprintf "variable %d") ?found ~vars ~(outer : int ->
             | Some f ->
               (* the score of thing w: a binary search of the Match's things, made once a view *)
               x, (fun w ->
-                  let (r : Search.scored) = (f ()).(k) in
+                  let (r : Fulltext.scored) = (f ()).(k) in
                   let lo = ref 0 and hi = ref (Array.length r.es) in
                   while !lo < !hi do let m = (!lo + !hi) lsr 1 in if r.es.(m) < w then lo := m + 1 else hi := m done;
-                  if !lo < Array.length r.es && r.es.(!lo) = w then Search.score_word r.sc.(!lo) else 0))
+                  if !lo < Array.length r.es && r.es.(!lo) = w then Fulltext.score_word r.sc.(!lo) else 0))
          | Trunc (y, x, unit, zone) ->
            if y <> vars + i then bad "Trunc gives variable %d, not %d: its variables come after the question's (%d to %d), in the order of the Truncs" (vars + i) y vars (vars + i);
            if vars + i >= max_optional_var then bad "a question with Trunc has at most %d variables and Truncs" max_optional_var;

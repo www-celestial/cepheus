@@ -1169,11 +1169,11 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
   let pairs = if fmt = 9 then [||] else pairs and pcap = if fmt = 9 then [||] else pcap in
   (* the search entries (format 11), made first: their sections' rooms are their sizes *)
   let sa, st =
-    if fmt >= 11 && Schema.has_search v.schema then Sbuild.build disk ~dir ~name:(name lo v.group) v src ~bottom bulk
-    else Sbuild.part disk "", Sbuild.part disk ""
+    if fmt >= 11 && Schema.has_search v.schema then (Fulltext.get ()).build disk ~dir ~name:(name lo v.group) v src ~bottom bulk
+    else Fulltext.no_part, Fulltext.no_part
   in
-  let ra = { ra with pairs = (if fmt = 9 then 0 else proom pcap); search = Sbuild.size sa }
-  and rt = { rt with pairs = (if fmt = 9 then 0 else proom (if bottom then Array.map (fun _ -> 0) pcap else pcap)); search = Sbuild.size st } in
+  let ra = { ra with pairs = (if fmt = 9 then 0 else proom pcap); search = sa.size }
+  and rt = { rt with pairs = (if fmt = 9 then 0 else proom (if bottom then Array.map (fun _ -> 0) pcap else pcap)); search = st.size } in
   let la =
     Store.layout ~at:0 ~n:0 ~ne ~k:0 ~k_cap:a_kcap ~np ~ns ~sblob:!sblob ~hbits ~vb_cap:a_vb ~vwords:a_vw ~vm_blocks:a_vm ra ()
   in
@@ -1205,7 +1205,7 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     { disk; fd; unforced = 0; busy; len; map; crcs; next = 0; pg; admit = bulk.n = 0; open_pages = Hashtbl.create 16;
       done_pages = []; ndone = 0; wbuf = Bytes.create (batch * Pages.size); free = [] }
   in
-  let failed () = Sbuild.close sa; Sbuild.close st; (try disk.close fd with Disk.Io _ -> ()); (try disk.remove tmp with Disk.Io _ -> ()) in
+  let failed () = sa.close (); st.close (); (try disk.close fd with Disk.Io _ -> ()); (try disk.remove tmp with Disk.Io _ -> ()) in
   let ca = columns o la caps_a and ct = columns o lt caps_t in
   let ta =
     tblocks ~np ~cols:(let c, _, _ = ca in c) (stream o la.o_erank (8 * (Store.blocks ne + 1)))
@@ -1567,11 +1567,11 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     end;
     (* ---- the search entries (format 11), from their spools ---- *)
     List.iter
-      (fun ((l : Store.base), (r : Store.rooms), x) ->
+      (fun ((l : Store.base), (r : Store.rooms), (x : Fulltext.part)) ->
         let s = stream o l.o_search r.search in
-        Sbuild.emit x (fun b off n -> put_sub s b off n);
+        x.emit (fun b off n -> put_sub s b off n);
         close s;
-        Sbuild.close x)
+        x.close ())
       [ la, ra, sa; lt, rt, st ];
     if Hashtbl.length o.open_pages <> 0 then invalid_arg "Snapshot.merge: a page was left unwritten";
     flush o;
@@ -1907,7 +1907,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
             let p = e 0 and m = e 3 and at = e 4 in
             if p < Schema.first_prop || p >= Schema.first_thing || p <= !last_p then sf "name no property in order";
             last_p := p;
-            if Analyze.of_code (e 1) = None then sf "name no analyzer";
+            if Lang.of_code (e 1) = None then sf "name no analyzer";
             if m < 0 || at <> 16 + (64 * q) + (64 * !segs) || at + (64 * m) > h then sf "have their segments out of their room";
             segs := !segs + m;
             let prev_hi = ref (-1) in

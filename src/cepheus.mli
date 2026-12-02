@@ -159,18 +159,29 @@ val within : db -> (int * int) list -> (unit, error) result
 
     A text property declared searchable in a language ([search db [ (notes, "fr") ]]: the fact [p cepheus/search "fr"]
     of its property thing) has, in every run (run format 11) and in the delta, an index of the words of its values:
-    for each word (its stem, folded: [Analyze]), the things whose values hold it, with the word's occurrences, the
+    for each word (its stem, folded), the things whose values hold it, with the word's occurrences, the
     document's length and the words' positions. A question finds the things whose values hold words with
     [Question.Match], ranked by BM25. Each write of the property analyses the thing's values; a write of any other
     property pays nothing. The index serves a question once every run holds it: runs written before the declaration
     hold none until a merge rewrites them ({!snapshot} rewrites them all); until then a Match reads the property's
-    facts and analyses them, with the same rows and the same scores, slower. *)
+    facts and analyses them, with the same rows and the same scores, slower.
+
+    The analyzer, the index's build and the queries are a plugin, loaded by their first use ({!Search_hook}): the
+    [cepheus] command carries it, as does a program that links the library [cepheus_plugins]; a program that links the
+    library [cepheus_search] and calls [Cepheus_search.Search.install ()] has it from its start. In a program that has
+    it neither way, a group that leaves a searchable property is refused ([Invalid], saying why), as are a Match, a
+    {!snapshot} and an {!open_} whose journal needs it. *)
 
 val search : db -> (int * string) list -> (unit, error) result
 (** [search db [ (notes, "fr") ]]: each text property made searchable in its language ("fr", "en" or "simple": no
     stop word, no stemming), in one group (those declared already are left). {!Invalid} when a property is none, a
     system one or not a text, or the language is unknown, or the property is searchable in another language already
     (a change is a migration: write [Retract (p, Schema.p_search, Text lang)] first, then declare it again). *)
+
+val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int) list
+(** [snippet lang query text]: the window of at most [width] bytes of [text] (200; the whole text when it is shorter),
+    cut at words, that holds the most words the query matches in the language ([Lang.of_name "en"]), and their byte
+    spans in it, from its start. Raises [Search_hook.Unavailable] when the search's plugin did not load. *)
 
 (** {1 Rules}
 
@@ -447,16 +458,16 @@ val notes : db -> string list
 val open_on : Disk.t -> string -> (db, error) result
 (** [open_] on another disk (the simulated one). *)
 
-module Analyze = Analyze
 module Bulk = Bulk
-module Fuzzy = Fuzzy
+module Fulltext = Fulltext
+module Lang = Lang
 module Postings = Postings
-module Sbuild = Sbuild
-module Search = Search
+module Search_hook = Search_hook
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
 module El_hook = El_hook
+module Plugin = Plugin
 module Engine = Engine
 module Group = Group
 module Pack = Pack

@@ -108,6 +108,7 @@ let get () =
                   match e with
                   | Plugin.Other_build e -> e ^ ": it is not of this build of Cepheus; install the " ^ file ^ " built with this program"
                   | Plugin.Failed e -> e
+                  | Plugin.Not_carried -> Plugin.message Plugin.Not_carried
                 in
                 failed := Some (refusal (path ^ ": " ^ e));
                 raise (Refused (Option.get !failed))))))

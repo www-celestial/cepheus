@@ -48,7 +48,7 @@
 (executable
  (name fbench)
  (modules fbench)
- (libraries cepheus unix threads.posix)
+ (libraries cepheus cepheus_search unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 

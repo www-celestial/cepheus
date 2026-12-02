@@ -4,6 +4,7 @@
    that every term, list, count and score in search-layout.svg is the engine's. *)
 
 open Cepheus
+open Cepheus_search
 open Draw
 
 let ok = function Ok r -> r | Error e -> failwith (message e)
@@ -17,6 +18,7 @@ let notes =
     "Payment promised for next week, after a late validation by the bank." ]
 
 let draw docs =
+  Cepheus_search.Search.install ();
   let db = fork empty in
   let[@warning "-8"] (Ok [ p ]) = declare db [ prop "invoice/notes" Ttext ] in
   ok (search db [ (p, "en") ]);

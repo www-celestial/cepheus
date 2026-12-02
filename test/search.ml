@@ -7,6 +7,9 @@
    one. *)
 
 open Cepheus
+open Cepheus_search
+
+let () = Search.install ()
 module C = Check
 
 let vocab =
@@ -27,7 +30,7 @@ let expected (v : Store.view) p lang =
   Store.iter_holders v p (fun e -> es := e :: !es);
   List.iter
     (fun e ->
-      match Postings.analyze lang (Store.field_texts v e p) with
+      match Doc.analyze lang (Store.field_texts v e p) with
       | None -> ()
       | Some d ->
         Array.iteri

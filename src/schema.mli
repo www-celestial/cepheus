@@ -31,7 +31,7 @@ val p_within : int
 
 val p_search : int
 (** [cepheus/search], 10: on a text property, the language its values are searched in (Text(search = "fr")): a text,
-    an analyzer's name ([Analyze.of_name]). The words of its values are then an index of the runs (run format 11, a
+    an analyzer's name ([Lang.of_name]). The words of its values are then an index of the runs (run format 11, a
     section [search]) and of the delta (Postings): Match finds the things whose values hold words, ranked. Known to
     every database, as [cepheus/within]; no group 1 declares it. *)
 
@@ -115,15 +115,15 @@ val set_within : t -> int -> int option -> t
 
 (** {1 Search: a text property's index of words} *)
 
-val search : t -> int -> Analyze.lang option
+val search : t -> int -> Lang.lang option
 (** [search s p]: the analyzer of p's index, if p is searchable. *)
 
 val has_search : t -> bool
-val searches : t -> (int * Analyze.lang) list
+val searches : t -> (int * Lang.lang) list
 val searched : t -> int -> bool
 (** Is the property searchable: one test of a byte. *)
 
-val set_search : t -> int -> Analyze.lang option -> t
+val set_search : t -> int -> Lang.lang option -> t
 
 type index = private {
   pkind : int array;  (** by property id: its kind's number, -1 for no property *)

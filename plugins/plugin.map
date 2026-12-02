@@ -1,0 +1,14 @@
+/* The symbols a native plugin exports (ld's version script): those OCaml's loader asks for by name
+   (caml_natdynlink_open, _register, _run: the header, each unit's frametable, gc_roots, code_begin, code_end and
+   entry); every other symbol stays inside the file, its references bound there. Used on Linux by every plugin: those
+   the command carries (plugins/dune) and the Cesia client's engine (cesia/native/dune). */
+{
+  global:
+    caml_plugin_header;
+    caml*.frametable;
+    caml*.gc_roots;
+    caml*.code_begin;
+    caml*.code_end;
+    caml*.entry;
+  local: *;
+};

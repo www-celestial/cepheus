@@ -7,7 +7,7 @@
 (executables
  (names unit sim wal_sim exhaustive crash bank seats reasoning rulechange owl search)
  (modules unit sim wal_sim exhaustive crash bank seats reasoning rulechange owl search)
- (libraries cepheus check unix threads.posix)
+ (libraries cepheus cepheus_search check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
@@ -35,7 +35,8 @@
  (alias runtest)
  (action (run %{exe:sim.exe} --seeds 200)))
 
-; the documentation's examples: every ```ocaml block of README.md and docs/book/*.md, compiled and run (test/extract.ml)
+; the documentation's examples: every ```ocaml block of README.md and docs/book/*.md, compiled and run (test/extract.ml);
+; the program carries the plugins (cepheus_plugins), so that the search's example finds its engine through its plugin
 (executable
  (name extract)
  (modules extract))
@@ -48,7 +49,7 @@
 (executable
  (name examples)
  (modules examples example_runner)
- (libraries cepheus cepheus_vault cepheus_rdf unix threads.posix)
+ (libraries cepheus cepheus_vault cepheus_rdf cepheus_plugins unix threads.posix)
  (flags (:standard -w +a-4-9-26-27-32..42-44-45-50-60-70)))
 
 ; the reasoner's example classifies through its plugin, at its place in the build (lib/cepheus/)
@@ -60,9 +61,25 @@
 (executables
  (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
  (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
- (libraries cepheus cepheus_server cepheus_vault check unix threads.posix)
+ (libraries cepheus cepheus_server cepheus_vault cepheus_search check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; full-text search as a plugin: this program links no search engine and carries the plugin as the cepheus command does
+; (cepheus_plugins); Serve (test/serve.ml) copied in as Search_serve
+(rule (copy serve.ml search_serve.ml))
+
+(executable
+ (name search_plugin)
+ (modules search_plugin search_serve)
+ (libraries cepheus cepheus_server cepheus_plugins check unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+(rule
+ (alias runtest)
+ (deps ../bin/main.exe)
+ (action (run %{exe:search_plugin.exe})))
 
 (rule
  (alias runtest)
@@ -113,7 +130,7 @@
 (executable
  (name analyze_test)
  (modules analyze_test)
- (libraries cepheus unix)
+ (libraries cepheus cepheus_search unix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 

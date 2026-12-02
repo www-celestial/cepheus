@@ -2835,9 +2835,9 @@ let[@inline never] search_after v e p =
   | None -> v
   | Some lang ->
     let d = v.delta in
-    let pd = match IM.find_opt p d.dft with Some pd when Analyze.code pd.lang = Analyze.code lang -> pd | _ -> Postings.dprop lang in
-    let vdoc = Postings.analyze lang (field_texts v e p) in
-    let pd, changed = Postings.update pd e ~rdoc:(fun () -> Postings.analyze lang (field_texts { v with delta = empty_delta } e p)) vdoc in
+    let pd = match IM.find_opt p d.dft with Some pd when Lang.code pd.lang = Lang.code lang -> pd | _ -> Postings.dprop lang in
+    let vdoc = Search_hook.analyze lang (field_texts v e p) in
+    let pd, changed = Postings.update pd e ~rdoc:(fun () -> Search_hook.analyze lang (field_texts { v with delta = empty_delta } e p)) vdoc in
     let dft = if Postings.IMap.is_empty pd.docs && Postings.SMap.is_empty pd.terms then IM.remove p d.dft else IM.add p pd d.dft in
     { v with delta = { d with dft; dn = d.dn + changed } }
 
@@ -3262,13 +3262,13 @@ let part_list b k t =
 (* Does every run of v hold p's entries in [lang] at this version (each run written while p was searchable in it):
    then a search reads them; else it reads p's facts *)
 let search_ready v p lang =
-  let code = Analyze.code lang in
+  let code = Lang.code lang in
   Array.for_all
     (fun r ->
       let k = sr_find r.a p in
       (* part t's entry may be missing: a bottom run's, rebuilt, retracts nothing *)
-      k >= 0 && sr_entry r.a k 1 = code && sr_entry r.a k 2 = Analyze.version
-      && (let k = sr_find r.t p in k < 0 || (sr_entry r.t k 1 = code && sr_entry r.t k 2 = Analyze.version)))
+      k >= 0 && sr_entry r.a k 1 = code && sr_entry r.a k 2 = Lang.version
+      && (let k = sr_find r.t p in k < 0 || (sr_entry r.t k 1 = code && sr_entry r.t k 2 = Lang.version)))
     v.runs
 
 let delta_search v p = IM.find_opt p v.delta.dft

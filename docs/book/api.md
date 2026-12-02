@@ -342,9 +342,7 @@ after the retraction: within none
 
 ```ocaml signature
 val search : db -> (int * string) list -> (unit, error) result
-module Search : sig
-  val snippet : ?width:int -> Analyze.lang -> string -> string -> string * (int * int) list
-end
+val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int) list
 ```
 
 `search db [ (notes, "en") ]` makes each text property searchable in its language, in one group (`~why:"cepheus:
@@ -366,8 +364,17 @@ from 6). A Match is at the top of `items`; the rest of the question joins x as a
 descending with `limit` gives the best page (the things walked in their scores' order, no sort of the rest), and
 `after` the next one. A view's Match reads the property's entries once every run holds them; runs written before the
 declaration hold none until a merge rewrites them (`snapshot` rewrites them all), and until then the Match analyses
-the property's facts, with the same rows and the same scores. `Search.snippet lang query text` gives the window of at
-most `width` bytes (200) that holds the most matched words, and their byte spans in it.
+the property's facts, with the same rows and the same scores. `snippet lang query text` gives the window of at most
+`width` bytes (200) that holds the most matched words, and their byte spans in it; `Lang.of_name "en"` is a language.
+
+The analyzer, the index's build and the queries are a plugin, `cepheus_search`, loaded by their first use (the first
+group that writes a searchable property, the first merge of one, the first Match, the first `snippet`), so that a
+program that never searches holds none of its code. The `cepheus` command carries it; an OCaml program links the
+library `cepheus_plugins` to carry it as the command does, or `cepheus_search` and calls
+`Cepheus_search.Search.install ()` to have it from its start. In a program that has it neither way, a group that leaves
+a searchable property is refused (`Invalid`, saying why), as are a Match, a snapshot and an open whose journal needs
+it; its client (`Cepheus_server.Client`) sends its Matches to the server, which answers them, and stops following a
+database at the first group that writes a searchable property (the server answers its reads from then on).
 
 ```ocaml
 open Cepheus
@@ -385,7 +392,7 @@ let () =
   List.iter
     (fun row -> match row with [| x; Money m |] -> Printf.printf "%s %.3f\n" (Value.to_string x) (float m /. 1e6) | _ -> ())
     (Result.get_ok (ask (view db) q));
-  let text, marks = Search.snippet (Option.get (Analyze.of_name "en")) "late payment" "Late payment again: a late fee." in
+  let text, marks = snippet (Option.get (Lang.of_name "en")) "late payment" "Late payment again: a late fee." in
   Printf.printf "%s: %s\n" text (String.concat ", " (List.map (fun (a, z) -> String.sub text a (z - a)) marks));
   match search db [ (notes, "fr") ] with Ok () -> () | Error e -> print_endline (message e)
 ```

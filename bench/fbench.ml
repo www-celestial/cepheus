@@ -16,6 +16,9 @@
                                           --memory on a fork in memory (no disk, no fsync: the CPU's cost alone). *)
 
 open Cepheus
+open Cepheus_search
+
+let () = Search.install ()
 
 let ok what = function Ok x -> x | Error e -> failwith (what ^ ": " ^ message e)
 

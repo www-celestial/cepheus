@@ -297,7 +297,7 @@ let rec get_item depth r =
     if n < 1 || n > 16 then raise (Malformed "a Match names 1 to 16 fields");
     let fields = List.init n (fun _ -> let p = Codec.get_varint r in p, Int64.float_of_bits (Codec.get_u64 r)) in
     let q = Codec.get_string r in
-    if String.length q > Search.max_query then raise (Malformed "a Match's query is too long");
+    if String.length q > Fulltext.max_query then raise (Malformed "a Match's query is too long");
     Match (s, x, fields, q)
   | _ -> raise (Malformed "an operator this server does not know")
 

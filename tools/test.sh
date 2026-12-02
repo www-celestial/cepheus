@@ -113,6 +113,9 @@ step 2 $b/live_sim.exe --seeds "${LIVE_SEEDS:-100}"
 step 2 $b/questions.exe --seeds "${QUESTION_SEEDS:-300}"
 step 4 env CEPHEUS_TMP="$tmp" $b/pairs.exe --seeds "${PAIR_SEEDS:-300}"
 step 1 $b/analyze_test.exe --data test/data
+# full-text search as a plugin (cepheus_search, carried by the cepheus command): loaded at its first use only, once
+# whatever domains ask, a program carrying none, its file sealed, another build or OCaml, a copy of cepheus serving
+step 1 env CEPHEUS_TMP="$tmp" $b/search_plugin.exe
 step 2 $b/search.exe --seeds "${SEARCH_SEEDS:-100}"
 # the parts of reports: time zones against the C library's and PostgreSQL's, exact sums, bags, selection
 step 1 $b/reports.exe

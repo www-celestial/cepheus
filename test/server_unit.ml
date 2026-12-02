@@ -8,6 +8,10 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 open Cepheus_server
+
+(* the Matches of these tests: the search engine linked in, as a program that searches does *)
+let () = Cepheus_search.Search.install ()
+
 module C = Check
 
 let check = C.check

@@ -417,6 +417,8 @@ let follow_loop fc fol () =
      done
    with
    | Exit | Broken _ | Unix.Unix_error _ -> ()
+   (* a searchable property, and no full-text search's plugin here: the reads go to the server from now on *)
+   | Follower.Unsearchable m -> Follower.refuse fol m
    | e -> prerr_endline ("cepheus client: local reads stopped: " ^ Printexc.to_string e));
   Follower.stop fol;
   fclose fc
@@ -474,6 +476,7 @@ let follow c handle =
    stopped (its server restarted) is made again, at most every 100 ms while it fails *)
 let local_view c db =
   match db.local with
+  | Some f when Follower.refused f <> None -> db.local <- None; db.wants_local <- false; None
   | Some f when not (Follower.dead f) -> Follower.view f
   | _ when db.wants_local && Unix.gettimeofday () >= db.retry_at -> (
     (* a token that may not read every kind is never followed: its reads stay at the server *)
@@ -558,9 +561,15 @@ let get c db thing =
     | Wire.Facts f -> Ok (f.group, f.facts)
     | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" }))
 
+(* a question with a Match is answered here only when this program has full-text search's plugin (Search_hook): else
+   the server answers it *)
+let local_for c db extra =
+  if List.exists (function Question.Match _ -> true | _ -> false) extra && Result.is_error (Search_hook.ready ()) then None
+  else local_view c db
+
 let find c db ?(select = Wire.Give [||]) ?(extra = []) ?(order = Top.none) ?timeout query =
   let ms = timeout_ms timeout in
-  match local_view c db with
+  match local_for c db extra with
   | Some v -> (
     match Answer.answer ~order ~extra ?stop:(local_stop timeout) v query select with
     | a ->

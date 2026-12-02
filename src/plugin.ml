@@ -26,8 +26,8 @@ external ndl_getmap : unit -> global list = "caml_natdynlink_getmap"
 (* Config.cmxs_magic_number of OCaml 5.5: another OCaml writes other headers, which this reading would get wrong *)
 let magic = "Caml1999D037"
 
-(* why a plugin did not load: made by another build (or OCaml), or it failed *)
-type error = Other_build of string | Failed of string
+(* why a plugin did not load: made by another build (or OCaml), or it failed, or the program does not carry it *)
+type error = Other_build of string | Failed of string | Not_carried
 
 (* the units of the plugins loaded so far, and the file of each: a later plugin is checked against them too *)
 let loaded : (string, global * string) Hashtbl.t = Hashtbl.create 16
@@ -84,3 +84,43 @@ let load path =
          | () -> Ok ()
          | exception e -> Error (Failed ("its initialisation raised " ^ Printexc.to_string e)))
     end
+
+(* ---- the plugins a program carries: the one way a plugin comes to it ----
+
+   A plugin's bytes are inside the program that uses it (the cepheus command carries full-text search's engine: the
+   library cepheus_plugins, plugins/), in its read-only data, which no start touches. At its first use the
+   plugin becomes a file for the loader (Linux: a memfd sealed against any write; elsewhere a file of the temporary
+   folder, mode 0600, removed once loaded), then [load] checks and runs it. So nothing is installed beside the program,
+   no file another user could change is ever mapped, and no plugin of another build can be found: a program carries
+   those of its own build. A program that carries none (an OCaml program of yours, most tests) has none, and the code
+   that needs one says so. *)
+
+(* by name ("cepheus_search"): the plugin's file, made now, and what to do once it is loaded; set by a
+   program that carries plugins, as it starts *)
+let carried : (string -> (string * (unit -> unit)) option) ref = ref (fun _ -> None)
+
+let m = Mutex.create ()
+let results : (string, (unit, error) result * float) Hashtbl.t = Hashtbl.create 4
+
+(* [ensure name]: the plugin loaded, once a process whatever domain or thread asks, and the seconds its load took; a
+   refusal is kept and said again, never a second load *)
+let ensure name =
+  Mutex.protect m (fun () ->
+      match Hashtbl.find_opt results name with
+      | Some r -> r
+      | None ->
+        let t0 = Unix.gettimeofday () in
+        let r =
+          match !carried name with
+          | exception e -> Error (Failed ("its file could not be made: " ^ Printexc.to_string e))
+          | None -> Error Not_carried
+          | Some (path, release) -> Fun.protect ~finally:release (fun () -> load path)
+        in
+        let r = r, Unix.gettimeofday () -. t0 in
+        Hashtbl.replace results name r;
+        r)
+
+let message = function
+  | Not_carried -> "this program does not carry it"
+  | Other_build m -> m ^ ": it is not of this build of Cepheus"
+  | Failed m -> m

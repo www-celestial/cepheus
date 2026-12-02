@@ -1,13 +1,13 @@
-module Analyze = Analyze
 module Bulk = Bulk
-module Fuzzy = Fuzzy
+module Fulltext = Fulltext
+module Lang = Lang
 module Postings = Postings
-module Sbuild = Sbuild
-module Search = Search
+module Search_hook = Search_hook
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
 module El_hook = El_hook
+module Plugin = Plugin
 module Engine = Engine
 module Group = Group
 module Pack = Pack
@@ -130,7 +130,7 @@ let rec search db props =
   | Some (p, _) -> Error (Invalid (Printf.sprintf "no property %d" p))
   | None -> (
     let d p = Option.get (Schema.find v.schema p) in
-    match Resolve.search_ops (fun p -> Option.map Analyze.name (Schema.search v.schema p)) (List.map (fun (p, l) -> p, (d p).name, (d p).typ, l) props) with
+    match Resolve.search_ops (fun p -> Option.map Lang.name (Schema.search v.schema p)) (List.map (fun (p, l) -> p, (d p).name, (d p).typ, l) props) with
     | Error m -> Error (Invalid m)
     | Ok [] -> Ok ()
     | Ok ops -> (
@@ -138,6 +138,8 @@ let rec search db props =
       | Ok _ -> Ok ()
       | Error (Conflict _) -> search db props (* another writer declared one of them meanwhile: read again *)
       | Error e -> Error e))
+
+let snippet ?width lang q text = (Fulltext.get ()).snippet ?width lang q text
 
 let rec declare db props =
   match Resolve.declare (view db) props with

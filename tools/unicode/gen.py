@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/unicode_tables.ml, the Unicode data of the text analyzer (src/analyze.ml), from the Unicode Character
+"""Writes search/unicode_tables.ml, the Unicode data of the text analyzer (search/analyze.ml), from the Unicode Character
 Database 16.0.0.
 
 Usage: python3 -I tools/unicode/gen.py UCD_DIR OUT.ml [--expect DIR]

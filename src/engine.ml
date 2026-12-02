@@ -522,7 +522,9 @@ let snapshot t =
     match if t.working.group > t.merged || Array.length t.working.runs > 1 then compact t with
     | () -> Ok ()
     | exception Disk.Io m -> Error (Io m)
-    | exception Pages.Unreadable m -> Error (Damaged m))
+    | exception Pages.Unreadable m -> Error (Damaged m)
+    (* a database with a searchable property, in a program without full-text search's plugin: no merge *)
+    | exception Search_hook.Unavailable m -> Error (Invalid m))
 
 let random_id disk =
   (* 16 bytes from the kernel; on a simulated disk, from its clock (a test's databases differ by directory) *)
@@ -670,6 +672,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
       | Journal.Damaged m | Pages.Unreadable m -> release (); Error (Damaged m)
       | Disk.Io m -> release (); Error (Io m)
       | Refused m -> release (); Error (Busy m)
+      | Search_hook.Unavailable m -> release (); Error (Invalid m)
   with
   | Disk.Io m -> Error (Io m)
   | Journal.Damaged m -> Error (Damaged m)

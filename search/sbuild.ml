@@ -785,8 +785,8 @@ let size (pt : part) = if pt.props = [] then 0 else Buffer.length (head pt) + le
    (peak 1.5 GB for the same load, 50 collections); then malloc's free pages go back to the system. *)
 let after_last = ref 0
 
-(* the free pages of malloc's arenas given back to the system (src/trim_stubs.c) *)
-external malloc_trim : unit -> unit = "cepheus_malloc_trim"
+(* the free pages of malloc's arenas given back to the system (the core's src/trim_stubs.c) *)
+let malloc_trim = Fulltext.malloc_trim
 
 let tidy () =
   let heap = (Gc.quick_stat ()).heap_words * (Sys.word_size / 8) in
@@ -960,3 +960,6 @@ let emit (pt : part) f =
     f (Buffer.to_bytes h) 0 (Buffer.length h);
     iter_spool pt.sp f
   end
+
+(* a part as the core's merge takes it (Fulltext.part) *)
+let as_part (pt : part) = { Fulltext.size = size pt; emit = emit pt; close = (fun () -> close pt) }

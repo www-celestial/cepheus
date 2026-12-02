@@ -10,6 +10,7 @@
    Every failure prints a FAIL line; the last line counts checks and failures; the exit code is 1 on any failure. *)
 
 open Cepheus
+open Cepheus_search
 
 let checks = ref 0
 let failures = ref 0
