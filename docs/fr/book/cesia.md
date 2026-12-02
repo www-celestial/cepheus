@@ -561,8 +561,8 @@ La requête, telle que la lit un moteur de recherche :
 
 - Chaque mot de la requête est analysé comme le sont les valeurs du champ : « Invoices » trouve « invoice ». Une
   requête demande un mot qui ne soit pas après `-` ; elle prend au plus 1 024 octets et 64 mots, phrases et
-  alternatives ; un préfixe vaut pour au plus 128 mots de l'index qui commencent par lui (les plus fréquents des 512
-  premiers dans l'ordre des octets), un mot mal écrit pour les 128 plus fréquents à portée de ses modifications
+  alternatives ; un préfixe vaut pour les 128 mots de l'index les plus fréquents qui commencent par lui (parmi les
+  16 384 premiers dans l'ordre des octets), un mot mal écrit pour les 128 plus fréquents à portée de ses modifications
   ([limites](limits.md#les-questions)).
 - Un Match est en haut de `Where` ; le reste de la question joint x comme le fait tout pattern :
   `Sort: [cepheus.Desc(s)]` et `Limit` donnent la meilleure page (les choses qui correspondent, parcourues dans l'ordre

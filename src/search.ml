@@ -138,9 +138,15 @@ let of_facts ?stop (v : Store.view) p lang w =
     count = (fun t -> (get t).n);
     prefix =
       (fun pre limit ->
+        (* as Store.search_words: at most prefix_scan words, the most frequent first *)
         let l = String.length pre and out = ref [] and i = ref (lower pre) in
-        while !i < Array.length ws && List.length !out < limit && String.length (fst ws.(!i)) >= l && String.sub (fst ws.(!i)) 0 l = pre do out := ws.(!i) :: !out; incr i done;
-        List.rev !out);
+        while !i < Array.length ws && List.length !out < Store.prefix_scan && String.length (fst ws.(!i)) >= l && String.sub (fst ws.(!i)) 0 l = pre do
+          let w, t = ws.(!i) in
+          out := ((w, t), (get (Postings.word_key w t)).n) :: !out;
+          incr i
+        done;
+        let ranked = List.sort (fun ((w, t), a) ((w', t'), b) -> if a <> b then compare b a else String.compare (Postings.word_key w t) (Postings.word_key w' t')) !out in
+        List.map fst (List.filteri (fun i _ -> i < limit) ranked));
     word_lists = (fun () -> [ (Array.length ws, (fun i -> fst ws.(i)), Array.get ws, None) ]) }
 
 (* for the tests: every field read from its facts *)

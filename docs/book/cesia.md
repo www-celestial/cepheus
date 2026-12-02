@@ -523,9 +523,9 @@ The query, as a search engine reads one:
 | `delivry~`, `delivry~1`, `delivry~2` | a word within 1 or 2 edits (a letter added, removed or changed); `~` alone: 0 for 1 or 2 letters, 1 for 3 to 5, 2 from 6 |
 
 - Each word of the query is analysed as the field's values are: "Invoices" finds "invoice". A query needs a word
-  that is not after `-`; it takes at most 1,024 bytes and 64 words, phrases and alternatives; a prefix stands for at
-  most 128 words of the index that start with it (the most frequent of the first 512 in byte order), a misspelt word
-  for the 128 most frequent within its edits ([limits](limits.md#questions)).
+  that is not after `-`; it takes at most 1,024 bytes and 64 words, phrases and alternatives; a prefix stands for the
+  128 most frequent words of the index that start with it (among the first 16,384 in byte order), a misspelt word for
+  the 128 most frequent within its edits ([limits](limits.md#questions)).
 - A Match is at the top of `Where`; the rest of the question joins x as any pattern does: `Sort: [cepheus.Desc(s)]`
   and `Limit` give the best page (the matching things walked in the order of their scores, the rest of the question
   asked on them only), `After` the next page, a `Count` by a field the **facets** (the counts beside a search's

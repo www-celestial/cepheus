@@ -3393,15 +3393,21 @@ let search_list v p t ~positions =
     l
   end
 
-(* The words of p's documents in v that start with [pre], with their terms, sorted, each once, at most [limit]:
-   the pseudo-terms of words (Postings.word_key) from each run's part a and the delta, a stretch of their
-   dictionaries found by a binary search, each kept when the view's count of it is above 0 (a word of a document gone
-   since is no longer the view's). *)
+(* The words read for a prefix in each run's segment and in the delta, at most: a prefix of one or two letters stands
+   for the most frequent of the first ones in byte order *)
+let prefix_scan = 16_384
+
+(* The words of p's documents in v that start with [pre], with their terms, each once, at most [limit], the most
+   frequent first: the pseudo-terms of words (Postings.word_key) from each run's part a and the delta, a stretch of
+   their dictionaries found by a binary search (at most [prefix_scan] words of each), ranked by their entries there
+   (read from the dictionary's records, summed), each kept when the view's count of it is above 0 (a word of a
+   document gone since is no longer the view's). *)
 let search_words v p pre ~limit =
   let key = "\001" ^ pre in
   let n = String.length key in
   let starts s = String.length s >= n && String.sub s 0 n = key in
-  let cands = ref [] and count = ref 0 in
+  let counts = Hashtbl.create 256 in
+  let add w c = Hashtbl.replace counts w (c + Option.value (Hashtbl.find_opt counts w) ~default:0) in
   Array.iter
     (fun r ->
       let b = r.a in
@@ -3410,10 +3416,10 @@ let search_words v p pre ~limit =
         let body = sr_body b in
         for j = 0 to sr_segments b k - 1 do
           let nb = sr_seg b k j 1 and dir = body + sr_seg b k j 2 in
-          let q = ref (max 0 (block_of b body dir nb key ~fields:true)) and stop = ref false in
-          while (not !stop) && !q < nb && !count < 4 * limit do
+          let q = ref (max 0 (block_of b body dir nb key ~fields:true)) and stop = ref false and count = ref 0 in
+          while (not !stop) && !q < nb && !count < prefix_scan do
             let blk = decode_block b (body + ci64 b (dir + (8 * !q))) ~fields:true in
-            Array.iter (fun s -> if starts s then (cands := s :: !cands; incr count) else if String.compare s key > 0 then stop := true) blk.strs;
+            Array.iteri (fun i s -> if starts s then (add s blk.nums.(3 * i); incr count) else if String.compare s key > 0 then stop := true) blk.strs;
             incr q
           done
         done
@@ -3424,13 +3430,15 @@ let search_words v p pre ~limit =
      let n = ref 0 in
      let rec go sq =
        match sq () with
-       | Seq.Cons ((w, (dt : Postings.dterm)), rest) when starts w && !n < 4 * limit -> if dt.na > 0 then (cands := w :: !cands; incr n); go rest
+       | Seq.Cons ((w, (dt : Postings.dterm)), rest) when starts w && !n < prefix_scan -> if dt.na > 0 then add w dt.na; incr n; go rest
        | _ -> ()
      in
      go (Postings.SMap.to_seq_from key pd.terms)
    | None -> ());
-  let live = List.filter (fun w -> fst (search_count v p w) > 0) (List.sort_uniq String.compare !cands) in
-  List.map Postings.word_parts (List.filteri (fun i _ -> i < limit) live)
+  let ranked = List.sort (fun (w, a) (w', b) -> if a <> b then compare b a else String.compare w w') (Hashtbl.fold (fun w c acc -> (w, c) :: acc) counts []) in
+  (* the live ones among the most frequent, twice the limit looked at (a word gone since its run was written) *)
+  let live = List.filter (fun (w, _) -> fst (search_count v p w) > 0) (List.filteri (fun i _ -> i < 2 * limit) ranked) in
+  List.map (fun (w, _) -> Postings.word_parts w) (List.filteri (fun i _ -> i < limit) live)
 
 let delta_words : (Postings.dterm Postings.SMap.t * string array) option Atomic.t = Atomic.make None
 
