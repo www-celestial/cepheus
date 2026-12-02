@@ -43,7 +43,7 @@ let draw docs =
                 text f ~cls:"sm" (xv + 5) (yy + 11) (nb l s)
               | None ->
                 let s = String.trim (String.map (fun c -> if c = '*' then ' ' else c) cell) in
-                text f ~cls:"off sm" (x0 + 5) (yy + 11) (tr l s (match s with "crashed" -> "plantage" | s -> s)))
+                text f ~cls:"off sm" (x0 + 5) (yy + 11) (tr l s (match s with "crashed" -> "plantage" | "out of memory" -> "mémoire épuisée" | s -> s)))
             series)
         rows;
       let yb = para f ~n:104 16 (bottom + 22)
