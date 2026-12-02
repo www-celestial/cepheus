@@ -212,6 +212,58 @@ let rdf_load () =
   C.check (values v (thing r (-1)) d.type_ = [ Link heart ] && values v (thing r (-1)) d.direct_type = [ Link heart ]) "rdf: e2, written later, is a Heart only";
   C.check (values v (thing r (-2)) d.type_ = []) "rdf: Lung, declared later, is no individual"
 
+(* ---- an ontology in Turtle, through Cepheus_rdf ---- *)
+
+let turtle = {|@prefix : <http://example.org/med#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<http://example.org/med> a owl:Ontology .
+:Heart a owl:Class ; rdfs:subClassOf :Organ .
+:Organ a owl:Class .
+:Disease a owl:Class .
+:Inflammation a owl:Class ; rdfs:subClassOf :Disease .
+:Endocardium a owl:Class ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :partOf ; owl:someValuesFrom :Heart ] .
+:HeartDisease a owl:Class ; owl:equivalentClass [ a owl:Class ; owl:intersectionOf ( :Disease [ a owl:Restriction ; owl:onProperty :findingSite ; owl:someValuesFrom :Heart ] ) ] .
+:Endocarditis a owl:Class ; rdfs:subClassOf :Inflammation , [ a owl:Restriction ; owl:onProperty :findingSite ; owl:someValuesFrom :Endocardium ] .
+:partOf a owl:ObjectProperty , owl:TransitiveProperty , owl:ReflexiveProperty .
+:findingSite a owl:ObjectProperty ; owl:propertyChainAxiom ( :findingSite :partOf ) .
+:HeartPart a owl:Class ; owl:equivalentClass [ a owl:Restriction ; owl:onProperty :partOf ; owl:someValuesFrom :Heart ] .
+:loves a owl:ObjectProperty .
+:Narcissist a owl:Class ; owl:equivalentClass [ a owl:Restriction ; owl:onProperty :loves ; owl:hasSelf true ] .
+:Lover a owl:Class ; owl:equivalentClass [ a owl:Restriction ; owl:onProperty :loves ; owl:someValuesFrom owl:Thing ] .
+:finding a owl:NamedIndividual , :Endocarditis .
+|}
+
+let rdf_turtle () =
+  let db = fork empty in
+  let vo = ok (Cepheus_rdf.setup db) in
+  let d = ok (Dl.setup db) in
+  (match Cepheus_rdf.load_string db vo (Cepheus_rdf.options Cepheus_rdf.Turtle) turtle with
+   | Ok _ -> ()
+   | Error (e, _) -> failwith (Cepheus_rdf.load_error_message e));
+  let rep = ok (Cepheus_rdf.map_owl db vo) in
+  ignore (ok (define db (Cepheus_rdf.rules (view db) vo)));
+  ignore (ok (define db [ Dl.el d ]));
+  let v = view db in
+  let t n = Option.get (Cepheus_rdf.thing v vo ("http://example.org/med#" ^ n)) in
+  let is a b = has v (t a) d.sub_class_of (Link (t b)) in
+  C.check (is "Endocarditis" "HeartDisease" && is "Endocarditis" "Disease" && is "HeartDisease" "Disease") "turtle: Endocarditis is a HeartDisease";
+  C.check (is "Heart" "HeartPart" && is "Endocardium" "HeartPart") "turtle: owl:ReflexiveProperty: a Heart is part of a Heart";
+  C.check (is "Narcissist" "Lover") "turtle: owl:hasSelf: a Narcissist loves someone";
+  if Sys.getenv_opt "EL_DEBUG" <> None then begin
+    let name x = match Cepheus_rdf.iri v vo x with Cepheus_rdf.Iri s -> s | Blank b -> "_:" ^ b | _ -> "?" in
+    Store.iter_prop v d.sub_class_of (fun e w -> Printf.printf "  SUB %s %s\n" (name e) (name w));
+    List.iter print_endline (Cepheus_rdf.owl_report_lines rep);
+    let r = El_view.read v (Option.get (El_view.vocab v)) in
+    Array.iter (fun (it : El_ast.item) -> match it.ax with Sub (a, b) -> Printf.printf "  ax sub %s %s\n" (El_ast.text a) (El_ast.text b) | Equiv l -> Printf.printf "  ax equiv %s\n" (String.concat " " (List.map El_ast.text l)) | _ -> ()) r.onto.items
+  end;
+  C.check (n_facts v d.sub_class_of = 9) "turtle: 9 subsumptions, no blank node (%d)" (n_facts v d.sub_class_of);
+  C.check (List.sort compare (values v (t "finding") d.type_) = List.sort compare (List.map (fun n -> Link (t n)) [ "Disease"; "Endocarditis"; "HeartDisease"; "Inflammation" ]))
+    "turtle: the finding's four types, owl:NamedIndividual none";
+  C.check (n_facts v d.type_ = 4) "turtle: no declaration is a type";
+  C.check (not (List.exists (fun l -> Cepheus_rdf.Rdf_util.find_sub l "hasSelf" <> None || Cepheus_rdf.Rdf_util.find_sub l "Reflexive" <> None) (Cepheus_rdf.owl_report_lines rep)))
+    "turtle: hasSelf and ReflexiveProperty are not reported as not reasoned"
+
 (* ---- random ontologies and data, group by group, against a saturation of everything from scratch ---- *)
 
 (* the reference: the whole view read again (axioms and data), saturated together (El_sat with the individuals'
@@ -515,6 +567,8 @@ let () =
   kills rounds;
   section "el: an ontology as an RDF load leaves it (blank nodes, declarations)";
   rdf_load ();
+  section "el: an ontology in Turtle, through Cepheus_rdf";
+  rdf_turtle ();
   section "el: the taxonomy on 4 domains, chunks of 3 classes, against 1";
   taxonomy_domains 200;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in

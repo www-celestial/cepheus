@@ -1,5 +1,7 @@
 #!/bin/sh
-# Every test: unit and property tests, the rules' property tests (G17, G18, G20), the background path of rule changes
+# Every test: unit and property tests, the rules' property tests (G17, G18, G20), the EL reasoner (its threats, an
+# ontology from Turtle, EL_SEEDS random sequences against a saturation from scratch, 2,000 by default, and EL_KILLS
+# kill -9 rounds during a classification, 5), the background path of rule changes
 # (forced interleavings, writers and readers beside changes, the change budget, close, CHANGE_KILLS kill -9 rounds: 10),
 # the exhaustive enumeration, the simulation (SEEDS seeds, 300 by default),
 # the commit buffer's simulation (BUFFER_SEEDS seeds, 300 by default: three databases sharing one buffer),
@@ -73,6 +75,7 @@ step 1 env CEPHEUS_TMP="$tmp" $b/unit.exe
 step 1 $b/reasoning.exe
 step 1 env CEPHEUS_TMP="$tmp" $b/rulechange.exe "${CHANGE_KILLS:-10}"
 step 1 env CEPHEUS_TMP="$tmp" $b/owl.exe "${OWL_SEEDS:-200}"
+step 1 env CEPHEUS_TMP="$tmp" EL_KILLS="${EL_KILLS:-5}" $b/el.exe "${EL_SEEDS:-2000}"
 step 5 $b/exhaustive.exe
 step 2 $b/sim.exe --seeds "${SEEDS:-300}"
 # its stderr: the engine reporting the failures it is given (a cut whose fsync failed too)

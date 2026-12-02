@@ -225,8 +225,10 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
       (Ok ()) (facts (T.owl ^ "propertyChainAxiom"))
   in
   let* () = commit "rdf: chains" in
-  (* 6. what no rule reasons on *)
+  (* 6. what no rule reasons on (owl:hasSelf and owl:ReflexiveProperty are the EL reasoner's when its vocabulary is
+     declared: Rdf_map.rules maps them) *)
   let sch = !v.schema in
+  let el = Schema.by_name sch "owl/Reflexive" <> None && Schema.by_name sch "owl/HasSelf" <> None in
   for p = Schema.first_prop to Schema.count sch - 1 do
     match Schema.find sch p with
     | Some d -> (
@@ -235,6 +237,7 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
         let local = if String.length pred > String.length T.owl && String.sub pred 0 (String.length T.owl) = T.owl then String.sub pred (String.length T.owl) (String.length pred - String.length T.owl) else "" in
         let say what = Store.iter_prop !v p (fun e _ -> note rep what (iri_of e)) in
         (match local with
+         | "hasSelf" when el -> ()
          | "minCardinality" | "cardinality" | "qualifiedCardinality" | "minQualifiedCardinality" | "hasSelf" | "onDatatype"
          | "withRestrictions" | "datatypeComplementOf" | "onProperties" ->
            say ("owl:" ^ local ^ ": outside OWL 2 RL, kept as loaded, not reasoned")
@@ -249,9 +252,10 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
       | None -> ())
     | None -> ()
   done;
-  List.iter
-    (fun (cls, what) -> List.iter (fun x -> note rep what (iri_of x)) (typed cls))
-    [ "ReflexiveProperty", "owl:ReflexiveProperty: outside OWL 2 RL, not reasoned" ];
+  if not el then
+    List.iter
+      (fun (cls, what) -> List.iter (fun x -> note rep what (iri_of x)) (typed cls))
+      [ "ReflexiveProperty", "owl:ReflexiveProperty: outside OWL 2 RL, not reasoned" ];
   Ok rep
 
 let report_lines rep =
