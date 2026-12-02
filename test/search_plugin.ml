@@ -46,7 +46,6 @@ let rss_kb () =
   | None -> 0
 
 let ok = function Ok r -> r | Error e -> failwith (Cepheus.message e)
-let say = function Ok _ -> "ok" | Error e -> e
 
 (* ---- tutorial 16: six notes, invoice/notes searchable in English ---- *)
 
