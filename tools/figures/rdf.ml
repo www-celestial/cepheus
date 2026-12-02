@@ -97,9 +97,9 @@ let bench docs =
             ms)
         data;
       let h = bottom + 56 in
-      para f ~cls:"s sm" 16 (bottom + 36) ~n:140
+      ignore (para f ~cls:"s sm" 16 (bottom + 36) ~n:140
         (tr l "Log scale. Each side pinned to two physical cores, the sides in turn; Cepheus + OWL 2 RL: the ontology loaded first, the data reasoned on as it loads. Times: docs/book/rdf.md."
-           "Échelle logarithmique. Chaque côté épinglé sur deux cœurs physiques, les côtés à tour de rôle ; Cepheus + OWL 2 RL : l'ontologie chargée d'abord, les données raisonnées pendant le chargement. Temps : docs/book/rdf.md.");
+           "Échelle logarithmique. Chaque côté épinglé sur deux cœurs physiques, les côtés à tour de rôle ; Cepheus + OWL 2 RL : l'ontologie chargée d'abord, les données raisonnées pendant le chargement. Temps : docs/book/rdf.md."));
       w, h, tr l "RDF loads beside Oxigraph and Jena TDB2" "Les chargements RDF à côté d'Oxigraph et de Jena TDB2")
 
 let draw docs = mapping docs; bench docs
