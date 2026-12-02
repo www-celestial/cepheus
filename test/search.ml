@@ -513,6 +513,29 @@ let stream_codec () =
     C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n
   done
 
+(* a run's text order (format 9, Prefix), now sorted by prefix keys: texts sharing 14 bytes and more, texts with NUL
+   bytes, texts that are prefixes of others, all in the order of their bytes *)
+let text_order () =
+  let r = Rng.make 5 in
+  let sim = Sim_disk.create (Rng.make 6) in
+  let db = ok (open_on (Sim_disk.disk sim) "db") in
+  let[@warning "-8"] [ p ] = ok (declare db [ prop "t/text" Ttext ]) in
+  let stems = [| ""; "Il est"; "Il est né à "; "The quick brown fox "; "\000\000"; "a"; "ab" |] in
+  let texts =
+    List.init 3000 (fun _ ->
+        stems.(Rng.int r (Array.length stems)) ^ String.init (Rng.int r 20) (fun _ -> if Rng.int r 10 = 0 then '\000' else Char.chr (97 + Rng.int r 3)))
+  in
+  List.iteri (fun i t -> if i mod 500 = 0 then ignore (ok (write db [ Add (-1, p, Text (t ^ "!")) ])); ignore (ok (write db [ Add (-1, p, Text t) ]))) texts;
+  ok (snapshot db);
+  let v = view db in
+  let b = v.runs.(0).a in
+  let s, n = Store.tord_range b p in
+  let got = List.init n (fun i -> Store.text v (v.runs.(0).s0 + Store.tord_word b (s + i))) in
+  let want = List.sort_uniq String.compare got in
+  C.check (got = want && n = List.length (List.sort_uniq compare (List.map (fun t -> t) texts @ List.filteri (fun i _ -> i mod 500 = 0) (List.map (fun t -> t ^ "!") texts))))
+    "text order: %d texts of the run in the order of their bytes" n;
+  close db
+
 let threats () =
   let db = fork empty in
   let[@warning "-8"] [ note ] = ok (declare db [ prop "t/note" Ttext ]) in
@@ -581,6 +604,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin stream_codec (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin stream_codec (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"
