@@ -6,8 +6,8 @@
 open Draw
 
 let draw docs =
-  let rows = Bench.table (Filename.concat docs "book/benchmarks.md") "## The EL reasoner" in
-  if rows = [] || List.exists (fun r -> List.length r < 8) rows then failwith "benchmarks.md, The EL reasoner: the table's columns changed";
+  let rows = Bench.table (Filename.concat docs "book/benchmarks.md") "**The time to classify**" in
+  if rows = [] || List.exists (fun r -> List.length r < 8) rows then failwith "benchmarks.md, The time to classify: the table's columns changed";
   (* columns: ontology, classes, Cepheus 1, Cepheus 4, ELK 1, ELK 4, Konclude 1, Konclude 4, ... *)
   let series = [ "Cepheus", 3, "s1"; "ELK 0.6.0", 5, "s2"; "Konclude 0.7.0", 7, "s3" ] in
   both docs "bench-el.svg" (fun l f ->

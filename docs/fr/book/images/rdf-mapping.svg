@@ -36,20 +36,20 @@ text{fill:#e6edf3}
 <line class="gr" x1="482" y1="136" x2="500" y2="136"/>
 <polygon class="fs" points="506.0,136.0 498.0,132.0 498.0,140.0"/>
 <rect class="row" x="514" y="40" width="576" height="192" rx="6"/>
-<text class="c s" xml:space="preserve" x="526" y="64">#65602  owl/Type                 #65604 :Student</text>
-<text class="c" xml:space="preserve" x="526" y="83">#65602  rdf/iri                  "http://ex.org/ada"</text>
-<text class="c" xml:space="preserve" x="526" y="102">#65602  rdf/:name @en            "Ada"</text>
-<text class="c" xml:space="preserve" x="526" y="121">#65602  rdf/:name ^^xsd:string   "Ada L."</text>
-<text class="c" xml:space="preserve" x="526" y="140">#65602  rdf/:age ^^xsd:integer   36</text>
-<text class="c" xml:space="preserve" x="526" y="159">#65602  rdf/:advisor             #65603 :bob</text>
-<text class="c" xml:space="preserve" x="526" y="178">#65598  owl/Range                #65601 :Professor</text>
-<text class="c" xml:space="preserve" x="526" y="197">#65598  rdf/iri                  "http://ex.org/advisor"</text>
+<text class="c s" xml:space="preserve" x="526" y="64">#65605  owl/Type                 #65607 :Student</text>
+<text class="c" xml:space="preserve" x="526" y="83">#65605  rdf/iri                  "http://ex.org/ada"</text>
+<text class="c" xml:space="preserve" x="526" y="102">#65605  rdf/:name @en            "Ada"</text>
+<text class="c" xml:space="preserve" x="526" y="121">#65605  rdf/:name ^^xsd:string   "Ada L."</text>
+<text class="c" xml:space="preserve" x="526" y="140">#65605  rdf/:age ^^xsd:integer   36</text>
+<text class="c" xml:space="preserve" x="526" y="159">#65605  rdf/:advisor             #65606 :bob</text>
+<text class="c" xml:space="preserve" x="526" y="178">#65601  owl/Range                #65604 :Professor</text>
+<text class="c" xml:space="preserve" x="526" y="197">#65601  rdf/iri                  "http://ex.org/advisor"</text>
 <text class="s sm" x="16" y="244">Un IRI est une chose (rdf/iri) ; un prédicat, une propriété par sorte d'objet ; un literal, sa valeur exacte ; rdf:type et rdfs:range, ceux de la bibliothèque OWL</text>
 <rect class="frame" x="16" y="256" width="1074" height="131" rx="6"/>
 <text class="h sm" x="28" y="276">les enregistrements du mapping : le membre de :advisor (sa description pour OWL) et le chargement (aucun triple : un dump les laisse)</text>
-<text class="c s" xml:space="preserve" x="28" y="298">#65599  owl/Property             #76 (property rdf/:advisor)</text>
-<text class="c s" xml:space="preserve" x="28" y="317">#65599  rdf/predicate            #65598 :advisor</text>
-<text class="c s" xml:space="preserve" x="28" y="336">#65599  rdf/kind                 ""</text>
-<text class="c s" xml:space="preserve" x="28" y="355">#65600  rdf/source               "figure"</text>
-<text class="c s" xml:space="preserve" x="28" y="374">#65600  rdf/loaded               194</text>
+<text class="c s" xml:space="preserve" x="28" y="298">#65602  owl/Property             #77 (property rdf/:advisor)</text>
+<text class="c s" xml:space="preserve" x="28" y="317">#65602  rdf/predicate            #65601 :advisor</text>
+<text class="c s" xml:space="preserve" x="28" y="336">#65602  rdf/kind                 ""</text>
+<text class="c s" xml:space="preserve" x="28" y="355">#65603  rdf/source               "figure"</text>
+<text class="c s" xml:space="preserve" x="28" y="374">#65603  rdf/loaded               194</text>
 </svg>
