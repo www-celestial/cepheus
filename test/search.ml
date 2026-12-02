@@ -394,6 +394,8 @@ let step r (db : db) things note tag title =
 let run seed =
   fresh_disk ();
   let r = Rng.make seed in
+  (* a merge's long terms streamed: from every entry (0) to none past a few *)
+  Sbuild.stream_min := (match Rng.int r 3 with 0 -> 0 | 1 -> 1 + Rng.int r 16 | _ -> max_int);
   let early = Rng.bool r in
   let db = fork empty in
   let[@warning "-8"] (Ok [ note; tag; title ]) = declare db props in
@@ -435,6 +437,7 @@ let disk_run seed =
   Resolve.large_min := 30;
   (* small chunks and spools: a large group's or a rebuild's documents in several segments, the sections through files *)
   Sbuild.chunk_bytes := 64 + Rng.int r 4096;
+  Sbuild.stream_min := (match Rng.int r 3 with 0 -> 0 | 1 -> 1 + Rng.int r 16 | _ -> max_int);
   Sbuild.spill := 256 + Rng.int r 65536;
   let old = Rng.int r 4 = 0 in
   Snapshot.format10 := old;

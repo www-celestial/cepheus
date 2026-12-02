@@ -20,8 +20,9 @@
    A large group's documents (things with no value of p before it: Resolve.resolve_large leaves the others to the
    ordinary way) are analysed here on up to [Bulk.domains] domains. *)
 
-(* the bytes of text a rebuild inverts in memory at once: a segment each *)
-let chunk_bytes = ref (16 lsl 20)
+(* the bytes of text a rebuild or a lone large group inverts in memory at once, a segment each: its lists take about
+   30 times the text while they are made (4 MiB: about 120 MB) *)
+let chunk_bytes = ref (4 lsl 20)
 
 (* CEPHEUS_SEARCH_TRACE set: each build's phases and their times on stderr (the benchmarks' breakdown) *)
 let trace = Sys.getenv_opt "CEPHEUS_SEARCH_TRACE" <> None
@@ -130,7 +131,20 @@ let seg_raw w t ~n ~sum ~lo ~hi (l : Bytes.t) len =
     if w.bc = Store.term_block then flush_block w
   end
 
-let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) = seg_raw w t ~n ~sum ~lo ~hi (Buffer.to_bytes l) (Buffer.length l)
+let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) =
+  if n > 0 then begin
+    code w.recs w.prev t;
+    Codec.put_varint w.recs n;
+    Codec.put_varint w.recs sum;
+    Codec.put_varint w.recs (Buffer.length l);
+    Buffer.add_buffer w.lists l;
+    w.prev <- t;
+    w.bc <- w.bc + 1;
+    w.nterms <- w.nterms + 1;
+    if lo < w.lo then w.lo <- lo;
+    if hi > w.hi then w.hi <- hi;
+    if w.bc = Store.term_block then flush_block w
+  end
 
 (* the segment's end: its blocks' directory *)
 let seg_finish w =
@@ -203,6 +217,7 @@ type src = {
   ents : unit -> ents;  (* the current term's entries (for the delta: in the view, tf -1 for a hidden one) *)
   runs_ents : unit -> ents;  (* the delta's entries in the runs (tf -1: none there) *)
   raw : unit -> (Bytes.t * int * int) option;  (* a run's: the current term's list as coded, its n and its sum *)
+  count : unit -> int;  (* the current term's entries (the delta's: its things with a change) *)
   slo : int;  (* a run segment's least and greatest thing (0 and max_int otherwise) *)
   shi : int;
 }
@@ -232,7 +247,8 @@ let seg_src (b : Store.base) k j ~kind ~rank =
     of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) (Store.read_bytes b !off len) 0 len)
   in
   let raw () = let len = !blk.nums.((3 * !i) + 2) in Some (Store.read_bytes b !off len, !blk.nums.(3 * !i), !blk.nums.((3 * !i) + 1)) in
-  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents); raw; slo = Store.sr_seg b k j 3; shi = Store.sr_seg b k j 4 } in
+  let count () = !blk.nums.(3 * !i) in
+  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents); raw; count; slo = Store.sr_seg b k j 3; shi = Store.sr_seg b k j 4 } in
   s.cur <- next ();
   s
 
@@ -261,7 +277,8 @@ let delta_src (pd : Postings.dprop) ~rank =
       Array.iteri (fun j p -> if tf.(j) > 0 then ignore (Postings.positions_into p pos ps.(j))) pays;
       { n; things; tf; dl; pstart = ps; pos }
   in
-  let s = { kind = 1; rank; cur = None; next; ents = side true; runs_ents = side false; raw = (fun () -> None); slo = 0; shi = max_int } in
+  let count () = match !cur_t with Some (_, (dt : Postings.dterm)) -> Postings.IMap.cardinal dt.fe | None -> 0 in
+  let s = { kind = 1; rank; cur = None; next; ents = side true; runs_ents = side false; raw = (fun () -> None); count; slo = 0; shi = max_int } in
   s.cur <- next ();
   s
 
@@ -269,7 +286,7 @@ let delta_src (pd : Postings.dprop) ~rank =
 let mem_src (terms : (string * ents) array) ~rank =
   let i = ref (-1) in
   let next () = incr i; if !i < Array.length terms then Some (fst terms.(!i)) else None in
-  let s = { kind = 0; rank; cur = None; next; ents = (fun () -> snd terms.(!i)); runs_ents = (fun () -> no_ents); raw = (fun () -> None); slo = 0; shi = max_int } in
+  let s = { kind = 0; rank; cur = None; next; ents = (fun () -> snd terms.(!i)); runs_ents = (fun () -> no_ents); raw = (fun () -> None); count = (fun () -> (snd terms.(!i)).n); slo = 0; shi = max_int } in
   s.cur <- next ();
   s
 
@@ -490,6 +507,247 @@ let merge_term ~norm ~bottom (ss : (src * ents * ents) array) oa ot =
     end
   done
 
+(* ---- a long term's copy, streamed ----
+   A term whose entries in the sources number [stream_min] or more is not decoded into arrays: each source is read by
+   a cursor, a block of 128 of each column at a time (a run's list from its coded bytes; the delta's and a large
+   group's from their arrays), and the merged entries are coded as they come, each column a block of 128 at a time,
+   into the same bytes as Postings.encode_list writes. The memory of such a term is then its sources' coded bytes and
+   its lists' (a few bytes an entry), not 4 to 6 words an entry of every source and of the result. *)
+
+let stream_min = ref 65_536
+
+(* a cursor: the entry under it (has, its thing, tf, dl and positions ps.(0 .. tf-1)); for the delta, its payload in
+   the runs too (rtf -1: none) *)
+type cur = {
+  mutable has : bool;
+  mutable e : int;
+  mutable tf : int;
+  mutable dl : int;
+  mutable ps : int array;
+  mutable rtf : int;
+  mutable rdl : int;
+  mutable rps : int array;
+  mutable adv : unit -> unit;
+}
+
+let ensure a n = if Array.length a >= n then a else Array.make (max n (2 * Array.length a)) 0
+
+let new_cur () = { has = false; e = 0; tf = 0; dl = 0; ps = Array.make 8 0; rtf = -1; rdl = 0; rps = Array.make 8 0; adv = ignore }
+
+(* over arrays of entries ([runs]: the delta's in the runs, the same things) *)
+let ents_cur (x : ents) (runs : ents option) =
+  let c = new_cur () and i = ref 0 in
+  c.adv <-
+    (fun () ->
+      if !i >= x.n then c.has <- false
+      else begin
+        let k = !i in
+        c.has <- true;
+        c.e <- x.things.(k);
+        c.tf <- x.tf.(k);
+        c.dl <- x.dl.(k);
+        let tf = max 0 c.tf in
+        c.ps <- ensure c.ps tf;
+        Array.blit x.pos x.pstart.(k) c.ps 0 tf;
+        (match runs with
+         | Some r ->
+           c.rtf <- r.tf.(k);
+           c.rdl <- r.dl.(k);
+           let rt = max 0 c.rtf in
+           c.rps <- ensure c.rps rt;
+           Array.blit r.pos r.pstart.(k) c.rps 0 rt
+         | None -> ());
+        incr i
+      end);
+  c.adv ();
+  c
+
+(* a column read a block at a time *)
+type colr = { rr : Codec.reader; cb : int array; mutable ci : int; mutable cn : int; mutable left : int }
+
+let colr rr n = { rr; cb = Array.make Pack.block 0; ci = 0; cn = 0; left = n }
+
+let colr_next c =
+  if c.ci = c.cn then begin
+    let len = min Pack.block c.left in
+    Pack.get_ints c.rr len c.cb 0;
+    c.cn <- len;
+    c.ci <- 0;
+    c.left <- c.left - len
+  end;
+  let x = c.cb.(c.ci) in
+  c.ci <- c.ci + 1;
+  x
+
+(* over a list as Postings.encode_list codes it (raises Codec.Short on bytes that are not one) *)
+let coded_cur ~word (src : Bytes.t) len =
+  let c = new_cur () in
+  let r = Codec.reader src 0 len in
+  let n = Codec.get_varint r in
+  let i = ref 0 in
+  if n <= Postings.short then begin
+    let last = ref 0 in
+    c.adv <-
+      (fun () ->
+        if !i >= n then c.has <- false
+        else begin
+          c.has <- true;
+          last := !last + Codec.get_varint r;
+          c.e <- !last;
+          if word then (c.tf <- 0; c.dl <- 0)
+          else begin
+            c.tf <- Codec.get_varint r;
+            c.dl <- Codec.get_varint r;
+            c.ps <- ensure c.ps c.tf;
+            let lp = ref 0 in
+            for j = 0 to c.tf - 1 do lp := !lp + Codec.get_varint r; c.ps.(j) <- !lp done
+          end;
+          incr i
+        end)
+  end
+  else begin
+    let at () = { Codec.buf = src; pos = r.pos; stop = len } in
+    let th = colr (at ()) n in
+    let rest =
+      if word then None
+      else begin
+        let s = at () in
+        Pack.skip_ints s n;
+        let tfr = colr { s with pos = s.pos } n in
+        Pack.skip_ints s n;
+        let dlr = colr { s with pos = s.pos } n in
+        Pack.skip_ints s n;
+        let p = Codec.get_varint s in
+        Some (tfr, dlr, colr { s with pos = s.pos } p)
+      end
+    in
+    c.adv <-
+      (fun () ->
+        if !i >= n then c.has <- false
+        else begin
+          c.has <- true;
+          c.e <- colr_next th;
+          (match rest with
+           | None -> c.tf <- 0; c.dl <- 0
+           | Some (tfr, dlr, gr) ->
+             c.tf <- colr_next tfr;
+             c.dl <- colr_next dlr;
+             c.ps <- ensure c.ps c.tf;
+             let lp = ref 0 in
+             for j = 0 to c.tf - 1 do
+               (* each entry's positions: the first whole, then their gaps *)
+               let g = colr_next gr in
+               lp := (if j = 0 then g else !lp + g);
+               c.ps.(j) <- !lp
+             done);
+          incr i
+        end)
+  end;
+  c.adv ();
+  c
+
+(* a column written as Pack.put_ints codes one: a block of 128 coded each time it fills *)
+type colw = { wb : Buffer.t; wblk : int array; mutable wk : int }
+
+let colw () = { wb = Buffer.create 1024; wblk = Array.make Pack.block 0; wk = 0 }
+
+let colw_add c x =
+  c.wblk.(c.wk) <- x;
+  c.wk <- c.wk + 1;
+  if c.wk = Pack.block then (Pack.put_ints c.wb c.wk (Array.get c.wblk); c.wk <- 0)
+
+let colw_end c = if c.wk > 0 then (Pack.put_ints c.wb c.wk (Array.get c.wblk); c.wk <- 0)
+
+(* a list written as its entries come; its first [Postings.short] + 1 entries kept, for a list that short *)
+type lw = {
+  word : bool;
+  norm : bool;
+  cth : colw;
+  ctf : colw;
+  cdl : colw;
+  cps : colw;
+  mutable ln : int;
+  mutable lp : int;
+  mutable lsum : int;
+  mutable llo : int;
+  mutable lhi : int;
+  mutable firsts : (int * int * int * int array) list;
+}
+
+let lw ~word ~norm = { word; norm; cth = colw (); ctf = colw (); cdl = colw (); cps = colw (); ln = 0; lp = 0; lsum = 0; llo = 0; lhi = 0; firsts = [] }
+
+let lw_add o e tf dl (ps : int array) =
+  if o.ln = 0 then o.llo <- e;
+  o.lhi <- e;
+  if o.ln <= Postings.short then o.firsts <- (e, tf, dl, Array.sub ps 0 tf) :: o.firsts;
+  o.ln <- o.ln + 1;
+  o.lsum <- o.lsum + (if o.norm then dl else tf);
+  colw_add o.cth e;
+  if not o.word then begin
+    colw_add o.ctf tf;
+    colw_add o.cdl dl;
+    let last = ref 0 in
+    for j = 0 to tf - 1 do let x = ps.(j) in colw_add o.cps (x - !last); last := x done;
+    o.lp <- o.lp + tf
+  end
+
+(* the list's bytes into b (cleared), as Postings.encode_list codes them *)
+let lw_bytes o (b : Buffer.t) =
+  Buffer.clear b;
+  if o.ln <= Postings.short then begin
+    let es = Array.of_list (List.rev o.firsts) in
+    Postings.encode_list ~word:o.word b o.ln
+      ~thing:(fun i -> let e, _, _, _ = es.(i) in e) ~tf:(fun i -> let _, t, _, _ = es.(i) in t)
+      ~dl:(fun i -> let _, _, d, _ = es.(i) in d) ~pos:(fun i j -> let _, _, _, p = es.(i) in p.(j))
+  end
+  else begin
+    colw_end o.cth;
+    Codec.put_varint b o.ln;
+    Buffer.add_buffer b o.cth.wb;
+    if not o.word then begin
+      colw_end o.ctf;
+      colw_end o.cdl;
+      colw_end o.cps;
+      Buffer.add_buffer b o.ctf.wb;
+      Buffer.add_buffer b o.cdl.wb;
+      Codec.put_varint b o.lp;
+      if o.lp > 0 then Buffer.add_buffer b o.cps.wb
+    end
+  end
+
+(* merge_term's rule over cursors (in rank order, newest first) *)
+let merge_stream ~bottom (cs : (src * cur) array) (oa : lw) (ot : lw) =
+  let k = Array.length cs in
+  let same tf dl (ps : int array) tf' dl' (ps' : int array) =
+    tf = tf' && dl = dl' && (let ok = ref true in for j = 0 to tf - 1 do if ps.(j) <> ps'.(j) then ok := false done; !ok)
+  in
+  let go = ref true in
+  while !go do
+    let lo = ref max_int in
+    Array.iter (fun (_, c) -> if c.has && c.e < !lo then lo := c.e) cs;
+    if !lo = max_int then go := false
+    else begin
+      let e = !lo in
+      let first = ref (-1) and last = ref (-1) in
+      for s = 0 to k - 1 do let c = snd cs.(s) in if c.has && c.e = e then (if !first < 0 then first := s; last := s) done;
+      let sf, cf = cs.(!first) and sl, cl = cs.(!last) in
+      let fin = match sf.kind with 0 | 2 -> true | 1 -> cf.tf >= 0 | _ -> false in
+      let below = if bottom then 0 else match sl.kind with 3 -> 1 | 1 -> if cl.rtf >= 0 then 2 else 0 | _ -> 0 in
+      let differ =
+        match fin, below with
+        | false, 0 -> false
+        | true, 1 -> not (same cf.tf cf.dl cf.ps cl.tf cl.dl cl.ps)
+        | true, 2 -> not (same cf.tf cf.dl cf.ps cl.rtf cl.rdl cl.rps)
+        | _ -> true
+      in
+      if differ then begin
+        (match below with 1 -> lw_add ot e cl.tf cl.dl cl.ps | 2 -> lw_add ot e cl.rtf cl.rdl cl.rps | _ -> ());
+        if fin then lw_add oa e (max 0 cf.tf) cf.dl cf.ps
+      end;
+      Array.iter (fun (_, c) -> if c.has && c.e = e then c.adv ()) cs
+    end
+  done
+
 (* ---- a part's section ---- *)
 
 type part = { sp : spool; mutable props : (int * int * seginfo list) list (* p, analyzer code, segments; newest first *) }
@@ -617,6 +875,22 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
                  match s.raw () with
                  | Some (l, n, sum) -> seg_raw (if s.kind = 2 then wa else wt) t ~n ~sum ~lo:s.slo ~hi:s.shi l (Bytes.length l)
                  | None -> ())
+               | _ when Array.fold_left (fun m s -> m + s.count ()) 0 at >= !stream_min ->
+                 (* a long term: its sources read and its lists written a block at a time *)
+                 let word = Postings.is_word t and norm = t = "" in
+                 let cs =
+                   Array.map
+                     (fun s ->
+                       s,
+                       match s.raw () with
+                       | Some (l, _, _) -> coded_cur ~word l (Bytes.length l)
+                       | None -> ents_cur (s.ents ()) (if s.kind = 1 then Some (s.runs_ents ()) else None))
+                     at
+                 in
+                 let la = lw ~word ~norm and lt = lw ~word ~norm in
+                 merge_stream ~bottom cs la lt;
+                 if la.ln > 0 then (lw_bytes la ba; seg_term wa t ~n:la.ln ~sum:la.lsum ~lo:la.llo ~hi:la.lhi ba);
+                 if lt.ln > 0 then (lw_bytes lt bt; seg_term wt t ~n:lt.ln ~sum:lt.lsum ~lo:lt.llo ~hi:lt.lhi bt)
                | _ ->
                  let ss = Array.map (fun s -> s, s.ents (), if s.kind = 1 then s.runs_ents () else no_ents) at in
                  clear oa;

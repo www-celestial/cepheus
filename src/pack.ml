@@ -167,6 +167,22 @@ let put_ints (out : Buffer.t) n (f : int -> int) =
     i := !i + len
   done
 
+(* the reader past n ints of a column, none decoded (each block's header read, its bits skipped); raises Codec.Short
+   on bytes that are not a column *)
+let skip_ints (r : Codec.reader) n =
+  let i = ref 0 in
+  while !i < n do
+    let len = min block (n - !i) in
+    let h = Codec.get_byte r in
+    let w = h land 0x7F in
+    if w > 63 then raise Codec.Short;
+    ignore (Codec.get_int r);
+    let nb = if h land 0x80 = 0 then bytes len w else (if len < 2 then raise Codec.Short; ignore (Codec.get_int r); bytes (len - 1) w) in
+    if nb > r.stop - r.pos then raise Codec.Short;
+    r.pos <- r.pos + nb;
+    i := !i + len
+  done
+
 (* n ints of a column, into a.(at) .. a.(at + n - 1); raises Codec.Short on bytes that are not a column *)
 let get_ints (r : Codec.reader) n (a : int array) at =
   let i = ref 0 in
