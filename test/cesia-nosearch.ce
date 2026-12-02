@@ -12,4 +12,4 @@ io.Print(cepheus.Snippet("The delivery of the invoice was late by a day.", "late
 io.Print(cepheus.Fork(cepheus.Empty, [Note]))
 people = result.Unwrap(cepheus.Fork(cepheus.Empty, [Person]))
 io.Print(cepheus.Insert(Person, {Name: "Ada"}, people))
-io.Print(cepheus.Find(1, (x) -> {Where: [[x, Person.Name, "Ada"]], Give: {N: 1}}, people))
+io.Print(cepheus.Find(1, (x) -> {Where: [[x, Person.Name, "Ada"]], Give: {X: x}}, people))
