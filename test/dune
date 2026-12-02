@@ -104,3 +104,11 @@
  (libraries cepheus cepheus_rdf unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; the W3C's SPARQL 1.1 test suites (rdf-tests, sparql/sparql11 and sparql10): sparql_suite.exe DIR [sparql11|sparql10]
+(executables
+ (names sparql_suite)
+ (modules sparql_suite)
+ (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
