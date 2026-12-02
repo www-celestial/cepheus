@@ -215,7 +215,7 @@ let utf8 c =
    when the automaton dies on code point q of a word, the next word that could match starts with the smallest live
    extension of a shorter prefix, found by stepping back, and a binary search finds it. The states along the
    current word are kept, so the next word resumes from its common prefix with this one. *)
-let walk t ~n ~word f =
+let walk ?seek:given t ~n ~word f =
   (* the last word read is kept: a seek often ends on the word it read last *)
   let last_i = ref (-1) and last_w = ref "" in
   let get i = if i <> !last_i then begin incr reads; last_i := i; last_w := word i end; !last_w in
@@ -235,6 +235,7 @@ let walk t ~n ~word f =
   (* the first index in [lo, n) whose word is >= target: a galloping search (Bentley and Yao 1976), the bound
      doubled from lo until a word is >= target, then a binary search below it, so a near target costs few reads *)
   let seek lo target =
+    match given with Some s -> s lo target | None ->
     let lo = ref lo and hi = ref n and step = ref 1 and go = ref true in
     while !go do
       let p = !lo + !step - 1 in

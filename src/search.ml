@@ -92,7 +92,8 @@ type fx = {
   list : string -> positions:bool -> Postings.plist;  (* the view's entries of a term *)
   count : string -> int;  (* df *)
   prefix : string -> int -> (string * string) list;  (* words with the prefix, at most n, with their terms *)
-  word_lists : unit -> (int * (int -> string * string)) list;  (* every word, by lists, for an automaton's walk *)
+  word_lists : unit -> (int * (int -> string) * (int -> string * string) * (int -> string -> int) option) list;
+      (* every word, by lists, for an automaton's walk: the count, a word, a word and its term, a faster seek *)
 }
 
 (* the field read from the view's entries (every run holds them: Store.search_ready) *)
@@ -140,7 +141,7 @@ let of_facts ?stop (v : Store.view) p lang w =
         let l = String.length pre and out = ref [] and i = ref (lower pre) in
         while !i < Array.length ws && List.length !out < limit && String.length (fst ws.(!i)) >= l && String.sub (fst ws.(!i)) 0 l = pre do out := ws.(!i) :: !out; incr i done;
         List.rev !out);
-    word_lists = (fun () -> [ (Array.length ws, Array.get ws) ]) }
+    word_lists = (fun () -> [ (Array.length ws, (fun i -> fst ws.(i)), Array.get ws, None) ]) }
 
 (* for the tests: every field read from its facts *)
 let force_scan = ref false
@@ -181,8 +182,8 @@ let expand (f : fx) ~prefix ~fuzzy word =
       let a = Fuzzy.make word d in
       let found = Hashtbl.create 16 in
       List.iter
-        (fun (n, get) ->
-          Fuzzy.walk a ~n ~word:(fun i -> fst (get i)) (fun i d ->
+        (fun (n, word, get, seek) ->
+          Fuzzy.walk ?seek a ~n ~word (fun i d ->
               if Hashtbl.length found < 4 * max_candidates then (let w, t = get i in Hashtbl.replace found (w, t) d)))
         (f.word_lists ());
       Hashtbl.fold
@@ -238,13 +239,45 @@ let sat tf = tf *. (k1 +. 1.) /. (tf +. k1)
 
 let norm (f : fx) dl = 1. -. b +. (b *. float dl /. f.avgdl)
 
-(* per thing, the sum of its values in several sorted (things, values) lists *)
+(* two lists of things (sorted, each once) with their values merged: a thing in both gets [f] of its two values *)
+let merge2 f ((ea : int array), (xa : float array)) ((eb : int array), (xb : float array)) =
+  let na = Array.length ea and nb = Array.length eb in
+  if na = 0 then eb, xb
+  else if nb = 0 then ea, xa
+  else begin
+    let es = Array.make (na + nb) 0 and xs = Array.make (na + nb) 0. in
+    let i = ref 0 and j = ref 0 and k = ref 0 in
+    while !i < na || !j < nb do
+      (if !j >= nb || (!i < na && Array.unsafe_get ea !i < Array.unsafe_get eb !j) then (es.(!k) <- ea.(!i); xs.(!k) <- xa.(!i); incr i)
+       else if !i >= na || Array.unsafe_get eb !j < Array.unsafe_get ea !i then (es.(!k) <- eb.(!j); xs.(!k) <- xb.(!j); incr j)
+       else (es.(!k) <- ea.(!i); xs.(!k) <- f xa.(!i) xb.(!j); incr i; incr j));
+      incr k
+    done;
+    if !k = na + nb then es, xs else Array.sub es 0 !k, Array.sub xs 0 !k
+  end
+
+(* per thing, the sum of its values in several sorted (things, values) lists, added in the lists' order: a merge
+   of sorted arrays, no table *)
 let union_sum (ls : (int array * float array) list) =
-  let tab = Hashtbl.create 64 in
-  List.iter (fun (es, xs) -> Array.iteri (fun i e -> Hashtbl.replace tab e (xs.(i) +. Option.value (Hashtbl.find_opt tab e) ~default:0.)) es) ls;
-  let es = Array.of_seq (Hashtbl.to_seq_keys tab) in
-  Array.sort compare es;
-  es, Array.map (Hashtbl.find tab) es
+  match ls with
+  | [] -> [||], [||]
+  | first :: rest -> List.fold_left (fun acc l -> merge2 (fun a b -> b +. a) acc l) first rest
+
+(* per thing, the largest of its values: the lists merged two by two *)
+let rec union_max (ls : (int array * float array) list) =
+  match ls with
+  | [] -> [||], [||]
+  | [ x ] -> x
+  | _ ->
+    let rec pairs = function a :: b :: r -> merge2 Float.max a b :: pairs r | l -> l in
+    union_max (pairs ls)
+
+(* how many things the sorted lists hold together *)
+let count_union (ls : int array list) =
+  match ls with
+  | [] -> 0
+  | [ a ] -> Array.length a
+  | _ -> Array.length (fst (union_max (List.map (fun a -> a, Array.make (Array.length a) 0.) ls)))
 
 (* one term over the fields: its tf~ per thing (sorted), and its df (the things that hold it in any of these fields);
    [only] the things a field keeps (an expansion's: those that hold one of its words), all when none *)
@@ -261,7 +294,7 @@ let term_tf (fs : (fx * (int -> bool) option) list) t =
           Array.of_list !es, Array.of_list !xs)
       lists
   in
-  let df = match lists with [ (_, _, l) ] -> l.n | _ -> Array.length (fst (union_sum (List.map (fun (_, _, (l : Postings.plist)) -> l.things, Array.make l.n 0.) lists))) in
+  let df = match lists with [ (_, _, l) ] -> l.n | _ -> count_union (List.map (fun (_, _, (l : Postings.plist)) -> l.things) lists) in
   let es, xs = match parts with [ x ] -> x | _ -> union_sum parts in
   es, xs, df
 
@@ -273,38 +306,54 @@ let holders (f : fx) term (ws : string list) =
 
 (* a phrase over one field: the occurrences of its slots at their places, per thing; a slot's terms' lists together *)
 let phrase_field (f : fx) (ss : slot list) =
+  (* a slot's things (sorted), each with its positions (sorted, each once) and its dl: one term's list as it is;
+     several terms' (an expansion) gathered by thing *)
   let slot_list (s : slot) =
-    (* thing -> positions, every term of the slot *)
-    let tab = Hashtbl.create 64 and dls = Hashtbl.create 64 in
-    Array.iter
-      (fun (t, _) ->
-        let l = f.list t ~positions:true in
-        for i = 0 to l.n - 1 do
-          let e = l.things.(i) in
-          let ps = Array.sub l.pos l.pstart.(i) l.tf.(i) in
-          Hashtbl.replace tab e (ps :: Option.value (Hashtbl.find_opt tab e) ~default:[]);
-          Hashtbl.replace dls e l.dl.(i)
-        done)
-      s.terms;
-    tab, dls
+    let ls = Array.map (fun (t, _) -> f.list t ~positions:true) s.terms in
+    match ls with
+    | [| l |] -> l.things, (fun i -> Array.sub l.pos l.pstart.(i) l.tf.(i)), l.dl
+    | _ ->
+      let all = List.concat_map (fun (l : Postings.plist) -> List.init l.n (fun i -> l.things.(i), (Array.sub l.pos l.pstart.(i) l.tf.(i), l.dl.(i)))) (Array.to_list ls) in
+      let all = List.stable_sort (fun (x, _) (y, _) -> compare x y) all in
+      let rec group = function
+        | (e, (ps, dl)) :: rest ->
+          let same, rest = List.partition (fun (x, _) -> x = e) rest in
+          (e, Array.of_list (List.sort_uniq compare (Array.to_list (Array.concat (ps :: List.map (fun (_, (p, _)) -> p) same)))), dl) :: group rest
+        | [] -> []
+      in
+      let g = Array.of_list (group all) in
+      Array.map (fun (e, _, _) -> e) g, (fun i -> let _, ps, _ = g.(i) in ps), Array.map (fun (_, _, d) -> d) g
+  in
+  (* is x in the sorted array a: a binary search *)
+  let mem_sorted (a : int array) x =
+    let lo = ref 0 and hi = ref (Array.length a) in
+    while !lo < !hi do let m = (!lo + !hi) lsr 1 in if a.(m) < x then lo := m + 1 else hi := m done;
+    !lo < Array.length a && a.(!lo) = x
   in
   match ss with
   | [] -> [||], [||]
   | first :: rest ->
-    let t0, dls = slot_list first in
-    let others = List.map (fun s -> s.rel, fst (slot_list s)) rest in
-    let es = ref [] in
-    Hashtbl.iter
-      (fun e ps0 ->
-        if List.for_all (fun (_, tab) -> Hashtbl.mem tab e) others then begin
-          let sets = List.map (fun (rel, tab) -> rel, List.concat_map Array.to_list (Hashtbl.find tab e)) others in
-          let starts = List.sort_uniq compare (List.concat_map Array.to_list ps0) in
-          let occ = List.length (List.filter (fun p0 -> List.for_all (fun (rel, ps) -> List.mem (p0 + rel) ps) sets) starts) in
-          if occ > 0 then es := (e, f.w *. float occ /. norm f (Hashtbl.find dls e)) :: !es
+    let e0, ps0, dl0 = slot_list first in
+    let others = List.map (fun s -> let es, ps, _ = slot_list s in s.rel, es, ps, ref 0) rest in
+    let out_e = ref [] and out_x = ref [] in
+    Array.iteri
+      (fun i e ->
+        (* each other slot's index of e, its cursor moving forward (both lists are in thing order) *)
+        let found =
+          List.map
+            (fun (rel, es, ps, at) ->
+              while !at < Array.length es && es.(!at) < e do incr at done;
+              if !at < Array.length es && es.(!at) = e then Some (rel, ps !at) else None)
+            others
+        in
+        if List.for_all Option.is_some found then begin
+          let sets = List.map Option.get found in
+          let occ = ref 0 in
+          Array.iter (fun p0 -> if List.for_all (fun (rel, ps) -> mem_sorted ps (p0 + rel)) sets then incr occ) (ps0 i);
+          if !occ > 0 then (out_e := e :: !out_e; out_x := (f.w *. float !occ /. norm f dl0.(i)) :: !out_x)
         end)
-      t0;
-    let a = Array.of_list (List.sort compare !es) in
-    Array.map fst a, Array.map snd a
+      e0;
+    Array.of_list (List.rev !out_e), Array.of_list (List.rev !out_x)
 
 (* an alternative's scores *)
 let alt_scores (fs : fx list) nmax (ws : word list) =
@@ -339,11 +388,8 @@ let alt_scores (fs : fx list) nmax (ws : word list) =
             (es, Array.map (fun x -> bo *. id *. sat x) tfs) :: acc)
           terms []
       in
-      let tab = Hashtbl.create 64 in
-      List.iter (fun (es, xs) -> Array.iteri (fun i e -> match Hashtbl.find_opt tab e with Some y when y >= xs.(i) -> () | _ -> Hashtbl.replace tab e xs.(i)) es) parts;
-      let es = Array.of_seq (Hashtbl.to_seq_keys tab) in
-      Array.sort compare es;
-      Some { es; sc = Array.map (Hashtbl.find tab) es }
+      let es, sc = union_max parts in
+      Some { es; sc }
     end
     else begin
       (* a phrase: its occurrences per field, their tf~; idf the sum of its slots' (each slot's df: the things that

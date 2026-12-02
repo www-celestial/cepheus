@@ -3461,14 +3461,37 @@ let search_word_lists v p =
           in
           let i0 = index "\001" and i1 = min nt (index "\002") in
           if i1 > i0 then begin
-            let cache = ref (-1, [||]) in
+            (* the blocks a walk decoded, direct-mapped by their number (its seeks come back to the blocks they
+               crossed) *)
+            let cq = Array.make 256 (-1) and cs = Array.make 256 [||] in
             let get i =
               let i = i0 + i in
               let q = i / term_block in
-              let strs = if fst !cache = q then snd !cache else (let x = (decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true).strs in cache := (q, x); x) in
-              Postings.word_parts strs.(i mod term_block)
+              let k = q land 255 in
+              let strs =
+                if cq.(k) = q then cs.(k)
+                else (let x = (decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true).strs in cq.(k) <- q; cs.(k) <- x; x)
+              in
+              strs.(i mod term_block)
             in
-            lists := (i1 - i0, get) :: !lists
+            (* the first index from lo whose word is at least w: the last block whose first word is at most w, by a
+               binary search of the blocks' first words (read whole: a block's first record shares nothing), then
+               that block's words *)
+            let seek lo w =
+              let key = "\001" ^ w in
+              let q0 = (i0 + lo) / term_block and q1 = (i1 - 1) / term_block in
+              let a = ref q0 and z = ref (q1 + 1) in
+              while !a < !z do
+                let m = (!a + !z) lsr 1 in
+                if String.compare (block_first b (body + ci64 b (dir + (8 * m))) ~fields:true) key <= 0 then a := m + 1 else z := m
+              done;
+              let q = max q0 (!a - 1) in
+              let i = ref (max (i0 + lo) (q * term_block)) in
+              let stop = min i1 ((q + 1) * term_block) in
+              while !i < stop && String.compare (get (!i - i0)) key < 0 do incr i done;
+              !i - i0
+            in
+            lists := (i1 - i0, (fun i -> Postings.key_word (get i)), (fun i -> Postings.word_parts (get i)), Some seek) :: !lists
           end
         done
       end)
@@ -3485,6 +3508,6 @@ let search_word_lists v p =
          Atomic.set delta_words (Some (pd.terms, a));
          a
      in
-     if Array.length a > 0 then lists := (Array.length a, fun i -> Postings.word_parts a.(i)) :: !lists
+     if Array.length a > 0 then lists := (Array.length a, (fun i -> Postings.key_word a.(i)), (fun i -> Postings.word_parts a.(i)), None) :: !lists
    | None -> ());
   !lists

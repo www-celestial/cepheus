@@ -90,6 +90,12 @@ let word_key word term =
   Bytes.unsafe_to_string b
 
 let is_word t = String.length t > 0 && t.[0] = '\001'
+
+(* a word's key's word alone (its term not made again): what an automaton's walk reads *)
+let key_word key =
+  match String.index_from_opt key 1 '\000' with
+  | Some i -> String.sub key 1 (i - 1)
+  | None -> String.sub key 1 (String.length key - 1)
 let word_payload = "\000"
 
 let word_parts key =

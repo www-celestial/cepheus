@@ -14,8 +14,10 @@ val distance : t -> string -> int option
 
 (* For the words 0 .. n-1, sorted by their bytes and valid UTF-8, read by [word i]: [f i k] for each one within the
    distance (k its distance), in order. The words that start with a prefix the automaton rejects are skipped by a
-   binary search for the next string it could accept, not read one by one. *)
-val walk : t -> n:int -> word:(int -> string) -> (int -> int -> unit) -> unit
+   search for the next string it could accept, not read one by one: [seek lo s], the first index from lo whose word
+   is at least s, when the caller has a faster one than the galloping search over [word] (a run's dictionary: a
+   binary search of its blocks' first words, then one block's). *)
+val walk : ?seek:(int -> string -> int) -> t -> n:int -> word:(int -> string) -> (int -> int -> unit) -> unit
 
 (* the words read by walk (calls of [word]), for the tests *)
 val reads : int ref
