@@ -1,0 +1,16 @@
+[package]
+name = "ft-tantivy"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Tantivy side of the full-text benchmarks (bench/fulltext/giant.sh builds it with its own CARGO_TARGET_DIR)
+[dependencies]
+tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression", "stemmer"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
