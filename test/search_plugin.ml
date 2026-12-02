@@ -12,7 +12,8 @@
        group of a searchable database made by another process, the open of one whose journal needs the plugin: each
        refused, saying why; the database's reads and its other writes going on), the plugin's file in memory sealed
        (no write to it), a plugin of another build (an interface's CRC changed: refused, none of its code run, said
-       again, never loaded twice), of another OCaml (its magic number);
+       again, never loaded twice), of another OCaml (its magic number); the three plugins the command carries loaded one
+       after the other (each from its own memfd, its own name to the loader);
      - `cepheus` (bin/main.exe) copied alone into a folder, serving a database: the plugin not mapped in the server
        until a property is made searchable; then a client that carries it follows the database and answers its Match
        itself, and a client that carries none (another process) sends its Match to the server and stops following the
@@ -170,6 +171,23 @@ let child kind args =
      release ();
      let t = notes_db (fork empty) in
      scored "then searched through it" t (view t.db)
+   | "three", [] ->
+     (* the three plugins the command carries, loaded one after the other in one process: each memfd is its own name to
+        the runtime's loader (dlopen knows a library by the name it was opened by: a memfd closed once loaded would
+        give its number, so its name, to the next plugin's, taken then for the plugin already loaded) *)
+     let t = notes_db (fork empty) in
+     scored "searched first" t (view t.db);
+     List.iter
+       (fun name ->
+         match Plugin.ensure name with
+         | Ok (), _ -> C.check true "then %s loaded" name
+         | Error e, _ -> C.fail "then %s: %s" name (Plugin.message e))
+       [ "cepheus_dl"; "cepheus_sparql" ];
+     let maps = In_channel.with_open_bin "/proc/self/maps" In_channel.input_all in
+     List.iter
+       (fun name -> C.check (contains maps ("/memfd:" ^ name ^ " ")) "%s mapped from its own memfd" name)
+       [ "cepheus_search"; "cepheus_dl"; "cepheus_sparql" ];
+     scored "searched again" t (view t.db)
    | "beside", [] ->
      (* the plugin from a file beside a library, as Cesia's engine loads it (Plugin.beside_of): the file read, checked
         against the digest the library carries, and only the bytes checked loaded (a sealed file in memory); a file
@@ -426,7 +444,7 @@ let () =
     run_child "journal" [ journal ];
     run_child "concurrent" [];
     run_child "missing" [ merged; journal ];
-    List.iter (fun k -> run_child k []) [ "sealed"; "crc"; "magic"; "beside" ];
+    List.iter (fun k -> run_child k []) [ "sealed"; "crc"; "magic"; "three"; "beside" ];
     Unix.mkdir (base // "server") 0o755;
     server (base // "server");
     C.rmrf base;

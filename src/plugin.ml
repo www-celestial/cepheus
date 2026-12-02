@@ -108,13 +108,12 @@ let carried : (string -> (string * (unit -> unit)) option) ref = ref (fun _ -> N
 
 exception Refused of string
 
-external of_string : string -> string -> string * int * bool = "cepheus_plugin_of_string"
-external close_file : int -> unit = "cepheus_plugin_close"
+external of_string : string -> string -> string * bool = "cepheus_plugin_of_string"
 external self : unit -> string option = "cepheus_plugin_self"
 
-(* a plugin's file made, (path, fd, temporary): its path, and what to do once it is loaded *)
-let made (path, fd, temporary) =
-  path, fun () -> if fd >= 0 then close_file fd; if temporary then try Sys.remove path with Sys_error _ -> ()
+(* a plugin's file made, (path, temporary): its path, and what to do once it is loaded (a temporary file removed; a
+   memfd kept open, src/plugin_stubs.c) *)
+let made (path, temporary) = path, fun () -> if temporary then try Sys.remove path with Sys_error _ -> ()
 
 (* ---- the plugins beside a library: Cesia's engine ----
 

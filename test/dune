@@ -64,14 +64,16 @@
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
-; full-text search as a plugin: this program links no search engine and carries the plugin as the cepheus command does
-; (cepheus_plugins); Serve (test/serve.ml) copied in as Search_serve
+; full-text search as a plugin: this program links no search engine and carries the plugins as the cepheus command
+; does (cepheus_plugins), with every unit of cepheus_rdf, which SPARQL's plugin binds to as it does in the command
+; (-linkall); Serve (test/serve.ml) copied in as Search_serve
 (rule (copy serve.ml search_serve.ml))
 
 (executable
  (name search_plugin)
  (modules search_plugin search_serve)
- (libraries cepheus cepheus_server cepheus_plugins check unix threads.posix)
+ (libraries cepheus cepheus_server cepheus_rdf cepheus_plugins check unix threads.posix)
+ (link_flags (-linkall))
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 

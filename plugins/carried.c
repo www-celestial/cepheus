@@ -56,8 +56,8 @@ static void give_back(const char *start, const char *end)
 #endif
 }
 
-/* Some (path, fd, temporary) for a plugin this program carries, None for another name: the file to load; fd >= 0 to
-   close once loaded; temporary, to remove once loaded */
+/* Some (path, temporary) for a plugin this program carries, None for another name: the file to load; temporary, to
+   remove once loaded */
 CAMLprim value cepheus_plugin_open(value vname)
 {
   CAMLparam1(vname);

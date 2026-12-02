@@ -1,7 +1,9 @@
 /* A plugin's file for the runtime's loader (src/plugin.ml), made from its bytes at its first use: on Linux a memfd
    (memfd_create(2)) sealed against any write, growth or shrink (fcntl(2) F_ADD_SEALS) once written, loaded as
-   /proc/self/fd/N; elsewhere a file of mkstemp(3) under TMPDIR (else /tmp), mode 0600, which the caller removes once
-   it is loaded. The bytes come from the program's read-only data (plugins/carried.c) or from a file whose digest the
+   /proc/self/fd/N, the descriptor kept open as long as the process lives: the runtime's loader (dlopen(3)) knows a
+   library by the name it was opened by, so a later plugin's memfd given the same number, once this one closed, would
+   be taken for this plugin, already loaded; elsewhere a file of mkstemp(3) under TMPDIR (else /tmp), mode 0600, its
+   name its own, which the caller removes once it is loaded. The bytes come from the program's read-only data (plugins/carried.c) or from a file whose digest the
    library that loads it carries (Plugin.beside: Cesia's engine).
 
    And the library this code is in, when it is not the program (Cesia's engine, which Cesia loads RTLD_LOCAL): its
@@ -42,8 +44,7 @@ static int write_all(int fd, const char *p, size_t n)
   return 0;
 }
 
-/* (path, fd, temporary) of the file made from the n bytes at start: fd >= 0 to close once loaded; temporary, to remove
-   once loaded. Allocates nothing before the bytes are written, so that start may be an OCaml string's. */
+/* (path, temporary) of the file made from the n bytes at start: temporary, to remove once loaded. Allocates nothing before the bytes are written, so that start may be an OCaml string's. */
 value cepheus_plugin_file(value vname, const char *start, size_t n)
 {
   CAMLparam1(vname);
@@ -75,13 +76,13 @@ value cepheus_plugin_file(value vname, const char *start, size_t n)
     errno = e;
     caml_uerror("write", vname);
   }
+  close(fd);
   temporary = 1;
 #endif
   path = caml_copy_string(file);
-  res = caml_alloc_tuple(3);
+  res = caml_alloc_tuple(2);
   Store_field(res, 0, path);
-  Store_field(res, 1, Val_int(fd));
-  Store_field(res, 2, Val_bool(temporary));
+  Store_field(res, 1, Val_bool(temporary));
   CAMLreturn(res);
 }
 
@@ -89,12 +90,6 @@ value cepheus_plugin_file(value vname, const char *start, size_t n)
 CAMLprim value cepheus_plugin_of_string(value vname, value vbytes)
 {
   return cepheus_plugin_file(vname, String_val(vbytes), caml_string_length(vbytes));
-}
-
-CAMLprim value cepheus_plugin_close(value fd)
-{
-  close(Int_val(fd));
-  return Val_unit;
 }
 
 /* Some file of the library this function is in, made global (its symbols bind the plugins loaded after), when it is

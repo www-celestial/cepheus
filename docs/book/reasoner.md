@@ -338,8 +338,9 @@ database whose reasoner is on loads nothing, nor does reading the reasoner's fac
   no start reads), as it carries [SPARQL's](sparql.md#the-protocol-its-rights-and-its-limits): the one way a plugin of
   Cepheus comes to a program (`Plugin`, `plugins/`). `cepheus` is the one file to install; no file is looked for
   beside it, so none can be missing, put there by another user, or of another build. At its first use the plugin
-  becomes a file in memory (on Linux a memfd, sealed against any write before it is loaded; elsewhere a file of the
-  temporary folder, mode 0600, removed once loaded).
+  becomes a file in memory (on Linux a memfd, sealed against any write before it is loaded, its descriptor kept open
+  while the process lives, so that each plugin is its own file to the loader, whatever order they load in; elsewhere
+  a file of the temporary folder, mode 0600, removed once loaded).
 - **Checked before any of its code runs**: it is of this very build, every interface it was compiled against and
   every implementation it calls the program's own (their CRCs, as OCaml's Dynlink checks them); a plugin of another
   build, or of another OCaml, is refused. Loaded once a process, whatever domains ask at once.
