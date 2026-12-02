@@ -69,13 +69,13 @@ text{fill:#e6edf3}
 <text class="sm" x="624" y="262">98.012 s</text>
 <rect class="off" x="200" y="265" width="494" height="11" rx="2"/>
 <text class="sm" x="700" y="275">337.953 s</text>
-<text class="sm h" x="16" y="334">Wikidata 3 M, n = 1</text>
-<rect class="s1" x="200" y="304" width="422" height="11" rx="2"/>
-<text class="sm" x="628" y="314">104.078 s</text>
-<rect class="s2" x="200" y="330" width="351" height="11" rx="2"/>
-<text class="sm" x="557" y="340">32.149 s</text>
-<rect class="off" x="200" y="343" width="410" height="11" rx="2"/>
-<text class="sm" x="616" y="353">85.968 s</text>
+<text class="sm h" x="16" y="334">Wikidata 3 M, n = 3 (Cepheus), 1</text>
+<rect class="s1" x="200" y="304" width="351" height="11" rx="2"/>
+<text class="sm" x="557" y="314">32.251 s</text>
+<rect class="s2" x="200" y="330" width="326" height="11" rx="2"/>
+<text class="sm" x="532" y="340">21.595 s</text>
+<rect class="off" x="200" y="343" width="387" height="11" rx="2"/>
+<text class="sm" x="593" y="353">58.977 s</text>
 <text class="s sm" x="16" y="418">Log scale. Each side pinned to two physical cores, the sides in turn; Cepheus + OWL 2 RL: the ontology loaded first, the data reasoned on as</text>
 <text class="s sm" x="16" y="435">it loads. Times: docs/book/rdf.md.</text>
 </svg>

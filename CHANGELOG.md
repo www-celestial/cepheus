@@ -122,7 +122,8 @@ stay as they are, or a later version reads and speaks both the old and the new.
   for its texts in every language, the tag beside the text: `"en@Hello"`, ` graph G` for a named graph), a literal
   the exact value of its datatype (a decimal Money of 6 digits after the point, a date with its zone) or else its
   text: no literal lost. One property for every language and one for the decimals: Wikidata's labels in hundreds of
-  languages no longer make a property each.
+  languages no longer make a property each: the first 3 million triples of Wikidata make 6,846 properties (for 6,813
+  predicates) instead of 10,860, and load in 32 s instead of 104, in 717 MB of memory instead of 971.
 - **SPARQL 1.1** ([docs/book/sparql.md](docs/book/sparql.md)), our own parser, algebra and evaluator: Query (every
   form, pattern, function, aggregate, path, subquery, `SERVICE`), Update (one Cepheus group a request, all or
   nothing), the JSON, XML, CSV and TSV results; a basic graph pattern is Cepheus questions (Generic Join). The W3C's

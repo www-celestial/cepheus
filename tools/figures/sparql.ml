@@ -23,7 +23,8 @@ let pipeline docs =
   in
   let alg = List.filter (fun l -> l <> "") (String.split_on_char '\n' (short alg)) in
   let asked = ref [] in
-  Cepheus_sparql.Sparql_data.explain := Some (fun s -> asked := short s :: !asked);
+  (* the questions with their rows, not their times (a figure drawn again is the same) *)
+  Cepheus_sparql.Sparql_data.explain := Some (fun s -> asked := Str.global_replace (Str.regexp " in [0-9.]+ ms$") "" (short s) :: !asked);
   let rows = match Cepheus_sparql.query (Cepheus.view db) qtext with Ok (Cepheus_sparql.Rows r) -> r.rows | _ -> [] in
   Cepheus_sparql.Sparql_data.explain := None;
   let asked = List.rev !asked in

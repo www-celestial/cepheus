@@ -300,7 +300,7 @@ OWL 2 RL (univ-bench loaded first with `--reason`, the data reasoned on as it lo
 LUBM(1)); Oxigraph 0.5.13 by its bulk loader (`Store.bulk_load`, RocksDB's files written directly); Apache Jena TDB2
 6.3.0 by `tdb2.tdbloader` (its default loader, `-Xmx3G`). The data: LUBM-shaped universities from the published ranges
 of LUBM's generator, with its IRIs (`bench/lubm_nt.exe`: the official generator, a Java program downloaded, was not run
-here); Wikidata 3 M, the first 3 million triples of its dump `latest-truthy.nt.bz2`. Median, and in brackets the interval of order statistics that covers it at 95 % (98.4 % at n = 7, 75 % at
+here); Wikidata 3 M, the first 3 million triples of its dump `latest-truthy.nt.bz2` (of 2 December 2026, its three sides measured again after the mapping's change, Jena with `-Xmx1800m` in a bound of 2.5 GB, Oxigraph in 2 GB, Cepheus in 1.5 GB). Median, and in brackets the interval of order statistics that covers it at 95 % (98.4 % at n = 7, 75 % at
 n = 3: three rounds cover little); the peak resident memory of the side's processes, and the bytes on the disk after.
 Other jobs ran beside on the machine (a load average of 3 to 26): the intervals are wide, Cepheus' most at LUBM(100).
 
@@ -309,16 +309,16 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 | LUBM(1), n = 21 | 142,009 | **0.780 s** [0.676, 1.007] | 0.840 s [0.740, 0.981] | 0.925 s [0.630, 1.281] | 6.006 s [5.096, 6.700] |
 | LUBM(10), n = 7 | 1,281,238 | **5.388 s** [4.855, 13.397] | 6.014 s [4.363, 7.474] | 6.966 s [5.920, 13.241] | 19.249 s [15.611, 20.456] |
 | LUBM(100), n = 3 | 12,619,077 | 124.011 s [56.614, 335.230] | 111.827 s [97.917, 250.360] | **98.012 s** [94.255, 111.853] | 337.953 s [334.927, 408.478] |
-| Wikidata 3 M, n = 1 | 3,000,000 | 104.078 s | | **32.149 s** | 85.968 s |
+| Wikidata 3 M, n = 3 (Cepheus), 1 | 3,000,000 | 32.251 s [31.751, 35.078] | | **21.595 s** | 58.977 s |
 
 | data | Cepheus: memory, disk | + OWL 2 RL | Oxigraph | Jena TDB2 |
 |---|---|---|---|---|
 | LUBM(1) | 81 MB, 7.2 MB | 135 MB, 8.1 MB | 140 MB, 12.0 MB | 523 MB, 203.7 MB |
 | LUBM(10) | 216 MB, 61.6 MB | 401 MB, 68.6 MB | 1,107 MB, 105.3 MB | 2,002 MB, 390.2 MB |
 | LUBM(100) | 1,357 MB, 574.6 MB | 1,537 MB, 625.6 MB | 2,987 MB, 1,035.5 MB | 4,337 MB, 2,206.7 MB |
-| Wikidata, 3 M | 971 MB, 673.4 MB | | 1,751 MB, 267.5 MB | 3,323 MB, 664.4 MB |
+| Wikidata, 3 M | 717 MB, 409.4 MB | | 1,845 MB, 267.5 MB | 2,263 MB, 664.4 MB |
 
-![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100), Jena the longest everywhere](images/bench-rdf.svg)
+![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100) and on Wikidata, Jena the longest everywhere](images/bench-rdf.svg)
 
 - **Where Cepheus wins.** Up to LUBM(10), the shortest median, reasoning included (OWL 2 RL costs it 0.06 s at LUBM(1)
   and 0.63 s at LUBM(10)), though the intervals overlap Oxigraph's; everywhere, 1.7 to 5.1 times less memory than
@@ -331,15 +331,18 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
   forced, and a run merged into the levels) and so can resume after a crash at any group: its best round, 56.6 s,
   beat every round of Oxigraph's, and its worst (335 s) is the price of that disk work beside the machine's other jobs.
   Jena loses everywhere, slowed by its JVM and its index building.
-- **Where the giants win: many predicates.** Wikidata's triples name 6,801 predicates in their first 3 million, with
-  labels in hundreds of languages: one property a predicate and a kind of object makes 10,860 properties, and Cepheus'
-  runs are laid out by property (each its sections, its rank tables), its journal keeping every text once more:
-  Cepheus loads them in 104 s and 673 MB on the disk, Oxigraph in 32 s and 268 MB, Jena in 86 s and 664 MB. The whole
-  slice (15,573,311 triples, the first 100 MB of the compressed dump: 9,353 predicates, 663 languages) took Cepheus
-  past 5.2 GB, and the kernel stopped it (the merges' memory grows with the properties times the things): a load is
-  bounded in memory for the data, not yet for that many properties. The fix, for a next step: a language's texts in
-  one property a predicate (the tag beside the text), a decimal's digits in one property (18, its text past them),
-  which cut Wikidata's properties about tenfold, and the engine's merges in memory by the properties they touch.
+- **Where Oxigraph wins: many predicates.** Wikidata's first 3 million triples name 6,813 predicates, with labels in
+  hundreds of languages. Before the mapping put every language of a predicate in one property (and its decimals in
+  one), they made 10,860 properties, and Cepheus loaded them in 104 s, 971 MB of memory, 673 MB on the disk; they make
+  6,846 now, and it loads them in 32 s, 717 MB, 409 MB (Oxigraph 22 s, 1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664
+  MB). Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by property (each its sections, its rank
+  tables), so 6,846 properties are as many sections in every run, its journal keeps every text once more, and each of
+  its 13 groups is durable. The whole slice (15,564,651 triples, the first
+  100 MB of the compressed dump: 9,370 predicates, 668 languages), in a bound of 2.7 GB of memory (the machine never
+  had the 4.5 GB free that a bound of 3 GB asks beside its other jobs): Cepheus reached the bound after 31 of its
+  groups, 7.75 million triples, half the slice, in 104 s, and the bound stopped it (it went past 5.2 GB before the
+  mapping's change). A load is bounded in memory for its data, not yet for thousands of properties times hundreds of
+  thousands of things: the engine's merges hold them all; the next step is to merge by the properties a group touches.
 - **Neither giant reasons.** Oxigraph has no reasoner; Jena's (an in-memory inference model) does not materialise into
   TDB2 at load time; RDFox, the system whose materialisation Cepheus follows, has no free licence to measure here, and
   GraphDB Free asks for a registration to be downloaded: neither is measured (their published numbers:
@@ -349,7 +352,7 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 
 | threat | what Cepheus does | test |
 |---|---|---|
-| a file larger than memory | streaming readers (a buffer of 1 MiB), groups of 250,000 triples, two at once, the IRI cache two generations of 1 M names; not yet bounded for thousands of predicates times kinds (the Wikidata slice above) | `test/rdf_unit.ml`; LUBM(100) in 1.36 GB, most of it the page cache |
+| a file larger than memory | streaming readers (a buffer of 1 MiB), groups of 250,000 triples, two at once, the IRI cache two generations of 1 M names; not yet bounded for thousands of properties times hundreds of thousands of things (the whole Wikidata slice above) | `test/rdf_unit.ml`; LUBM(100) in 1.36 GB, most of it the page cache |
 | nesting without end | Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON nested at most 256 deep | a file nested 10,000 deep (Turtle), 1,000 (RDF/XML, JSON) refused |
 | billion laughs (entities made of entities) | an internal entity whose text holds a reference or markup is refused; flat ones (OWL files' namespaces) read, at most 1,000, 16 MiB expanded | refused; a flat entity read |
 | XXE (an external entity, an external DTD) | refused: nothing is read from a file or a URL | both refused |
@@ -366,8 +369,8 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 - A blank node as a predicate (JSON-LD's generalized RDF) has no place: such a triple is not loaded.
 - Literals of a predicate in several datatypes are several properties: a question about all of them asks each.
 - OWL 2 RL's schema rules over an ontology of many restrictions are slow (the Gene Ontology: see above).
-- Thousands of predicates times kinds of objects (Wikidata's labels in hundreds of languages) load slowly and, past
-  some 10,000 properties, beyond memory (above).
+- Thousands of predicates load more slowly than Oxigraph loads them (a property a predicate, each a section of every
+  run: Wikidata, above).
 - One load at a time a database.
 
 ## SPARQL
