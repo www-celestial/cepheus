@@ -354,7 +354,33 @@ equality).
 
 ## What it costs, and against the giants
 
-BENCHES
+Measured on 2026-12-02 against ELK 0.6.0 (the same calculus, in Java), Konclude 0.7.0 (all of OWL 2 DL, in C++),
+HermiT 1.4.5 and Openllet 2.6.5, on nine ontologies of medicine and biology from 20,000 to 240,000 classes, every
+process pinned to the same 4 logical CPUs, 5 rounds alternated; the method, every number, the memory and the
+statistics in [benchmarks](benchmarks.md#the-el-reasoner-2026-12-02).
+
+![Bars on a log scale, for nine ontologies, of the time to classify on 4 threads: Cepheus, ELK 0.6.0 and Konclude 0.7.0. Cepheus is the shortest bar on each: from 230 ms on the Gene Ontology of 2006 to 6.9 s on SNOMED's anatomy; ELK takes 2.5 to 24 s; Konclude 0.5 to 21 s where it finishes, and crashed on GALEN 7 and SNOMED's anatomy, ran out of memory on Uberon.](images/bench-el.svg)
+
+- **The calculus alone** (the classification, the parse of the file apart): on 4 threads Cepheus is the fastest on all
+  nine, 2.3 to 11 times faster than ELK and 1.6 to 3.7 times faster than Konclude where Konclude finishes; on one
+  thread 1.6 to 11 times faster than ELK, and within the noise of Konclude on four of the six it finishes, faster on
+  the NCI Thesaurus, slower on ChEBI lite (10.4 s against 9.2 s). It holds 2 to 9 times less memory than ELK and 2 to 6
+  times less than Konclude (1 GB for ChEBI lite's 238,259 classes). Konclude crashed on GALEN 7 and on SNOMED's anatomy
+  model, and ran out of memory on Uberon.
+- **The same answers**: every classification of ELK is ours, byte for byte, on the nine ontologies in every round, and
+  on the 248 ontologies of ORE 2015's EL corpus; Konclude's too, but on GO 2026, where it finds 14 subsumptions more
+  through inverse properties, outside EL.
+- **In the database**: the Gene Ontology's file (130 MB of RDF/XML) loads through [Cepheus_rdf](rdf.md) in 22 s and
+  is classified in its group in 4.4 s (OWL 2 RL's rules take 630 s on it), the same 355,356 subsumptions; then a write
+  of one individual typed with one of its classes is realised in its own group in **227 µs** at the median.
+- **OWL 2 DL ontologies** (a sample of 40 from ORE 2015's DL corpus): sound on all, the same classification as HermiT
+  and Konclude on 33, 99.2 % of their subsumptions found on the rest; 1.8 s for the 40 where Konclude takes 16 s and
+  HermiT 592 s.
+
+**Where the giants win**: Konclude on one thread on ChEBI lite; Konclude and HermiT reason with all of OWL 2 DL, so
+they find what EL cannot see (the 14 subsumptions of GO 2026, the inconsistency of one ontology of the DL sample);
+ELK reasons incrementally when axioms change ([Kazakov 2013]), where Cepheus saturates the ontology again, in the
+background, when its axioms change.
 
 ## What is not here yet
 

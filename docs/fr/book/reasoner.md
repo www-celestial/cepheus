@@ -1,6 +1,6 @@
 # Le reasoner EL
 
-OWL 2 RL, la [bibliothèque de règles](rules.md#owl-2-rl-a-library-of-rules), ne peut pas classifier (ranger chaque
+OWL 2 RL, la [bibliothèque de règles](rules.md#owl-2-rl-une-bibliothèque-de-règles), ne peut pas classifier (ranger chaque
 classe sous celles qui la contiennent) les grandes ontologies (les classes et les propriétés d'un champ du savoir, et
 leurs axiomes, les énoncés qui les relient) de la médecine et de la biologie : SNOMED CT, la Gene Ontology, GALEN, les
 anatomies disent que *toute* maladie du cœur a un site qui est un cœur (une restriction existentielle, ∃r.C, « les
@@ -115,7 +115,7 @@ ClassAssertion(:Endocarditis :finding)
 
 ELK 0.6.0, par l'OWL API 5.1.20 (la bibliothèque Java par laquelle Protégé appelle les reasoners), la classifie de la
 même façon : Endocarditis ⊑ Disease, HeartDisease, Inflammation ; HeartDisease ⊑ Disease ; Inflammation ⊑ Disease ;
-Heart ⊑ Organ ; et le finding a les quatre mêmes types (le harness des [benchmarks](benchmarks.md#the-el-reasoner-2026-12-02),
+Heart ⊑ Organ ; et le finding a les quatre mêmes types (le harness des [benchmarks](benchmarks.md#le-reasoner-el-2026-12-02),
 les scripts qui font tourner les géants, a comparé les deux sorties ligne à ligne). Les 16 faits de la justification
 sont six de ces axiomes : les deux d'Endocarditis, celui d'Endocardium, la définition de HeartDisease, la chaîne, et
 Inflammation ⊑ Disease ; Heart ⊑ Organ et la transitivité de partOf ne servent pas. La différence est là où vit
@@ -168,12 +168,12 @@ the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
 
 Un blank node (`[ owl:onProperty ... ]`, un nœud RDF sans IRI) est une expression anonyme ; une classe qui a une IRI
 est nommée ; `rdf:type owl:NamedIndividual`, `owl:Class` ou `owl:ObjectProperty` déclare et n'est pas un type : le
-reasoner saute les types des vocabulaires OWL, RDF et RDFS ([le vocabulaire](#the-vocabulary)). Le fichier de la Gene
-Ontology, 130 MB de RDF/XML, est classifié ainsi dans [Ce que cela coûte](#what-it-costs-and-against-the-giants).
+reasoner saute les types des vocabulaires OWL, RDF et RDFS ([le vocabulaire](#le-vocabulaire)). Le fichier de la Gene
+Ontology, 130 MB de RDF/XML, est classifié ainsi dans [Ce que cela coûte](#ce-que-cela-coûte-et-face-aux-géants).
 
 ## Le vocabulaire
 
-Le reasoner lit les faits du vocabulaire de [`Cepheus.Owl`](rules.md#the-vocabulary), affirmés ou dérivés par
+Le reasoner lit les faits du vocabulaire de [`Cepheus.Owl`](rules.md#le-vocabulaire), affirmés ou dérivés par
 n'importe quelle règle (pour qu'une traduction de RDF par des règles, ou les règles de schéma d'OWL 2 RL, l'alimentent ;
 RDF : le modèle de données du web sémantique, en triplets), et les faits des propriétés d'objets (celles qui lient deux
 choses) que nomme l'ontologie (les données). `Dl.setup` déclare deux entrées de plus, qu'OWL 2 EL a et qu'OWL 2 RL n'a
@@ -315,7 +315,7 @@ domain sous 20 000 classes), avec le même résultat quel que soit leur nombre.
 stratum est une couche de règles, calculée après celles d'en dessous) : il lit le modèle entier des règles et donne des
 faits de propriétés `dl/` que rien de ce qu'il lit ne tient. Il ne lit donc jamais ce qu'il a donné : un retrait ne
 peut pas laisser deux de ses faits qui ne se soutiennent que l'un l'autre (le bug du counting, le comptage des
-dérivations, des [règles](rules.md#retraction-backwardforward)), et aucun Backward/Forward (l'algorithme des règles
+dérivations, des [règles](rules.md#le-retrait--backwardforward)), et aucun Backward/Forward (l'algorithme des règles
 qui garde les faits dérivés justes quand des faits s'en vont) n'est nécessaire pour eux : après un groupe, ses faits
 sont exactement ce que l'ontologie et les données de la vue impliquent, et la frame du groupe tient la différence. Dans
 cette version, aucune règle ne lit une propriété `dl/`.
@@ -323,7 +323,7 @@ cette version, aucune règle ne lit une propriété `dl/`.
 **Quels groupes.** Un groupe qui change les règles (la règle du reasoner définie ou retirée) ou les axiomes de
 l'ontologie (tout fait `owl/` sauf les types et les égalités d'individus) raisonne de nouveau à partir de l'ontologie :
 dans le writer à threads d'une base sur le disque, c'est un **changement en arrière-plan**
-([règles](rules.md#changes-of-the-rules-in-the-background)) : construit sur un fork de la vue du writer, mis à jour des
+([règles](rules.md#les-changements-des-règles-en-arrière-plan)) : construit sur un fork de la vue du writer, mis à jour des
 groupes écrits entre-temps, installé comme un seul groupe dont la frame tient la différence des faits du reasoner ; le
 writer ne l'attend jamais, chaque vue d'avant lui tient l'ancienne classification et chaque vue à partir de lui la
 nouvelle (G19). Un groupe qui n'écrit que des données (des types, des égalités, des faits des propriétés de
@@ -346,7 +346,7 @@ groupe. Un groupe que la région (ces individus pris ensemble) ne peut pas déci
 expression, la propriété universelle, un fait d'un individu que nomme l'ontologie) réalise de nouveau chaque individu.
 
 **Le budget et les plafonds.** Les faits du reasoner comptent contre le budget du groupe (celui d'un changement, quand
-l'ontologie a changé : [règles](rules.md#the-budget)). Sa saturation a ses propres plafonds, `El_view.caps` :
+l'ontologie a changé : [règles](rules.md#le-budget)). Sa saturation a ses propres plafonds, `El_view.caps` :
 200 millions de conclusions et 600 secondes par défaut, vérifiés toutes les 4 096 conclusions sur chaque domain ;
 au-delà, le groupe est refusé, `Invalid "the reasoner dl/el stopped: more than N conclusions"`, et la vue est celle
 d'avant.
@@ -381,7 +381,7 @@ d'ontologie des faits (chaque test converti en RDF/XML par l'OWL API dans le har
 par la règle), 68 : deux emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne peut pas
 nommer, et la conversion de l'OWL API perd l'axiome de DisjointSelf (`DisjointClasses(:A :A)` : elle tient les
 opérandes comme un ensemble, l'axiome n'a donc qu'une classe et ne dit rien). Sur la même suite, à travers l'OWL API (la bibliothèque Java qui lit les ontologies et appelle les
-reasoners ; [mesuré par le harness](benchmarks.md#the-el-reasoner-2026-12-02), le programme de mesure) : ELK 0.6.0 67,
+reasoners ; [mesuré par le harness](benchmarks.md#le-reasoner-el-2026-12-02), le programme de mesure) : ELK 0.6.0 67,
 HermiT 1.4.5 68, Konclude 0.7.0 68, Openllet 2.6.5 63.
 
 **Des ontologies et des données aléatoires** (`test/el.ml`) : 8 classes, 6 restrictions, 3 intersections, 3 propriétés
@@ -396,7 +396,37 @@ l'ontologie atteint par une égalité).
 
 ## Ce que cela coûte, et face aux géants
 
-BENCHES
+Mesuré le 2026-12-02 face à ELK 0.6.0 (le même calcul, en Java), Konclude 0.7.0 (tout OWL 2 DL, c'est-à-dire OWL 2 en
+entier, en C++), HermiT 1.4.5 et Openllet 2.6.5, sur neuf ontologies de la médecine et de la biologie de 20 000 à
+240 000 classes, chaque processus épinglé sur les 4 mêmes CPU logiques (il ne tourne que sur eux), 5 tours alternés
+(l'ordre des reasoners changé à chaque tour) ; la méthode, tous les chiffres, la mémoire et les statistiques dans les
+[benchmarks](benchmarks.md#le-reasoner-el-2026-12-02).
+
+![Des barres sur une échelle logarithmique, pour neuf ontologies, du temps de classifier sur 4 threads : Cepheus, ELK 0.6.0 et Konclude 0.7.0. Cepheus est la barre la plus courte sur chacune : de 230 ms sur la Gene Ontology de 2006 à 6,9 s sur l'anatomie de SNOMED ; ELK prend de 2,5 à 24 s ; Konclude de 0,5 à 21 s là où il finit, et il a planté sur GALEN 7 et sur l'anatomie de SNOMED, et manqué de mémoire sur Uberon.](images/bench-el.svg)
+
+- **Le calcul seul** (la classification, la lecture du fichier mise à part) : sur 4 threads, Cepheus est le plus rapide
+  sur les neuf, de 2,3 à 11 fois plus rapide qu'ELK et de 1,6 à 3,7 fois plus rapide que Konclude là où Konclude
+  finit ; sur un seul thread, de 1,6 à 11 fois plus rapide qu'ELK, et dans le bruit de Konclude (un écart plus petit
+  que la variation d'un tour à l'autre) sur quatre des six qu'il finit, plus rapide sur le NCI Thesaurus, plus lent sur
+  ChEBI lite (10,4 s contre 9,2 s). Il tient de 2 à 9 fois moins de mémoire qu'ELK et de 2 à 6 fois moins que Konclude
+  (1 GB pour les 238 259 classes de ChEBI lite). Konclude a planté sur GALEN 7 et sur le modèle d'anatomie de SNOMED,
+  et a manqué de mémoire sur Uberon.
+- **Les mêmes réponses** : chaque classification d'ELK est la nôtre, octet pour octet, sur les neuf ontologies à chaque
+  tour, et sur les 248 ontologies du corpus EL d'ORE 2015 (ORE : la compétition des reasoners OWL) ; celle de Konclude
+  aussi, sauf sur GO 2026, où il trouve 14 subsomptions de plus par des propriétés inverses, hors d'EL.
+- **Dans la base** : le fichier de la Gene Ontology (130 MB de RDF/XML) se charge par [Cepheus_rdf](rdf.md) en 22 s et
+  est classifié dans son groupe en 4,4 s (les règles d'OWL 2 RL y prennent 630 s), les mêmes 355 356 subsomptions ;
+  puis l'écriture d'un individu typé par l'une de ses classes est réalisée dans son propre groupe en **227 µs** en
+  médiane.
+- **Des ontologies OWL 2 DL** (un échantillon de 40 tiré du corpus DL d'ORE 2015) : correct sur toutes, la même
+  classification que HermiT et Konclude sur 33, 99,2 % de leurs subsomptions trouvées sur les autres ; 1,8 s pour les
+  40, là où Konclude prend 16 s et HermiT 592 s.
+
+**Où les géants gagnent** : Konclude sur un seul thread sur ChEBI lite ; Konclude et HermiT raisonnent avec tout OWL 2
+DL, et trouvent donc ce qu'EL ne peut pas voir (les 14 subsomptions de GO 2026, l'incohérence d'une ontologie de
+l'échantillon DL) ; ELK raisonne de façon incrémentale quand des axiomes changent (il met à jour ses conclusions sans
+tout recalculer ; [Kazakov 2013]), là où Cepheus sature de nouveau l'ontologie, en arrière-plan, quand ses axiomes
+changent.
 
 ## Ce qui n'est pas encore là
 
@@ -429,5 +459,5 @@ BENCHES
 
 [W3C 2012], [Baader 2005], [Baader 2008], [Kazakov 2011], [Kazakov 2013], [Kazakov 2014], [Schlobach 2003],
 [Kalyanpur 2007], [Suntisrivaraporn 2008], [Motik 2009], [Glimm 2012], [Glimm 2014], [Steigmiller 2014],
-[Horrocks 2006], [Parsia 2017] : dans les [références](references.md#the-el-reasoner), avec ce que Cepheus a pris de
+[Horrocks 2006], [Parsia 2017] : dans les [références](references.md#le-reasoner-el), avec ce que Cepheus a pris de
 chacune.

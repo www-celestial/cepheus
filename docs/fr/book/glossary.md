@@ -39,7 +39,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   OWL 2 EL), la conclusion y ⊑ ∃r.x gardée dans le contexte x : y a un r-successeur (une chose liée à y par r) qui est
   un x ; ce le long de quoi les subsumants d'un contexte (les classes qui le contiennent) sont propagés en arrière
   (règle R∃+).
-  [reasoner](reasoner.md#how-it-works-the-calculus)
+  [reasoner](reasoner.md#comment-ça-marche--le-calcul)
 - **Backward/Forward** (B/F) — l'algorithme qui garde justes les faits dérivés quand des faits s'en vont (Motik et al.
   2015) : un fait qui a perdu une dérivation est vérifié en arrière (est-il affirmé, ou prouvé par une instance de règle
   dont les faits du corps sont prouvés ?), chaque fait une fois ; les preuves se propagent en avant parmi les faits
@@ -170,7 +170,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **consequence-based reasoning** (le raisonnement par conséquences) — un raisonnement qui dérive les conséquences
   d'une ontologie par des règles sur ses axiomes jusqu'à ce que rien de nouveau ne vienne (une saturation), plutôt
   qu'en construisant des modèles (tableau) ; la manière d'ELK pour OWL 2 EL, polynomiale.
-  [reasoner](reasoner.md#how-it-works-the-calculus)
+  [reasoner](reasoner.md#comment-ça-marche--le-calcul)
 - **constant-time comparison** — comparer deux secrets octet par octet jusqu'au bout, quelle que soit la première
   différence, pour que le temps pris ne dise rien à un attaquant sur la part d'une tentative qui était juste.
   [serveur](server.md#les-tokens)
@@ -180,7 +180,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   nommée, chaque individu, et le filler de chaque restriction existentielle, la classe C de ∃r.C) : ses subsumants, ses
   backward links et forward links (les liens qui y arrivent et ceux qui en partent), ses propagations (ce qu'il renvoie
   en arrière le long de ces liens) ; un seul domain y travaille à la fois.
-  [reasoner](reasoner.md#how-it-works-the-calculus)
+  [reasoner](reasoner.md#comment-ça-marche--le-calcul)
 - **coordinated omission** — l'erreur d'une mesure en closed loop : un client bloqué par une écriture lente n'envoie
   rien pendant ce temps, donc les écritures qui auraient attendu ne sont jamais comptées (Tene 2015).
   [benchmarks](benchmarks.md#méthode)
@@ -410,7 +410,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [architecture](architecture.md#la-recovery--torn-writes-et-dommages)
 - **justification** (une justification) — un ensemble minimal d'axiomes d'une ontologie qui implique une conclusion
   (en retirer un seul la perd) ; ce que `why` donne pour les faits du reasoner EL, trouvé par le reachability-based
-  module et la suppression par moitiés. [reasoner](reasoner.md#in-the-database)
+  module et la suppression par moitiés. [reasoner](reasoner.md#dans-la-base)
 - **kind** (client Cesia) — une sorte de chose dans un programme Cesia : un nom et des champs, chacun une propriété d'un
   type (`client/City` pour le champ `City` du kind `client`) ; `Insert` et `Get` écrivent et lisent les champs d'une
   chose pour un kind sous la forme d'une map. [Cesia](cesia.md#les-kinds-et-les-valeurs-quils-tiennent)
@@ -508,7 +508,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **no-op** (Raft) — la première entrée d'un nouveau leader, vide, de son propre term : quand elle est committed,
   toutes les entrées d'avant le sont aussi. [serveur](server.md#les-élections)
 - **nominal** (un nominal) — la classe {a} d'un seul individu a (l'ObjectOneOf d'OWL avec un seul individu, ou le
-  filler d'ObjectHasValue) ; le reasoner raisonne avec elle comme le fait ELK. [reasoner](reasoner.md#the-vocabulary)
+  filler d'ObjectHasValue) ; le reasoner raisonne avec elle comme le fait ELK. [reasoner](reasoner.md#le-vocabulaire)
 - **optimistic concurrency control** — lire sans locks, et vérifier à la fin que ce qui a été lu est toujours vrai
   (Kung et Robinson 1981) : `Expect`.
 - **Optional** — un pattern d'une question qui peut n'avoir aucun fait : l'`OPTIONAL` de SPARQL et le `LEFT JOIN` de
@@ -551,7 +551,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   stockage. [règles](rules.md#comment-le-writer-la-tient-à-jour--la-semi-naive-evaluation)
 - **polarity** (la polarité) — là où une expression de classe apparaît : positive à droite d'un axiome (elle y est
   décomposée), négative à gauche (elle y est composée) ; le reasoner EL indexe chaque expression avec sa polarité,
-  comme le fait ELK. [reasoner](reasoner.md#how-it-works-the-calculus)
+  comme le fait ELK. [reasoner](reasoner.md#comment-ça-marche--le-calcul)
 - **population count** (popcount) — le nombre de bits à 1 dans un mot ; une recherche dans une rank table en fait un.
 - **pre-vote** — la question qu'un serveur Raft pose aux autres avant de se présenter à une élection : voteriez-vous
   pour moi ? Il n'augmente son term qu'avec une majorité de oui, si bien qu'un serveur coupé puis revenu ne perturbe
@@ -596,7 +596,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **reachability-based module** (le module par atteignabilité) — les axiomes atteignables depuis une signature (un
   ensemble de noms de classes et de propriétés), chaque axiome atteint quand les symboles de son côté gauche le sont :
   chaque justification d'une subsomption d'EL+ se trouve dans le module de son côté gauche (Suntisrivaraporn 2008).
-  [reasoner](reasoner.md#in-the-database)
+  [reasoner](reasoner.md#dans-la-base)
 - **read amplification** — combien de runs une lecture doit visiter : un par niveau en leveling, au plus 3 à 10 M de
   faits. [architecture](architecture.md#les-merges--un-log-structured-merge-tree-à-leveling)
 - **read your writes** — une session guarantee (Terry et al. 1994) : une lecture envoyée après l'arrivée du reçu d'une
@@ -676,7 +676,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **same** (« le même ») — la réponse du serveur à un watch repris `from` un groupe quand rien de ce que lit la
   question n'a changé depuis : les lignes du programme sont toujours justes, et rien n'est envoyé.
 - **saturation** (la saturation) — l'application des règles d'un calcul jusqu'à ce que rien de nouveau ne soit dérivé ;
-  le reasoner EL sature ses contextes, sur plusieurs domains. [reasoner](reasoner.md#how-it-works-the-calculus)
+  le reasoner EL sature ses contextes, sur plusieurs domains. [reasoner](reasoner.md#comment-ça-marche--le-calcul)
 - **schedule** (un ordonnancement) — un ordre dans lequel s'entrelacent les pas de transactions concurrentes.
   [cas](case-seats.md#correction-sur-des-entrées-générées)
 - **schema** (le schéma) — les propriétés et leurs types ; dans Cepheus, des faits comme le reste.
@@ -759,13 +759,13 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **subjectAltName** — le champ d'un certificat qui liste les noms (DNS) et les adresses (IP) pour lesquels il est
   valable ; un client vérifie avec lui l'hôte auquel il s'est connecté. [serveur](server.md#tls)
 - **subsumption** (la subsomption) — A ⊑ B : tout A est un B, dans chaque modèle de l'ontologie ;
-  `[A dl/SubClassOf B]`. [reasoner](reasoner.md#the-vocabulary)
+  `[A dl/SubClassOf B]`. [reasoner](reasoner.md#le-vocabulaire)
 - **syncer** — le thread qui écrit et force les frames, à côté du writer.
 - **system property** (une propriété système) — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (de
   1 à 4).
 - **taxonomy** (la taxonomie) — les subsomptions directes entre les classes d'une ontologie, sur leurs classes
   d'équivalence (le diagramme de Hasse de la subsomption) : ce que montre Protégé (un éditeur d'ontologies) ;
-  `dl/DirectSubClassOf`. [reasoner](reasoner.md#the-vocabulary)
+  `dl/DirectSubClassOf`. [reasoner](reasoner.md#le-vocabulaire)
 - **template** (un template) — (1) les questions qui ne diffèrent que par leurs constantes (les factures impayées de
   chaque client), gardées comme une seule dont les constantes sont des paramètres : le changement d'un fait se calcule
   une fois et ses lignes sont routées par les valeurs des paramètres. (2) Une règle avec un pattern de liste

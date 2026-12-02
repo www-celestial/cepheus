@@ -557,7 +557,7 @@ dans la vue si et seulement s'il est affirmé. Avec la règle `dl/el` du reasone
 qu'implique une ontologie OWL 2 EL) définie, les faits de ses propriétés `dl/` sont, au-dessus de ce modèle, exactement
 ce que l'ontologie et les données de la vue impliquent sous OWL 2 EL (ses subsomptions, c'est-à-dire ses « tout A est
 un B », ses équivalences, ses classes insatisfiables et ses types : le top stratum, la couche calculée en dernier,
-[reasoner](reasoner.md#in-the-database)) ; pour une ontologie incohérente, le seul fait
+[reasoner](reasoner.md#dans-la-base)) ; pour une ontologie incohérente, le seul fait
 `[owl:Thing dl/EquivalentClass owl:Nothing]`.
 
 *Conditions.* Les règles telles que cette version les a : du Datalog avec `Not` et des agrégats (`Sum`, `Count`, `Min`,

@@ -6,7 +6,9 @@ réponses vérifiées des deux côtés, des médianes de 21 exécutions avec leu
 tient les autres travaux lourds à l'écart de la machine). **Par conception** : Oracle, Datomic, RocksDB, Neo4j,
 FoundationDB et CockroachDB, qui ne sont pas installés ici, comparés seulement sur ce que dit leur propre
 documentation, citée avec son lien (les citations restent en anglais, telles qu'elles sont écrites) ; aucun chiffre
-n'est donné pour eux.
+n'est donné pour eux. Les reasoners OWL (les moteurs qui calculent ce qu'implique une ontologie écrite en OWL, le
+langage d'ontologies du W3C) ELK, Konclude, HermiT et Openllet, mesurés à côté du [reasoner EL](reasoner.md), ont [une
+section à eux](#mesuré--les-reasoners-owl).
 
 ## Mesuré : PostgreSQL 18.6
 
@@ -117,6 +119,37 @@ de 1 GiB), les deux sur un cœur, deux tours alternés
 | Q1, Q2, Q3, Q4, Q5 avec le format de run 8, un cœur (2026-11-11) | **0,39 µs**, **0,64 µs**, **2,87 ms**, **130 ms**, **256 ms** | 0,69 µs, 1,42 µs, 4,18 ms, 369 ms, 1,05 s | Cepheus sur les cinq, Q5 de 4,1 fois : le column order (les lignes de chaque propriété rangées à part) et les intersections en leapfrog ([benchmarks](benchmarks.md#le-column-order-et-les-intersections-en-leapfrog-2026-11-11-à-10-millions-de-faits)) |
 | plus grand que la mémoire avec le format de run 8, à froid, limite de 128 MB, caches de 32 MB, Q1 à Q5 | **0,44 µs**, **0,69 µs**, **3,13 ms**, **129 ms**, **263 ms** | 2,89 µs, 1,48 µs, 112 ms, 552 ms, 1,14 s | Cepheus sur les cinq ; sous une limite de 48 MB, ses triangles prennent 260 ms contre 1,02 s pour SQLite |
 | sous une limite de 48 MB, caches de 16 MB, où aucun des deux fichiers ne tient, à froid : Q1 à Q4 avec le format de run 7 (2026-11-09), Q5 avec le format de run 8 (2026-11-11) | **23,3 µs**, **0,66 µs**, **82,5 ms**, **300 ms**, **260 ms** [249 ; 274] | 40,7 µs, 1,37 µs, 444 ms, 1,22 s, 1,02 s | Cepheus sur les cinq : Q1 à Q4 de 1,7 à 5,4 fois ; Q5 de 3,9 fois, lu dans la colonne de `follows` (1,6 MB), là où le format 7 lisait les liens follow dans ses thing blocks, parmi les factures, et prenait plus de 2,5 min par exécution ([benchmarks](benchmarks.md#le-column-order-et-les-intersections-en-leapfrog-2026-11-11-à-10-millions-de-faits)) |
+
+## Mesuré : les reasoners OWL
+
+Le [reasoner EL](reasoner.md) face aux reasoners qu'emploie la communauté des ontologies (une ontologie : les classes et
+les propriétés d'un champ du savoir, et les axiomes qui les relient), installés sur la machine de test et lancés sur
+les mêmes neuf ontologies de la médecine et de la biologie, chaque classification (chaque classe rangée sous celles qui
+la contiennent) comparée à la nôtre ligne par ligne ; tous les chiffres, la méthode et les statistiques dans les
+[benchmarks](benchmarks.md#le-reasoner-el-2026-12-02) (chaque côté épinglé sur les 4 mêmes CPU logiques, c'est-à-dire
+qu'il ne tourne que sur eux, 5 tours alternés, sur une machine chargée : des médianes, pas les temps d'une machine
+calme).
+
+| | raisonne avec | comment | où vit l'ontologie | classification sur 4 threads | mémoire |
+|---|---|---|---|---|---|
+| **Cepheus** | OWL 2 EL (la partie d'OWL faite pour les grandes ontologies de la médecine et de la biologie), complet (il trouve tout ce qu'une ontologie EL implique) ; correct au-delà (sound : tout ce qu'il donne est impliqué), le reste gardé comme des classes atomiques (des classes sans structure) | le calcul consequence-based d'ELK (des règles appliquées jusqu'à ce que rien de nouveau ne vienne) sur des domains d'OCaml (ses fils d'exécution parallèles) | des faits d'une base, classifiés au groupe qui les change, les données réalisées (les classes de chaque individu trouvées) groupe par groupe | le plus rapide sur les neuf | la plus petite |
+| **ELK 0.6.0** | OWL 2 EL (les axiomes hors de lui ignorés) | le même calcul, des threads Java | un objet de l'OWL API (la bibliothèque Java qui lit les ontologies) dans la mémoire d'un programme | de 2,3 à 11 fois plus lent | de 2 à 9 fois plus |
+| **Konclude 0.7.0** | tout OWL 2 DL (OWL 2 en entier) | la saturation (ce même genre de calcul) d'abord, un tableau (une méthode qui construit des modèles de l'ontologie) là où elle ne peut pas décider ; des threads C++ | un fichier lu à chaque exécution | de 1,6 à 3,7 fois plus lent là où il finit ; a planté sur 2, à court de mémoire sur 1 | de 2 à 6 fois plus |
+| **HermiT 1.4.5** | tout OWL 2 DL | hypertableau (une variante du tableau), un seul thread | un objet de l'OWL API | un seul thread : 25 fois plus lent sur GO 2006, 8 sur FMA ; en refuse 2 (une hiérarchie de propriétés qu'OWL 2 DL interdit), à court de mémoire sur 2, au-delà de 180 s sur 3 | 5 à 20 fois plus |
+| **Openllet 2.6.5** | tout OWL 2 DL | tableau (celui de Pellet), un seul thread | un objet de l'OWL API | un seul thread : 12 fois plus lent sur GO 2006 ; au-delà de 180 s sur les huit autres | 12 fois plus sur GO 2006 |
+
+- *Pareil* : la classification d'ELK est la nôtre sur les neuf ontologies et sur les 248 du corpus EL d'ORE 2015 (ORE :
+  la compétition des reasoners OWL) ; celles de Konclude et de HermiT sont la nôtre partout où l'ontologie est en OWL 2
+  EL.
+- *Différent* : dans Cepheus, l'ontologie est des données. Sa classification et les types de ses individus sont des
+  faits de la base, lus par n'importe quelle question à la vitesse d'un fait, tenus à jour à chaque groupe (un
+  changement des axiomes en arrière-plan, un nouvel individu dans son propre groupe, 227 µs en médiane sur la Gene
+  Ontology), et dans le journal ; les géants tiennent une ontologie dans la mémoire d'un programme, chargée depuis son
+  fichier, et répondent à ce programme.
+- *Là où ils gagnent* : Konclude, HermiT et Openllet raisonnent avec tout OWL 2 DL (sur 40 des ontologies OWL 2 DL
+  d'ORE, Cepheus trouve 99,2 % de leurs subsomptions, les A ⊑ B où tout A est un B, et manque une incohérence) ;
+  Konclude classifie ChEBI lite plus vite sur un seul thread ; ELK raisonne de façon incrémentale quand des axiomes sont
+  ajoutés ou retirés (il met à jour ses conclusions sans tout refaire), là où Cepheus sature de nouveau l'ontologie.
 
 ## Par conception
 

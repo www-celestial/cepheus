@@ -292,7 +292,7 @@ les restrictions sur une même propriété (scm-svf1 : ∃p.C ⊑ ∃p.D quand C
 les règles ferment aussi : la clôture tient 3 641 066 faits, dont 2 196 023 dérivés, calculés en 10,5 minutes. Le
 [reasoner EL](reasoner.md) (la Gene Ontology est en OWL 2 EL) la classifie en quelques secondes par ce chargement, à
 côté de ces règles ou sans elles : les mêmes 355 356 subsomptions qu'ELK ([ses
-chiffres](reasoner.md#what-it-costs-and-against-the-giants)). (Avant que la propriété d'une restriction soit faite dès
+chiffres](reasoner.md#ce-que-cela-coûte-et-face-aux-géants)). (Avant que la propriété d'une restriction soit faite dès
 qu'elle est nommée, le chargement prenait
 7,8 s, ses restrictions laissées sans propriété jusqu'à la dernière étape, que le budget de travail refusait alors :
 les 630 s sont le prix du raisonnement sur elles.)

@@ -100,6 +100,10 @@ La méthode suit Raasveldt et al. [Raasveldt 2018] pour l'équité, et Hoefler e
 | `bench/pg/pg.sh init\|start\|load\|read\|write\|stop ROOT ...` | le côté PostgreSQL, sur un cluster à lui (`ROOT/data`, port 5544) : `start ROOT MEM` plafonne la mémoire du serveur (`SHARED=32MB` fixe `shared_buffers`), `read ROOT NCLIENTS` (`WORKERS=k` workers parallèles par requête, `QS`, `RUNS`), `write ROOT NCLIENTS CLIENTS SECS` (`RATE=r` : open loop ; `COUNTER=1` : chaque transaction incrémente une même ligne de compteur partagée), `ops ROOT` (les questions de `bench.exe pages` auxquelles répondent `Less` et `Optional`, avec un index sur `invoice (total)`, dans trois périmètres : le moteur seul, chaque valeur sérialisée au serveur par le `SERIALIZE TEXT` d'`EXPLAIN`, chaque valeur reçue par un programme par libpq, la latence moyenne de pgbench), `keyset ROOT load\|run DIR` (les pages de kbench : `WHERE id > $1 ORDER BY id LIMIT 51` sur la clé primaire, celles d'un tenant sur `(tenant, id)`) |
 | `bench/sqlite/sqlite.sh load\|read ROOT ...` | le côté SQLite, un seul fichier `ROOT/bench.db` : `load ROOT CSVDIR`, `read ROOT NCLIENTS` (`QS`, `RUNS`, `CACHE_MB`) |
 | `bench/ops.sh cepheus\|cepheus-replay\|pg\|pg-replay\|sqlite ROOT CSVDIR ...` | la sauvegarde et la restauration des trois côtés : `cepheus backup`, `verify`, `restore` jusqu'à la fin et jusqu'à un groupe ; `pg_basebackup`, `pg_verifybackup`, une restauration et une restauration à un instant donné ; `.backup`, `integrity_check` et `.restore` de SQLite ; tout l'historique rejoué (`-replay`) |
+| `elclassify.exe FILE.ofn THREADS OUT [realize]` | le calcul du reasoner EL seul (le reasoner : le moteur qui déduit ce qu'implique une ontologie, c'est-à-dire des classes, des propriétés et les axiomes qui les relient), sur une ontologie en functional syntax (l'écriture d'OWL, le langage d'ontologies du W3C, en forme d'appels de fonctions ; `bench/ofn.ml`) : le temps de son index, de sa saturation (ses règles appliquées jusqu'à ce que rien de nouveau ne vienne) et de sa taxonomie (les parents directs de chaque classe), ses conclusions, son pic de mémoire, et sa classification (chaque classe rangée sous celles qui la contiennent) telle que l'écrit le harness des géants (le programme de mesure qui les lance), en lignes `SUB`, `UNSAT`, `TYPE` |
+| `eldb.exe FILE [OUT\|-] [DIR]` | un fichier d'ontologie chargé par `Cepheus_rdf` dans un fork (ou une base sur le disque, DIR), puis le groupe qui définit la règle du reasoner : le chargement, le groupe, les faits donnés |
+| `elwrite.exe FILE [WRITES] [SEED]` | des groupes d'un nouvel individu chacun, sur les classes et les propriétés d'un fichier d'ontologie : le temps de chaque groupe avec sa réalisation (les classes de chaque individu touché, trouvées de nouveau), puis chaque individu réalisé d'un coup |
+| `bench/el_giants.sh OUT ROUNDS FILE.ofn...`, `bench/el_stats.py OUT/results.jsonl` | le reasoner face à ELK, Konclude, HermiT et Openllet (leur harness : `DLBENCH`), chaque processus épinglé sur `LANE_CPUS` (il ne tourne que sur ces CPU), l'ordre des reasoners tourné à chaque tour, le hash (une courte empreinte de ses octets) et les lignes de chaque closure (la classification entière qu'un reasoner déduit) gardés ; les médianes, les extrêmes, les rapports et les tests de Mann-Whitney (le temps d'un côté tend-il à être plus petit, sans hypothèse sur sa loi) |
 | `test/seats.exe DIR 0 SEED naive\|expect SEATS` | la vente de places du [cas](case-seats.md) : `BUYERS` threads vendent toutes les places d'une salle de SEATS places ; le temps, et ce qui a mal tourné |
 | `bench/sqlite/seats.py FILE immediate\|naive SEATS BUYERS` | la même vente sur SQLite (le module `sqlite3` de Python, WAL, c'est-à-dire write-ahead log, le journal où SQLite écrit avant de toucher sa base, `synchronous = FULL`) |
 | `bench/pg/pg.sh seats ROOT serializable\|naive SEATS BUYERS` | la même vente sur PostgreSQL (pgbench, `--max-tries=1000`, les scripts `bench/pg/seat-*.sql`) |
@@ -115,6 +119,207 @@ Difficult: Common Pitfalls in Database Performance Testing", DBTest 2018. [Hoefl
 Results", SC 2015. [Le Boudec 2010] J.-Y. Le Boudec, "Performance Evaluation of Computer and Communication Systems",
 EPFL Press, 2010. [Tene 2015] G. Tene, "How NOT to Measure Latency", conférence, Strange Loop 2015, et les outils
 HdrHistogram et wrk2.
+
+## Le reasoner EL (2026-12-02)
+
+Le [reasoner EL](reasoner.md) à côté des reasoners qu'emploie la communauté des ontologies, sur la même machine et les
+mêmes ontologies, chaque classification comparée à la nôtre. EL, c'est OWL 2 EL : la partie d'OWL faite pour les
+grandes ontologies de la médecine et de la biologie.
+
+**Les géants.** ELK 0.6.0 (`io.github.liveontologies:elk-owlapi`, Apache-2.0), le reasoner EL consequence-based (qui
+dérive les conséquences des axiomes par des règles jusqu'à ce que rien de nouveau ne vienne) dont Cepheus suit le
+calcul ; Konclude v0.7.0-1138 (sa version statique pour Linux x64, publiée le 2021-06-19, LGPL-3.0), parmi les plus
+rapides des compétitions ORE (où les reasoners OWL se mesurent ; [Parsia 2017](references.md#le-reasoner-el)) : la
+saturation d'abord, un tableau (une méthode qui construit des modèles de l'ontologie pour tester ce qu'elle implique)
+là où la saturation ne peut pas décider, tout OWL 2 DL (OWL 2 en entier) ;
+HermiT 1.4.5.519 (hypertableau, une variante du tableau, LGPL-3.0) et Openllet 2.6.5 (le successeur de Pellet, tableau,
+AGPL-3.0), chacun sur un seul thread. Ceux en Java tournent à travers l'OWL API 5.1.20 (la bibliothèque Java qui lit
+les ontologies et appelle les reasoners), celle qu'emploie Protégé, dans une JVM (la machine virtuelle de Java) d'au
+plus 3 GB.
+
+**Les ontologies**, en functional syntax (la forme qu'emploient les tests d'ELK et le corpus d'ORE ; les versions
+actuelles converties depuis RDF/XML, les triples RDF écrits en XML, par l'OWL API, leurs annotations retirées) :
+
+| ontologie | ce que c'est | classes | axiomes logiques | hors d'OWL 2 EL |
+|---|---|---|---|---|
+| GO (2006) | la Gene Ontology de 2006 (`go1.owl` des ontologies de test d'ELK) | 20 465 | 28 897 | rien |
+| EL-GALEN | la partie EL de GALEN, une terminologie médicale | 23 136 | 36 547 | rien |
+| GALEN 7 | une version de GALEN avec des chaînes de propriétés (un lien r suivi d'un lien s donne un lien t) cycliques | 28 481 | 48 531 | la régularité des chaînes (la condition d'OWL 2 sur leurs cycles) |
+| SNOMED anatomy (2012) | le modèle d'anatomie de SNOMED CT, avec des chaînes et une partonomie (une hiérarchie de parties) réflexive, ses noms remplacés par des noms aléatoires (libre d'emploi) | 37 757 | 39 392 | rien |
+| FMA | le Foundational Model of Anatomy (Ontobee, 2012) | 80 469 | 126 548 | rien |
+| GO (2026) | la Gene Ontology, version du 2026-07-26 | 51 986 | 82 950 | 1 axiome (des propriétés inverses) |
+| Uberon (2026) | l'anatomie commune aux espèces, version du 2026-11-05 | 26 739 | 98 186 | 761 axiomes (des inverses, des propriétés disjointes...) |
+| ChEBI lite (2026) | les entités chimiques d'intérêt biologique, version 257 | 238 259 | 409 769 | 1 axiome |
+| NCI Thesaurus (26.10d) | le thésaurus du National Cancer Institute, 2026-10-28 | 213 746 | 295 913 | 133 axiomes |
+
+SNOMED CT lui-même demande une licence, que cette machine n'a pas ; le modèle d'anatomie ci-dessus en est la plus
+grande partie libre, et la plus difficile ici pour un reasoner EL (36 millions de conclusions).
+
+**Méthode.**
+- L'horloge propre à chaque reasoner, la lecture du fichier mise à part : pour Cepheus, son index, sa saturation et sa
+  taxonomie (`bench/elclassify.exe`, le calcul seul, sans la base : [le chemin par la base](#dans-la-base-par-le-loader-rdf)
+  plus bas) ; pour ELK, la création de son reasoner et `precomputeInferences(CLASS_HIERARCHY)` ; pour Konclude, son
+  propre relevé du prétraitement (preprocessing), du précalcul (precomputation) et de la classification. Sur 1 thread et
+  sur 4 (les workers d'ELK, le `-w` de Konclude, les domains de Cepheus).
+- Chaque processus épinglé par `taskset` sur les 4 mêmes CPU logiques (0, 1, 4, 5 : deux cœurs physiques et leurs
+  seconds threads), à nice 15 (une priorité basse auprès de l'ordonnanceur) ; 5 tours, l'ordre des reasoners décalé d'un
+  cran à chaque tour (`bench/el_giants.sh`).
+- La machine était chargée : d'autres travaux et les propres tests de ce travail tournaient sur les autres cœurs et dans
+  la même mémoire, la charge moyenne (le load average : le nombre moyen de processus qui tournent ou attendent un cœur)
+  à 10 en médiane sur les minutes des tours (de 3,6 à 126). Les médianes et l'alternance rendent la comparaison
+  équitable ; les extrêmes montrent le bruit (les écarts que cause la machine). Une exécution que le harness a arrêtée
+  parce que la machine manquait de mémoire (moins de 600 MB libres) ne compte pas comme une mesure : n dit combien il en
+  reste là où il y en a moins de 5.
+- Le pic de mémoire résidente du processus (la JVM entière pour ceux en Java), lu par le harness.
+- La classification de chaque exécution (chaque A ⊑ B, une subsomption : tout A est un B, entre classes nommées, dans
+  les deux sens pour des classes équivalentes, et les classes insatisfiables, qui ne peuvent avoir aucun membre) hachée
+  et comparée à la nôtre du même tour ; les statistiques par `bench/el_stats.py` : la médiane, les extrêmes, le rapport
+  des médianes, le test de Mann-Whitney exact et bilatéral ([Mann 1947](references.md#le-benchmarking-et-les-statistiques) ;
+  exact : calculé sur tous les rangements possibles des temps, sans approximation ; bilatéral : dans les deux sens). Sa
+  valeur p est la probabilité d'un écart au moins aussi grand si les deux côtés avaient la même loi.
+
+**Le temps de classifier**, médiane [min ; max] de 5 tours, le plus rapide en gras :
+
+| ontologie | classes | Cepheus, 1 | Cepheus, 4 | ELK, 1 | ELK, 4 | Konclude, 1 | Konclude, 4 |
+|---|---|---|---|---|---|---|---|
+| GO (2006) | 20 465 | 254 ms [207 ms ; 836 ms] | **230 ms** [135 ms ; 1,21 s] | 2,82 s [2,69 s ; 3,29 s] | 2,53 s [2,09 s ; 5,23 s] | 355 ms [329 ms ; 671 ms] | 499 ms [334 ms ; 1,05 s] |
+| EL-GALEN | 23 136 | 2,03 s [1,59 s ; 3,08 s] | **1,23 s** [997 ms ; 1,82 s] | 7,50 s [4,92 s ; 8,84 s] | 5,37 s [5,00 s ; 6,43 s] | 2,14 s [1,12 s ; 2,46 s] | 1,93 s [1,72 s ; 2,52 s] |
+| GALEN 7 | 28 481 | 4,47 s [3,61 s ; 6,14 s] | **2,04 s** [1,39 s ; 4,45 s] | 11,0 s [8,33 s ; 33,0 s] (n = 4) | 11,3 s [8,32 s ; 18,8 s] (n = 4) | planté | planté |
+| SNOMED anatomy (2012) | 37 757 | 12,5 s [8,02 s ; 38,1 s] | **6,91 s** [4,73 s ; 30,3 s] | 36,0 s [27,6 s ; 46,9 s] | 20,0 s [16,7 s ; 57,7 s] | planté | planté |
+| FMA | 80 469 | 2,28 s [2,12 s ; 5,55 s] | **1,42 s** [1,26 s ; 2,64 s] | 10,6 s [6,82 s ; 15,3 s] | 6,45 s [4,97 s ; 20,1 s] | 3,24 s [1,46 s ; 5,72 s] | 2,29 s [1,51 s ; 2,60 s] |
+| GO (2026) | 51 986 | 2,35 s [1,63 s ; 2,98 s] | **1,54 s** [910 ms ; 1,92 s] | 6,93 s [6,37 s ; 9,21 s] | 5,65 s [3,68 s ; 11,8 s] | 2,95 s [2,09 s ; 4,90 s] | 2,54 s [2,11 s ; 4,71 s] |
+| Uberon (2026) | 26 739 | 13,1 s [9,89 s ; 18,5 s] | **6,28 s** [4,76 s ; 13,0 s] | 31,8 s [23,9 s ; 54,5 s] | 24,0 s [21,5 s ; 33,2 s] | à court de mémoire | à court de mémoire |
+| ChEBI lite (2026) | 238 259 | 10,4 s [7,36 s ; 12,4 s] | **5,68 s** [3,95 s ; 10,8 s] | 29,1 s [13,9 s ; 39,1 s] | 23,7 s [8,07 s ; 79,1 s] | 9,22 s [5,75 s ; 10,7 s] | 9,15 s [7,73 s ; 13,9 s] |
+| NCI Thesaurus (26.10d) | 213 746 | 9,58 s [5,43 s ; 12,4 s] | **5,68 s** [3,26 s ; 7,15 s] | 15,2 s [11,3 s ; 28,7 s] | 13,2 s [12,9 s ; 15,7 s] (n = 3) | 25,2 s [19,7 s ; 30,6 s] (n = 2) | 20,8 s [19,4 s ; 22,2 s] (n = 2) |
+
+![Des barres sur une échelle logarithmique, pour neuf ontologies, du temps de classifier sur 4 threads : Cepheus, ELK 0.6.0 et Konclude 0.7.0. Cepheus est la barre la plus courte sur chacune : de 230 ms sur la Gene Ontology de 2006 à 6,9 s sur l'anatomie de SNOMED ; ELK prend de 2,5 à 24 s ; Konclude de 0,5 à 21 s là où il finit, et il a planté sur GALEN 7 et sur l'anatomie de SNOMED, et manqué de mémoire sur Uberon.](images/bench-el.svg)
+
+- **Face à ELK**, le même calcul : Cepheus est plus rapide sur chaque ontologie, de 1,6 à 11 fois sur 1 thread et de
+  2,3 à 11 fois sur 4 (p = 0,008, la plus petite valeur que puissent donner 5 tours contre 5, sur la plupart ; au plus
+  0,04 sur toutes sauf l'anatomie de SNOMED, 0,06 et 0,1, où la charge de la machine a dispersé les deux côtés). Les 4
+  threads d'ELK gagnent peu ici sur son seul thread : ses workers se partagent deux cœurs physiques.
+- **Face à Konclude** : sur 4 threads, Cepheus est plus rapide sur les six ontologies que Konclude finit, de 1,6 à 3,7
+  fois (p = 0,008 sur GO 2026, 0,03 sur EL-GALEN ; de 0,06 à 0,7 ailleurs : les temps de Konclude se dispersent plus
+  que les nôtres). Sur un seul thread, les deux sont dans le bruit sur GO 2006, EL-GALEN, FMA et GO 2026 (des rapports
+  de 1,05 à 1,4, p ≥ 0,3), Cepheus est 2,6 fois plus rapide sur le NCI Thesaurus, et **Konclude est plus rapide sur
+  ChEBI lite** (9,22 s contre 10,4 s ; p = 0,42). Konclude a planté (SIGSEGV, le signal d'un accès mémoire interdit, à
+  chaque tour) sur GALEN 7 et sur l'anatomie de SNOMED ; sur Uberon, dont il traite en entier les axiomes SRIQ (OWL 2
+  DL sans les nominaux ni les types de données), il a grossi au-delà de 3,3 à 4,6 GB en 12 à 50 s, jusqu'à ce que le
+  harness l'arrête.
+
+**La mémoire**, le pic de mémoire résidente, en médiane :
+
+| ontologie | Cepheus, 1 | Cepheus, 4 | ELK, 1 | ELK, 4 | Konclude, 1 | Konclude, 4 |
+|---|---|---|---|---|---|---|
+| GO (2006) | 45 MB | 53 MB | 415 MB | 395 MB | 290 MB | 297 MB |
+| EL-GALEN | 154 MB | 166 MB | 476 MB | 614 MB | 550 MB | 535 MB |
+| GALEN 7 | 240 MB | 255 MB | 900 MB | 954 MB | - | - |
+| SNOMED anatomy (2012) | 471 MB | 493 MB | 1 213 MB | 1 486 MB | - | - |
+| FMA | 286 MB | 323 MB | 1 090 MB | 1 255 MB | 1 062 MB | 1 036 MB |
+| GO (2026) | 133 MB | 143 MB | 832 MB | 758 MB | 756 MB | 731 MB |
+| Uberon (2026) | 501 MB | 536 MB | 1 125 MB | 1 565 MB | > 3 300 MB | > 3 700 MB |
+| ChEBI lite (2026) | 1 000 MB | 1 048 MB | 2 406 MB | 2 524 MB | 2 250 MB | 1 962 MB |
+| NCI Thesaurus (26.10d) | 801 MB | 832 MB | 1 500 MB | 1 944 MB | 3 398 MB | 3 088 MB |
+
+Cepheus tient de 2 à 9 fois moins de mémoire qu'ELK et de 2 à 6 fois moins que Konclude : ses conclusions sont des
+entiers dans des ensembles à adressage ouvert (des tables de hachage rangées dans un seul tableau ; 8 octets chacune),
+celles de la JVM sont des objets. Sa lecture de la functional syntax (`bench/ofn.ml`) prend de 0,2 à 3,5 s, là où
+l'OWL API prend de 2,9 à 16 s et Konclude de 1 à 5 s ; les temps propres des reasoners ci-dessus la laissent de côté.
+
+**Les mêmes réponses.** Chaque closure d'ELK, sur 1 et sur 4 threads, est la nôtre octet pour octet, à chaque tour,
+sur les neuf ontologies (de 164 743 lignes sur GO 2006 à 5 072 890 sur ChEBI lite). Celle de Konclude est la nôtre sur
+GO 2006, EL-GALEN, FMA, ChEBI lite et le NCI Thesaurus ; sur GO 2026, elle a 14 subsomptions de plus, qui viennent de
+propriétés inverses, hors d'OWL 2 EL (l'axiome que les reasoners EL laissent de côté) : Konclude raisonne avec tout
+OWL 2 DL.
+
+**Où les géants gagnent.** Konclude sur un seul thread sur ChEBI lite ; Konclude et HermiT raisonnent avec tout OWL 2
+DL (les 14 subsomptions de GO 2026 ; [l'échantillon DL](#le-corpus-dore-2015-et-les-suites-de-tests) plus bas), ce que
+Cepheus ne fait pas ; ELK raisonne de façon incrémentale quand des axiomes sont ajoutés ou retirés (il met à jour ses
+conclusions sans tout refaire ; [Kazakov 2013](references.md#le-reasoner-el)), là où Cepheus sature de nouveau
+l'ontologie, en arrière-plan, à chaque changement de ses axiomes (ses données, elles, groupe par groupe).
+
+**HermiT et Openllet**, un seul thread chacun, un tour, 180 s au plus et un heap Java (la mémoire des objets de la
+JVM) de 2 GB (la règle de mémoire de la machine : un benchmark tourne dans un cgroup, un groupe de processus plafonné
+par le noyau, de 2,5 GB) : sur GO 2006, Openllet 3,17 s et HermiT 6,27 s (Cepheus 254 ms sur un thread) ; sur FMA,
+HermiT 17,3 s (Cepheus 2,28 s). HermiT refuse GALEN 7 et l'anatomie de SNOMED (« The given property hierarchy is not
+regular » : OWL 2 DL exige une hiérarchie de propriétés régulière, OWL 2 EL non), et a épuisé son heap sur Uberon et
+le NCI Thesaurus ; tous les autres runs des deux ont passé 180 s (Openllet sur les huit autres, HermiT sur EL-GALEN,
+GO 2026 et ChEBI lite). Là où ils ont fini, leur classification est la nôtre. Leur mémoire au plus haut : HermiT
+0,9 GB sur GO 2006 et 1,3 GB sur FMA, Openllet 0,5 GB sur GO 2006.
+
+### Dans la base, par le loader RDF
+
+`bench/eldb.exe` : un fichier d'ontologie chargé par Cepheus_rdf (le loader RDF : il fait d'un fichier RDF des faits)
+dans une nouvelle base (un fork en mémoire, et une base sur le SSD), son OWL passé dans le vocabulaire de la
+bibliothèque OWL (le mapping) et les règles de ce mapping définies, puis le groupe qui définit la règle du reasoner :
+l'ontologie lue depuis la vue (l'état de la base que voit le groupe), saturée sur les domains du processus, sa
+taxonomie, et ses faits mis dans la vue comme faits dérivés (des faits que la base déduit, qu'aucun programme n'écrit).
+Épinglé sur les 4 mêmes CPU logiques, 5 tours (Uberon : les 3 d'après une correction du lecteur de l'ontologie faite
+pendant les tours, [plus bas](#ce-qua-trouvé-le-chemin-rdf)) :
+
+| ontologie | fichier | faits chargés | le chargement | le groupe du reasoner | sur le SSD : le chargement, le groupe, les fichiers |
+|---|---|---|---|---|---|
+| GO (2026) | RDF/XML, 130 MB | 1 556 757 | 22,0 s [18,0 s ; 26,1 s] | 4,40 s [3,71 s ; 6,69 s] | 16,0 s, 5,70 s, 80 MB |
+| Uberon (2026) | RDF/XML, 96 MB | 1 297 370 | 26,3 s [21,8 s ; 31,1 s] | 13,6 s [11,5 s ; 15,2 s] | 14,1 s, 12,4 s, 56 MB |
+
+Le groupe donne les 355 356 subsomptions de la Gene Ontology et ses 57 459 directes, les 333 428 d'Uberon et 2 007
+types de ses individus : **la même classification que depuis la functional syntax**, ligne pour ligne (et donc que
+celle d'ELK). Les règles d'OWL 2 RL (la partie d'OWL 2 que des règles calculent entièrement) ont pris 630 s sur le même
+fichier ([RDF](rdf.md#des-ontologies-et-des-données-réelles)) : elles comparent les restrictions deux à deux, là où le calcul les
+compose. Face au calcul seul (1,5 s sur 4 threads pour la Gene Ontology), les 4,4 s du groupe ajoutent l'ontologie lue
+depuis la vue (82 973 axiomes tirés de 1,5 million de faits, de 0,6 à 1,6 s) et 412 815 faits construits, triés et
+mis dans la vue.
+
+**Les données, groupe par groupe** (`bench/elwrite.exe`) : 10 000 groupes sur la Gene Ontology, chacun écrivant un
+nouvel individu typé par l'une de ses 38 092 classes prise au hasard, la moitié d'entre eux liés par l'une de ses 8
+propriétés à un individu d'avant ; le temps d'un groupe comprend l'écriture, la réalisation des individus qu'il a
+touchés et de ceux qui les atteignent, et les faits dérivés mis dans la vue. **227 µs en médiane** (les médianes des 5
+tours : de 209 à 307 µs), de 2,4 à 3,2 ms au 99e percentile, 10,7 types par individu. Les mêmes 10 000 individus
+réalisés d'un coup (la règle retirée, puis définie de nouveau) : 6,9 s [4,8 s ; 9,0 s].
+
+#### Ce qu'a trouvé le chemin RDF
+
+La lecture de vraies ontologies par le loader a trouvé trois fautes du lecteur, chacune corrigée avec un test
+(`test/el.ml`) : les liens du milieu d'une chaîne de trois ou plus, que le loader fait comme des propriétés à part,
+n'étaient pas pris comme des propriétés de l'ontologie (trois des tests d'ELK échouaient) ; une déclaration
+(`rdf:type owl:Class`) faisait de chaque classe de la Gene Ontology un individu, et de chaque prédicat que décrit le
+loader une object property, une propriété entre individus (251 726 individus réalisés pour rien, 9 s de plus) ; et une
+expression hors d'EL, repérée par une partie seulement de ses faits, faisait de deux cardinalités (des restrictions de
+nombre : au plus ou au moins n valeurs) sur une même propriété une seule classe (232 classes d'Uberon insatisfiables,
+pendant deux tours du tableau ci-dessus, laissés de côté).
+
+### Les chemins qui existaient avant
+
+Le reasoner s'accroche à chaque groupe qui a des règles (Reason.run l'appelle après les règles) et son code est dans
+tout programme qui lie la bibliothèque : main 5d5b49e contre cette branche, la même machine, chacun épinglé sur les 4
+mêmes CPU logiques dans un cgroup de 2 GB, 7 tours alternés (le load average de 5 à 9) : `cepheus load --reason` (OWL
+2 RL et les règles du mapping) de LUBM(1), LUBM(10) et schema.org ; `bench.exe cpu` (20 000 groupes de 5 faits, sans
+règle) ; `bench.exe read` à 1 million de faits (l'ouverture, Q1 à Q5). **Aucun temps ne diffère au-delà du bruit**
+(chaque valeur p du test de Mann-Whitney vaut 0,56 ou plus ; les rapports des médianes de 0,86 à 1,31, le plus lent et
+le plus rapide de chaque côté). **La mémoire au plus haut d'un processus est plus grande de 0,55 à 0,75 MB**
+(`bench.exe read` : 28,9 MB contre 29,6 MB, `bench.exe cpu` : 39,8 MB contre 40,4 MB, médianes de 7) : le code du
+reasoner, 300 KB d'instructions et 120 KB de données dans le binaire, chargés une fois par processus ; rien de ce
+qu'ajoute une base ou un fait.
+
+### Le corpus d'ORE 2015, et les suites de tests
+
+- **Le corpus de classification EL d'ORE 2015** (Parsia et al. [Parsia 2017](references.md#le-reasoner-el) ; Zenodo
+  10.5281/zenodo.18578, fait pour le benchmarking) : les 248 ontologies de moins de 20 MB parmi ses 298, chacune
+  classifiée par Cepheus (4 domains) et ELK 0.6.0 (4 workers) : **248 sur 248 identiques** (206 avec des subsomptions,
+  40 sans aucune, 2 relancées après que le harness a arrêté ELK pour la mémoire de la machine).
+- **Les suites de tests d'ELK** (66 tests de classification et 5 de réalisation) : le calcul de Cepheus en passe 71 sur
+  71, sur 1, 4 et 8 domains ; à travers la base, les fichiers convertis en RDF/XML par l'OWL API et chargés par
+  Cepheus_rdf, 68 (les propriétés universelle et vide, que le vocabulaire ne peut pas nommer, et DisjointSelf, dont la
+  conversion perd le seul axiome) ; à travers l'OWL API, sur la même suite (2026-11-27) : ELK 67, HermiT 68 (et 2
+  erreurs : une hiérarchie de propriétés qu'il trouve irrégulière), Konclude 68 (et un crash), Openllet 63.
+- **Un échantillon du corpus OWL 2 DL d'ORE 2015**, où Cepheus ne raisonne qu'avec la partie EL : 40 ontologies de
+  moins de 3 MB tirées avec une graine fixe (leur expressivité, la logique de description qu'elles emploient, d'ALEI+ à
+  SRIQ, SHOIN(D) ; de 28 à 15 865 classes), face à Konclude (4 threads) et HermiT (1 thread, 300 s au plus). HermiT et
+  Konclude sont d'accord sur les 40, aucun n'a atteint sa limite de temps. Cepheus est **correct sur les 40** (sound :
+  aucune subsomption hors des leurs), donne exactement leur classification sur 33, et trouve 99,2 % de leurs 483 209
+  subsomptions sur les 39 cohérentes ; il manque l'incohérence de la 40e (des assertions de data properties, les
+  propriétés dont les valeurs sont des données, et une propriété fonctionnelle, hors d'EL). Les temps, la somme des 40 :
+  Cepheus 1,8 s, Konclude 16,3 s, HermiT 592 s (sa plus longue 129 s).
 
 ## `Each` sur un index de deux propriétés, ses lignes mises à plat (2026-11-27), à 1 million de faits
 
