@@ -171,7 +171,10 @@ let off e =
 (* ---- random ontologies and data, group by group, against a saturation of everything from scratch ---- *)
 
 (* the reference: the whole view read again (axioms and data), saturated together (El_sat with the individuals'
-   contexts, not El_abox's overlay), its subsumptions, unsatisfiable classes and types *)
+   contexts, not El_abox's overlay), its subsumptions, unsatisfiable classes and types; and the direct ones found by
+   brute force from the saturation's subsumers (not from El_tax's marking): a class's direct parents are the minimal
+   ones of its strict subsumers, all the members of each (owl:Thing when it has none, none when it is ⊤), an
+   individual's direct types the minimal ones of its types *)
 let reference (v : view) =
   match El_view.vocab v with
   | None -> []
@@ -190,6 +193,37 @@ let reference (v : view) =
       El_tax.iter_closure tax (fun a b -> if classified a && classified b then l := (a, o.out_sub, b) :: !l);
       El_tax.iter_unsat tax (fun a -> if classified a then l := (a, o.out_equiv, o.nothing) :: !l);
       Array.iter (fun a -> List.iter (fun t -> if named t then l := (a, o.out_type, t) :: !l) (El_tax.types tax a)) r.onto.individuals;
+      (* the direct ones, by brute force over the saturation of the ontology alone (the base the view's are of) *)
+      let tb = El_view.read ~abox:false v o in
+      let tix = El_index.build tb.onto in
+      let ts = El_sat.saturate tix in
+      let sup c = match Hashtbl.find_opt tix.named c with
+        | Some k -> let l = ref [] in El_sat.subsumers ts k (fun j -> if tix.kind.(j) = El_index.k_named then l := tix.a1.(j) :: !l); !l
+        | None -> [] in
+      let below a b = List.mem b (sup a) in
+      let unsat c = match Hashtbl.find_opt tix.named c with Some k -> El_sat.unsat ts k | None -> false in
+      let tops = if El_sat.unsat ts tix.top then [] else (let l = ref [] in El_sat.subsumers ts tix.top (fun j -> if tix.kind.(j) = El_index.k_named then l := tix.a1.(j) :: !l); !l) in
+      Hashtbl.iter
+        (fun a () ->
+          if classified a && not (unsat a) then
+            if List.mem a tops then ()
+            else begin
+              let strict = List.filter (fun b -> b <> a && classified b && not (List.mem b tops) && not (below b a)) (sup a) in
+              let minimal = List.filter (fun b -> not (List.exists (fun c -> below c b && not (below b c)) strict)) strict in
+              List.iter (fun b -> l := (a, o.out_direct, b) :: !l) (if minimal = [] then [ o.thing ] else minimal)
+            end)
+        tbn;
+      (* the direct types: over the whole saturation (a type only the data names has its subsumers there) *)
+      let wsup c = match Hashtbl.find_opt ix.named c with
+        | Some k -> let l = ref [] in El_sat.subsumers s k (fun j -> if ix.kind.(j) = El_index.k_named then l := ix.a1.(j) :: !l); !l
+        | None -> [] in
+      Array.iter
+        (fun a ->
+          let types = List.filter named (El_tax.types tax a) in
+          List.iter
+            (fun t -> if not (List.exists (fun u -> u <> t && List.mem t (wsup u) && not (List.mem u (wsup t))) types) then l := (a, o.out_direct_type, t) :: !l)
+            types)
+        r.onto.individuals;
       List.sort_uniq compare !l
     end
 
@@ -198,7 +232,39 @@ let observed (v : view) (d : Dl.t) =
   Store.iter_prop v d.sub_class_of (fun e w -> l := (e, d.sub_class_of, w) :: !l);
   Store.iter_prop v d.equivalent_class (fun e w -> if w = d.owl.nothing then l := (e, d.equivalent_class, w) :: !l);
   Store.iter_prop v d.type_ (fun e w -> l := (e, d.type_, w) :: !l);
+  Store.iter_prop v d.direct_sub_class_of (fun e w -> l := (e, d.direct_sub_class_of, w) :: !l);
+  Store.iter_prop v d.direct_type (fun e w -> l := (e, d.direct_type, w) :: !l);
   List.sort_uniq compare !l
+
+(* the taxonomy on several domains, its chunks of 3 classes, against one domain: the same supers, direct parents and
+   representatives, on random ontologies of [n] classes *)
+let taxonomy_domains seeds =
+  let chunk = !El_tax.chunk and from = !El_tax.parallel_from in
+  El_tax.chunk := 3;
+  El_tax.parallel_from := 0;
+  for seed = 1 to seeds do
+    let rng = Random.State.make [| seed |] in
+    let n = 40 in
+    let c i = El_ast.Named i in
+    let items =
+      List.init 60 (fun _ ->
+          let a = Random.State.int rng n and b = Random.State.int rng n in
+          let ax = match Random.State.int rng 6 with
+            | 0 -> El_ast.Equiv [ c a; c b ]
+            | 1 -> El_ast.Sub (c a, El_ast.Some_ (0, c b))
+            | 2 -> El_ast.Sub (El_ast.Some_ (0, c a), c b)
+            | _ -> El_ast.Sub (c a, c b)
+          in
+          { El_ast.ax; src = 0 })
+    in
+    let onto = El_ast.make ~classes:(Array.init n Fun.id) (Array.of_list items) in
+    let ix = El_index.build onto in
+    let s = El_sat.saturate ix in
+    let t1 = El_tax.build ~threads:1 s and t4 = El_tax.build ~threads:4 s in
+    C.check (t1.rep = t4.rep && t1.supers = t4.supers && t1.direct = t4.direct) "el taxonomy seed %d: 4 domains as 1" seed
+  done;
+  El_tax.chunk := chunk;
+  El_tax.parallel_from := from
 
 let random_sequences ?(first = 1) seeds =
   for seed = first to seeds do
@@ -403,6 +469,8 @@ let () =
   let rounds = try int_of_string (Sys.getenv "EL_KILLS") with _ -> 5 in
   section (Printf.sprintf "el: kill -9 during a classification change, %d rounds" rounds);
   kills rounds;
+  section "el: the taxonomy on 4 domains, chunks of 3 classes, against 1";
+  taxonomy_domains 200;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in
   section (Printf.sprintf "el: random ontologies and data, %d seeds of 25 groups, against a saturation from scratch" seeds);
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~first:(int_of_string k) (int_of_string k) | None -> random_sequences seeds);

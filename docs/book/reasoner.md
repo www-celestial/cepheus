@@ -190,7 +190,9 @@ one domain (a domain costs milliseconds to start).
 **The taxonomy** (ELK's §5): a class's direct parents are its strict subsumers no other of its strict subsumers is
 below. Found by marking: the strict subsumers in the order of their own subsumers' count, the largest first, each one
 not marked yet is direct and marks its own; only the direct ones' sets are walked. Equivalent classes share a node,
-whose representative is the smallest.
+whose representative is the smallest. Each class's entries depend only on what the passes before wrote, so the
+classes are cut in chunks of 4,096 that the saturation's domains share (one domain below 20,000 classes), with the
+same result on any number of them.
 
 ## In the database
 
@@ -252,7 +254,7 @@ axioms. Computed when asked; nothing is stored at write time.
 functional syntax and its expected taxonomy). The reasoner alone passes 71 of 71, on 1, 4 and 8 domains; through the
 database (the ontology loaded as facts, classified by the rule), 69: the two others use `owl:topObjectProperty` and
 `owl:bottomObjectProperty`, which the vocabulary cannot name. On the same suite, through the OWL API ([measured by
-the harness](benchmarks.md#the-el-reasoner-2026-11-27)): ELK 0.6.0 67, HermiT 1.4.5 68, Konclude 0.7.0 68,
+the harness](benchmarks.md#the-el-reasoner-2026-12-02)): ELK 0.6.0 67, HermiT 1.4.5 68, Konclude 0.7.0 68,
 Openllet 2.6.5 63.
 
 **Random ontologies and data** (`test/el.ml`): 8 classes, 6 restrictions, 3 intersections, 3 properties with
@@ -280,8 +282,8 @@ BENCHES
   [Glimm 2012]), the EL subsumptions taken as known, 2,000; caching, incremental changes and caps, 1,000;
   justifications by the same black-box deletion, 500; tests (the OWL 2 conformance suite, ORE's DL corpus against
   HermiT and Konclude with time-outs, random fuzzing against HermiT), 1,500. About 14,500 lines, five jobs of this
-  one's size; ALCHIQ first (most ontologies of ORE's DL corpus are SHIQ or less), then SROIQ(D). What reuses it is
-  built: a DL ontology's EL part is classified soundly, its other expressions structural.
+  one's size; ALCHIQ first (most ontologies of ORE's DL corpus are SHIQ or less), then SROIQ(D). What the DL reasoner
+  would start from is built: a DL ontology's EL part is classified soundly, its other expressions structural.
 - **Rules that read the reasoner's facts** (a rule over `dl/Type`): an upper stratum, refused now.
 - The universal and empty properties in the vocabulary; datatypes; CR6's merging for nominals.
 - B/F-like maintenance of the ontology's saturation (Kazakov and Klinov's incremental EL without bookkeeping

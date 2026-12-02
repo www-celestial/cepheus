@@ -354,7 +354,7 @@ let make_base ~caps ~threads (v : Store.view) (o : vocab) =
   let ix = El_index.build tb.onto in
   let sat = try El_sat.saturate ~threads ~caps ~seeds:`Roots ix with El_sat.Stopped m -> raise (Too_big m) in
   let t2 = Unix.gettimeofday () in
-  let tax = El_tax.build sat in
+  let tax = El_tax.build ~threads sat in
   (* the ontology's facts, made in (thing, property, value) order: the classes by their thing, for each its three
      properties in the order of their ids, each property's values sorted (no sort of the whole) *)
   let named c = Hashtbl.mem tb.classified c in

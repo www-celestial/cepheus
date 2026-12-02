@@ -2,12 +2,15 @@
 # index, the saturation and the taxonomy, classify_ms; the giants': reason_ms, ELK's reasoner made and its
 # classification, Konclude's own), the parse time, the peak resident memory, time-outs; then, per ontology, the
 # ratio of the medians of a giant's run to ours on as many threads, with the two-sided exact p-value of the
-# Mann-Whitney U test (every ordering of the two samples equally likely under the null hypothesis).
+# Mann-Whitney U test (every ordering of the two samples equally likely under the null hypothesis); and, per ontology
+# and run, in how many rounds its closure (hash and lines) was ours' of the same round.
 # python3 -I bench/el_stats.py OUTDIR/results.jsonl
 import itertools, json, sys, statistics
 rows = {}
+closures = {}
 for line in open(sys.argv[1]):
     r = json.loads(line)
+    if "closure" in r: closures[(r["ontology"], r["round"], r["run"])] = r["closure"]
     res = r.get("result") or {}
     key = (r["ontology"], r["run"])
     t = res.get("reason_ms", res.get("classify_ms"))
@@ -52,3 +55,16 @@ for o in sorted({o for (o, _) in rows}):
         if a and b:
             p = mann_whitney_p(a, b) if len(a) > 1 and len(b) > 1 else float("nan")
             print("| %s | %s | %s | %.2f | %.4f |" % (o, g, ours, statistics.median(b) / statistics.median(a), p))
+
+print()
+print("| ontology | run | rounds with ours' closure | its lines (hash) |")
+print("|---|---|---|---|")
+for o in sorted({o for (o, _) in rows}):
+    for run in sorted({run for (oo, run) in rows if oo == o}):
+        same = n = 0; shown = "-"
+        for (oo, rd, rr), c in closures.items():
+            if oo != o or rr != run or c is None: continue
+            ours = closures.get((o, rd, "cepheus1")) or closures.get((o, rd, "cepheus4"))
+            n += 1; shown = c
+            if ours is not None and c == ours: same += 1
+        if n: print("| %s | %s | %d of %d | %s |" % (o, run, same, n, shown))

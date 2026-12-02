@@ -6,6 +6,9 @@
 #   bench/el_giants.sh OUTDIR ROUNDS ONTOLOGY.ofn...
 # Environment: DLBENCH, the giants' harness (its classify.sh writes the same closure lines as bench/elclassify.exe);
 # LANE_CPUS (2,3,6,7); REASONERS ("cepheus1 cepheus4 elk1 elk4 konclude4 hermit1 openllet1"); TIMEOUT (600 s).
+# Each run's closure is written, then only its hash and its line count are kept, in its line of
+# OUTDIR/results.jsonl ("closure"); bench/el_stats.py compares them with ours round by round (a closure is hundreds
+# of MB on the large ontologies).
 set -e
 out=$1; rounds=$2; shift 2
 cpus=${LANE_CPUS:-2,3,6,7}
@@ -23,7 +26,6 @@ while [ "$r" -le "$rounds" ]; do
     for rt in $order; do
       name=${rt%[0-9]}; th=${rt#$name}
       tax="$out/tax/$o.$rt.tax"
-      [ "$r" -eq 1 ] || tax=/dev/null
       t0=$(date +%s%N)
       if [ "$name" = cepheus ]; then
         line=$(timeout "$timeout" taskset -c "$cpus" nice -n 15 "$exe" "$f" "$th" "$tax" 2>/dev/null || echo '{"timeout":true}')
@@ -31,21 +33,15 @@ while [ "$r" -le "$rounds" ]; do
         line=$("$DLBENCH/classify.sh" "$name" "$f" "$th" "$tax" "$timeout" 2>/dev/null || true)
       fi
       t1=$(date +%s%N)
-      echo "{\"round\":$r,\"ontology\":\"$o\",\"run\":\"$rt\",\"wall_ms\":$(( (t1 - t0) / 1000000 )),\"result\":${line:-null}}" >> "$out/results.jsonl"
+      # the closure: an inconsistent ontology by its first line (the giants list every class after it, we do not)
+      if [ -s "$tax" ]; then
+        if [ "$(head -1 "$tax")" = INCONSISTENT ]; then closure='"inconsistent"'
+        else closure="\"$(sha256sum < "$tax" | cut -c1-16) $(wc -l < "$tax")\""; fi
+      elif [ -f "$tax" ]; then closure='"empty"'
+      else closure=null; fi
+      rm -f "$tax"
+      echo "{\"round\":$r,\"ontology\":\"$o\",\"run\":\"$rt\",\"wall_ms\":$(( (t1 - t0) / 1000000 )),\"closure\":$closure,\"result\":${line:-null}}" >> "$out/results.jsonl"
     done
   done
   r=$((r + 1))
 done
-# agreement with ours (the first cepheus run listed), from the first round's closures
-ref=$(echo $reasoners | tr ' ' '\n' | grep '^cepheus' | head -1)
-for f in "$@"; do
-  o=$(basename "$f" .ofn)
-  for rt in $reasoners; do
-    a="$out/tax/$o.$ref.tax"; b="$out/tax/$o.$rt.tax"
-    if [ -s "$b" ] && [ -s "$a" ]; then
-      # an inconsistent ontology: the giants list every class as unsatisfiable after the first line, we give the line
-      if [ "$(head -1 "$a")" = INCONSISTENT ] && [ "$(head -1 "$b")" = INCONSISTENT ]; then echo "$o $rt same (inconsistent)"
-      elif cmp -s "$a" "$b"; then echo "$o $rt same"; else echo "$o $rt differs $(diff "$a" "$b" | grep -c '^[<>]') lines"; fi
-    else echo "$o $rt none"; fi
-  done
-done > "$out/agree.txt"
