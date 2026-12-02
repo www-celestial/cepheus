@@ -500,11 +500,13 @@ let rules (v : view) (vo : vocab) : rule list =
   in
   (* OWL 2 EL's own inputs, for the EL reasoner, when its vocabulary is declared *)
   let el =
-    match property v "owl/Reflexive", property v "owl/HasSelf" with
-    | Some reflexive, Some self ->
+    (* a database set up before these were part of the setup has neither: none of these rules then *)
+    let raw_self = property_of v vo ~pred:(fst has_self) ~suffix:(snd has_self) in
+    match property v "owl/Reflexive", property v "owl/HasSelf", thing_of v vo (T.owl ^ "ReflexiveProperty"), raw_self with
+    | Some reflexive, Some self, Some _, Some raw_self ->
       [ characteristic ("ReflexiveProperty", `Link) reflexive;
-        rule "hasSelf" 2 [ pat r (raw (fst has_self) (snd has_self)) tru ] (pat r self tru);
-        on_property "hasSelf" (pat r (raw (fst has_self) (snd has_self)) tru) ~links:true ]
+        rule "hasSelf" 2 [ pat r raw_self tru ] (pat r self tru);
+        on_property "hasSelf" (pat r raw_self tru) ~links:true ]
     | _ -> []
   in
   el
