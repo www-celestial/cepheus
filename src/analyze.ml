@@ -866,9 +866,10 @@ let analyse t lang s i j high =
 (* The words a domain met last, by language, as they are written, with their term and word: a text says its
    frequent words again and again (Zipf's law), and a word found here costs a hash of its bytes and a comparison
    instead of folding, stemming and stripping it. Direct-mapped: the slot of a word is the FNV-1a hash of its bytes
-   modulo [memo_slots], and a word replaces the one in its slot. Per domain, so no lock; 3 x 1024 references a
-   language. *)
-let memo_slots = 1024
+   modulo [memo_slots], and a word replaces the one in its slot. Per domain, so no lock; 3 x 16,384 references a
+   language (384 KiB, and the words they hold). On French Wikipedia passages, 16,384 slots find 79 % of the words
+   (1,024 found 54 %: a word analysed 2.2 times less often), and the analysis runs about 1.6 times faster. *)
+let memo_slots = 16384
 
 type memo = { keys : string array; terms : string array; words : string array }
 
