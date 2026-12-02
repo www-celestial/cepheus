@@ -396,7 +396,8 @@ Un update demande le droit d'écrire toute la base.
   la base est lue dans le programme (un fork, la machine du serveur) ; ailleurs, l'endpoint HTTP.
 - **Le time travel** (`--at-group`) rejoue le journal depuis son début : son temps croît avec le journal.
 - **La réponse de chaque étape est tenue en entier** en mémoire (bornée par `max_rows`) ; les réponses ne vont pas
-  encore du moteur au réseau en streaming, au fur et à mesure.
+  encore du moteur au réseau en streaming, au fur et à mesure. Une requête dont la connexion se ferme s'arrête à son
+  prochain contrôle (ses questions de Cepheus regardent toutes les 10 ms).
 - **Les entailment regimes** de SPARQL 1.1 (RDFS, OWL Direct Semantics) ne sont pas offerts comme tels : la clôture
   d'OWL 2 RL, quand la base raisonne, est ce que voit chaque requête.
 - **Les utilitaires** : le plan (`--explain`) et le time travel (`--at-group`) sont ceux de la commande ; pas encore

@@ -52,10 +52,11 @@ let rows_ask ?stop ~cap (v : view) (q : Query.t) (extra : Cepheus.Question.Ask.i
     if n > cap then raise (Too_many_rows cap);
     List.rev rows
 
-let find ?timeout ?(cap = max_int) ?(extra = []) (v : view) (q : Query.t) =
-  let stop = Option.map (fun t -> Query.stop t) timeout in
+let find ?timeout ?(cap = max_int) ?(extra = []) ?(gone = fun () -> false) (v : view) (q : Query.t) =
+  let stop = match timeout with Some t -> Some (Query.stop ~gone t) | None -> Some (Query.stop ~gone 0.) in
   try Ok (if extra = [] then rows_capped ?stop ~cap v q else rows_ask ?stop ~cap v q extra) with
   | Query.Timeout _ -> Error `Timeout
+  | Query.Cancelled -> Error `Cancelled
   | Query.Bad m -> Error (`Failed m)
   | Cepheus.Pages.Unreadable m -> Error (`Failed m)
 
@@ -82,11 +83,19 @@ type t = {
   graph_prop : int option;  (* rdf/graph: a CREATEd graph's mark *)
   timeout : float option;
   deadline : float;  (* Unix time past which the query stops *)
+  gone : unit -> bool;  (* its asker is gone (a connection closed): the query stops *)
+  mutable looks : int;
   graph_ok : string -> bool;  (* rights: a named graph the reader may read (any other is no graph to it) *)
   max_rows : int;  (* the rows a question of a basic graph pattern may give *)
 }
 
-let check_time d = if d.deadline < infinity && Unix.gettimeofday () > d.deadline then raise Timeout
+(* the query stops past its deadline, or once its asker is gone (looked at once every 64 checks) *)
+exception Cancelled
+
+let check_time d =
+  if d.deadline < infinity && Unix.gettimeofday () > d.deadline then raise Timeout;
+  d.looks <- d.looks + 1;
+  if d.looks land 63 = 0 && d.gone () then raise Cancelled
 
 (* the vocabulary of the mapping, read from a view (no write: a database that never loaded RDF has none) *)
 let vocab_of_view (v : view) : M.vocab option =
@@ -170,12 +179,12 @@ let filtered (s : schema) read =
     (List.rev props);
   { props; by_key; by_graph; of_id; graphs = List.filter (fun g -> Hashtbl.mem by_graph (Some g)) s.graphs }
 
-let make ?timeout ?read ?(graph_ok = fun _ -> true) ?(max_rows = 1_000_000) (v : view) =
+let make ?timeout ?read ?(graph_ok = fun _ -> true) ?(max_rows = 1_000_000) ?(gone = fun () -> false) (v : view) =
   let vo = vocab_of_view v in
   let deadline = match timeout with Some s -> Unix.gettimeofday () +. s | None -> infinity in
   let sch = match read with Some f -> filtered (schema_of v vo) f | None -> schema_of v vo in
   { view = v; vo; sch; internal = internal_of v vo; iris = Hashtbl.create 64; names = Hashtbl.create 256;
-    graph_prop = property v "rdf/graph"; timeout; deadline; graph_ok; max_rows }
+    graph_prop = property v "rdf/graph"; timeout; deadline; graph_ok; max_rows; gone; looks = 0 }
 
 (* ---- terms and things ---- *)
 
@@ -290,9 +299,10 @@ let pred_term d pred = resolve d (S.Iri pred)
 
 let rows_of_find ?(extra = []) d q =
   check_time d;
-  match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) ~cap:d.max_rows ~extra d.view q with
+  match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) ~cap:d.max_rows ~extra ~gone:d.gone d.view q with
   | Ok rows -> rows
   | Error `Timeout -> raise Timeout
+  | Error `Cancelled -> raise Cancelled
   | Error (`Failed m) -> failwith m
 
 (* every triple (s, p, o) of the graphs that matches the given parts *)

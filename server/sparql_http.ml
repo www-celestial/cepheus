@@ -231,6 +231,7 @@ type ctx = {
   timeout : float;
   peer : string;
   reads : unit -> string option;  (* Some why: no read served here (a Raft member that does not lead) *)
+  gone : unit -> bool;  (* the connection is closed by its peer: a query stops *)
   writes : unit -> string option;  (* Some why: no write taken here (a replica) *)
 }
 
@@ -289,7 +290,7 @@ let handle ctx io (meth, target, headers, body) =
         limits = { Q.default_options.limits with max_rows = ctx.cfg.max_rows };
         default_graphs = (match all "default-graph-uri" with [] -> None | l -> Some l);
         named_graphs = (match all "named-graph-uri" with [] -> None | l -> Some l);
-        may_read_graph; may_read_prop;
+        may_read_graph; may_read_prop; gone = ctx.gone;
         service = (if ctx.cfg.service = [] then None else Some (service_call ctx.cfg.service ~timeout:(if ctx.timeout > 0. then ctx.timeout else 30.))) }
     in
     match Q.run ~opts v text with
@@ -300,6 +301,7 @@ let handle ctx io (meth, target, headers, body) =
     | Error (Q.Refused m) -> text_error io 400 m
     | Error Q.Timeout -> text_error io 503 (Printf.sprintf "the query passed its %g seconds (question_timeout)" ctx.timeout)
     | Error (Q.Limit m) -> text_error io 503 ("a limit: " ^ m)
+    | Error Q.Cancelled -> ()
     | Error (Q.Failed m) -> log "%s: %s" d.name m; text_error io 500 "the query failed (the server's log says why)")
   | None, Some text -> (
     (match right with Some Tokens.Write -> () | _ -> fail 403 "an update needs the right to write the whole of %s" d.name);
@@ -408,7 +410,7 @@ let start (cfg : config) ~tls ~dbs ~tokens ~timeout ~reads ~writes =
                           write = (fun s -> let b = Bytes.unsafe_of_string s in let rec go o = if o < Bytes.length b then go (o + Unix.write fd b o (Bytes.length b - o)) in go 0);
                           close = close_fd }
                     in
-                    connection { cfg; dbs; tokens; timeout; peer; reads; writes } io
+                    connection { cfg; dbs; tokens; timeout; peer; reads; writes; gone = (fun () -> Fdpass.peer_closed fd) } io
                   with _ -> ());
                  close_fd ();
                  Atomic.decr open_)

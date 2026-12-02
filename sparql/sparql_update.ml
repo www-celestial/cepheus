@@ -425,7 +425,7 @@ let run ?(opts = default_options) (target : M.backend) (text : string) : (summar
   | Sparql_parse.Syntax (l, c, m) -> Error (Syntax (l, c, m))
   | Sparql_alg.Bad m -> Error (Refused m)
   | Stop e -> Error e
-  | D.Timeout -> Error Timeout
+  | D.Timeout | D.Cancelled -> Error Timeout
   | E.Limit m -> Error (Limit m)
   | D.Too_many_rows n -> Error (Limit (Printf.sprintf "more than %d solutions in one step" n))
   | S.Error m -> Error (Refused m)

@@ -39,6 +39,9 @@ let () =
   (* a cross product of three closures: stopped by its time *)
   let r, t = timed (fun () -> Q.run ~opts:{ Q.default_options with timeout = Some 0.5 } v "SELECT * WHERE { ?a <urn:p>* ?b . ?c <urn:p>* ?d . ?e <urn:p> ?f }") in
   check "a cross product of closures ends with its time" (r = Error Q.Timeout && t < 5.);
+  (* its asker gone (a closed connection): stopped, Cancelled *)
+  let r, t = timed (fun () -> Q.run ~opts:{ Q.default_options with gone = (fun () -> true) } v "SELECT * WHERE { ?a <urn:p>* ?b . ?c <urn:p>* ?d . ?e <urn:p> ?f }") in
+  check "a query whose asker is gone stops" (r = Error Q.Cancelled && t < 5.);
   (* the same bounded by the rows a step may hold *)
   let r = Q.run ~opts:{ Q.default_options with limits = { Q.default_options.limits with max_rows = 10_000 } } v "SELECT * WHERE { ?a <urn:p> ?b . ?c <urn:p> ?d }" in
   check "a cross product past max_rows is refused" (match r with Error (Q.Limit _) -> true | _ -> false);

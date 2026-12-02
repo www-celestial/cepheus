@@ -12,6 +12,7 @@ type error =
   | Syntax of int * int * string  (* line, column, what *)
   | Refused of string  (* a query the grammar's notes refuse, or a function's or a SERVICE's refusal *)
   | Timeout
+  | Cancelled  (* the asker went away *)
   | Limit of string
   | Failed of string
 
@@ -19,6 +20,7 @@ let error_message = function
   | Syntax (l, c, m) -> Printf.sprintf "syntax error at %d:%d: %s" l c m
   | Refused m -> m
   | Timeout -> "the query passed its time"
+  | Cancelled -> "the query's asker went away"
   | Limit m -> "a limit: " ^ m
   | Failed m -> m
 
@@ -31,12 +33,13 @@ type options = {
   named_graphs : string list option;  (* named-graph-uri: overrides FROM NAMED *)
   may_read_graph : string option -> bool;  (* rights: a graph the reader may read (None: the default graph) *)
   may_read_prop : (int -> bool) option;  (* rights: a property the reader may read; any other is no property to it *)
+  gone : unit -> bool;  (* the asker is gone (its connection closed): the query stops, Cancelled *)
   prefixes : (string * string) list;
 }
 
 let default_options =
   { base = ""; timeout = None; limits = E.default_limits; service = None; default_graphs = None; named_graphs = None; may_read_graph = (fun _ -> true);
-    may_read_prop = None; prefixes = [] }
+    may_read_prop = None; gone = (fun () -> false); prefixes = [] }
 
 (* ---- every variable of an algebra, numbered ---- *)
 
@@ -143,7 +146,7 @@ let rec run ?(opts = default_options) (v : Cepheus.view) (text : string) : (answ
 and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answer, error) result =
   try
     let a, vars = Sparql_alg.query q in
-    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) ~max_rows:opts.limits.max_rows v in
+    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) ~max_rows:opts.limits.max_rows ~gone:opts.gone v in
     let env = make_env { opts with base = (if q.qbase <> "" then q.qbase else opts.base) } d a ~from:q.from ~from_named:q.from_named in
     let sols = E.eval env env.ds.default a in
     match q.form with
@@ -167,6 +170,7 @@ and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answe
   | Sparql_parse.Syntax (l, c, m) -> Error (Syntax (l, c, m))
   | Sparql_alg.Bad m -> Error (Refused m)
   | D.Timeout -> Error Timeout
+  | D.Cancelled -> Error Cancelled
   | E.Limit m -> Error (Limit m)
   | D.Too_many_rows n -> Error (Limit (Printf.sprintf "more than %d solutions in one step" n))
   | S.Error m -> Error (Refused m)

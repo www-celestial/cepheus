@@ -371,7 +371,8 @@ exist. An update needs the right to write the whole database.
   database is read in the program (a fork, the server's machine); elsewhere, the HTTP endpoint.
 - **Time travel** (`--at-group`) replays the journal from its start: its time grows with the journal.
 - **Each step's answer is held whole** in memory (bounded by `max_rows`); answers are not yet streamed from the
-  engine to the network as they come.
+  engine to the network as they come. A query whose connection closes stops at its next check (its Cepheus questions
+  look every 10 ms).
 - **Entailment regimes** of SPARQL 1.1 (RDFS, OWL Direct Semantics) are not offered as such: the closure of OWL 2 RL,
   when the database reasons, is what every query sees.
 - **Utilities**: the plan (`--explain`) and the time travel (`--at-group`) are the command's; no function of Cepheus'
