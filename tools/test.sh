@@ -17,7 +17,8 @@
 # by default, and RAFT_SEEDS5 of 5, 50, then three real servers), a real server killed SERVER_KILLS times (20) under
 # writing clients, cepheus verify, backup and restore (on files, then the restore drill on a real server killed), the
 # times of questions and writes (their histograms and window, the log of the slow ones with no value in it, cepheus
-# status and its Prometheus text parsed back, on a real server).
+# status and its Prometheus text parsed back, on a real server), RDF (its unit test; the W3C's suites of the six
+# syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh).
 # Scratch databases go in $CEPHEUS_TMP (default: the system's temp dir).
 # The Cesia client, when a Cesia with its native interface is here: its engine, built against that Cesia's
 # cesia_v1.cmi (CESIA_NATIVE, its folder; found from the cesia command when unset: lib/native of a release, or the
@@ -88,6 +89,15 @@ rm -rf "$tmp/cepheus-vault-crash"
 step 2 $b/vault_crash.exe "$tmp/cepheus-vault-crash" "${VAULT_KILLS:-20}"
 rm -rf "$tmp/cepheus-vault-crash"
 step 1 env CEPHEUS_TMP="$tmp" $b/examples.exe
+# RDF: literals, an ontology reasoned on, loads twice and resumed, the threats; the W3C's suites when RDF_SUITES names
+# a folder that tools/rdf-suites.sh filled (each syntax's count, the writers' and a database's round trips)
+step 1 env CEPHEUS_TMP="$tmp" $b/rdf_unit.exe
+rm -rf "$tmp/cepheus-rdf-server"
+step 1 sh test/rdf_server.sh "$tmp/cepheus-rdf-server"
+rm -rf "$tmp/cepheus-rdf-server"
+if [ -n "$RDF_SUITES" ]; then
+  step 9 $b/rdf_suite.exe "$RDF_SUITES"
+fi
 step 1 env CEPHEUS_TMP="$tmp" $b/server_unit.exe
 step 2 $b/server_sim.exe --seeds "${SERVER_SEEDS:-200}"
 step 2 $b/live_sim.exe --seeds "${LIVE_SEEDS:-100}"

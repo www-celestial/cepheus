@@ -106,6 +106,31 @@ stay as they are, or a later version reads and speaks both the old and the new.
 - A change of the rules (but one that makes new things) is computed in the background while the writer goes on, and
   takes effect at one group.
 
+### RDF and ontologies
+
+- **RDF read and written** in its six syntaxes, N-Triples, N-Quads, Turtle, TriG, RDF/XML and JSON-LD (library
+  `cepheus_rdf`, module `Cepheus_rdf`): streaming readers (JSON-LD read whole, 256 MiB at most) that pass the W3C's
+  suites (N-Triples 70/70, N-Quads 87/87, Turtle 313/313, TriG 357/357, RDF/XML 166/166, JSON-LD 1.1 toRdf 449/457),
+  and streaming writers whose texts read back the same ([RDF and ontologies](docs/book/rdf.md)).
+- **`cepheus load DIR FILE...`**: RDF into a database, in groups of 250,000 triples, two at once (one parsed while the
+  one before is written), each atomic and recording the offset it reached, so that a load stopped goes on after its
+  last group and a file loaded twice changes nothing; `.gz`, `.bz2`, `.zst`, `.xz` through their decompressors;
+  `--reason` defines OWL 2 RL once; `cepheus load DB FILE... --config FILE` loads into a running server's database, as
+  any program writes. **`cepheus dump DIR`**: the database as RDF, with `--derived` its closure.
+- **The mapping**: an IRI is a thing (`[t rdf/iri "IRI"]`, the table kept in the database), a named blank node a
+  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P
+  @tag`, ` graph G` for a named graph), a literal the exact value of its datatype (a decimal Money of its digits, a
+  date with its zone) or else its text: no literal lost.
+- **OWL's RDF form reasoned on**: rules give the members of a predicate its domains, ranges, characteristics and
+  property axioms kind by kind, and restrictions their properties; a load's last step writes lists, keys, chains of
+  any length and the n-ary axioms' pairs, and lists what no rule reasons on (minCardinality, hasSelf, data ranges...).
+- Threats refused and tested: entities made of entities (billion laughs), external entities and DTDs, JSON-LD
+  contexts from the network without an allow-list, nesting past 256, a flood of predicates past the property ids.
+- Measured beside Oxigraph 0.5.13 and Apache Jena TDB2 6.3.0: LUBM(10) in 5.4 s (6.0 s with OWL 2 RL), 7.0 s and 19.2
+  s, in 216 MB of memory against 1,107 and 2,002; the Gene Ontology in 10.1 s against 11.6 and 22.7; Oxigraph ahead
+  at LUBM(100)'s median and on Wikidata's many predicates, which also bound what Cepheus loads in memory today
+  ([RDF and ontologies](docs/book/rdf.md#against-the-giants)).
+
 ### The server
 
 - `cepheus serve --config cluster.toml` holds the databases, as PostgreSQL's server does: programs connect through a

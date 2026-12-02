@@ -16,4 +16,5 @@ let () =
   Model.draw docs;
   Machine.draw docs;
   Bench.draw docs;
-  El.draw docs
+  El.draw docs;
+  Rdf.draw docs

@@ -49,6 +49,10 @@ exacte.
 9. [Un cas : ne jamais vendre deux fois la même place](case-seats.md) : un vrai problème résolu pas à pas, de son
    énoncé jusqu'à la preuve qu'il est résolu (un test, des ordonnancements générés, un modèle TLA+, kill -9 avec un
    vérificateur de l'historique, la vitesse à côté de SQLite et de PostgreSQL).
+9. [RDF et ontologies](rdf.md) : les fichiers que le monde publie (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)
+   chargés en streaming et de façon reprenable, une ontologie raisonnée par OWL 2 RL, une base réécrite en RDF ; le
+   mapping exact, les suites de tests du W3C, des ontologies réelles, la vitesse à côté d'Oxigraph et de Jena TDB2,
+   les menaces, le plan de SPARQL.
 
 **Référence**
 - [API](api.md) : chaque fonction et chaque type publics, avec ses paramètres, son résultat, ses erreurs et un exemple.
