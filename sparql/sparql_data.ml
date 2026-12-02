@@ -449,7 +449,15 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
                  let ground_ok () = List.for_all (fun (a, p, x) -> List.exists (fun y -> Value.equal x y) (values d.view a p)) !ground in
                  (* a variable of the question only (one a variable predicate binds is read later, unfiltered) *)
                  let lang_kinds_ok = List.for_all (fun (x, _) -> local.(x) < 0 || kinds.(x) = Klit M.Lang) langs in
-                 let extra = List.filter_map (fun (x, tag) -> if local.(x) >= 0 then Some (Cepheus.Question.Ask.Prefix (local.(x), String.lowercase_ascii tag ^ "@")) else None) langs in
+                 (* not for a text of a given thing (a constant subject: a bind join's row, a VALUES): the engine would
+                    gather every text of the prefix first (5.5 ms for the French labels of Wikidata's 3 M triples),
+                    where the thing's few texts, filtered after, take microseconds *)
+                 let of_a_thing l = List.exists (fun (pt : Query.pattern) -> pt.v = Query.Var l && (match pt.e with Query.Thing _ -> true | _ -> false)) where in
+                 let extra =
+                   List.filter_map
+                     (fun (x, tag) -> if local.(x) >= 0 && not (of_a_thing local.(x)) then Some (Cepheus.Question.Ask.Prefix (local.(x), String.lowercase_ascii tag ^ "@")) else None)
+                     langs
+                 in
                  if (not !ok) || (not lang_kinds_ok) || not (ground_ok ()) then []
                  else if where = [] then [ Array.make nv None ]
                  else begin

@@ -140,7 +140,11 @@ let () =
   check "lang = EN: none (lang gives the tag in lower case)" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(lang(?l) = \"EN\") }") = 0);
   check "and with another condition" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(lang(?l) = \"fr\" && STRLEN(?l) = 2) }") = 1);
   check "under a variable predicate too" (rows (Q.run v "SELECT ?p ?l WHERE { ?s ?p ?l FILTER(lang(?l) = \"en\") }") = 2);
-  check "langMatches is not pushed, and right" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(langMatches(lang(?l), \"en\")) }") = 2)
+  check "langMatches is not pushed, and right" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(langMatches(lang(?l), \"en\")) }") = 2);
+  (* a given thing's texts: its own read and filtered, no prefix gathered *)
+  check "a constant subject's text in a language" (rows (Q.run v "SELECT ?l WHERE { <urn:a> <urn:l> ?l FILTER(lang(?l) = \"fr\") }") = 1);
+  check "a VALUES' subjects' texts in a language"
+    (rows (Q.run v "SELECT ?s ?l WHERE { VALUES ?s { <urn:a> <urn:b> } ?s <urn:l> ?l FILTER(lang(?l) = \"en\") }") = 1)
 
 (* SERVICE and LOAD: off unless allowed *)
 let () =
