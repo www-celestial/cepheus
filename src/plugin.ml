@@ -92,17 +92,17 @@ let load path =
 
 (* ---- the plugins a program carries: the one way a plugin comes to it ----
 
-   A plugin's bytes are inside the program that uses it (the cepheus command carries full-text search's engine: the
-   library cepheus_plugins, plugins/), in its read-only data, which no start touches. At its first use the
-   plugin becomes a file for the loader (Linux: a memfd sealed against any write; elsewhere a file of the temporary
-   folder, mode 0600, removed once loaded), then [load] checks and runs it. So nothing is installed beside the program,
+   A plugin's bytes are inside the program that uses it (the cepheus command carries the EL reasoner's, SPARQL's and
+   full-text search's engines: the library cepheus_plugins, plugins/), in its read-only data, which no start touches.
+   At its first use the plugin becomes a file for the loader (Linux: a memfd sealed against any write; elsewhere a file
+   of the temporary folder, mode 0600, removed once loaded), then [load] checks and runs it. So nothing is installed beside the program,
    no file another user could change is ever mapped, and no plugin of another build can be found: a program carries
    those of its own build. A program that carries none (an OCaml program of yours, most tests) has none, and the code
    that needs one says so. Cesia's engine, which Cesia fingerprints whole at each program's first call, carries the
    digests of its plugins instead of their bytes ([beside], below): the same file for the loader, made from the bytes
    of a file beside it once they match the digest. *)
 
-(* by name ("cepheus_search"): the plugin's file, made now, and what to do once it is loaded; set by a
+(* by name ("cepheus_dl", "cepheus_sparql", "cepheus_search"): the plugin's file, made now, and what to do once it is loaded; set by a
    program that carries plugins, as it starts *)
 let carried : (string -> (string * (unit -> unit)) option) ref = ref (fun _ -> None)
 

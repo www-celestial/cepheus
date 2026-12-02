@@ -368,38 +368,37 @@ k log₂(m / k) saturations d'au plus m axiomes. Calculée quand on la demande ;
 
 Le code du reasoner n'est pas dans chaque programme qui lie Cepheus : c'est une bibliothèque à part (`dl/`,
 `Cepheus_dl`), construite en plugin, `cepheus_dl.cmxs` (un plugin OCaml : une bibliothèque partagée que le programme en
-cours lie à lui-même, 630 KB), que le cœur charge au premier groupe qui en a besoin : le groupe qui définit
+cours lie à lui-même, 426 Ko, lié en n'exportant que les symboles de son chargeur, et strippé), que le cœur charge au premier groupe qui en a besoin : le groupe qui définit
 `dl/el`, un groupe suivant d'une base dont le reasoner est actif, ou `why` d'un de ses faits. Un programme qui ne
 classifie jamais (un serveur dont les bases n'ont pas `dl/el`, les commandes, un programme à vous qui ne s'en sert pas)
 n'en met rien en mémoire : sa mémoire et ses temps sont ceux d'un Cepheus sans reasoner
 ([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)). Ouvrir une base dont le reasoner est actif ne charge
 rien, lire les faits du reasoner non plus : ce sont des faits.
 
-- **Où.** Un seul endroit, trouvé depuis le fichier du programme lui-même, ses liens suivis : `lib/cepheus/` dans le
-  dossier au-dessus de celui du programme. Une installation l'y met (`PREFIX/bin/cepheus`,
-  `PREFIX/lib/cepheus/cepheus_dl.cmxs` : le [démarrage rapide](quickstart.md#1-compiler-et-installer)), la compilation
-  aussi (`_build/default/bin/main.exe`, `_build/default/lib/cepheus/cepheus_dl.cmxs`) : les tests et les benchmarks le
-  trouvent comme un `cepheus` installé. Jamais un chemin venu des données, du dossier courant ou de l'environnement.
-- **Vérifié avant d'être mis en mémoire** : un fichier ordinaire ; ni lui ni aucun dossier au-dessus de lui ouvert en
-  écriture à tous (sauf un dossier avec le sticky bit, comme `/tmp`, où personne ne peut renommer ni supprimer ce
-  qu'un autre y a fait) ; chacun appartenant à root, à l'utilisateur sous lequel tourne le programme, ou au
-  propriétaire du fichier du programme. **Vérifié avant qu'une ligne de son code ne tourne** : il est de ce build-là
-  exactement, chaque interface avec laquelle il a été compilé et chaque implémentation qu'il appelle sont celles du
-  programme (leurs CRC, des empreintes, comme le Dynlink d'OCaml les vérifie) ; un plugin d'un autre build, ou d'un
-  autre OCaml, est refusé.
-- **Absent ou refusé** : le programme démarre et marche comme avant. Le groupe qui a besoin du reasoner est refusé,
-  `Invalid "the reasoner dl/el needs its plugin cepheus_dl.cmxs, which did not load: PATH: missing"` (ou la raison du
-  refus), et la vue reste celle d'avant ; un serveur répond ainsi à l'écriture qui l'a demandé. Dans une base dont le
-  reasoner est actif, chaque groupe qui écrit est un tel groupe (le reasoner garde ses faits exacts à chacun, son
-  retrait compris) : sans le plugin, cette base se lit mais ne s'écrit pas. Un plugin installé plus tard est pris au
-  groupe suivant ; un plugin refusé pour son build le reste jusqu'au redémarrage du programme. `why` d'un fait du
-  reasoner lève `Failure` avec les mêmes mots.
-- **Son coût, une fois par processus** : au premier groupe qui en a besoin, 0,68 ms pour le vérifier et le
-  charger, et 0,68 MB de mémoire en plus ([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)).
+- **Où : dans le programme.** La commande `cepheus` porte le plugin dans son propre fichier (ses données en lecture
+  seule, qu'aucun démarrage ne lit), comme elle porte [celui de SPARQL](sparql.md#le-protocole-ses-droits-et-ses-limites) :
+  la seule façon dont un plugin de Cepheus vient à un programme (`Plugin`, `plugins/`). `cepheus` est le seul fichier
+  à installer ; aucun fichier n'est cherché à côté, si bien qu'aucun ne peut manquer, avoir été mis là par un autre
+  utilisateur, ou être d'un autre build. À sa première utilisation, le plugin devient un fichier en mémoire (sous Linux
+  un memfd, scellé contre toute écriture avant d'être chargé ; ailleurs un fichier du dossier temporaire, mode 0600,
+  supprimé une fois chargé).
+- **Vérifié avant qu'une ligne de son code ne tourne** : il est de ce build-là exactement, chaque interface avec
+  laquelle il a été compilé et chaque implémentation qu'il appelle sont celles du programme (leurs CRC, des
+  empreintes, comme le Dynlink d'OCaml les vérifie) ; un plugin d'un autre build, ou d'un autre OCaml, est refusé.
+  Chargé une fois par processus, quels que soient les domains qui le demandent en même temps.
+- **Un programme qui ne le porte pas** (la plupart des programmes à vous, les tests) : le programme démarre et marche
+  comme avant. Le groupe qui a besoin du reasoner est refusé, `Invalid "the reasoner dl/el needs its plugin
+  cepheus_dl, which did not load: this program does not carry it (...)"`, et la vue reste celle d'avant ; un serveur
+  répond ainsi à l'écriture qui l'a demandé. Dans une base dont le reasoner est actif, chaque groupe qui écrit est un
+  tel groupe (le reasoner garde ses faits exacts à chacun, son retrait compris) : un tel programme lit cette base, il
+  ne l'écrit pas. `why` d'un fait du reasoner lève `Failure` avec les mêmes mots.
+- **Son coût, une fois par processus** : au premier groupe qui en a besoin, 0,68 ms pour faire son fichier, le
+  vérifier et le charger, et 508 Ko de mémoire en plus ; 416 Ko de plus sur le disque pour `cepheus`,
+  qu'aucun démarrage ne lit ([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)).
 - **Un programme à vous** qui lie la bibliothèque `cepheus_dl` (dune : `(libraries cepheus cepheus_dl)`) et appelle
   `Cepheus_dl.El_view.install ()` a le reasoner dès son démarrage et ne charge aucun plugin : les tests et les
-  benchmarks du reasoner le font tourner ainsi. Sinon, un programme à vous trouve le plugin comme `cepheus`, dans
-  `lib/cepheus/` à côté de son `bin/`.
+  benchmarks du reasoner le font tourner ainsi. Un programme qui lie la bibliothèque `cepheus_plugins` porte les
+  plugins comme `cepheus`.
 
 ## Ce qu'il promet, et comment c'est testé
 

@@ -338,7 +338,10 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
       let s = node q.s in
       (match q.o with
        | T.Literal { lex; dt; lang } ->
-         let kind, typ, value = M.of_literal ~lex ~dt ~lang in
+         let kind, typ, value =
+           try M.of_literal ~lex ~dt ~lang
+           with M.Bad_tag l -> raise (Stop (Failed (Printf.sprintf "the language tag %S is not BCP 47's letters, digits and '-'" l)))
+         in
          let p = property_k q.p kind g typ in
          add (Add (s, p, value))
        | o ->
@@ -411,10 +414,10 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
     Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary;
     flush ~at:(Some (Rdf_src.offset src))
   with
-  | () -> ignore (settle ())
+  | () -> let (_patch : int -> int) = settle () in ()
   | exception e ->
     (* the group in flight is the database's or not: its outcome counted before the error goes up *)
-    (try ignore (settle ()) with Stop _ -> ());
+    (try let (_patch : int -> int) = settle () in () with Stop _ -> ());
     raise e
 
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)

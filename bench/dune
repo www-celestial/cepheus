@@ -59,7 +59,7 @@
 (executables
  (names elclassify eldb eldb_linked elwrite)
  (modules elclassify eldb eldb_linked eldb_run elwrite ontofile ofn)
- (libraries cepheus cepheus_dl cepheus_rdf unix threads.posix)
+ (libraries cepheus cepheus_dl cepheus_rdf cepheus_plugins unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
@@ -68,4 +68,19 @@
  (name lubm_nt)
  (modules lubm_nt)
  (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; SPARQL queries timed in one process (bench/sparql.sh: beside Oxigraph and Jena)
+(executable
+ (name qbench)
+ (modules qbench)
+ (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; BSBM-shaped N-Triples and the queries of its explore and update mixes (bench/bsbm_nt.ml), for bench/sparql.sh
+(executable
+ (name bsbm_nt)
+ (modules bsbm_nt)
+ (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

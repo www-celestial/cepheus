@@ -348,10 +348,10 @@ module Dl : sig
       in the group that defines it, in the background on a database on disk), {!undefine} it to turn it off (its
       facts go). An inconsistent ontology gives only [[owl:Thing dl/EquivalentClass owl:Nothing]].
 
-      The reasoner's code is a plugin, [lib/cepheus/cepheus_dl.cmxs] in the folder above the program's own, loaded by
-      the first group that needs it ({!El_hook}); a program that links the library [cepheus_dl] and calls
-      [Cepheus_dl.El_view.install ()] has it from its start. Missing or not trusted, that group is refused ([Invalid],
-      saying where it looked and why). *)
+      The reasoner's code is a plugin, loaded by the first group that needs it ({!El_hook}, {!Plugin}): the [cepheus]
+      command carries it, as does a program that links the library [cepheus_plugins]; a program that links the
+      library [cepheus_dl] and calls [Cepheus_dl.El_view.install ()] has it from its start. In a program that has it
+      neither way, or when it does not load, that group is refused ([Invalid], saying why). *)
 end
 
 type proof = Reason.proof =

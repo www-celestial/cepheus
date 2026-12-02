@@ -152,8 +152,8 @@ p50 301 us, p99 5000 us, max 5000 us, of 5
 | `El_abox` | `saturate base input`: the contexts of a region of individuals over a saturation read and never written (`Full` when a region cannot decide); `types` |
 | `El_just` | `module_of` (the reachability-based module), `entails`, `minimal items goal` (deletion by halves: the srcs of a minimal set) |
 | `El_view` | the reasoner over a view: `vocab`, `enabled`, `is_output`, `read ?abox` (the ontology and its data as `El_ast`, each axiom's facts), `make_base` and `cached` (the ontology's saturation kept by identity or by its axioms), `region`, `realise`, `after` (a group's outputs: everything, a region, or nothing), `justification`, `caps`, `threads`; `impl` and `install` (the reasoner given to the core, at the plugin's load or at the start of a program that links `cepheus_dl`). These seven modules are the library `cepheus_dl` (`dl/`), built as the plugin `cepheus_dl.cmxs` |
-| `El_hook` | the reasoner's place in the core: its names, `enabled` and `is_output` (no plugin needed to know the reasoner is on), `impl` (what the plugin gives: `tbox_change`, `after`, `justification`), `get` (the plugin loaded at the first call, once, under a mutex: from `lib/cepheus/` above the program's folder, its links followed; the file and its folders checked by `trusted`; refusals said as `Refused`), `load_seconds`; `Reason.el` and `Reason.why` call it |
-| `Plugin` | a native plugin loaded through the runtime's primitives of Dynlink (`caml_natdynlink_open`, `_register`, `_run`, `_getmap`), as Cesia loads its own: the magic number of OCaml 5.5, every imported interface's and implementation's CRC against the program's (`Other_build`), units loaded once (`Failed`), then registered and initialised in their order |
+| `El_hook` | the reasoner's place in the core: its names, `enabled` and `is_output` (no plugin needed to know the reasoner is on), `impl` (what the plugin gives: `tbox_change`, `after`, `justification`), `get` (the plugin `cepheus_dl` loaded at the first call through `Plugin.ensure`; refusals said as `Refused`), `load_seconds`; `Reason.el` and `Reason.why` call it |
+| `Plugin` | the one way a plugin comes to a program: `carried` (the plugins the program carries, by name: set by the library `cepheus_plugins`, `plugins/carried.c`, which holds their bytes and makes each a sealed memfd), `ensure` (a plugin loaded once a process under a mutex, a refusal kept: `Not_carried`, `Other_build`, `Failed`), `load` (through the runtime's primitives of Dynlink, `caml_natdynlink_open`, `_register`, `_run`, `_getmap`, as Cesia loads its own: the magic number of OCaml 5.5, every imported interface's and implementation's CRC against the program's, units loaded once, then registered and initialised in their order) |
 | `Pages` | `size` (16,384), `capacity`, `set_capacity`, `drop`; counters `misses` (pages read from the disk) and `hits` (reads of a page in memory that the policy counted), `room_pages`, `resident_pages` (cepheus status); trace mode `tracing`, `trace`, `traced` (the cache study) |
 
 `Top.sort_radix` on the invoices of tutorial 14, sorted by `Sort: [Desc(t), d]` (the figure is drawn from the engine's own sort, checked against the comparisons' order):
@@ -207,8 +207,8 @@ Elsewhere than Linux, the engine links the plugin in.
 the kernel maps a program's code by 64 KB around each page that runs (fault-around), so these scattered few KB made
 about 60 such windows resident, 3.8 MB. The code is compiled with `-function-sections` and the command linked with
 `bin/order.ld` (GNU ld's `--section-ordering-file`, 2.43 and later; elsewhere the default order): the initialisations
-side by side, first. The bytes of the carried plugin sit first in the read-only data, on 64 KB boundaries, so that
-no read of the data a start needs brings them in.
+side by side, first. The bytes of the carried plugins sit first in the read-only data, each on 64 KB boundaries, so
+that no read of the data a start needs brings them in.
 
 **The scores.** For a thing x and a query's term t, over the fields f of the Match with their weights $w_f$
 (Robertson, Zaragoza and Taylor 2004, BM25F; Robertson and Zaragoza 2009, eq. 3.15 and section 3.5):

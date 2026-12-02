@@ -464,6 +464,7 @@ let expected w g (q : Query.t) (sel : Wire.select) =
   match sel with
   | Wire.Give [||] -> naive
   | Wire.Give give -> List.map (fun row -> Array.map (fun x -> row.(x)) give) naive
+  | Wire.Over _ -> assert false (* the simulation makes no window *)
   | Wire.Group (keys, aggs) ->
     let t = Hashtbl.create 8 in
     List.iter
@@ -481,7 +482,8 @@ let expected w g (q : Query.t) (sel : Wire.select) =
               | Wire.Count -> Value.Int (List.length rs)
               | Wire.Sum x -> mk x (List.fold_left (fun s row -> s + num row.(x)) 0 rs)
               | Wire.Min x -> mk x (List.fold_left (fun s row -> min s (num row.(x))) max_int rs)
-              | Wire.Max x -> mk x (List.fold_left (fun s row -> max s (num row.(x))) min_int rs))
+              | Wire.Max x -> mk x (List.fold_left (fun s row -> max s (num row.(x))) min_int rs)
+              | _ -> assert false (* the simulation's groups aggregate by Count, Sum, Min and Max only *))
             aggs
         in
         Array.append k a :: acc)
@@ -612,6 +614,7 @@ let on_reply w (cl : client) sc id kind flags body =
           match sel with
           | Wire.Give [||] -> naive
           | Wire.Give give -> List.map (fun row -> Array.map (fun x -> row.(x)) give) naive
+          | Wire.Over _ -> assert false (* the simulation makes no window *)
           | Wire.Group (keys, aggs) ->
             let t = Hashtbl.create 8 in
             List.iter
@@ -629,7 +632,8 @@ let on_reply w (cl : client) sc id kind flags body =
                       | Wire.Count -> Value.Int (List.length rs)
                       | Wire.Sum x -> mk x (List.fold_left (fun s row -> s + num row.(x)) 0 rs)
                       | Wire.Min x -> mk x (List.fold_left (fun s row -> min s (num row.(x))) max_int rs)
-                      | Wire.Max x -> mk x (List.fold_left (fun s row -> max s (num row.(x))) min_int rs))
+                      | Wire.Max x -> mk x (List.fold_left (fun s row -> max s (num row.(x))) min_int rs)
+                      | _ -> assert false (* the simulation's groups aggregate by Count, Sum, Min and Max only *))
                     aggs
                 in
                 Array.append k a :: acc)
@@ -837,7 +841,7 @@ let reader_watch w r =
         | None -> ()
         | Some q ->
           let lsel = if Rng.bool w.r then Wire.Give [||] else Wire.Give (Array.init (1 + Rng.int w.r q.vars) (fun _ -> Rng.int w.r q.vars)) in
-          let cols = match lsel with Wire.Give [||] -> q.vars | Give g -> Array.length g | Group _ -> 0 in
+          let cols = match lsel with Wire.Give [||] -> q.vars | Give g -> Array.length g | Group _ | Over _ -> 0 in
           let lord = if Rng.bool w.r then C.random_order w.r cols else Top.none in
           let lw = { lq = q; lsel; lord; lrows = []; lgroup = 0; lstarted = false; lsub = None } in
           r.lw <- lw :: r.lw;

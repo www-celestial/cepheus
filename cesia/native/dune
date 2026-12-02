@@ -5,11 +5,12 @@
 ; fingerprint, checked at each first call, takes 0.7 ms less. Its own two modules with the compiler's default inlining,
 ; not the library's -inline 200: this glue is no hot path (a Find's times are the same), and each copy that inlining
 ; makes is bytes the first call fingerprints, maps and relocates (48 KB of code less). tools/test.sh copies it to
-; native/cepheus-TAG.cmxs; built only when CESIA_NATIVE is set.
+; native/cepheus-TAG.cmxs; built only when CESIA_NATIVE is set. SPARQL's engine is linked in.
 ;
 ; On Linux, linked with engine.map (plugins/plugin.map and the symbols full-text search binds to): only the symbols
 ; Cesia's loader asks for and those stay exported, every other reference is bound inside the file (-Bsymbolic: the
-; exported ones too), so that its load looks up no symbol. Full-text search (the plugin cepheus_search.cmxs, the
+; exported ones too), so that its load looks up no symbol (10,148 relocations to about 450, the file 0.7 MB smaller
+; with SPARQL in it). Full-text search (the plugin cepheus_search.cmxs, the
 ; command's) is not in it: it is the file native/cepheus_search-TAG.cmxs beside it, loaded at the first search
 ; (src/plugin.ml, Plugin.beside) once its bytes match the digest that search_link.ml carries; so a program that never
 ; searches pays nothing for it, at its first call or after (1 MB the first call would fingerprint, about 6 ms). The
@@ -55,19 +56,30 @@
   ../../server/libcepheus_server_stubs.a
   ../../search/cepheus_search.cmxa
   ../../search/cepheus_search.a
+  ../../rdf/base/cepheus_rdf_base.cmxa
+  ../../rdf/base/cepheus_rdf_base.a
+  ../../sparql/cepheus_sparql.cmxa
+  ../../sparql/cepheus_sparql.a
   (glob_files ../../src/.cepheus.objs/byte/*.cmi)
   (glob_files ../../src/.cepheus.objs/native/*.cmx)
   (glob_files ../../server/.cepheus_server.objs/byte/*.cmi)
   (glob_files ../../server/.cepheus_server.objs/native/*.cmx)
   (glob_files ../../search/.cepheus_search.objs/byte/*.cmi)
-  (glob_files ../../search/.cepheus_search.objs/native/*.cmx))
+  (glob_files ../../search/.cepheus_search.objs/native/*.cmx)
+  (glob_files ../../rdf/base/.cepheus_rdf_base.objs/byte/*.cmi)
+  (glob_files ../../rdf/base/.cepheus_rdf_base.objs/native/*.cmx)
+  (glob_files ../../sparql/.cepheus_sparql.objs/byte/*.cmi)
+  (glob_files ../../sparql/.cepheus_sparql.objs/native/*.cmx))
  (action
   (progn
   (run %{ocamlopt} -w +a-4-9-40-41-42-44-45-50-70 -no-alias-deps -I %{env:CESIA_NATIVE=} -I ../../src
    -I ../../src/.cepheus.objs/byte -I ../../src/.cepheus.objs/native -I ../../server
    -I ../../server/.cepheus_server.objs/byte -I ../../server/.cepheus_server.objs/native
+   -I ../../rdf/base/.cepheus_rdf_base.objs/byte -I ../../rdf/base/.cepheus_rdf_base.objs/native
+   -I ../../sparql/.cepheus_sparql.objs/byte -I ../../sparql/.cepheus_sparql.objs/native
    -I ../../search/.cepheus_search.objs/byte -I ../../search/.cepheus_search.objs/native -I +unix -shared -o cepheus.cmxs
-   ../../src/cepheus.cmxa ../../server/cepheus_server.cmxa %{read-lines:engine_link} search_link.ml conn.ml binding.ml)
+   ../../src/cepheus.cmxa ../../server/cepheus_server.cmxa ../../rdf/base/cepheus_rdf_base.cmxa
+   ../../sparql/cepheus_sparql.cmxa %{read-lines:engine_link} search_link.ml conn.ml binding.ml)
   (run strip cepheus.cmxs)
   (system
    "[ -s needs ] || exit 0; nm -D --defined-only cepheus.cmxs | awk 'NR == FNR { need[$1] = 1; next } { delete need[$3] } END { n = 0; for (k in need) { print \"cepheus.cmxs lacks \" k \", which cepheus_search.cmxs binds to\"; n++ } exit (n > 0) }' needs -"))))

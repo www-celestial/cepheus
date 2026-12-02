@@ -153,7 +153,7 @@ ns1:ada a ns1:Person ;
 | un blank node (un nœud sans IRI) que le document nomme (`_:b1`) | une chose nommée `"_:" ^ scope ^ ":" ^ label`, le scope étant les 16 premiers chiffres hexadécimaux du digest du fichier (BLAKE2b) : stable dans un chargement et d'un chargement du même fichier à l'autre |
 | un blank node anonyme (`[ ]`, les nœuds d'une collection, un nœud JSON-LD sans `@id`) | une chose sans nom |
 | un prédicat qui a des IRI ou des blank nodes pour objets | la propriété `rdf/P` (un lien, plusieurs valeurs) |
-| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, `rdf/P ^^D FORME`, ou `rdf/P @tag` pour une langue |
+| un prédicat qui a des literals | une propriété par datatype : `rdf/P ^^D`, `rdf/P ^^D FORME`, ou `rdf/P @tag` pour une langue (le tag en minuscules) |
 | un triple d'un named graph (un graphe nommé) G | le même, avec ` graph G` après le nom |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... avec des liens | les propriétés de la bibliothèque OWL elles-mêmes (`owl/Type`, `owl/SubClassOf`, ...) |
 | une propriété d'un prédicat, du graphe par défaut | une chose **membre**, sa description pour OWL : `[m rdf/predicate t_P] [m rdf/kind "suffixe"] [m owl/Property p]` |
@@ -167,19 +167,36 @@ s'épuisent, avec un message, avant que le groupe qui demande le suivant soit é
 
 | datatype | valeur | la forme de la propriété |
 |---|---|---|
-| `xsd:string`, `rdf:langString` | `Text` | la langue, pour `rdf:langString` (`@en`) |
+| `xsd:string` | `Text` | aucune |
+| `rdf:langString` (un texte dans une langue) | `Text` (`"Hello"@en` est `Text "Hello"` dans la propriété `rdf/P @en`) | aucune (la langue est dans le nom) |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` et les autres entiers | `Int` (63 bits, dans l'étendue du type) | aucune |
-| `xsd:decimal` | `Money` d'autant de chiffres que le literal en écrit après sa virgule (0 à 18) : `12.50` est `Money 1250` à 2 chiffres | ses chiffres (`2`) |
+| `xsd:decimal` | `Money` de 6 chiffres après la virgule (de -4,6 x 10^12 à 4,6 x 10^12, au millionième) : `12.50` est `Money 12500000` | aucune |
 | `xsd:double`, `xsd:float` | `Float` (un float arrondi à 32 bits) | aucune |
 | `xsd:boolean` | `Bool` | aucune |
 | `xsd:dateTime`, `xsd:date` | `Date` : un dateTime avec un fuseau, son instant ; une date, son jour | son fuseau tel qu'écrit : `Z`, `local` (aucun), `+02:00` |
 | tout autre (`xsd:time`, `gYear`, `duration`, `anyURI`, `rdf:HTML`, `rdf:JSON`, un datatype à soi) | `Text`, sa forme lexicale | aucune |
-| un literal que la valeur de son datatype ne peut tenir (un entier au-delà de 63 bits, un décimal de 19 chiffres, une heure plus fine que la milliseconde, un literal mal typé) | `Text`, sa forme lexicale | `lex` |
+| un literal que la valeur de son datatype ne peut tenir (un entier au-delà de 63 bits, un décimal de 7 chiffres après sa virgule ou au-delà de 4,6 x 10^12, une heure plus fine que la milliseconde, un literal mal typé) | `Text`, sa forme lexicale | `lex` |
 
 Ce qui change au retour, c'est seulement une forme lexicale qui n'est pas canonique : `"01"^^xsd:integer` revient en
-`"1"`, `"1e10"^^xsd:double` en `"1.0E10"`, `"1"^^xsd:boolean` en `"true"` : la même valeur, comme Apache Jena TDB2,
-Oxigraph et RDFox les rendent. Tout autre literal revient tel qu'il a été écrit (un décimal garde ses chiffres, une date
-son fuseau).
+`"1"`, `"1e10"^^xsd:double` en `"1.0E10"`, `"12.50"^^xsd:decimal` en `"12.5"` et `"+3"` en `"3.0"` (le décimal
+canonique de XSD : un chiffre de chaque côté du point), `"1"^^xsd:boolean` en `"true"` : la même valeur, comme Oxigraph
+les rend. Tout autre literal revient tel qu'il a été écrit (une date garde son fuseau) ; un tag de langue revient en
+minuscules (`"Hi"@EN` en `"Hi"@en` : RDF 1.1 compare les tags sans la casse, son espace de valeurs les tient en
+minuscules), si bien que `"Hi"@EN` et `"Hi"@en` sont un seul terme.
+
+Pourquoi une propriété par langue, et une pour les décimaux. Le texte d'une chose dans une langue est une lecture,
+comme toute valeur d'une propriété : un rang, deux offsets, le texte (le label français d'une chose de Wikidata,
+0,5 µs). Toutes les langues d'un prédicat dans une propriété ont été essayées : les labels de Wikidata en des
+centaines de langues font ainsi moins de propriétés, et ses 3 premiers millions de triples se chargeaient plus vite,
+en moins de mémoire et de disque (6 846 propriétés au lieu de 10 634, 32 s au lieu de 43, 717 Mo de mémoire au lieu de 989, 409 Mo sur le disque au lieu de 676) ; mais une chose y tient 57 labels en moyenne, et son label dans
+une langue les lisait tous, 5 µs au lieu de 0,5 : une lecture plus lente que celle-ci, donc pas gardée. Une propriété
+est une section de chaque run, avec une rank table (la table des rangs) sur les choses de sa première à sa dernière :
+des centaines de propriétés clairsemées coûtent leurs sections à chaque run ([la tranche de Wikidata](#face-aux-géants)
+plus bas). Un tag de langue doit être fait des lettres, chiffres et `-` de BCP 47 (la grammaire de RDF 1.1 ; un tag du
+`xml:lang` de RDF/XML ou du `@language` de JSON-LD qui tient un autre caractère est refusé, avec sa ligne), pour tenir
+dans le nom d'une propriété. Les 6 chiffres des décimaux : le plus de décimaux d'une tranche de 3 millions de triples
+de Wikidata qu'une seule échelle tient exactement (98,3 % : 6 en tient 20 969 sur 21 342, 9 en tient 20 795, 2 en
+tient 19 802) ; les autres sont leur texte, exact lui aussi.
 
 **Les doublons et la reprise.** Le même IRI est la même chose, un blank node nommé du même fichier le même nom de
 skolem (le nom qui remplace un blank node), et un `Add` d'un fait qui existe ne change rien : un fichier chargé deux
@@ -225,7 +242,7 @@ retraits compris), et la **dernière étape** du chargement là où il ne sait p
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` tels quels ; `owl:assertionProperty` par une règle |
 
 Tout est aussi gardé tel que chargé (le `rdf:first` et le `rdf:rest` des listes, les axiomes bruts), si bien que
-`cepheus dump` rend les fichiers, et qu'une requête SPARQL (plus tard) voit le RDF tel qu'il a été écrit.
+`cepheus dump` rend les fichiers, et qu'une requête [SPARQL](sparql.md) voit le RDF tel qu'il a été écrit.
 
 **Ce sur quoi aucune règle ne raisonne est dit, jamais jeté.** La dernière étape le liste, avec un compte et les
 premiers sujets : `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` et un `maxCardinality` au-dessus
@@ -305,7 +322,7 @@ par `taskset` sur deux cœurs physiques (les CPU 0, 1, 4, 5), les côtés à tou
 pendant le chargement : 76 000 faits dérivés à LUBM(1)) ; Oxigraph 0.5.13 par son bulk loader (`Store.bulk_load`, les
 fichiers de RocksDB écrits directement) ; Apache Jena TDB2 6.3.0 par `tdb2.tdbloader` (son loader par défaut,
 `-Xmx3G`). Les données : des universités à la forme de LUBM, tirées des étendues publiées de son générateur, avec ses
-IRI (`bench/lubm_nt.exe` : le générateur officiel, un programme Java téléchargé, n'a pas été lancé ici) ; Wikidata 3 M, les 3 premiers millions de triples de son dump `latest-truthy.nt.bz2`. La médiane,
+IRI (`bench/lubm_nt.exe` : le générateur officiel, un programme Java téléchargé, n'a pas été lancé ici) ; Wikidata 3 M, les 3 premiers millions de triples de son dump `latest-truthy.nt.bz2` (du 2 décembre 2026, ses trois côtés mesurés à nouveau après le changement du mapping, Jena avec `-Xmx1800m` dans une borne de 2,5 Go, Oxigraph dans 2 Go, Cepheus dans 1,5 Go). La médiane,
 et entre crochets l'intervalle de statistiques d'ordre qui la couvre à 95 % (98,4 % à n = 7, 75 % à n = 3 : trois
 tours couvrent peu) ; le pic de mémoire résidente des process du côté, et les octets sur le disque après. D'autres
 jobs tournaient à côté sur la machine (une charge moyenne de 3 à 26) : les intervalles sont larges, ceux de Cepheus
@@ -316,16 +333,16 @@ le plus à LUBM(100).
 | LUBM(1), n = 21 | 142 009 | **0,780 s** [0,676, 1,007] | 0,840 s [0,740, 0,981] | 0,925 s [0,630, 1,281] | 6,006 s [5,096, 6,700] |
 | LUBM(10), n = 7 | 1 281 238 | **5,388 s** [4,855, 13,397] | 6,014 s [4,363, 7,474] | 6,966 s [5,920, 13,241] | 19,249 s [15,611, 20,456] |
 | LUBM(100), n = 3 | 12 619 077 | 124,011 s [56,614, 335,230] | 111,827 s [97,917, 250,360] | **98,012 s** [94,255, 111,853] | 337,953 s [334,927, 408,478] |
-| Wikidata 3 M, n = 1 | 3 000 000 | 104,078 s | | **32,149 s** | 85,968 s |
+| Wikidata 3 M, n = 3 (Cepheus), 1 | 3 000 000 | 43,1 s [41,7, 43,4] | | **21,595 s** | 58,977 s |
 
 | données | Cepheus : mémoire, disque | + OWL 2 RL | Oxigraph | Jena TDB2 |
 |---|---|---|---|---|
 | LUBM(1) | 81 Mo, 7,2 Mo | 135 Mo, 8,1 Mo | 140 Mo, 12,0 Mo | 523 Mo, 203,7 Mo |
 | LUBM(10) | 216 Mo, 61,6 Mo | 401 Mo, 68,6 Mo | 1 107 Mo, 105,3 Mo | 2 002 Mo, 390,2 Mo |
 | LUBM(100) | 1 357 Mo, 574,6 Mo | 1 537 Mo, 625,6 Mo | 2 987 Mo, 1 035,5 Mo | 4 337 Mo, 2 206,7 Mo |
-| Wikidata, 3 M | 971 Mo, 673,4 Mo | | 1 751 Mo, 267,5 Mo | 3 323 Mo, 664,4 Mo |
+| Wikidata, 3 M | 989 Mo, 676 Mo | | 1 845 Mo, 267,5 Mo | 2 263 Mo, 664,4 Mo |
 
-![Des barres sur une échelle logarithmique du temps médian de chaque côté pour LUBM(1), LUBM(10), LUBM(100) et la tranche de Wikidata : Cepheus, Cepheus avec OWL 2 RL, Oxigraph et Jena TDB2 ; Cepheus le plus court jusqu'à LUBM(10), Oxigraph à LUBM(100), Jena le plus long partout](images/bench-rdf.svg)
+![Des barres sur une échelle logarithmique du temps médian de chaque côté pour LUBM(1), LUBM(10), LUBM(100) et la tranche de Wikidata : Cepheus, Cepheus avec OWL 2 RL, Oxigraph et Jena TDB2 ; Cepheus le plus court jusqu'à LUBM(10), Oxigraph à LUBM(100) et sur Wikidata, Jena le plus long partout](images/bench-rdf.svg)
 
 - **Où Cepheus gagne.** Jusqu'à LUBM(10), la médiane la plus courte, raisonnement compris (OWL 2 RL lui coûte 0,06 s à
   LUBM(1) et 0,63 s à LUBM(10)), bien que les intervalles chevauchent ceux d'Oxigraph ; partout, 1,7 à 5,1 fois moins
@@ -339,16 +356,25 @@ le plus à LUBM(100).
   et un run fusionné dans les niveaux) et peut donc reprendre après un crash à n'importe quel groupe : son meilleur
   tour, 56,6 s, a battu chaque tour d'Oxigraph, et son pire (335 s) est le prix de ce travail disque à côté des autres
   jobs de la machine. Jena perd partout, ralenti par sa JVM et la construction de ses index.
-- **Où les géants gagnent : beaucoup de prédicats.** Les triples de Wikidata nomment 6 801 prédicats dans leurs 3
-  premiers millions, avec des labels en des centaines de langues : une propriété par prédicat et sorte d'objet fait
-  10 860 propriétés, et les runs de Cepheus sont rangés par propriété (chacune ses sections, ses rank tables), son
-  journal gardant chaque texte une fois de plus : Cepheus les charge en 104 s et 673 Mo sur le disque, Oxigraph en 32 s
-  et 268 Mo, Jena en 86 s et 664 Mo. La tranche entière (15 573 311 triples, les 100 premiers Mo du dump compressé :
-  9 353 prédicats, 663 langues) a mené Cepheus au-delà de 5,2 Go, et le noyau l'a arrêté (la mémoire des merges croît
-  avec les propriétés fois les choses) : un chargement est borné en mémoire pour les données, pas encore pour autant
-  de propriétés. Le correctif, pour une prochaine étape : les textes d'une langue dans une propriété par prédicat (le
-  tag à côté du texte), les chiffres d'un décimal dans une propriété (18, son texte au-delà), ce qui divise par dix
-  environ les propriétés de Wikidata, et la mémoire des merges du moteur selon les propriétés qu'ils touchent.
+- **Où Oxigraph gagne : beaucoup de prédicats.** Les 3 premiers millions de triples de Wikidata nomment 6 813
+  prédicats, avec des labels en des centaines de langues : une propriété par langue d'un prédicat (et ses décimaux dans
+  une) en fait 10 634 propriétés, et Cepheus les charge en 43 s, 989 Mo de mémoire, 676 Mo
+  sur le disque (Oxigraph 22 s, 1 845 Mo, 268 Mo ; Jena 59 s, 2 263 Mo, 664 Mo). Oxigraph reste devant en temps et en
+  disque : les runs de Cepheus sont rangés par propriété (chacune ses sections, et une rank table, la table des rangs,
+  sur les choses de sa première à sa dernière), si bien que les labels d'une langue, tenus par quelques choses
+  dispersées sur toute la tranche, coûtent dans chaque run une table aussi longue que les choses de la tranche ; son
+  journal garde chaque texte une fois de plus, et chacun de ses 13 groupes est durable. Toutes les langues
+  d'un prédicat dans une propriété faisaient 6 846 propriétés, chargées en 32 s, 717 Mo, 409 Mo, mais lisaient le label
+  d'une chose dans une langue en 5 µs au lieu de 0,5 ([le mapping](#le-mapping)) : une propriété dont la table ne
+  coûte que ses choses donnerait les deux, la prochaine étape, avec la mémoire ci-dessous. La tranche entière
+  (15 564 651 triples, les 100 premiers Mo du dump compressé : 9 370 prédicats, 668 langues), dans une borne de 2,7 Go
+  de mémoire (la machine n'a jamais eu les 4,5 Go libres que demande une borne de 3 Go à côté de ses autres jobs) :
+  la borne a arrêté Cepheus après 123 s, 1,49 Go écrits (toutes les langues dans une propriété : après 104 s, 31 groupes, 7,75 millions de triples, la moitié de la tranche). Sa mémoire grandit avec ce qu'il a chargé : son pic 353 Mo à 1 million de triples, 989 Mo à 3
+  millions, et à 7 millions il a dépassé la borne de 3 Go après 139 s (toutes les langues dans une propriété, mesuré de
+  même : 289, 725 et 1 869 Mo), presque tout dans le tas d'OCaml (897 Mo des 989) : le cache de pages du chargement (1 Gio par défaut, comme
+  celui d'un serveur, que `cepheus load` n'a pas d'option pour baisser) se remplit à mesure que les runs s'écrivent,
+  son cache d'IRI en tient jusqu'à 2 millions, et les merges ajoutent leur travail par-dessus ; la borne compte aussi
+  les pages des fichiers qu'il écrit. Borner un chargement par la mémoire qu'on lui donne est la prochaine étape.
 - **Aucun des deux géants ne raisonne.** Oxigraph n'a pas de raisonneur ; celui de Jena (un modèle d'inférence en
   mémoire) ne matérialise pas dans TDB2 au chargement ; RDFox, le système dont Cepheus suit la matérialisation, n'a pas
   de licence gratuite pour être mesuré ici, et GraphDB Free demande une inscription pour être téléchargé : aucun des
@@ -358,7 +384,7 @@ le plus à LUBM(100).
 
 | menace | ce que fait Cepheus | test |
 |---|---|---|
-| un fichier plus grand que la mémoire | des lecteurs en streaming (un buffer de 1 Mio), des groupes de 250 000 triples, deux à la fois, le cache des IRI en deux générations de 1 M noms ; pas encore borné pour des milliers de prédicats fois sortes (la tranche de Wikidata ci-dessus) | `test/rdf_unit.ml` ; LUBM(100) en 1,36 Go, surtout le cache de pages |
+| un fichier plus grand que la mémoire | des lecteurs en streaming (un buffer de 1 Mio), des groupes de 250 000 triples, deux à la fois, le cache des IRI en deux générations de 1 M noms ; pas encore borné pour des milliers de propriétés fois des centaines de milliers de choses (la tranche entière de Wikidata ci-dessus) | `test/rdf_unit.ml` ; LUBM(100) en 1,36 Go, surtout le cache de pages |
 | une imbrication sans fin | les `[ ]` et `( )` de Turtle, les éléments de RDF/XML, le JSON imbriqués à 256 niveaux au plus | un fichier imbriqué à 10 000 niveaux (Turtle), 1 000 (RDF/XML, JSON) refusé |
 | billion laughs (des entités faites d'entités) | une entité interne dont le texte contient une référence ou du balisage est refusée ; les plates (les namespaces des fichiers OWL) sont lues, 1 000 au plus, 16 Mio une fois développées | refusé ; une entité plate lue |
 | XXE (une entité externe, une DTD externe) | refusées : rien n'est lu d'un fichier ou d'une URL | les deux refusées |
@@ -377,27 +403,15 @@ le plus à LUBM(100).
   chacune.
 - Les règles de schéma d'OWL 2 RL sur une ontologie de nombreuses restrictions sont lentes (la Gene Ontology : voir
   plus haut).
-- Des milliers de prédicats fois sortes d'objets (les labels de Wikidata en des centaines de langues) se chargent
-  lentement et, au-delà de quelque 10 000 propriétés, hors de la mémoire (plus haut).
+- Des milliers de prédicats se chargent plus lentement qu'Oxigraph ne les charge (une propriété par prédicat, chacune
+  une section de chaque run : Wikidata, plus haut).
 - Un chargement à la fois par base.
 
-## SPARQL : le plan
+## SPARQL
 
-SPARQL 1.1 n'est pas encore là. Le design, pour que ce soit un seul moteur (les questions de Cepheus), pas un second :
-
-- **La traduction.** Un basic graph pattern (un ensemble de triples à variables) est une question : chaque pattern
-  `?s P ?o` est les patterns des propriétés de P (une par sorte d'objet : un `Or` d'elles, ou la seule sorte à
-  laquelle un `FILTER(lang(?o) = "en")` ou un datatype réduit) ; `?s ?p ?o` un `Or` sur chaque propriété. `OPTIONAL`
-  est `Optional` (un pattern) ou une question avec un `Not` ; les comparaisons de `FILTER` sont des intervalles, `In`,
-  `Prefix`, `Less` ; `UNION` est `Or` ; `ORDER BY`, `LIMIT` et `OFFSET` sont Sort, Limit et un curseur ; les agrégats
-  le select `Group` du serveur ; `GRAPH ?g` les propriétés de graphes, ?g lié depuis leurs noms ; `CONSTRUCT` les
-  writers du dump sur les lignes d'une question ; les property paths `p+` et `p*` le module de clôture, par une règle
-  définie pour le chemin.
-- **Le protocole.** SPARQL 1.1 Protocol en HTTP sur le serveur, en lecture seule par défaut (un token qui peut écrire
-  pour SPARQL Update), chaque requête sous le `question_timeout` du serveur, une borne sur ses lignes et sur les
-  requêtes qu'un token fait par seconde.
-- **Les tests et les mesures.** La suite SPARQL 1.1 du W3C (le sparql11 de rdf-tests), comptée ; les 14 requêtes de
-  LUBM et l'explore mix du Berlin SPARQL Benchmark à côté de Jena Fuseki et d'Oxigraph.
+SPARQL 1.1, Query et Update, ses formats de résultats et son protocole en HTTP : [SPARQL](sparql.md). Un basic graph
+pattern (un ensemble de triples à variables) est fait de questions de Cepheus sur les propriétés du mapping de cette
+page, un update (une requête qui change les données) un seul groupe.
 
 ## Références
 

@@ -42,7 +42,10 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
    the speed beside SQLite and PostgreSQL).
 9. [RDF and ontologies](rdf.md): the files the world publishes (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)
    loaded streaming and resumable, an ontology reasoned on by OWL 2 RL, a database written back as RDF; the exact
-   mapping, the W3C's test suites, real ontologies, the speed beside Oxigraph and Jena TDB2, the threats, SPARQL's plan.
+   mapping, the W3C's test suites, real ontologies, the speed beside Oxigraph and Jena TDB2, the threats.
+10. [SPARQL](sparql.md): SPARQL 1.1 Query and Update over a database's RDF, one engine and one store (a basic graph
+   pattern is Cepheus questions, an update one group), from Cesia, OCaml, the command line and HTTP; the W3C's suites
+   feature by feature, LUBM's queries beside Oxigraph and Jena TDB2, rights, limits and threats.
 
 **Reference**
 - [API](api.md): every public function and type, with its parameters, result, errors and an example.

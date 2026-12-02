@@ -17,7 +17,7 @@ module F = C.F
 let ok = function Ok x -> x | Error e -> failwith (message e)
 let section name = Printf.printf "- %s\n%!" name
 
-type env = { db : db; o : Owl.t; k : int; l : int; j : int; tx : int; age : int; label : int; th : int array }
+type env = { db : db; o : Owl.t; k : int; l : int; j : int; tx : int; age : int; th : int array }
 
 let props = [ prop ~many:true "t/k" Tlink; prop ~many:true "t/l" Tlink; prop ~many:true "t/j" Tlink; prop ~many:true "t/text" Ttext;
               prop ~many:true "t/age" Tint; prop ~many:true "t/label" Ttext ]
@@ -27,7 +27,7 @@ let setup db =
   let[@warning "-8"] [ k; l; j; tx; age; label ] = ok (declare db props) in
   ignore (ok (define db (Owl.rl o)));
   let r = ok (write db (List.init 30 (fun i -> Add (-(i + 1), label, Text (Printf.sprintf "x%d" i))))) in
-  { db; o; k; l; j; tx; age; label; th = Array.init 30 (fun i -> thing r (-(i + 1))) }
+  { db; o; k; l; j; tx; age; th = Array.init 30 (fun i -> thing r (-(i + 1))) }
 
 (* classes c 0..5, restrictions r 0..2, descriptions d 0..3, individuals i 0..16 *)
 let c e n = e.th.(n)

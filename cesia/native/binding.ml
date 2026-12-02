@@ -1676,6 +1676,122 @@ let snippet ctx a =
     | exception Query.Bad m -> failure ctx "invalid" m
     | exception Search_hook.Unavailable m -> failure ctx "invalid" m)
 
+(* ---- SPARQL 1.1 over the database's RDF (Cepheus_sparql): a query and an update where the database is read here (a
+   fork, or the server's machine); from elsewhere, the server's HTTP endpoint ([sparql] in cluster.toml) ---- *)
+
+module Sq = Cepheus_sparql.Sparql_query
+module Su = Cepheus_sparql.Sparql_update
+module St = Cepheus_sparql.Sparql_term
+
+let iri_keys = C.keys [| "Iri" |]
+let blank_keys = C.keys [| "Blank" |]
+let lit_keys = C.keys [| "Literal"; "Lang"; "Datatype" |]
+let triple_keys = C.keys [| "S"; "P"; "O" |]
+let rows_keys = C.keys [| "Vars"; "Rows" |]
+let summary_keys = C.keys [| "Group"; "Added"; "Removed" |]
+
+(* a term of an answer as a value of Cesia: a string a Text, an xsd:integer an Int, an xsd:double a Float, a boolean
+   a Bool; an IRI {Iri}, a blank node {Blank}, any other literal {Literal, Lang} or {Literal, Datatype} *)
+let cesia_term ctx (t : St.t) : C.value =
+  match t with
+  | St.Iri s -> C.record ctx iri_keys [| Text s |]
+  | St.Bnode b -> C.record ctx blank_keys [| Text b |]
+  | St.Thing x -> C.record ctx blank_keys [| Text ("b" ^ string_of_int x) |]
+  | St.Lit l when l.lang <> "" -> C.record ctx lit_keys [| Text l.lex; Text l.lang; Missing |]
+  | St.Lit l when l.dt = St.xsd_string -> Text l.lex
+  | St.Lit l -> (
+    match St.value_of_lit l with
+    | St.Vnum (St.I n) when l.dt = St.xsd_integer -> Int n
+    | St.Vnum (St.Db f) -> Float f
+    | St.Vbool b -> Bool b
+    | _ -> C.record ctx lit_keys [| Text l.lex; Missing; Text l.dt |])
+
+(* a parameter: a value of Cesia as a term, the same mapping back; never text pasted into the query *)
+let param_term ctx name (v : C.value) : St.t =
+  match v with
+  | C.Text s -> St.str s
+  | C.Int n -> St.int n
+  | C.Float f -> St.of_num (St.Db f)
+  | C.Bool b -> St.bool b
+  | C.Map m | C.Struct m -> (
+    let ks = C.names m and vs = C.values m in
+    let get k = let r = ref C.Missing in Array.iteri (fun i n -> if n = k then r := vs.(i)) ks; !r in
+    match get "Iri", get "Literal" with
+    | C.Text s, C.Missing -> St.Iri s
+    | C.Missing, C.Text lex -> (
+      match get "Lang", get "Datatype" with
+      | C.Text l, C.Missing -> St.lit ~lang:l lex
+      | C.Missing, C.Text dt -> St.Lit { lex; dt; lang = "" }
+      | C.Missing, C.Missing -> St.str lex
+      | _ -> refuse "invalid" "%s: a literal has a Lang or a Datatype, not both" name)
+    | _ -> refuse "invalid" "%s: a parameter is a Text, an Int, a Float, a Bool, cepheus.Iri(...) or cepheus.Literal(...)" name)
+  | v -> C.need ctx name "a Text, an Int, a Float, a Bool, an Iri or a Literal" v
+
+let sparql_view name d =
+  match local_state d with
+  | Some v -> v
+  | None -> refuse "remote" "%s reads where the database is read here (a fork, or the server's machine); from elsewhere, the server's SPARQL endpoint over HTTP ([sparql] in its cluster.toml)" name
+
+let sparql ctx a =
+  let name = "cepheus.Sparql" in
+  try
+    let d = db_of ctx name a.(0) in
+    let text = text ctx name a.(1) in
+    let params =
+      match a.(2) with
+      | C.Missing -> []
+      | C.Map m | C.Struct m -> Array.to_list (Array.map2 (fun k v -> k, param_term ctx name v) (C.names m) (C.values m))
+      | v -> C.need ctx name "a map of parameters" v
+    in
+    let timeout = timeout_of ctx name (if Array.length a > 3 then a.(3) else C.Missing) in
+    let v = sparql_view name d in
+    let opts = { Sq.default_options with timeout } in
+    let parsed = try Cepheus_sparql.Sparql_parse.query text with Cepheus_sparql.Sparql_parse.Syntax (l, c, m) -> refuse "syntax" "%d:%d: %s" l c m in
+    let q = if params = [] then parsed else { parsed with where = Cepheus_sparql.Sparql_ast.Values (List.map fst params, [ List.map (fun (_, t) -> Some t) params ]) :: parsed.where } in
+    match Sq.run_parsed ~opts v q with
+    | Ok (Sq.Rows r) ->
+      let keys = C.keys (Array.of_list r.vars) in
+      let rows = Array.of_list (List.map (fun row -> C.record ctx keys (Array.of_list (List.map (function Some t -> cesia_term ctx t | None -> C.Missing) row))) r.rows) in
+      C.pay ctx (Array.length rows);
+      C.ok ctx (C.record ctx rows_keys [| C.list ctx (Array.of_list (List.map (fun v -> C.Text v) r.vars)); C.list ctx rows |])
+    | Ok (Sq.Bool b) -> C.ok ctx (Bool b)
+    | Ok (Sq.Graph ts) ->
+      let l = Array.of_list (List.map (fun (s, p, o) -> C.record ctx triple_keys [| cesia_term ctx s; cesia_term ctx p; cesia_term ctx o |]) ts) in
+      C.pay ctx (Array.length l);
+      C.ok ctx (C.list ctx l)
+    | Error (Sq.Syntax (l, c, m)) -> refuse "syntax" "%d:%d: %s" l c m
+    | Error Sq.Timeout -> refuse "timeout" "the query passed its time"
+    | Error e -> refuse "invalid" "%s" (Sq.error_message e)
+  with Refused (code, m) -> failure ctx code m
+
+(* an update: worked out on a fork of the state read here, written as one group (through the server for a database
+   of a server, with the program's token and rights) *)
+let sparql_update ctx a =
+  let name = "cepheus.SparqlUpdate" in
+  try
+    let d = db_of ctx name a.(0) in
+    let text = text ctx name a.(1) in
+    let why = match a.(2) with C.Text w -> w | C.Missing -> "sparql update" | v -> C.need ctx name "a Text" v in
+    ignore (sparql_view name d);
+    let view () = sparql_view name d in
+    let write ~why ops =
+      match commit ctx d ~by:0 ~why ops with
+      | group, things -> Ok { Cepheus_rdf_base.Rdf_kinds.group; things }
+      | exception Refused (code, m) -> Error (match code with "conflict" -> Cepheus_rdf_base.Rdf_kinds.Conflict m | "unique" -> Not_unique m | _ -> Invalid m)
+    in
+    let rec declare props =
+      match Resolve.declare (view ()) props with
+      | Error m -> Error (Cepheus_rdf_base.Rdf_kinds.Invalid m)
+      | Ok (ids, []) -> Ok ids
+      | Ok (ids, ops) -> (match write ~why:"cepheus: declare" ops with Ok _ -> Ok ids | Error (Conflict _) -> declare props | Error e -> Error e)
+    in
+    let backend = { Cepheus_rdf_base.Rdf_kinds.view; write; declare; define = (fun _ -> Error (Invalid "no rules over SPARQL")) } in
+    match Su.run ~opts:{ Su.default_options with why } backend text with
+    | Ok s -> C.ok ctx (C.record ctx summary_keys [| (match s.group with Some g -> Int g | None -> Missing); Int s.added; Int s.removed |])
+    | Error (Su.Syntax (l, c, m)) -> refuse "syntax" "%d:%d: %s" l c m
+    | Error e -> refuse "invalid" "%s" (Su.error_message e)
+  with Refused (code, m) -> failure ctx code m
+
 let watch_field = C.keys [| "Watch" |]
 
 (* Close of a database (its watches end too), or of a watch: "watch" then, so that the package's code takes what the
@@ -1706,4 +1822,5 @@ let () =
     [ "kind", 2, 2, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 5, insert; "update", 6, 6, update;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
-      "delete", 5, 5, delete; "erase", 2, 2, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet ]
+      "delete", 5, 5, delete; "erase", 2, 2, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
+      "sparqlUpdate", 3, 3, sparql_update ]

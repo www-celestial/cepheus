@@ -36,7 +36,8 @@
  (action (run %{exe:sim.exe} --seeds 200)))
 
 ; the documentation's examples: every ```ocaml block of README.md and docs/book/*.md, compiled and run (test/extract.ml);
-; the program carries the plugins (cepheus_plugins), so that the search's example finds its engine through its plugin
+; the program carries the plugins (cepheus_plugins), so that the reasoner's example classifies and the search's
+; example finds its engine through their plugins
 (executable
  (name extract)
  (modules extract))
@@ -49,18 +50,16 @@
 (executable
  (name examples)
  (modules examples example_runner)
- (libraries cepheus cepheus_vault cepheus_rdf cepheus_plugins unix threads.posix)
+ (libraries cepheus cepheus_vault cepheus_rdf cepheus_sparql cepheus_plugins unix threads.posix)
  (flags (:standard -w +a-4-9-26-27-32..42-44-45-50-60-70)))
 
-; the reasoner's example classifies through its plugin, at its place in the build (lib/cepheus/)
 (rule
  (alias runtest)
- (deps ../lib/cepheus/cepheus_dl.cmxs)
  (action (run %{exe:examples.exe})))
 
 (executables
- (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
- (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
+ (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs)
+ (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs)
  (libraries cepheus cepheus_server cepheus_vault cepheus_search check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
@@ -80,6 +79,17 @@
  (alias runtest)
  (deps ../bin/main.exe)
  (action (run %{exe:search_plugin.exe})))
+
+; the EL reasoner's plugin as the command carries it (the library cepheus_plugins): its own stanza, so that the other
+; tests carry none; Serve (test/serve.ml) copied in as Dl_serve
+(rule (copy serve.ml dl_serve.ml))
+
+(executable
+ (name dl_plugin)
+ (modules dl_plugin dl_serve)
+ (libraries cepheus cepheus_server cepheus_vault cepheus_plugins check unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
 (rule
  (alias runtest)
@@ -143,5 +153,13 @@
  (names rdf_suite rdf_unit)
  (modules rdf_suite rdf_unit)
  (libraries cepheus cepheus_rdf unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; the W3C's SPARQL 1.1 test suites (rdf-tests, sparql/sparql11 and sparql10): sparql_suite.exe DIR [sparql11|sparql10]
+(executables
+ (names sparql_suite sparql_unit)
+ (modules sparql_suite sparql_unit)
+ (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

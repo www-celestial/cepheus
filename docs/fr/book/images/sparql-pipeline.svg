@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1106" height="522" viewBox="0 0 1106 522">
+<title>SPARQL dans Cepheus : le chemin d'une requête</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.c{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.h{font-weight:600}
+.sm{font-size:11.5px}
+.s{fill:#57606a}
+.bg{fill:#ffffff}
+.row{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+.box{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1}
+.frame{fill:#eef1fc;stroke:#3a5ad9;stroke-width:1.2;stroke-dasharray:4 3}
+.gr{stroke:#57606a;stroke-width:1.2;fill:none}
+.fs{fill:#57606a}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.s{fill:#9198a1}
+.bg{fill:#0d1117}
+.row{fill:#161b22;stroke:#3d444d}
+.box{fill:#1c2128;stroke:#3d444d}
+.frame{fill:#1f2a4d;stroke:#8fa8ff}
+.gr{stroke:#9198a1}
+.fs{fill:#9198a1}
+}
+</style>
+<rect class="bg" width="1106" height="522"/>
+<text class="h" x="16" y="26">Le chemin d'une requête : texte, algèbre, questions de Cepheus, réponse (tirés d'une exécution)</text>
+<rect class="box" x="16" y="40" width="520" height="124" rx="6"/>
+<text class="h sm" x="26" y="60">1. le texte</text>
+<text class="c" xml:space="preserve" x="26" y="80">PREFIX : &lt;http://example.org/&gt;</text>
+<text class="c" xml:space="preserve" x="26" y="98">SELECT ?name (COUNT(?c) AS ?n)</text>
+<text class="c" xml:space="preserve" x="26" y="116">WHERE { ?s a :Student ; :name ?name .</text>
+<text class="c" xml:space="preserve" x="26" y="134">        OPTIONAL { ?s :takes ?c } }</text>
+<text class="c" xml:space="preserve" x="26" y="152">GROUP BY ?name ORDER BY DESC(?n)</text>
+<rect class="row" x="570" y="40" width="520" height="214" rx="6"/>
+<text class="h sm" x="580" y="60">2. l'algèbre (Sparql_alg)</text>
+<text class="c" xml:space="preserve" x="580" y="80">project ?name ?n</text>
+<text class="c" xml:space="preserve" x="580" y="98">  order by desc ?n</text>
+<text class="c" xml:space="preserve" x="580" y="116">    extend ?n = ?.agg1</text>
+<text class="c" xml:space="preserve" x="580" y="134">      group by (?name) ?.agg1 = COUNT(?c)</text>
+<text class="c" xml:space="preserve" x="580" y="152">        leftjoin</text>
+<text class="c" xml:space="preserve" x="580" y="170">          bgp</text>
+<text class="c" xml:space="preserve" x="580" y="188">            ?s a &lt;:Student&gt;</text>
+<text class="c" xml:space="preserve" x="580" y="206">            ?s &lt;:name&gt; ?name</text>
+<text class="c" xml:space="preserve" x="580" y="224">          bgp</text>
+<text class="c" xml:space="preserve" x="580" y="242">            ?s &lt;:takes&gt; ?c</text>
+<line class="gr" x1="540" y1="60" x2="560" y2="60"/>
+<polygon class="fs" points="566.0,60.0 558.0,56.0 558.0,64.0"/>
+<rect class="frame" x="16" y="274" width="1074" height="124" rx="6"/>
+<text class="h sm" x="26" y="294">3. le motif de graphe : une question de Cepheus (Generic Join), ses lignes</text>
+<text class="c" xml:space="preserve" x="26" y="314">question [?0 owl/Type #65601</text>
+<text class="c" xml:space="preserve" x="26" y="332">  ?0 rdf/:name ^^http://www.w3.org/2001/XMLSchema#string ?1]: 3 rows</text>
+<text class="c" xml:space="preserve" x="26" y="350">question [#65600 rdf/:takes ?0]: 2 rows</text>
+<text class="c" xml:space="preserve" x="26" y="368">question [#65604 rdf/:takes ?0]: 1 rows</text>
+<text class="c" xml:space="preserve" x="26" y="386">question [#65605 rdf/:takes ?0]: 0 rows</text>
+<rect class="box" x="16" y="418" width="520" height="88" rx="6"/>
+<text class="h sm" x="26" y="438">4. jointure gauche, groupe, ordre : la réponse</text>
+<text class="c" xml:space="preserve" x="26" y="458">Ada  2</text>
+<text class="c" xml:space="preserve" x="26" y="476">Bob  1</text>
+<text class="c" xml:space="preserve" x="26" y="494">Cy  0</text>
+<text class="s sm" x="570" y="442">Le motif de l'OPTIONAL est demandé une fois par étudiant (une</text>
+<text class="s sm" x="570" y="459">jointure liée) : ?s y est une constante. Les noms des propriétés</text>
+<text class="s sm" x="570" y="476">sont ceux du mapping (rdf.md).</text>
+</svg>

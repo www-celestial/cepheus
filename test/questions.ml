@@ -322,7 +322,8 @@ let groups_of (typs : Value.typ array) bs (sel : Wire.select) =
     let ctyp = Array.append (Array.map (fun x -> typs.(x)) keys)
         (Array.map (function Wire.Sum x | Min x | Max x -> typs.(x) | _ -> Value.Tint) aggs) in
     ctyp, Hashtbl.fold (fun _ (k, bs) acc -> Array.map (fun x -> One x) (Array.append k (Array.map (agg bs) aggs)) :: acc) t []
-    | Give _ -> assert false)
+    | Give _ | Over _ -> assert false)
+  | Over _ -> invalid_arg "groups_of: a window's select (these questions make none)"
 
 (* a group's rows: one a value of its longest list (one at least), a list's cell missing past its end *)
 let flatten (c : cell array) =
@@ -889,7 +890,7 @@ let run seed =
         else begin
         let ctyp, groups = groups_of typs bs sel in
         let rows = List.concat_map flatten groups in
-        let has_values = match sel with Group (_, aggs) -> Array.exists (function Wire.Values _ -> true | _ -> false) aggs | Give _ -> false in
+        let has_values = match sel with Group (_, aggs) -> Array.exists (function Wire.Values _ -> true | _ -> false) aggs | Give _ | Over _ -> false in
         let cols = Array.length ctyp in
         if rows = [] then incr empties;
         if List.exists (Array.exists Value.is_missing) rows then incr with_missing;

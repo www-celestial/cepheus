@@ -1629,6 +1629,15 @@ par les rapports des tours ; dans un fork 0,82 s [0,81 ; 0,84] contre 0,78 [0,76
   `io.Print(1)` seul, le même programme dans les deux dossiers, 1,013 [1,00 ; 1,05] : le bruit. Le moteur tient les
   règles d'OWL 2 RL, 58 KB de plus à vérifier à son chargement (4,58 MB) ; le code propre de l'interface native (le
   binding) est plus petit de 14 KB qu'avant.
+- SPARQL (`Sparql`, `SparqlUpdate`) est dans le moteur, et le moteur est maintenant lié avec les seuls symboles que
+  demande le chargeur de Cesia exportés (sous Linux : `plugins/plugin.map`, un version script de l'éditeur de liens),
+  toute autre référence résolue dans le fichier, si bien que son chargement ne cherche aucun symbole (10 148
+  relocations ramenées à environ 450). Le premier appel, quatre moteurs tour à tour ($n = 21$, épinglé, une charge de
+  2,6 à 4,5) : le moteur d'avant SPARQL 32,5 ms (5,12 MB), le même lié ainsi 28,1 (4,57 MB), avec SPARQL lié ainsi
+  32,6 (5,29 MB), avec SPARQL lié comme avant 36,4 (6,00 MB). SPARQL coûte 4,5 ms à un premier appel : ses 0,72 MB,
+  que Cesia lit en entier et dont il calcule l'empreinte deux fois (la vérification du lock, celle du moteur), et
+  l'en-tête et les frame tables de ses 14 unités. Face au moteur d'avant SPARQL, $n = 41$ en alternance : 31,5 ms
+  contre 30,9 (+2,1 %), 20,5 Mo contre 20,9.
 
 **Le reste du programme.** Le lecteur du package et, sur la machine du serveur, son follower sont des domains du
 processus du programme, et OCaml 5 arrête chaque domain à chaque collection mineure du garbage collector (la partie qui

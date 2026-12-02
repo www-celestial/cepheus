@@ -119,12 +119,11 @@ stay as they are, or a later version reads and speaks both the old and the new.
   threads (2.3 to 11 times ELK, 1.6 to 3.7 times Konclude where Konclude finishes: it crashed on two and ran out of
   memory on one; Konclude stays faster on one thread on ChEBI lite), 2 to 9 times less memory; ELK's classification on
   all nine and on the 248 of ORE 2015's EL corpus; ELK's 71 tests (68 through the database). The reasoner's code is a
-  plugin, `lib/cepheus/cepheus_dl.cmxs` beside the binary's `bin/` (install it with the binary: the
-  [quick start](docs/book/quickstart.md#1-build-and-install)), loaded once a process by the first group that needs it
-  (0.68 ms, 0.68 MB), checked before it is mapped (its place found from the program's file, no file or
-  folder writable by everyone, its owner) and before it runs (the CRCs of this build); missing, only that group is
-  refused. The paths that existed before, against the version before it: neither their time nor their memory differs
-  beyond the noise. OWL 2 DL is not reasoned:
+  plugin that the `cepheus` command carries inside itself, as SPARQL's engine (the one way a plugin comes: `Plugin`,
+  `plugins/`; nothing to install beside the binary), loaded once a process by the first group that needs it
+  (0.68 ms and 508 KB of memory, once) from a file in memory sealed against any write, and checked before it runs (the
+  CRCs of this build); a program that does not carry it refuses only that group. The paths that existed before,
+  against the version before it: neither their time nor their memory differs beyond the noise. OWL 2 DL is not reasoned:
   its plan, about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet)
   ([the reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
 
@@ -140,9 +139,31 @@ stay as they are, or a later version reads and speaks both the old and the new.
   `--reason` defines OWL 2 RL once; `cepheus load DB FILE... --config FILE` loads into a running server's database, as
   any program writes. **`cepheus dump DIR`**: the database as RDF, with `--derived` its closure.
 - **The mapping**: an IRI is a thing (`[t rdf/iri "IRI"]`, the table kept in the database), a named blank node a
-  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P
-  @tag`, ` graph G` for a named graph), a literal the exact value of its datatype (a decimal Money of its digits, a
-  date with its zone) or else its text: no literal lost.
+  skolem name scoped by the file's digest, a predicate one property a kind of object (`rdf/P`, `rdf/P ^^D`, `rdf/P @tag`
+  for a language, its tag in lower case, ` graph G` for a named graph), a literal the exact value of its datatype (a
+  decimal Money of 6 digits after the point in one property, a date with its zone) or else its text: no literal
+  lost.
+- **SPARQL 1.1** ([docs/book/sparql.md](docs/book/sparql.md)), our own parser, algebra and evaluator: Query (every
+  form, pattern, function, aggregate, path, subquery, `SERVICE`), Update (one Cepheus group a request, all or
+  nothing), the JSON, XML, CSV and TSV results; a basic graph pattern is Cepheus questions (Generic Join). The W3C's
+  suites: SPARQL 1.1 525 of 531, 1.0 468 of 478 (the others: literals of non-canonical lexical forms, held by their
+  values). The protocol over HTTP on the server (`[sparql]` in cluster.toml: the same tokens, a right per kind that
+  names RDF graphs, `max_rows`, `max_body`, `rate`, SERVICE to listed endpoints only); `cepheus sparql DIR QUERY`
+  (`--update`, `--at-group N` the database as it was after a group, `--explain`); Cesia's `cepheus.Sparql` and
+  `cepheus.SparqlUpdate` with typed parameters. LUBM's 14 queries: faster than Oxigraph 0.5.13 and Jena TDB2 6.3.0
+  on 14 of 14 at LUBM(1) and 12 of 14 at LUBM(10) (Jena ahead on the two large answers). Its engine is inside the
+  `cepheus` command and loads only for `cepheus sparql` and in a server with `[sparql]`: the other commands and
+  servers start and hold memory as before (`cepheus load --help` 6.82 ms against 6.82, a server with LUBM(10)
+  ready in 75.9 ms against 73.7, 83.7 MB against 82.7, $n = 21$ and 11, no difference at 5 %).
+- **The Cesia client's engine links with only the symbols Cesia's loader asks for exported** (Linux): its other
+  references bound inside the file, its load looks up no symbol (10,148 relocations to about 450): 4.4 ms less at a
+  program's first call (28.1 ms against 32.5 for the engine before SPARQL). SPARQL in the engine costs 4.5 ms of it
+  (0.72 MB that Cesia reads and fingerprints twice, 14 units), so that the first call is 2.1 % slower than before
+  SPARQL (31.5 ms against 30.9, $n = 41$).
+- **The library `cepheus_rdf_base`**: RDF without the engine (the syntaxes, the mapping, the reads of a view), which
+  the Cesia package's engine links; `cepheus_rdf` keeps the loads and the dumps, its names the same.
+- **The token's right per kind names graphs**: `{ read = ["rdf", "owl"], graphs = ["default", "http://..."] }` (or
+  `--database 'kb=read:rdf,owl;graphs:default,http://...'`): the properties of another graph are none to it.
 - **OWL's RDF form reasoned on**: rules give the members of a predicate its domains, ranges, characteristics and
   property axioms kind by kind, and restrictions their properties; a load's last step writes lists, keys, chains of
   any length and the n-ary axioms' pairs, and lists what no rule reasons on (minCardinality, hasSelf, data ranges...).

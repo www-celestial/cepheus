@@ -1,0 +1,5 @@
+(library
+ (name cepheus_sparql)
+ (libraries cepheus cepheus_rdf_base unix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

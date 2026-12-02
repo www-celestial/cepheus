@@ -498,7 +498,7 @@ let tokens_golden () =
   check (rights = [ "shop-web", [ "shop", Tokens.Write; "stock", Tokens.Read ], false; "ops", [], true; "both", [ "shop", Tokens.Read ], true ])
     "tokens: an old file reads as before";
   check (Tokens.to_toml t = old) "tokens: an old file is written back byte for byte";
-  let kinds = Tokens.Kinds { read = [ "compte"; "transaction" ]; add = [ "transaction" ] } in
+  let kinds = Tokens.Kinds { read = [ "compte"; "transaction" ]; add = [ "transaction" ]; graphs = [] } in
   let t2 = Tokens.with_tokens Tokens.empty [ { name = "compta-web"; hash = String.make 32 'x'; databases = [ "compta", kinds; "shop", Tokens.Read ]; admin = false } ] in
   let text = Tokens.to_toml t2 in
   check (List.exists (fun l -> l = "databases = { compta = { read = [\"compte\", \"transaction\"], add = [\"transaction\"] }, shop = \"read\" }") (String.split_on_char '\n' text))
@@ -506,7 +506,7 @@ let tokens_golden () =
   check ((Tokens.of_toml (Toml.parse text)).tokens = t2.tokens) "tokens: rights per kind round trip";
   check (Tokens.right_of_name "read:compte,transaction;add:transaction" = Some kinds) "tokens: DB=read:K,K;add:K";
   check (Tokens.right_name kinds = "read:compte,transaction;add:transaction") "tokens: a right per kind listed as it is given";
-  check (Tokens.right_of_name "add:transaction" = Some (Tokens.Kinds { read = []; add = [ "transaction" ] })) "tokens: add only";
+  check (Tokens.right_of_name "add:transaction" = Some (Tokens.Kinds { read = []; add = [ "transaction" ]; graphs = [] })) "tokens: add only";
   check (List.for_all (fun r -> Tokens.right_of_name r = None) [ ""; "reed"; "read:"; "read:A"; "delete:x"; "read:a;;add:b"; "read:a:b" ]) "tokens: bad rights refused";
   check (Tokens.right_of_name "read" = Some Tokens.Read && Tokens.right_of_name "write" = Some Tokens.Write) "tokens: read and write as before";
   check (Tokens.kind_of "client/City" = "client" && Tokens.kind_of "plain" = "plain") "tokens: a property's kind";
@@ -528,9 +528,9 @@ let rights_kinds () =
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/k/compta/vault" } in
   let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
-  let kinds = Tokens.Kinds { read = [ "compte"; "transaction" ]; add = [ "transaction" ] } in
+  let kinds = Tokens.Kinds { read = [ "compte"; "transaction" ]; add = [ "transaction" ]; graphs = [] } in
   let toks = Tokens.with_tokens Tokens.empty
-      [ mk "w" [ "compta", Tokens.Write ]; mk "k" [ "compta", kinds ]; mk "add" [ "compta", Tokens.Kinds { read = []; add = [ "transaction" ] } ] ] in
+      [ mk "w" [ "compta", Tokens.Write ]; mk "k" [ "compta", kinds ]; mk "add" [ "compta", Tokens.Kinds { read = []; add = [ "transaction" ]; graphs = [] } ] ] in
   let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let n = ref 0 in fun () -> incr n; !n) () in
   let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
   let session tok =
@@ -685,7 +685,7 @@ let rights_equality () =
   in
   ignore (Result.get_ok (define db [ same_rule ]));
   let v = view db in
-  let k read = Tokens.Kinds { read; add = [] } in
+  let k read = Tokens.Kinds { read; add = []; graphs = [] } in
   check (not (Core.reads_prop v (k [ "b" ]) Schema.p_same)) "equality and kinds: cepheus/same unread without the kind the equalities read";
   check (Core.reads_prop v (k [ "a" ]) Schema.p_same) "equality and kinds: cepheus/same read with it";
   check (not (Core.reads_prop v (k [ "b" ]) by_)) "equality and kinds: b's facts may be rewritten by a's equalities: unread without a";
@@ -711,7 +711,7 @@ let rights_derived () =
               more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
               files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/db/vault" } in
     let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
-    let kt i ks = mk (Printf.sprintf "k%d" i) [ "db", Tokens.Kinds { read = ks; add = [ "a" ] } ] in
+    let kt i ks = mk (Printf.sprintf "k%d" i) [ "db", Tokens.Kinds { read = ks; add = [ "a" ]; graphs = [] } ] in
     let toks = Tokens.with_tokens Tokens.empty (mk "w" [ "db", Tokens.Write ] :: List.mapi kt readers) in
     let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let n = ref 0 in fun () -> incr n; !n) () in
     let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
@@ -1202,9 +1202,9 @@ let files () =
   let toks =
     Tokens.with_tokens Tokens.empty
       [ mk "w" [ "shop", Tokens.Write ]; mk "r" [ "shop", Tokens.Read ];
-        mk "k" [ "shop", Tokens.Kinds { read = [ "scan" ]; add = [ "scan" ] } ];
-        mk "kr" [ "shop", Tokens.Kinds { read = [ "scan" ]; add = [] } ];
-        mk "n" [ "shop", Tokens.Kinds { read = [ "other" ]; add = [ "other" ] } ] ]
+        mk "k" [ "shop", Tokens.Kinds { read = [ "scan" ]; add = [ "scan" ]; graphs = [] } ];
+        mk "kr" [ "shop", Tokens.Kinds { read = [ "scan" ]; add = []; graphs = [] } ];
+        mk "n" [ "shop", Tokens.Kinds { read = [ "other" ]; add = [ "other" ]; graphs = [] } ] ]
   in
   let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let n = ref 0 in fun () -> incr n; !n) () in
   (* a connection: frames in, every reply frame out, a Load's joined *)
@@ -1451,7 +1451,7 @@ let watch_window () =
   let pscore = List.nth ids 0 and pnote = List.nth ids 1 in
   let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
   let toks = Tokens.with_tokens Tokens.empty
-      [ mk "w" [ "shop", Tokens.Write ]; mk "k" [ "shop", Tokens.Kinds { read = [ "person" ]; add = [] } ] ] in
+      [ mk "w" [ "shop", Tokens.Write ]; mk "k" [ "shop", Tokens.Kinds { read = [ "person" ]; add = []; graphs = [] } ] ] in
   let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let n = ref 0 in fun () -> incr n; !n) () in
   let conn tok =
     let out = Buffer.create 256 in
@@ -1894,7 +1894,7 @@ let reply_bounds () =
   let commit ops = let b = Engine.prepare e [| ops, 0, "t" |] in (Engine.commit e b).(0) in
   let submit (_ : Core.db) ops _ _ k = k (commit ops) in
   let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
-  let toks = Tokens.with_tokens Tokens.empty [ mk "w" [ "shop", Tokens.Write ]; mk "k" [ "shop", Tokens.Kinds { read = [ "pub" ]; add = [ "pub" ] } ] ] in
+  let toks = Tokens.with_tokens Tokens.empty [ mk "w" [ "shop", Tokens.Write ]; mk "k" [ "shop", Tokens.Kinds { read = [ "pub" ]; add = [ "pub" ]; graphs = [] } ] ] in
   let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let k = ref 0 in fun () -> incr k; !k) () in
   (* a request's frames, and its reply as the client joins them *)
   let session tok =

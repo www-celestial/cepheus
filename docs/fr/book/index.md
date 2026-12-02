@@ -52,7 +52,11 @@ exacte.
 9. [RDF et ontologies](rdf.md) : les fichiers que le monde publie (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)
    chargés en streaming et de façon reprenable, une ontologie raisonnée par OWL 2 RL, une base réécrite en RDF ; le
    mapping exact, les suites de tests du W3C, des ontologies réelles, la vitesse à côté d'Oxigraph et de Jena TDB2,
-   les menaces, le plan de SPARQL.
+   les menaces.
+10. [SPARQL](sparql.md) : SPARQL 1.1 Query et Update sur le RDF d'une base, un seul moteur et un seul store (un basic
+   graph pattern, ce sont des questions de Cepheus, un update un seul groupe), depuis Cesia, OCaml, la ligne de
+   commande et HTTP ; les suites du W3C fonctionnalité par fonctionnalité, les requêtes de LUBM à côté d'Oxigraph et
+   de Jena TDB2, les droits, les limites et les menaces.
 
 **Référence**
 - [API](api.md) : chaque fonction et chaque type publics, avec ses paramètres, son résultat, ses erreurs et un exemple.

@@ -1,5 +1,5 @@
 ; the figures of the book, drawn from the engine's answers, the vault's chunker and the tables of the benchmarks: dune exec tools/figures/figures.exe -- docs
 (executable
  (name figures)
- (libraries cepheus cepheus_dl cepheus_search cepheus_server cepheus_vault cepheus_rdf str unix)
+ (libraries cepheus cepheus_dl cepheus_search cepheus_server cepheus_vault cepheus_rdf cepheus_sparql str unix)
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

@@ -21,6 +21,8 @@
      cepheus load DIR FILE... [options]           RDF files (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD) into
                                                   a database's directory, streaming, resumable (bin/rdf_cmd.ml)
      cepheus dump DIR [--format F] [--derived]    a database's RDF out
+     cepheus sparql DIR QUERY | --update U        a SPARQL 1.1 query or update on a database's directory
+                                                  (sparql/plugin/sparql_cmd.ml)
      cepheus verify DIR                           a database's files checked, nothing changed; each damage named
      cepheus backup --config FILE DEST            every database of FILE's server copied while it serves, into
                                                   DEST/DATE, checked
@@ -43,6 +45,7 @@ let usage () =
     \       cepheus promote [--force] --config FILE\n\
     \       cepheus import|export DB ... --config FILE (cepheus import --help)\n\
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
+    \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
     \       cepheus verify DIR\n\
     \       cepheus backup --config FILE DEST\n\
     \       cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]\n\
@@ -316,6 +319,12 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
+  | _ :: "sparql" :: rest -> (
+    (* SPARQL's engine, a plugin this command carries (plugins/), loaded here and by a server with [sparql] only *)
+    match Sparql_hook.load (), !Sparql_hook.command with
+    | Ok (), Some sparql -> sparql rest
+    | Ok (), None -> die "SPARQL's engine loaded without its command"
+    | Error m, _ -> die "%s" m)
   | _ :: (("verify" | "backup" | "restore") as cmd) :: rest -> ops cmd rest
   | _ :: cmd :: rest -> (
     let config, dbs, admin, dir, pos = parse rest in

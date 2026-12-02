@@ -47,7 +47,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | les propriétés du reasoner EL | au plus 65 535 une fois ses chaînes de trois propriétés ou plus coupées en chaînes de deux (ses liens tiennent une propriété sur 16 bits) | `El_sat.saturate` |
 | l'entrée du reasoner EL | une union du côté gauche d'un axiome découpée en au plus 64 alternatives (au-delà, lue d'un bloc) ; une expression anonyme lue jusqu'à une profondeur de 64 (plus profond, une classe nommée) | `El_index.alternatives`, `El_view.read` |
 | la saturation gardée du reasoner EL | la dernière faite, pour l'ontologie de la dernière vue qui en a eu besoin (une par processus, pour toutes ses bases) | `El_view.cache` |
-| le code du reasoner EL | un plugin, `cepheus_dl.cmxs`, chargé une fois par processus au premier groupe qui en a besoin, depuis un seul endroit : `lib/cepheus/` dans le dossier au-dessus de celui du programme (ses liens suivis) ; un fichier ordinaire, ni lui ni ses dossiers ouverts en écriture à tous (sauf avec le sticky bit), appartenant à root, à l'utilisateur du programme ou au propriétaire du fichier du programme ; de ce build-là exactement (les CRC de chaque interface et implémentation qu'il utilise) ; jamais déchargé | `El_hook.get`, `Plugin.load` |
+| le code du reasoner EL | un plugin, `cepheus_dl.cmxs`, porté dans la commande `cepheus` (comme le moteur de SPARQL, plus bas), chargé une fois par processus au premier groupe qui en a besoin, quels que soient les domains qui le demandent en même temps ; sous Linux depuis un memfd scellé (un fichier en mémoire) ouvert comme `/proc/self/fd/N` (`/proc` nécessaire), ailleurs depuis un fichier de `TMPDIR` (sinon `/tmp`), mode 0600, supprimé une fois chargé ; de ce build-là exactement (les CRC de chaque interface et implémentation qu'il utilise) ; jamais déchargé ; un programme qui ne le porte pas refuse le groupe qui en a besoin | `El_hook.get`, `Plugin.ensure`, `Plugin.load`, `plugins/carried.c` |
 | le code de la recherche plein texte | un plugin, `cepheus_search`, dans la commande `cepheus` (ses données en lecture seule, faites un memfd scellé à son premier usage), chargé une fois par processus au premier groupe qui écrit une propriété cherchable, au premier merge de l'une d'elles, au premier Match ou snippet ; de ce build précis (les CRC de chaque interface et implémentation qu'il utilise) ; jamais déchargé. Un programme qui ne l'a pas (un programme OCaml qui ne lie ni `cepheus_plugins` ni `cepheus_search`) refuse ces opérations avec `Invalid` | `Search_hook.load`, `Plugin.ensure` |
 | un module de closure | prp-trp (la règle d'OWL 2 RL d'une propriété transitive), ou la paire linéaire (chaque arête donne un fait de la closure, et une arête suivie d'un fait de la closure en donne un) sur une autre propriété, avec des variables distinctes, sans constante, sans intervalle ; sur une propriété de liens qui prend plusieurs valeurs, pas unique ; un module par propriété | `Reason.find_modules` |
 | opérations dans un groupe | aucune autre limite ; chaque `Expect` est vérifié sur l'état d'avant le groupe | |
@@ -230,6 +230,22 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | contextes distants en chaîne | 32 | `Rdf_json.max_remote` |
 | une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
 | prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
+
+## SPARQL
+
+| quoi | limite ou défaut | où |
+|---|---|---|
+| une requête, un update | 1 Mio de texte ; les groupes, les expressions et les paths imbriqués à 256 niveaux ; un path de 1 000 pas ; 10 000 triple patterns | `Sparql_parse.max_length`, `max_depth`, `max_path_steps`, `max_triples` |
+| les solutions que tient une étape d'une requête | 1 000 000 (`[sparql] max_rows` sur le serveur) | `Sparql_eval.default_limits` |
+| les nœuds que la clôture d'un path atteint depuis un départ | 1 000 000 | `Sparql_eval.default_limits` |
+| une jointure demandée ligne par ligne (un bind join) | un côté gauche de 256 solutions au plus | `Sparql_eval.default_limits` |
+| les changements d'un update | 1 000 000 (un seul groupe) | `Sparql_update.default_options` |
+| le temps d'une requête ou d'un update | le `question_timeout` du serveur (30 s) ; aucun par défaut dans un programme | `[clients] question_timeout` |
+| le corps d'une requête HTTP, son en-tête | 16 Mio (`[sparql] max_body`) ; 64 Kio et 30 s | `sparql/plugin/sparql_http.ml` |
+| les connexions, les requêtes | 256 à la fois (`[sparql] max_connections`) ; `[sparql] rate` par seconde et par token (aucune borne par défaut) | `sparql/plugin/sparql_http.ml` |
+| SERVICE, LOAD | désactivés ; SERVICE vers les endpoints de `[sparql] service` seulement (curl : pas de redirection, 64 Mio, le temps de la requête) | `sparql/plugin/sparql_http.ml` |
+| une expression régulière | 65 536 octets, 20 000 pas de son programme ; pas de back-reference | `Sparql_regex` |
+| le moteur de SPARQL | un plugin, `cepheus_sparql.cmxs`, porté dans la commande `cepheus` comme celui du reasoner (plus haut), chargé seulement par `cepheus sparql` et par un serveur avec `[sparql]` (avant que ses bases s'ouvrent : un serveur qui ne peut pas le charger ne démarre pas, en disant pourquoi) | `Sparql_hook.load`, `Plugin.ensure` |
 
 ## Les outils de mesure
 

@@ -145,7 +145,7 @@ ns1:ada a ns1:Person ;
 | a blank node the document names (`_:b1`) | a thing named `"_:" ^ scope ^ ":" ^ label`, the scope the first 16 hexadecimal digits of the file's digest (BLAKE2b): stable within a load and across loads of the same file |
 | an anonymous blank node (`[ ]`, a collection's nodes, a JSON-LD node with no `@id`) | a thing with no name |
 | a predicate with IRIs or blank nodes as objects | the property `rdf/P` (a link, many values) |
-| a predicate with literals | one property a datatype: `rdf/P ^^D`, `rdf/P ^^D SHAPE`, or `rdf/P @tag` for a language |
+| a predicate with literals | one property a datatype: `rdf/P ^^D`, `rdf/P ^^D SHAPE`, or `rdf/P @tag` for a language (the tag in lower case) |
 | a triple of a named graph G | the same, with ` graph G` after the name |
 | `rdf:type`, `rdfs:subClassOf`, `owl:equivalentClass`, ... with links | the OWL library's own properties (`owl/Type`, `owl/SubClassOf`, ...) |
 | a predicate's property of the default graph | a **member** thing, its description for OWL: `[m rdf/predicate t_P] [m rdf/kind "suffix"] [m owl/Property p]` |
@@ -159,19 +159,34 @@ a message, before the group that needs the next one is written.
 
 | datatype | value | the property's shape |
 |---|---|---|
-| `xsd:string`, `rdf:langString` | `Text` | the language, for `rdf:langString` (`@en`) |
+| `xsd:string` | `Text` | none |
+| `rdf:langString` (a text in a language) | `Text` (`"Hello"@en` is `Text "Hello"` in the property `rdf/P @en`) | none (the language is in the name) |
 | `xsd:integer`, `int`, `long`, `short`, `byte`, `nonNegativeInteger` and the other integers | `Int` (63 bits, in the type's range) | none |
-| `xsd:decimal` | `Money` of as many digits as the literal writes after its point (0 to 18): `12.50` is `Money 1250` of 2 digits | its digits (`2`) |
+| `xsd:decimal` | `Money` of 6 digits after the point (from -4.6 x 10^12 to 4.6 x 10^12, to the millionth): `12.50` is `Money 12500000` | none |
 | `xsd:double`, `xsd:float` | `Float` (a float rounded to 32 bits) | none |
 | `xsd:boolean` | `Bool` | none |
 | `xsd:dateTime`, `xsd:date` | `Date`: a dateTime with a zone its instant, a date its day | its zone as written: `Z`, `local` (none), `+02:00` |
 | any other (`xsd:time`, `gYear`, `duration`, `anyURI`, `rdf:HTML`, `rdf:JSON`, a datatype of one's own) | `Text`, its lexical form | none |
-| a literal its datatype's value cannot hold (an integer past 63 bits, a decimal of 19 digits, a time finer than a millisecond, an ill-typed literal) | `Text`, its lexical form | `lex` |
+| a literal its datatype's value cannot hold (an integer past 63 bits, a decimal of 7 digits after its point or past 4.6 x 10^12, a time finer than a millisecond, an ill-typed literal) | `Text`, its lexical form | `lex` |
 
 What changes on the way back is only a lexical form that is not canonical: `"01"^^xsd:integer` comes back as `"1"`,
-`"1e10"^^xsd:double` as `"1.0E10"`, `"true"` stays `"true"` and `"1"^^xsd:boolean` comes back `"true"`: the same
-value, as Apache Jena TDB2, Oxigraph and RDFox give them back. Every other literal comes back as it was written
-(a decimal keeps its digits, a date its zone).
+`"1e10"^^xsd:double` as `"1.0E10"`, `"12.50"^^xsd:decimal` as `"12.5"` and `"+3"` as `"3.0"` (XSD's canonical
+decimal: a digit each side of the point), `"true"` stays `"true"` and `"1"^^xsd:boolean` comes back `"true"`: the
+same value, as Oxigraph gives them back. Every other literal comes back as it was written (a date keeps its zone); a
+language tag comes back in lower case (`"Hi"@EN` as `"Hi"@en`: RDF 1.1 compares tags without case, its value space
+holds them in lower case), so that `"Hi"@EN` and `"Hi"@en` are one term.
+
+Why one property a language, and one for the decimals. A thing's text in one language is one lookup, as any value
+of a property: one rank, two offsets, the text (a thing's French label of Wikidata, 0.5 µs). All of a predicate's
+languages in one property were tried: Wikidata's labels in hundreds of languages make fewer properties that way, and
+its first 3 million triples loaded faster, in less memory and disk (6,846 properties instead of 10,634, 32 s instead of 43, 717 MB of memory instead of 989, 409 MB on the disk instead of 676); but a thing holds 57 labels on
+average there, and its label in one language read them all, 5 µs instead of 0.5: a read slower than this one, so not
+kept. A property is a section of each run, with a rank table over the things from its first to its last: hundreds of
+sparse properties cost their sections at every run ([the Wikidata slice](#against-the-giants) below). A language tag must be
+BCP 47's letters, digits and `-` (RDF 1.1's grammar; a tag of RDF/XML's `xml:lang` or JSON-LD's `@language` holding
+another character is refused, with its line), so that it can stand in a property's name. The 6 digits of the
+decimals: the most of a 3-million-triple slice of Wikidata that one scale holds exactly (98.3 %: 6 holds 20,969 of its
+21,342 decimals, 9 holds 20,795, 2 holds 19,802); the others are their text, exact too.
 
 **Duplicates and resuming.** The same IRI is the same thing, a named blank node of the same file the same skolem
 name, and an `Add` of a fact that holds changes nothing: a file loaded twice changes nothing; the second
@@ -214,7 +229,7 @@ say it (kept up to date by every later write, retractions included), and the loa
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` as they are; `owl:assertionProperty` by a rule |
 
 Everything is also kept as loaded (the lists' `rdf:first` and `rdf:rest`, the raw axioms), so that `cepheus dump`
-gives the files back, and a SPARQL query (later) sees RDF as it was written.
+gives the files back, and a [SPARQL](sparql.md) query sees RDF as it was written.
 
 **What no rule reasons on is said, never dropped.** The last step lists it, with a count and the first subjects:
 `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` and a `maxCardinality` above 1 (outside OWL 2 RL),
@@ -292,7 +307,7 @@ OWL 2 RL (univ-bench loaded first with `--reason`, the data reasoned on as it lo
 LUBM(1)); Oxigraph 0.5.13 by its bulk loader (`Store.bulk_load`, RocksDB's files written directly); Apache Jena TDB2
 6.3.0 by `tdb2.tdbloader` (its default loader, `-Xmx3G`). The data: LUBM-shaped universities from the published ranges
 of LUBM's generator, with its IRIs (`bench/lubm_nt.exe`: the official generator, a Java program downloaded, was not run
-here); Wikidata 3 M, the first 3 million triples of its dump `latest-truthy.nt.bz2`. Median, and in brackets the interval of order statistics that covers it at 95 % (98.4 % at n = 7, 75 % at
+here); Wikidata 3 M, the first 3 million triples of its dump `latest-truthy.nt.bz2` (of 2 December 2026, its three sides measured again after the mapping's change, Jena with `-Xmx1800m` in a bound of 2.5 GB, Oxigraph in 2 GB, Cepheus in 1.5 GB). Median, and in brackets the interval of order statistics that covers it at 95 % (98.4 % at n = 7, 75 % at
 n = 3: three rounds cover little); the peak resident memory of the side's processes, and the bytes on the disk after.
 Other jobs ran beside on the machine (a load average of 3 to 26): the intervals are wide, Cepheus' most at LUBM(100).
 
@@ -301,16 +316,16 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 | LUBM(1), n = 21 | 142,009 | **0.780 s** [0.676, 1.007] | 0.840 s [0.740, 0.981] | 0.925 s [0.630, 1.281] | 6.006 s [5.096, 6.700] |
 | LUBM(10), n = 7 | 1,281,238 | **5.388 s** [4.855, 13.397] | 6.014 s [4.363, 7.474] | 6.966 s [5.920, 13.241] | 19.249 s [15.611, 20.456] |
 | LUBM(100), n = 3 | 12,619,077 | 124.011 s [56.614, 335.230] | 111.827 s [97.917, 250.360] | **98.012 s** [94.255, 111.853] | 337.953 s [334.927, 408.478] |
-| Wikidata 3 M, n = 1 | 3,000,000 | 104.078 s | | **32.149 s** | 85.968 s |
+| Wikidata 3 M, n = 3 (Cepheus), 1 | 3,000,000 | 43.1 s [41.7, 43.4] | | **21.595 s** | 58.977 s |
 
 | data | Cepheus: memory, disk | + OWL 2 RL | Oxigraph | Jena TDB2 |
 |---|---|---|---|---|
 | LUBM(1) | 81 MB, 7.2 MB | 135 MB, 8.1 MB | 140 MB, 12.0 MB | 523 MB, 203.7 MB |
 | LUBM(10) | 216 MB, 61.6 MB | 401 MB, 68.6 MB | 1,107 MB, 105.3 MB | 2,002 MB, 390.2 MB |
 | LUBM(100) | 1,357 MB, 574.6 MB | 1,537 MB, 625.6 MB | 2,987 MB, 1,035.5 MB | 4,337 MB, 2,206.7 MB |
-| Wikidata, 3 M | 971 MB, 673.4 MB | | 1,751 MB, 267.5 MB | 3,323 MB, 664.4 MB |
+| Wikidata, 3 M | 989 MB, 676 MB | | 1,845 MB, 267.5 MB | 2,263 MB, 664.4 MB |
 
-![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100), Jena the longest everywhere](images/bench-rdf.svg)
+![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100) and on Wikidata, Jena the longest everywhere](images/bench-rdf.svg)
 
 - **Where Cepheus wins.** Up to LUBM(10), the shortest median, reasoning included (OWL 2 RL costs it 0.06 s at LUBM(1)
   and 0.63 s at LUBM(10)), though the intervals overlap Oxigraph's; everywhere, 1.7 to 5.1 times less memory than
@@ -323,15 +338,23 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
   forced, and a run merged into the levels) and so can resume after a crash at any group: its best round, 56.6 s,
   beat every round of Oxigraph's, and its worst (335 s) is the price of that disk work beside the machine's other jobs.
   Jena loses everywhere, slowed by its JVM and its index building.
-- **Where the giants win: many predicates.** Wikidata's triples name 6,801 predicates in their first 3 million, with
-  labels in hundreds of languages: one property a predicate and a kind of object makes 10,860 properties, and Cepheus'
-  runs are laid out by property (each its sections, its rank tables), its journal keeping every text once more:
-  Cepheus loads them in 104 s and 673 MB on the disk, Oxigraph in 32 s and 268 MB, Jena in 86 s and 664 MB. The whole
-  slice (15,573,311 triples, the first 100 MB of the compressed dump: 9,353 predicates, 663 languages) took Cepheus
-  past 5.2 GB, and the kernel stopped it (the merges' memory grows with the properties times the things): a load is
-  bounded in memory for the data, not yet for that many properties. The fix, for a next step: a language's texts in
-  one property a predicate (the tag beside the text), a decimal's digits in one property (18, its text past them),
-  which cut Wikidata's properties about tenfold, and the engine's merges in memory by the properties they touch.
+- **Where Oxigraph wins: many predicates.** Wikidata's first 3 million triples name 6,813 predicates, with labels in
+  hundreds of languages: one property a language of a predicate (its decimals in one) makes them 10,634
+  properties, and Cepheus loads them in 43 s, 989 MB of memory, 676 MB on the disk (Oxigraph 22 s,
+  1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664 MB). Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by
+  property (each its sections, and a rank table over the things from its first to its last), so that a language's
+  labels, held by a few things spread over the whole slice, cost a table as long as the slice's things in every run;
+  its journal keeps every text once more, and each of its 13 groups is durable. Every language of a predicate
+  in one property made 6,846 properties, loaded in 32 s, 717 MB, 409 MB, but read a thing's label in one language in
+  5 µs instead of 0.5 ([the mapping](#the-mapping)): a property whose table costs only its things would give both, the
+  next step, with the memory below. The whole slice (15,564,651 triples, the first 100 MB of the compressed dump: 9,370
+  predicates, 668 languages), in a bound of 2.7 GB of memory (the machine never had the 4.5 GB free that a bound of 3
+  GB asks beside its other jobs): the bound stopped Cepheus after 123 s, 1.49 GB written (every language in one property: after 104 s, 31 groups, 7.75 million triples, half the slice). Its memory grows with what it has loaded: its peak 353 MB at 1 million
+  triples, 989 MB at 3 million, and at 7 million it passed the bound of 3 GB after 139 s (every language in one
+  property, measured the same way: 289, 725 and 1,869 MB), almost all of it OCaml's heap (897 MB of the 989): the load's cache of pages (1 GiB by
+  default, as a server's, which `cepheus load` has no option to lower) fills as the runs are written, its cache of
+  IRIs holds up to 2 million, and the merges add their work on top; the bound counts the pages of the files it writes
+  too. Bounding a load by the memory it is given is the next step.
 - **Neither giant reasons.** Oxigraph has no reasoner; Jena's (an in-memory inference model) does not materialise into
   TDB2 at load time; RDFox, the system whose materialisation Cepheus follows, has no free licence to measure here, and
   GraphDB Free asks for a registration to be downloaded: neither is measured (their published numbers:
@@ -341,7 +364,7 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 
 | threat | what Cepheus does | test |
 |---|---|---|
-| a file larger than memory | streaming readers (a buffer of 1 MiB), groups of 250,000 triples, two at once, the IRI cache two generations of 1 M names; not yet bounded for thousands of predicates times kinds (the Wikidata slice above) | `test/rdf_unit.ml`; LUBM(100) in 1.36 GB, most of it the page cache |
+| a file larger than memory | streaming readers (a buffer of 1 MiB), groups of 250,000 triples, two at once, the IRI cache two generations of 1 M names; not yet bounded for thousands of properties times hundreds of thousands of things (the whole Wikidata slice above) | `test/rdf_unit.ml`; LUBM(100) in 1.36 GB, most of it the page cache |
 | nesting without end | Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON nested at most 256 deep | a file nested 10,000 deep (Turtle), 1,000 (RDF/XML, JSON) refused |
 | billion laughs (entities made of entities) | an internal entity whose text holds a reference or markup is refused; flat ones (OWL files' namespaces) read, at most 1,000, 16 MiB expanded | refused; a flat entity read |
 | XXE (an external entity, an external DTD) | refused: nothing is read from a file or a URL | both refused |
@@ -358,26 +381,14 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 - A blank node as a predicate (JSON-LD's generalized RDF) has no place: such a triple is not loaded.
 - Literals of a predicate in several datatypes are several properties: a question about all of them asks each.
 - OWL 2 RL's schema rules over an ontology of many restrictions are slow (the Gene Ontology: see above).
-- Thousands of predicates times kinds of objects (Wikidata's labels in hundreds of languages) load slowly and, past
-  some 10,000 properties, beyond memory (above).
+- Thousands of predicates load more slowly than Oxigraph loads them (a property a predicate, each a section of every
+  run: Wikidata, above).
 - One load at a time a database.
 
-## SPARQL: the plan
+## SPARQL
 
-SPARQL 1.1 is not here yet. The design, so that it is one engine (Cepheus' questions), not a second one:
-
-- **Translation.** A basic graph pattern is a question: each triple pattern `?s P ?o` is the patterns of P's
-  properties (one a kind of object: an `Or` of them, or the one kind a `FILTER(lang(?o) = "en")` or a datatype
-  narrows to); `?s ?p ?o` an `Or` over every property. `OPTIONAL` is `Optional` (one pattern) or a question with a
-  `Not`; `FILTER` comparisons are ranges, `In`, `Prefix`, `Less`; `UNION` is `Or`; `ORDER BY`, `LIMIT` and `OFFSET`
-  are Sort, Limit and a cursor; aggregates the server's `Group` select; `GRAPH ?g` the graph properties, ?g bound from
-  their names; `CONSTRUCT` the dump's writers over a question's rows; property paths `p+` and `p*` the closure module,
-  through a rule defined for the path.
-- **The protocol.** SPARQL 1.1 Protocol over HTTP on the server, read only by default (a token that may write for
-  SPARQL Update), each query under the server's `question_timeout`, a bound on its rows and on the requests a token
-  makes a second.
-- **Tests and measures.** The W3C's SPARQL 1.1 suite (rdf-tests' sparql11), counted; LUBM's 14 queries and the Berlin
-  SPARQL Benchmark's explore mix beside Jena Fuseki and Oxigraph.
+SPARQL 1.1, Query and Update, its results formats and its protocol over HTTP: [SPARQL](sparql.md). A basic graph
+pattern is Cepheus questions over the properties of this page's mapping, an update one group.
 
 ## References
 
