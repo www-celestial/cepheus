@@ -194,7 +194,6 @@ let oracle (v : Store.view) (fields : (int * float) list) q =
         end
         else [ (term, 1.) ]
       in
-      let best_boost l = let tab = Hashtbl.create 8 in List.iter (fun (t, b) -> match Hashtbl.find_opt tab t with Some b0 when b0 >= b -> () | _ -> Hashtbl.replace tab t b) l; Hashtbl.fold (fun t b acc -> (t, b) :: acc) tab [] in
       if n_slots = 1 then begin
         (* a term or its expansions: each field's terms with their boosts (the best over the view's words that give
            them) and the things that hold one of those words; df from the term's whole lists *)
@@ -343,7 +342,33 @@ let check_questions seed r (v : Store.view) =
                  (String.concat " " (List.map (fun (e, m) -> Printf.sprintf "%d:%d" e m) got))
                  (String.concat " " (List.map (fun (e, s) -> Printf.sprintf "%d:%.0f" e (s *. 1e6)) want)));
           Search.force_scan := false)
-        [ false; true ]
+        [ false; true ];
+      (* a page sorted by the score, the best first, and the page after it: the walk in the scores' order (Top's
+         index path forced) and the heap give the rows of the whole answer sorted, cut *)
+      let k = 1 + Rng.int r 4 in
+      let sorted = List.sort (fun (e, s) (e', s') -> let a = Float.to_int (Float.round (s *. 1e6)) and b = Float.to_int (Float.round (s' *. 1e6)) in if a <> b then compare b a else compare e e') want in
+      let page after =
+        { Question.vars = 1; items = [ Question.Match (1, 0, fields, q) ]; give = [| 0; 1 |]; sort = [ { Question.col = 1; desc = true } ]; limit = k; after }
+      in
+      let rows path after =
+        Question.Top.path := path;
+        let r = ask v (page after) in
+        Question.Top.path := Question.Top.Auto;
+        match r with Ok rows -> List.map (fun row -> match row.(0), row.(1) with Value.Link e, Money m -> e, m | _ -> -1, 0) rows | Error e -> C.fail "seed %d: %S paged: %s" seed q (message e); []
+      in
+      let first = rows Question.Top.Index None and heap = rows Question.Top.Heap None in
+      let want1 = List.filteri (fun i _ -> i < k) sorted in
+      let close (e, m) (e', s) = e = e' && abs (m - Float.to_int (Float.round (s *. 1e6))) <= 1 in
+      incr query_checks;
+      C.check (first = heap && List.length first = List.length want1 && List.for_all2 close first want1)
+        "seed %d: %S, a page of %d by the score: the walk gives [%s], the heap [%s]" seed q k
+        (String.concat " " (List.map (fun (e, m) -> Printf.sprintf "%d:%d" e m) first)) (String.concat " " (List.map (fun (e, m) -> Printf.sprintf "%d:%d" e m) heap));
+      (match List.rev first with
+       | (e, m) :: _ ->
+         let after = Some [| Value.Link e; Value.Money m |] in
+         let next = rows Question.Top.Index after and nheap = rows Question.Top.Heap after in
+         C.check (next = nheap) "seed %d: %S, the page after (%d, %d): the walk and the heap agree" seed q e m
+       | [] -> ())
     done
 
 (* one random group on a fork *)
@@ -520,5 +545,5 @@ let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
   if !one >= 0 then (run !one; disk_run !one) else begin threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
-  Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions, %d steps on a disk\n" !list_checks !ready !unready !query_checks !disk_checks;
+  Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"

@@ -603,6 +603,21 @@ let truncs extra = List.partition (function Trunc _ -> true | _ -> false) extra
    (a Match stays in the question too: it binds its thing) *)
 let computed extra = List.filter (function Trunc _ -> true | Match (s, _, _, _) -> s >= 0 | _ -> false) extra
 
+(* The Match whose score is the computed variable y of question t ([computed] its computed items, after [vars]): the
+   Match's thing variable, and when asked its things with their scores' words, in the view (Top's walk in the order
+   of the scores) *)
+let ranked ?stop (t : t) (v : Store.view) ~vars (computed : item list) y =
+  if y < vars then None
+  else
+    match List.nth_opt computed (y - vars) with
+    | Some (Match (_, x, fields, query)) -> (
+      let k = ref (-1) in
+      Array.iteri (fun i m -> if !k < 0 && m.mx = x && m.fields = fields && m.query = query then k := i) t.matches;
+      match !k with
+      | -1 -> None
+      | k -> Some (x, fun () -> let r = (found_of ?stop t v).(k) in r.Search.es, Array.map Search.score_word r.sc))
+    | _ -> None
+
 (* their types: a Trunc's a date, a score money of Search.score_digits *)
 let computed_typs items = Array.of_list (List.map (function Match _ -> Value.Tmoney Search.score_digits | _ -> Value.Tdate) items)
 

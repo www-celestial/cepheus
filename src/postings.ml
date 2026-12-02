@@ -73,56 +73,93 @@ type doc = {
 
 let no_doc = { dl = 0; terms = [||]; pays = [||] }
 
-(* a word's pseudo-term, and back: its word and its term *)
-let word_key word term = "\001" ^ word ^ "\000" ^ term
+(* a word's pseudo-term, and back: its word and its term. The term is coded from the word: the bytes it shares with
+   the word's start (one byte, at most 255), then the rest ("parlait" and "parl": 4 and nothing), so that a key costs
+   the word and two bytes *)
+let word_key word term =
+  let n = min 255 (min (String.length word) (String.length term)) in
+  let k = ref 0 in
+  while !k < n && word.[!k] = term.[!k] do incr k done;
+  let rest = String.length term - !k in
+  let b = Bytes.create (String.length word + 3 + rest) in
+  Bytes.set b 0 '\001';
+  Bytes.blit_string word 0 b 1 (String.length word);
+  Bytes.set b (1 + String.length word) '\000';
+  Bytes.set b (2 + String.length word) (Char.chr !k);
+  Bytes.blit_string term !k b (3 + String.length word) rest;
+  Bytes.unsafe_to_string b
+
 let is_word t = String.length t > 0 && t.[0] = '\001'
 let word_payload = "\000"
 
-let word_parts k =
-  match String.index_from_opt k 1 '\000' with
-  | Some i -> String.sub k 1 (i - 1), String.sub k (i + 1) (String.length k - i - 1)
-  | None -> String.sub k 1 (String.length k - 1), ""
+let word_parts key =
+  match String.index_from_opt key 1 '\000' with
+  | Some i when i + 1 < String.length key ->
+    let word = String.sub key 1 (i - 1) in
+    let k = Char.code key.[i + 1] in
+    word, String.sub word 0 (min k (String.length word)) ^ String.sub key (i + 2) (String.length key - i - 2)
+  | _ -> String.sub key 1 (String.length key - 1), ""
 
 (* tf and dl of any entry's payload: a term's, the norm's (tf 0), a word's (0 and 0) *)
 let counts t (p : string) =
   if t = "" then (let i = ref 0 in 0, get_varint p i) else if is_word t then 0, 0 else (let i = ref 0 in let tf = get_varint p i in tf, get_varint p i)
 
 (* The document of a field: its values, any order (they are sorted here). [None] when the thing has no value. *)
-let analyze lang (values : string list) =
-  match values with
-  | [] -> None
-  | _ ->
-    let values = List.sort String.compare values in
-    let pos = Hashtbl.create 64 and words = Hashtbl.create 64 in
-    let base = ref 0 and dl = ref 0 in
+(* a term of a document under way: its positions, and the words (as written, folded) that gave it *)
+type acc = { mutable ps : int array; mutable np : int; mutable ws : string list }
+
+(* a field's terms into [tab] (empty): each term's positions and words; returns dl and the words' count *)
+let table lang (values : string list) (tab : (string, acc) Hashtbl.t) =
+    let values = match values with [ _ ] -> values | _ -> List.sort String.compare values in
+    let base = ref 0 and dl = ref 0 and nw = ref 0 in
     List.iter
       (fun v ->
         let used =
           Analyze.iter lang v (fun ~pos:p ~start:_ ~stop:_ ~term ~word ->
               if term <> "" then begin
                 incr dl;
-                (match Hashtbl.find_opt pos term with
-                 | Some l -> Hashtbl.replace pos term ((!base + p) :: l)
-                 | None -> Hashtbl.add pos term [ !base + p ]);
-                if word <> "" then Hashtbl.replace words (word_key word term) ()
+                let a = match Hashtbl.find_opt tab term with Some a -> a | None -> let a = { ps = Array.make 2 0; np = 0; ws = [] } in Hashtbl.add tab term a; a in
+                if a.np = Array.length a.ps then (let b = Array.make (2 * a.np) 0 in Array.blit a.ps 0 b 0 a.np; a.ps <- b);
+                a.ps.(a.np) <- !base + p;
+                a.np <- a.np + 1;
+                (* a word once a term: most terms come from one word, compared physically first (the analyzer's
+                   cache gives the same string for the same word) *)
+                if word <> "" && not (List.exists (fun w -> w == word || String.equal w word) a.ws) then (a.ws <- word :: a.ws; incr nw)
               end)
         in
         base := !base + used + gap)
       values;
-    let terms = Array.of_list (Hashtbl.fold (fun t _ acc -> t :: acc) pos (Hashtbl.fold (fun w () acc -> w :: acc) words [])) in
-    Array.sort String.compare terms;
-    let n = Array.length terms in
-    let ts = Array.make (n + 1) "" and ps = Array.make (n + 1) (norm_payload !dl) in
-    Array.iteri
-      (fun i t ->
-        ts.(i + 1) <- t;
-        if is_word t then ps.(i + 1) <- word_payload
-        else begin
-          let l = Array.of_list (List.rev (Hashtbl.find pos t)) in
-          ps.(i + 1) <- payload ~tf:(Array.length l) ~dl:!dl l
-        end)
-      terms;
-    Some { dl = !dl; terms = ts; pays = ps }
+    !dl, !nw
+
+let analyze lang (values : string list) =
+  match values with
+  | [] -> None
+  | _ ->
+    let tab : (string, acc) Hashtbl.t = Hashtbl.create 64 in
+    let dl, nw = table lang values tab in
+    let dl = ref dl and nw = ref nw in
+    let n = Hashtbl.length tab in
+    let ts = Array.make (n + !nw + 1) "" and ps = Array.make (n + !nw + 1) "" in
+    ps.(0) <- norm_payload !dl;
+    let k = ref 1 and b = Buffer.create 64 in
+    Hashtbl.iter
+      (fun t a ->
+        Buffer.clear b;
+        put_varint b a.np;
+        put_varint b !dl;
+        let last = ref 0 in
+        for i = 0 to a.np - 1 do let x = a.ps.(i) in put_varint b (x - !last); last := x done;
+        ts.(!k) <- t;
+        ps.(!k) <- Buffer.contents b;
+        incr k;
+        List.iter (fun w -> ts.(!k) <- word_key w t; ps.(!k) <- word_payload; incr k) a.ws)
+      tab;
+    (* sorted by term, "" first; the payloads with them *)
+    let o = Array.init (n + !nw) (fun i -> i + 1) in
+    Array.sort (fun i j -> String.compare ts.(i) ts.(j)) o;
+    let ts' = Array.make (n + !nw + 1) "" and ps' = Array.make (n + !nw + 1) ps.(0) in
+    Array.iteri (fun i x -> ts'.(i + 1) <- ts.(x); ps'.(i + 1) <- ps.(x)) o;
+    Some { dl = !dl; terms = ts'; pays = ps' }
 
 (* the payload of term t in a document, "" when it lacks it: a binary search *)
 let find_pay (d : doc) t =
@@ -134,9 +171,13 @@ let find_pay (d : doc) t =
   if !lo < Array.length d.terms && d.terms.(!lo) = t then d.pays.(!lo) else ""
 
 (* ---- a term's list, as the runs code it ----
-   n | the things (a Pack column: frames of reference or deltas, a block of 128) | tf | dl | P, the positions | each
-   posting's positions as gaps (a Pack column of P ints), the first of each posting its position. The norm's list
-   has tf 0 and no position. *)
+   n, then, for n of [short] or fewer, each entry's thing (its difference from the one before, the first whole),
+   tf, dl and positions (gaps, the first its position), varints one after the other: a list of the long tail of rare
+   terms costs a few bytes; for more, columns: the things (Pack: frames of reference or deltas, a block of 128), tf,
+   dl, P (the positions), and every posting's positions as gaps in one column, the first of each posting its
+   position. A word's list holds its things alone (its tf and dl are 0); the norm's has tf 0 and no position. *)
+
+let short = 4
 
 type plist = {
   n : int;
@@ -151,39 +192,76 @@ type plist = {
 
 let empty_list = { n = 0; things = [||]; tf = [||]; dl = [||]; pstart = [| 0 |]; pos = [||]; src = Bytes.empty; at = -1 }
 
-let encode_list (b : Buffer.t) n ~(thing : int -> int) ~(tf : int -> int) ~(dl : int -> int) ~(pos : int -> int -> int) =
+let encode_list ?(word = false) (b : Buffer.t) n ~(thing : int -> int) ~(tf : int -> int) ~(dl : int -> int) ~(pos : int -> int -> int) =
   Codec.put_varint b n;
-  Pack.put_ints b n thing;
-  Pack.put_ints b n tf;
-  Pack.put_ints b n dl;
-  let p = ref 0 in
-  for i = 0 to n - 1 do p := !p + tf i done;
-  Codec.put_varint b !p;
-  if !p > 0 then begin
-    (* the gaps of every posting's positions, in one column *)
-    let gaps = Array.make !p 0 and k = ref 0 in
+  if n <= short then begin
+    let last = ref 0 in
     for i = 0 to n - 1 do
-      let last = ref 0 in
-      for j = 0 to tf i - 1 do
-        let x = pos i j in
-        gaps.(!k) <- x - !last;
-        last := x;
-        incr k
-      done
-    done;
-    Pack.put_ints b !p (Array.get gaps)
+      Codec.put_varint b (thing i - !last);
+      last := thing i;
+      if not word then begin
+        Codec.put_varint b (tf i);
+        Codec.put_varint b (dl i);
+        let lp = ref 0 in
+        for j = 0 to tf i - 1 do let x = pos i j in Codec.put_varint b (x - !lp); lp := x done
+      end
+    done
+  end
+  else begin
+    Pack.put_ints b n thing;
+    if not word then begin
+      Pack.put_ints b n tf;
+      Pack.put_ints b n dl;
+      let p = ref 0 in
+      for i = 0 to n - 1 do p := !p + tf i done;
+      Codec.put_varint b !p;
+      if !p > 0 then begin
+        let gaps = Array.make !p 0 and k = ref 0 in
+        for i = 0 to n - 1 do
+          let last = ref 0 in
+          for j = 0 to tf i - 1 do
+            let x = pos i j in
+            gaps.(!k) <- x - !last;
+            last := x;
+            incr k
+          done
+        done;
+        Pack.put_ints b !p (Array.get gaps)
+      end
+    end
   end
 
 (* raises Codec.Short on bytes that are not a list *)
-let decode_list (src : Bytes.t) off len =
+let decode_list ?(word = false) (src : Bytes.t) off len =
   let r = Codec.reader src off len in
   let n = Codec.get_varint r in
   if n > len * 8 then raise Codec.Short;
   let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 in
-  Pack.get_ints r n things 0;
-  Pack.get_ints r n tf 0;
-  Pack.get_ints r n dl 0;
-  { n; things; tf; dl; pstart = [||]; pos = [||]; src; at = r.pos }
+  if n <= short then begin
+    (* the positions read now: they are a few *)
+    let ps = Array.make (n + 1) 0 and pos = ref [] and last = ref 0 in
+    for i = 0 to n - 1 do
+      last := !last + Codec.get_varint r;
+      things.(i) <- !last;
+      if not word then begin
+        tf.(i) <- Codec.get_varint r;
+        dl.(i) <- Codec.get_varint r;
+        let lp = ref 0 in
+        for _ = 1 to tf.(i) do lp := !lp + Codec.get_varint r; pos := !lp :: !pos done
+      end;
+      ps.(i + 1) <- ps.(i) + tf.(i)
+    done;
+    { n; things; tf; dl; pstart = ps; pos = Array.of_list (List.rev !pos); src; at = -1 }
+  end
+  else begin
+    Pack.get_ints r n things 0;
+    if word then { n; things; tf; dl; pstart = Array.make (n + 1) 0; pos = [||]; src; at = -1 }
+    else begin
+      Pack.get_ints r n tf 0;
+      Pack.get_ints r n dl 0;
+      { n; things; tf; dl; pstart = [||]; pos = [||]; src; at = r.pos }
+    end
+  end
 
 let positions (l : plist) =
   if Array.length l.pstart = 0 then begin
@@ -229,14 +307,24 @@ type dprop = {
 
 let dprop lang = { lang; terms = SMap.empty; docs = IMap.empty; nent = 0; ndocs = 0; nsum = 0 }
 
-let set_entry terms e t vp rp nent =
-  let dt = match SMap.find_opt t terms with Some d -> d | None -> { na = 0; nt = 0; fe = IMap.empty } in
-  let old = IMap.find_opt e dt.fe in
-  let na = dt.na - (match old with Some o when o.vp <> "" -> 1 | _ -> 0) + if vp <> "" && vp <> rp then 1 else 0 in
-  let nt = dt.nt - (match old with Some o when o.rp <> "" -> 1 | _ -> 0) + if rp <> "" && vp <> rp then 1 else 0 in
-  let fe, d = if vp = rp then IMap.remove e dt.fe, (if old = None then 0 else -1) else IMap.add e { vp; rp } dt.fe, (if old = None then 1 else 0) in
-  let terms = if IMap.is_empty fe then SMap.remove t terms else SMap.add t { na; nt; fe } terms in
-  terms, nent + d
+(* the entry (t, e) becomes (vp, rp): one walk of the map of terms (SMap.update); the change in the entries' count *)
+let set_entry terms e t vp rp =
+  let d = ref 0 in
+  let terms =
+    SMap.update t
+      (fun cur ->
+        let dt = match cur with Some d -> d | None -> { na = 0; nt = 0; fe = IMap.empty } in
+        let old = IMap.find_opt e dt.fe in
+        let na = dt.na - (match old with Some o when o.vp <> "" -> 1 | _ -> 0) + if vp <> "" && vp <> rp then 1 else 0 in
+        let nt = dt.nt - (match old with Some o when o.rp <> "" -> 1 | _ -> 0) + if rp <> "" && vp <> rp then 1 else 0 in
+        let fe =
+          if vp = rp then (if old <> None then d := -1; IMap.remove e dt.fe)
+          else (if old = None then d := 1; IMap.add e { vp; rp } dt.fe)
+        in
+        if IMap.is_empty fe then None else Some { na; nt; fe })
+      terms
+  in
+  terms, !d
 
 (* Thing e's field became [vdoc] in the view. [rdoc ()] is its document in the runs, asked only the first time the
    delta sees e. Returns the property's delta and the entries changed. An entry (t, e) is (its payload in the view,
@@ -252,23 +340,24 @@ let update (pd : dprop) e ~(rdoc : unit -> doc option) (vdoc : doc option) =
   let get = function Some d -> d | None -> no_doc in
   let rd = get r and od = get old and nd = get vdoc in
   let terms = ref pd.terms and nent = ref pd.nent and changed = ref 0 in
-  let touch t =
-    let vp = find_pay nd t in
-    let ov = find_pay od t in
+  (* t's payloads in the view's new document and its old one, found by the walk below; in the runs': the old one's
+     at the first change (they are one document then), a search otherwise *)
+  let touch t vp ov =
     if first || vp <> ov then begin
-      let ts, ne = set_entry !terms e t vp (find_pay rd t) !nent in
+      let rp = if first then ov else find_pay rd t in
+      let ts, d = set_entry !terms e t vp rp in
       terms := ts;
-      nent := ne;
+      nent := !nent + d;
       if vp <> ov then incr changed
     end
   in
-  (* the terms of the old and the new document of the view, each once (at the first change the old is the runs') *)
+  (* the terms of the old and the new document of the view, each once, both sorted: one walk *)
   let i = ref 0 and j = ref 0 in
   let a = od.terms and b = nd.terms in
   while !i < Array.length a || !j < Array.length b do
-    if !j >= Array.length b || (!i < Array.length a && String.compare a.(!i) b.(!j) < 0) then (touch a.(!i); incr i)
-    else if !i >= Array.length a || String.compare b.(!j) a.(!i) < 0 then (touch b.(!j); incr j)
-    else (touch a.(!i); incr i; incr j)
+    if !j >= Array.length b || (!i < Array.length a && String.compare a.(!i) b.(!j) < 0) then (touch a.(!i) "" od.pays.(!i); incr i)
+    else if !i >= Array.length a || String.compare b.(!j) a.(!i) < 0 then (touch b.(!j) nd.pays.(!j) ""; incr j)
+    else (touch a.(!i) nd.pays.(!j) od.pays.(!i); incr i; incr j)
   done;
   let same = match r, vdoc with None, None -> true | Some x, Some y -> x.terms = y.terms && x.pays = y.pays | _ -> false in
   let docs = if same then IMap.remove e pd.docs else IMap.add e (r, vdoc) pd.docs in

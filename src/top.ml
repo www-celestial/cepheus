@@ -486,6 +486,9 @@ type lead =
 let pairs = ref true
 let paired = Atomic.make 0
 
+(* the pages a Match's scores gave (the walk in their order), for the tests *)
+let ranked_walks = Atomic.make 0
+
 (* [fold window ~seq ~init ~step ~merge]: the question's bindings (an env of index words a binding), within a window
    when one is given. [project env]: the row of a binding. [var col]: the
    variable a column gives, if it is one. [lead x]: the index of a pattern on x, if any ({!lead}).
@@ -495,8 +498,13 @@ type source = {
   project : int array -> int array;
   var : int -> int option;
   lead : int -> lead option;
+  ranked : int -> (int * (unit -> int array * int array)) option;
+      (** the column of a Match's score (Ask.ranked): the Match's thing variable, and its things (by id) with their
+          scores' words, made when asked *)
   estimate : unit -> float;
 }
+
+let no_ranked (_ : int) : (int * (unit -> int array * int array)) option = None
 
 exception Enough
 
@@ -761,7 +769,48 @@ let give ?(masked = false) (v : Store.view) ~(typs : Value.typ array) (src : sou
       && lead <> None
       && match !path with Heap -> false | Index -> true | Auto -> Lazy.force estimate > float_of_int (4 * cap)
     in
-    let acc = match lead with Some l when use_index -> index l | _ -> heap None in
+    (* A Match's score, the best first: its things in the order of their scores, a heap of them (made in O(n), each
+       next thing in O(log n)): a window is the next m and those tied with the m-th (the same score: their rows may
+       come in either order), the question asked with the thing one of them. A search's page reads its page's things
+       and no more, after the Match's own work *)
+    let ranked () =
+      match src.ranked first.col with
+      | Some (x, get) when lead = None && first.desc && cap > 0 && not after_missing && !path <> Heap ->
+        let es, ws = get () in
+        let n = Array.length es in
+        if n <= 4 * cap && !path <> Index then None
+        else begin
+          (* a cursor: the things of a better score are before it *)
+          let top = match o.after with Some a -> (match cell v typs.(first.col) "" a.(first.col) with W w -> w | _ -> max_int) | None -> max_int in
+          let h = Array.make n 0 and hn = ref 0 in
+          for i = 0 to n - 1 do if ws.(i) <= top then (h.(!hn) <- i; incr hn) done;
+          let better i j = ws.(i) > ws.(j) || (ws.(i) = ws.(j) && es.(i) < es.(j)) in
+          let rec down k =
+            let l = (2 * k) + 1 in
+            if l < !hn then begin
+              let c = if l + 1 < !hn && better h.(l + 1) h.(l) then l + 1 else l in
+              if better h.(c) h.(k) then (let t = h.(c) in h.(c) <- h.(k); h.(k) <- t; down c)
+            end
+          in
+          for k = (!hn / 2) - 1 downto 0 do down k done;
+          let pop () = let i = h.(0) in decr hn; h.(0) <- h.(!hn); down 0; i in
+          Atomic.incr ranked_walks;
+          Some
+            (windowed (fun m ->
+                 let out = ref [] and k = ref 0 and last = ref min_int in
+                 while !hn > 0 && (!k < m || ws.(h.(0)) = !last) do
+                   let i = pop () in
+                   out := es.(i) :: !out;
+                   last := ws.(i);
+                   incr k
+                 done;
+                 let a = Array.of_list !out in
+                 Array.sort compare a;
+                 ((if !k = 0 then None else Some (Words (x, a))), !k, !hn = 0)))
+        end
+      | _ -> None
+    in
+    let acc = match lead with Some l when use_index -> index l | _ -> (match ranked () with Some a -> a | None -> heap None) in
     Array.sub acc.a 0 acc.n
   end
 

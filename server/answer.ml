@@ -146,6 +146,7 @@ type prepared = {
   masked : bool;
   nv : int;
   derived : (int * (int -> int)) array;
+  computed : Ask.item list;  (* the items of the derived variables: Truncs, Matches' scores *)
   var : int -> unit;
   fold :
     'a. ?seq:bool -> ?any_order:bool -> ?window:Top.window -> init:(unit -> 'a) -> step:('a -> int array -> 'a) -> merge:('a -> 'a -> 'a) -> unit -> 'a;
@@ -176,7 +177,7 @@ let prepare ~extra ~budget ?stop (v : Store.view) (q : Query.t) =
   in
   (* every step of the answers reads its binding and keeps none: an Ask's bindings in one buffer a domain *)
   let masked = match ask with Some a -> Array.length a.opts > 0 | None -> false in
-  { ask; ty; masked; nv = q.vars; derived; var; fold }
+  { ask; ty; masked; nv = q.vars; derived; computed; var; fold }
 
 (* the row of [give] of a binding: with the mask of its missing columns after them when the question has Optionals;
    a Trunc's column computed from its date's *)
@@ -910,6 +911,7 @@ let rec answer ?(order = Top.none) ?(extra = []) ?(budget = max_int) ?stop ?tick
       (* a Trunc's column has no index of its own: the heap path sorts it *)
       var = (fun c -> if give.(c) < q.vars then Some give.(c) else None);
       lead = lead v q;
+      ranked = (fun c -> match ask with Some a -> Ask.ranked ?stop a v ~vars:q.vars p.computed give.(c) | None -> None);
       estimate = (fun () -> match ask with None -> Query.estimate v q | Some a -> Ask.estimate v a) }
   in
   let charge_opt n = match ticket with Some t -> charge t (weight * n) | None -> () in

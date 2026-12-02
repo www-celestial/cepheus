@@ -353,6 +353,7 @@ let ask ?timeout v (q : Question.t) =
         project = (if nd = 0 then Ask.projector t give else Ask.derived_projector ~vars:q.vars ~mask:masked derived give);
         var = (fun c -> if give.(c) < q.vars then Some give.(c) else None);
         lead = Top.lead v base;
+        ranked = (fun c -> Ask.ranked ?stop t v ~vars:q.vars computed give.(c));
         estimate = (fun () -> Ask.estimate v t) }
     in
     let order = { Top.keys = q.sort; limit = q.limit; after = q.after } in

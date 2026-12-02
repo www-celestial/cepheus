@@ -12,7 +12,7 @@
      so (Lucene's documentation, "Index File Formats"). One segment a part.
    - rebuild: a bottom merge (it takes every run) where some run lacks p's entries (written before p was searchable,
      or by another version of the analyzer): every document of p in the new state is analysed from its texts, in
-     thing order, and inverted in memory by chunks of [chunk_entries] entries, a segment each (the single-pass
+     thing order, and inverted in memory by chunks of [chunk_bytes] bytes of text, a segment each (the single-pass
      in-memory inversion of Zobel and Moffat, "Inverted files for text search engines", ACM Computing Surveys 2006,
      section 5): memory bounded whatever the corpus.
    - none: a merge that takes a run without p's entries and is no bottom merge: the new run holds none of p either
@@ -20,7 +20,13 @@
    A large group's documents (things with no value of p before it: Resolve.resolve_large leaves the others to the
    ordinary way) are analysed here on up to [Bulk.domains] domains. *)
 
-let chunk_entries = ref 2_000_000
+(* the bytes of text a rebuild inverts in memory at once: a segment each *)
+let chunk_bytes = ref (16 lsl 20)
+
+(* CEPHEUS_SEARCH_TRACE set: each build's phases and their times on stderr (the benchmarks' breakdown) *)
+let trace = Sys.getenv_opt "CEPHEUS_SEARCH_TRACE" <> None
+let clock () = Unix.gettimeofday ()
+let say fmt = Printf.ksprintf (fun m -> if trace then prerr_endline ("search build: " ^ m)) fmt
 
 (* ---- a spool: bytes appended, held in memory, spilled to a file past [spill] bytes ---- *)
 
@@ -109,13 +115,13 @@ let flush_block w =
   end
 
 (* a term's list (its coded bytes in [l]) of n entries, [sum] its sum, [lo] [hi] its least and greatest thing *)
-let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) =
+let seg_raw w t ~n ~sum ~lo ~hi (l : Bytes.t) len =
   if n > 0 then begin
     code w.recs w.prev t;
     Codec.put_varint w.recs n;
     Codec.put_varint w.recs sum;
-    Codec.put_varint w.recs (Buffer.length l);
-    Buffer.add_buffer w.lists l;
+    Codec.put_varint w.recs len;
+    Buffer.add_subbytes w.lists l 0 len;
     w.prev <- t;
     w.bc <- w.bc + 1;
     w.nterms <- w.nterms + 1;
@@ -123,6 +129,8 @@ let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) =
     if hi > w.hi then w.hi <- hi;
     if w.bc = Store.term_block then flush_block w
   end
+
+let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) = seg_raw w t ~n ~sum ~lo ~hi (Buffer.to_bytes l) (Buffer.length l)
 
 (* the segment's end: its blocks' directory *)
 let seg_finish w =
@@ -147,6 +155,19 @@ let eout () = { on = 0; oe = Array.make 16 0; otf = Array.make 16 0; odl = Array
 
 let grow a n = if n <= Array.length a then a else (let b = Array.make (max n (2 * Array.length a)) 0 in Array.blit a 0 b 0 (Array.length a); b)
 
+(* a small one, for an inversion's many terms, most of them rare (Zipf's law): its arrays grow when they fill; a
+   word's holds things alone *)
+let eout_small () = { on = 0; oe = Array.make 2 0; otf = Array.make 2 0; odl = Array.make 2 0; ops = Array.make 3 0; opn = 0; opos = Array.make 2 0; osum = 0 }
+let empty_ints : int array = [||]
+let eout_word () = { on = 0; oe = Array.make 2 0; otf = empty_ints; odl = empty_ints; ops = empty_ints; opn = 0; opos = empty_ints; osum = 0 }
+
+(* a word's entry: its thing *)
+let add_thing o e =
+  if o.on = Array.length o.oe then o.oe <- grow o.oe (o.on + 1);
+  Array.unsafe_set o.oe o.on e;
+  o.on <- o.on + 1
+
+
 let push o ~norm e tf dl (pos : int array) at =
   let i = o.on in
   o.oe <- grow o.oe (i + 1);
@@ -165,9 +186,9 @@ let push o ~norm e tf dl (pos : int array) at =
 
 let clear o = o.on <- 0; o.opn <- 0; o.osum <- 0
 
-let encode o (b : Buffer.t) =
+let encode ?(word = false) o (b : Buffer.t) =
   Buffer.clear b;
-  Postings.encode_list b o.on ~thing:(Array.get o.oe) ~tf:(Array.get o.otf) ~dl:(Array.get o.odl)
+  Postings.encode_list ~word b o.on ~thing:(Array.get o.oe) ~tf:(Array.get o.otf) ~dl:(Array.get o.odl)
     ~pos:(fun i j -> o.opos.(o.ops.(i) + j))
 
 (* ---- the sources of a copy: term cursors, newest first ---- *)
@@ -181,6 +202,9 @@ type src = {
   next : unit -> string option;  (* the next term *)
   ents : unit -> ents;  (* the current term's entries (for the delta: in the view, tf -1 for a hidden one) *)
   runs_ents : unit -> ents;  (* the delta's entries in the runs (tf -1: none there) *)
+  raw : unit -> (Bytes.t * int * int) option;  (* a run's: the current term's list as coded, its n and its sum *)
+  slo : int;  (* a run segment's least and greatest thing (0 and max_int otherwise) *)
+  shi : int;
 }
 
 (* a run part's segment j of entry k *)
@@ -205,9 +229,10 @@ let seg_src (b : Store.base) k j ~kind ~rank =
   in
   let ents () =
     let len = !blk.nums.((3 * !i) + 2) in
-    of_plist (Postings.decode_list (Store.read_bytes b !off len) 0 len)
+    of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) (Store.read_bytes b !off len) 0 len)
   in
-  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents) } in
+  let raw () = let len = !blk.nums.((3 * !i) + 2) in Some (Store.read_bytes b !off len, !blk.nums.(3 * !i), !blk.nums.((3 * !i) + 1)) in
+  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents); raw; slo = Store.sr_seg b k j 3; shi = Store.sr_seg b k j 4 } in
   s.cur <- next ();
   s
 
@@ -236,7 +261,7 @@ let delta_src (pd : Postings.dprop) ~rank =
       Array.iteri (fun j p -> if tf.(j) > 0 then ignore (Postings.positions_into p pos ps.(j))) pays;
       { n; things; tf; dl; pstart = ps; pos }
   in
-  let s = { kind = 1; rank; cur = None; next; ents = side true; runs_ents = side false } in
+  let s = { kind = 1; rank; cur = None; next; ents = side true; runs_ents = side false; raw = (fun () -> None); slo = 0; shi = max_int } in
   s.cur <- next ();
   s
 
@@ -244,46 +269,169 @@ let delta_src (pd : Postings.dprop) ~rank =
 let mem_src (terms : (string * ents) array) ~rank =
   let i = ref (-1) in
   let next () = incr i; if !i < Array.length terms then Some (fst terms.(!i)) else None in
-  let s = { kind = 0; rank; cur = None; next; ents = (fun () -> snd terms.(!i)); runs_ents = (fun () -> no_ents) } in
+  let s = { kind = 0; rank; cur = None; next; ents = (fun () -> snd terms.(!i)); runs_ents = (fun () -> no_ents); raw = (fun () -> None); slo = 0; shi = max_int } in
   s.cur <- next ();
   s
 
 (* ---- documents inverted in memory ---- *)
 
-(* the documents (thing, Postings.doc), in thing order: their terms sorted, each with its entries *)
-let invert (docs : (int * Postings.doc) array) =
-  let tab = Hashtbl.create 4096 in
-  Array.iter
-    (fun (e, (d : Postings.doc)) ->
-      Array.iteri
-        (fun i t ->
-          let o = match Hashtbl.find_opt tab t with Some o -> o | None -> let o = eout () in Hashtbl.add tab t o; o in
-          let p = d.pays.(i) in
-          if t = "" then push o ~norm:true e 0 (Postings.norm_dl p) [||] 0
-          else if Postings.is_word t then push o ~norm:false e 0 0 [||] 0
-          else begin
-            let tf, dl = Postings.tf_dl p in
-            let pos = Array.make tf 0 in
-            ignore (Postings.positions_into p pos 0);
-            push o ~norm:false e tf dl pos 0
-          end)
-        d.terms)
-    docs;
-  let ts = Array.of_seq (Seq.map (fun (t, (o : eout)) -> t, { n = o.on; things = Array.sub o.oe 0 o.on; tf = Array.sub o.otf 0 o.on; dl = Array.sub o.odl 0 o.on; pstart = Array.sub o.ops 0 (o.on + 1); pos = Array.sub o.opos 0 o.opn }) (Hashtbl.to_seq tab)) in
-  Array.sort (fun (a, _) (b, _) -> String.compare a b) ts;
-  ts
+(* A term a domain's inversion met: its entries so far, the document under way (its index, -1 before any) and the
+   words that gave it, each with its own entries (things alone). A word occurrence costs one lookup of its term, and
+   its word is most often the first of the term's few (compared physically first: the analyzer's cache gives the
+   same string for the same word). *)
+type tacc = { o : eout; mutable doc : int; mutable ws : (string * eout) list }
 
-(* the documents of things [es] (sorted), analysed on up to Bulk.domains domains: [texts e] gives e's values *)
-let analyse lang (es : int array) (texts : int -> string list) =
+(* strings hashed and compared as strings (the generic table compares them by the polymorphic compare) *)
+module SH = Hashtbl.Make (struct type t = string let equal = String.equal let hash (s : string) = Hashtbl.hash s end)
+
+(* the entry of thing e opened in o: tf 0, its positions to come *)
+let open_entry o e =
+  let i = o.on in
+  if i + 2 > Array.length o.ops then begin
+    let m = max (i + 2) (2 * Array.length o.ops) in
+    o.oe <- grow o.oe m; o.otf <- grow o.otf m; o.odl <- grow o.odl m; o.ops <- grow o.ops (m + 1)
+  end;
+  Array.unsafe_set o.oe i e;
+  Array.unsafe_set o.otf i 0;
+  o.on <- i + 1
+
+let add_pos o p =
+  if o.opn = Array.length o.opos then o.opos <- grow o.opos (o.opn + 1);
+  Array.unsafe_set o.opos o.opn p;
+  o.opn <- o.opn + 1;
+  let i = o.on - 1 in
+  Array.unsafe_set o.otf i (Array.unsafe_get o.otf i + 1)
+
+(* the open entry closed: its dl, where its positions end *)
+let close_entry o dl =
+  let i = o.on - 1 in
+  o.odl.(i) <- dl;
+  o.ops.(i + 1) <- o.opn;
+  o.osum <- o.osum + o.otf.(i)
+
+(* The documents of things [es] (sorted) analysed and inverted on up to Bulk.domains domains, [texts e] giving e's
+   values: each domain inverts a stretch of the things in its own table, each word occurrence going straight into its
+   term's list (no document built: the single-pass in-memory inversion of Zobel and Moffat 2006, section 5), and a
+   term's lists are joined in the stretches' order, so in thing order. *)
+let invert_texts lang (es : int array) (texts : int -> string list) =
   let n = Array.length es in
-  let docs = Array.make n (0, Postings.no_doc) in
-  let per = 256 in
-  Bulk.parallel ((n + per - 1) / per) (fun c ->
-      for i = c * per to min n ((c + 1) * per) - 1 do
+  let d = max 1 (min !Bulk.domains ((n + 255) / 256)) in
+  let parts = Array.make d [||] in
+  let t0 = clock () in
+  Bulk.parallel d (fun c ->
+      let lo = c * n / d and hi = (c + 1) * n / d in
+      let tab : tacc SH.t = SH.create (min 65536 ((16 * (hi - lo)) + 16)) in
+      let norm = eout () in
+      (* the terms of the document under way *)
+      let held = ref (Array.make 256 { o = norm; doc = -1; ws = [] }) and nh = ref 0 in
+      for i = lo to hi - 1 do
         let e = es.(i) in
-        match Postings.analyze lang (texts e) with Some d -> docs.(i) <- (e, d) | None -> docs.(i) <- (-1, Postings.no_doc)
-      done);
-  Array.of_list (List.filter (fun (e, _) -> e >= 0) (Array.to_list docs))
+        match texts e with
+        | [] -> ()
+        | vs ->
+          let vs = match vs with [ _ ] -> vs | _ -> List.sort String.compare vs in
+          let base = ref 0 and dl = ref 0 in
+          nh := 0;
+          List.iter
+            (fun v ->
+              let used =
+                Analyze.iter lang v (fun ~pos:p ~start:_ ~stop:_ ~term ~word ->
+                    if term <> "" then begin
+                      incr dl;
+                      let a =
+                        match SH.find_opt tab term with
+                        | Some a -> a
+                        | None -> let a = { o = eout_small (); doc = -1; ws = [] } in SH.add tab term a; a
+                      in
+                      if a.doc <> i then begin
+                        a.doc <- i;
+                        open_entry a.o e;
+                        if !nh = Array.length !held then (let b = Array.make (2 * !nh) a in Array.blit !held 0 b 0 !nh; held := b);
+                        Array.unsafe_set !held !nh a;
+                        incr nh
+                      end;
+                      add_pos a.o (!base + p);
+                      if word <> "" then begin
+                        let rec find = function
+                          | (w, wo) :: _ when w == word || String.equal w word -> wo
+                          | _ :: r -> find r
+                          | [] -> let wo = eout_word () in a.ws <- (word, wo) :: a.ws; wo
+                        in
+                        let wo = find a.ws in
+                        if wo.on = 0 || wo.oe.(wo.on - 1) <> e then add_thing wo e
+                      end
+                    end)
+              in
+              base := !base + used + Postings.gap)
+            vs;
+          open_entry norm e;
+          close_entry norm !dl;
+          norm.osum <- norm.osum + !dl;
+          for k = 0 to !nh - 1 do close_entry (Array.unsafe_get !held k).o !dl done
+      done;
+      (* the stretch's keys (the norm's "", its terms, its words' keys) sorted, here, in parallel *)
+      let ks = ref (if norm.on > 0 then [ "", norm ] else []) in
+      SH.iter (fun t a -> ks := (t, a.o) :: !ks; List.iter (fun (w, wo) -> ks := (Postings.word_key w t, wo) :: !ks) a.ws) tab;
+      let ks = Array.of_list !ks in
+      Array.sort (fun (a, _) (b, _) -> String.compare a b) ks;
+      parts.(c) <- ks);
+  let t1 = clock () in
+  (* every key once, its stretches' lists in their order: the sorted stretches merged *)
+  let heads = Array.make d 0 and keys = ref [] in
+  let go = ref true in
+  while !go do
+    let best = ref "" and some = ref false in
+    for c = 0 to d - 1 do
+      if heads.(c) < Array.length parts.(c) then begin
+        let k = fst parts.(c).(heads.(c)) in
+        if (not !some) || String.compare k !best < 0 then (best := k; some := true)
+      end
+    done;
+    if not !some then go := false
+    else begin
+      let os = ref [] in
+      for c = d - 1 downto 0 do
+        if heads.(c) < Array.length parts.(c) && String.equal (fst parts.(c).(heads.(c))) !best then begin
+          os := snd parts.(c).(heads.(c)) :: !os;
+          heads.(c) <- heads.(c) + 1
+        end
+      done;
+      keys := (!best, !os) :: !keys
+    end
+  done;
+  let ts = Array.of_list (List.rev !keys) in
+  let t2 = clock () in
+  let join (t, os) =
+    (* a word's lists hold things alone: their tf, dl and position starts 0 *)
+    List.iter (fun o -> if Array.length o.otf < o.on then (o.otf <- Array.make o.on 0; o.odl <- Array.make o.on 0; o.ops <- Array.make (o.on + 1) 0)) os;
+    let n = List.fold_left (fun n (o : eout) -> n + o.on) 0 os and np = List.fold_left (fun n (o : eout) -> n + o.opn) 0 os in
+    match os with
+    | [ o ] ->
+      (* one stretch: its arrays as they are, cut to their length *)
+      let cut a k = if Array.length a = k then a else Array.sub a 0 k in
+      t, { n; things = cut o.oe n; tf = cut o.otf n; dl = cut o.odl n; pstart = cut o.ops (n + 1); pos = cut o.opos np }
+    | _ ->
+      let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 and pstart = Array.make (n + 1) 0 and pos = Array.make np 0 in
+      let k = ref 0 and q = ref 0 in
+      List.iter
+        (fun (o : eout) ->
+          Array.blit o.oe 0 things !k o.on;
+          Array.blit o.otf 0 tf !k o.on;
+          Array.blit o.odl 0 dl !k o.on;
+          Array.blit o.opos 0 pos !q o.opn;
+          for i = 0 to o.on - 1 do pstart.(!k + i + 1) <- !q + o.ops.(i + 1) done;
+          k := !k + o.on;
+          q := !q + o.opn)
+        os;
+      t, { n; things; tf; dl; pstart; pos }
+  in
+  (* the joins on the domains, a stretch of keys each *)
+  let m = Array.length ts in
+  let r = Array.make m ("", no_ents) in
+  let per = 4096 in
+  Bulk.parallel ((m + per - 1) / per) (fun c -> for i = c * per to min m ((c + 1) * per) - 1 do r.(i) <- join ts.(i) done);
+  say "inversion of %d documents: %.0f ms analysed, %.0f ms keys merged, %.0f ms lists joined" n ((t1 -. t0) *. 1000.) ((t2 -. t1) *. 1000.) ((clock () -. t2) *. 1000.);
+  r
 
 (* ---- the copy: one term's entries from every source ---- *)
 
@@ -377,7 +525,9 @@ let holds (b : Store.base) p lang =
 
 (* The search sections of the run a merge writes: [src] the runs it takes (newest first), [bottom] when they are all
    the view's, [bulk] a large group's facts. Returns the parts a and t (their spools under [dir]). *)
+
 let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk : Bulk.t) =
+  let t_start = clock () in
   let pa = part disk (Filename.concat dir (name ^ ".search-a.tmp")) and pt = part disk (Filename.concat dir (name ^ ".search-t.tmp")) in
   let np = Schema.count v.schema in
   List.iter
@@ -401,7 +551,10 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           (* the copy: every source's cursors, newest first *)
           let srcs = ref [] in
           if Array.length bulk_es > 0 then begin
-            srcs := mem_src (invert (analyse lang bulk_es bulk_texts)) ~rank:0 :: !srcs
+            let t0 = clock () in
+            let inv = invert_texts lang bulk_es bulk_texts in
+            say "property %d: %d documents analysed and inverted in %.0f ms" p (Array.length bulk_es) ((clock () -. t0) *. 1000.);
+            srcs := mem_src inv ~rank:0 :: !srcs
           end;
           (match Store.delta_search v p with Some pd -> srcs := delta_src pd ~rank:1 :: !srcs | None -> ());
           Array.iteri
@@ -421,15 +574,25 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
             | None -> go := false
             | Some t ->
               let at = Array.of_list (List.filter (fun s -> s.cur = Some t) (Array.to_list srcs)) in
-              let ss = Array.map (fun s -> s, s.ents (), if s.kind = 1 then s.runs_ents () else no_ents) at in
-              clear oa;
-              clear ot;
-              merge_term ~norm:(t = "") ~bottom ss oa ot;
-              if oa.on > 0 then (encode oa ba; seg_term wa t ~n:oa.on ~sum:oa.osum ~lo:oa.oe.(0) ~hi:oa.oe.(oa.on - 1) ba);
-              if ot.on > 0 then (encode ot bt; seg_term wt t ~n:ot.on ~sum:ot.osum ~lo:ot.oe.(0) ~hi:ot.oe.(ot.on - 1) bt);
+              (match at with
+               | [| s |] when s.kind = 2 || (s.kind = 3 && not bottom) -> (
+                 (* the term in one run's segment alone: no other place has an entry of it, so its entries are the
+                    new run's as they are (an addition stays one, a retraction too): its bytes copied, no decoding *)
+                 match s.raw () with
+                 | Some (l, n, sum) -> seg_raw (if s.kind = 2 then wa else wt) t ~n ~sum ~lo:s.slo ~hi:s.shi l (Bytes.length l)
+                 | None -> ())
+               | _ ->
+                 let ss = Array.map (fun s -> s, s.ents (), if s.kind = 1 then s.runs_ents () else no_ents) at in
+                 clear oa;
+                 clear ot;
+                 merge_term ~norm:(t = "") ~bottom ss oa ot;
+                 let word = Postings.is_word t in
+                 if oa.on > 0 then (encode ~word oa ba; seg_term wa t ~n:oa.on ~sum:oa.osum ~lo:oa.oe.(0) ~hi:oa.oe.(oa.on - 1) ba);
+                 if ot.on > 0 then (encode ~word ot bt; seg_term wt t ~n:ot.on ~sum:ot.osum ~lo:ot.oe.(0) ~hi:ot.oe.(ot.on - 1) bt));
               Array.iter (fun s -> s.cur <- s.next ()) at
           done;
           let sa = seg_finish wa and st = seg_finish wt in
+          say "property %d: copied from %d sources, %d terms, in %.0f ms (since the build's start)" p (Array.length srcs) sa.terms ((clock () -. t_start) *. 1000.);
           pa.props <- (p, Analyze.code lang, [ sa ]) :: pa.props;
           pt.props <- (p, Analyze.code lang, [ st ]) :: pt.props
         end
@@ -440,37 +603,34 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           let old = Array.of_list (List.sort_uniq compare !es) in
           let all = Array.of_list (List.sort_uniq compare (Array.to_list old @ Array.to_list bulk_es)) in
           let texts e = Store.field_texts v e p @ bulk_texts e in
+          (* chunks of [chunk_bytes] bytes of text at most (a document alone past it): each inverted in memory, a
+             segment *)
           let segs = ref [] and i = ref 0 in
-          let per = 4096 in
-          let pending = ref [] and entries = ref 0 in
-          let cut () =
-            if !pending <> [] then begin
-              let docs = Array.of_list (List.concat (List.rev !pending)) in
-              let ts = invert docs in
-              let w = segw pa.sp in
-              let b = Buffer.create 65536 in
-              Array.iter
-                (fun (t, (x : ents)) ->
+          let w = Buffer.create 65536 in
+          while !i < Array.length all do
+            let j = ref !i and bytes = ref 0 and held = Hashtbl.create 1024 in
+            while !j < Array.length all && (!j = !i || !bytes < !chunk_bytes) do
+              let x = texts all.(!j) in
+              List.iter (fun t -> bytes := !bytes + String.length t) x;
+              Hashtbl.replace held all.(!j) x;
+              incr j
+            done;
+            let ts = invert_texts lang (Array.sub all !i (!j - !i)) (fun e -> Option.value (Hashtbl.find_opt held e) ~default:[]) in
+            let sg = segw pa.sp in
+            Array.iter
+              (fun (t, (x : ents)) ->
+                if x.n > 0 then begin
                   let o = { on = x.n; oe = x.things; otf = x.tf; odl = x.dl; ops = x.pstart; opn = Array.length x.pos; opos = x.pos; osum = 0 } in
                   let sum = ref 0 in
-                  for j = 0 to x.n - 1 do sum := !sum + if t = "" then x.dl.(j) else x.tf.(j) done;
-                  encode o b;
-                  seg_term w t ~n:x.n ~sum:!sum ~lo:x.things.(0) ~hi:x.things.(x.n - 1) b)
-                ts;
-              segs := seg_finish w :: !segs;
-              pending := [];
-              entries := 0
-            end
-          in
-          while !i < Array.length all do
-            let es = Array.sub all !i (min per (Array.length all - !i)) in
-            let docs = analyse lang es texts in
-            pending := Array.to_list docs :: !pending;
-            Array.iter (fun (_, (d : Postings.doc)) -> entries := !entries + Array.length d.terms) docs;
-            if !entries >= !chunk_entries then cut ();
-            i := !i + per
+                  for k = 0 to x.n - 1 do sum := !sum + if t = "" then x.dl.(k) else x.tf.(k) done;
+                  encode ~word:(Postings.is_word t) o w;
+                  seg_term sg t ~n:x.n ~sum:!sum ~lo:x.things.(0) ~hi:x.things.(x.n - 1) w
+                end)
+              ts;
+            segs := seg_finish sg :: !segs;
+            say "property %d: rebuilt %d documents (%d bytes) into a segment" p (!j - !i) !bytes;
+            i := !j
           done;
-          cut ();
           pa.props <- (p, Analyze.code lang, List.rev !segs) :: pa.props
         end
       end)

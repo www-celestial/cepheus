@@ -3243,7 +3243,7 @@ let part_list b k t =
   let ls = ref [] in
   for j = sr_segments b k - 1 downto 0 do
     match sr_term b k j t with
-    | Some (_, _, off, len) -> ls := Postings.decode_list (read_bytes b off len) 0 len :: !ls
+    | Some (_, _, off, len) -> ls := Postings.decode_list ~word:(Postings.is_word t) (read_bytes b off len) 0 len :: !ls
     | None -> ()
   done;
   match !ls with

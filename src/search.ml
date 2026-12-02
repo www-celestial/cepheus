@@ -116,15 +116,9 @@ let of_facts ?stop (v : Store.view) p lang w =
       let es = ref [] in
       Store.iter_holders v p (fun e -> es := e :: !es);
       let es = Array.of_list (List.sort_uniq compare !es) in
-      let docs =
-        Array.of_list
-          (List.filter_map
-             (fun e ->
-               (match stop with Some s when e land 255 = 0 -> Query.check s | _ -> ());
-               Option.map (fun d -> e, d) (Postings.analyze lang (Store.field_texts v e p)))
-             (Array.to_list es))
-      in
-      let ts = Sbuild.invert docs in
+      (* the question's time looked at every 256 things *)
+      let texts e = (match stop with Some s when e land 255 = 0 -> Query.check s | _ -> ()); Store.field_texts v e p in
+      let ts = Sbuild.invert_texts lang es texts in
       let tab = Hashtbl.create (Array.length ts) in
       Array.iter (fun (t, x) -> Hashtbl.replace tab t x) ts;
       let ws = Array.of_list (List.filter_map (fun (t, _) -> if Postings.is_word t then Some (Postings.word_parts t) else None) (Array.to_list ts)) in
