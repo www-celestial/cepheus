@@ -482,6 +482,37 @@ let disk_run seed =
 
 (* ---- the threats: a huge text, long words, bad bytes, Unicode's tricks, a flood of terms, queries that explode ---- *)
 
+(* the streamed copy's codec against the arrays': a list written entry by entry (Sbuild.lw) is the bytes
+   Postings.encode_list writes, and a cursor over those bytes (Sbuild.coded_cur) gives its entries back *)
+let stream_codec () =
+  let r = Rng.make 99 in
+  for case = 1 to 300 do
+    let n = if Rng.bool r then Rng.int r 6 else Rng.int r 700 in
+    let word = Rng.int r 4 = 0 and norm = Rng.int r 4 = 0 in
+    let things = Array.make n 0 in
+    let e = ref (Rng.int r 100) in
+    for i = 0 to n - 1 do e := !e + 1 + Rng.int r (if Rng.bool r then 3 else 5000); things.(i) <- !e done;
+    let tf = Array.init n (fun _ -> if word || norm then 0 else 1 + Rng.int r 5) in
+    let dl = Array.init n (fun i -> if word then 0 else tf.(i) + Rng.int r 300) in
+    let pos = Array.init n (fun i -> let p = ref (Rng.int r 10) in Array.init tf.(i) (fun _ -> let x = !p in p := !p + 1 + Rng.int r 40; x)) in
+    let b = Buffer.create 64 in
+    Postings.encode_list ~word b n ~thing:(Array.get things) ~tf:(Array.get tf) ~dl:(Array.get dl) ~pos:(fun i j -> pos.(i).(j));
+    let o = Sbuild.lw ~word ~norm in
+    for i = 0 to n - 1 do Sbuild.lw_add o things.(i) tf.(i) dl.(i) pos.(i) done;
+    let b2 = Buffer.create 64 in
+    Sbuild.lw_bytes o b2;
+    C.check (n = 0 || Buffer.contents b = Buffer.contents b2) "stream codec %d: %d entries (word %b): the same bytes as encode_list" case n word;
+    let bytes = Buffer.to_bytes b in
+    let c = Sbuild.coded_cur ~word bytes (Bytes.length bytes) in
+    let ok = ref true and i = ref 0 in
+    while c.has do
+      if !i >= n || c.e <> things.(!i) || c.tf <> tf.(!i) || c.dl <> dl.(!i) || Array.sub c.ps 0 c.tf <> pos.(!i) then ok := false;
+      incr i;
+      c.adv ()
+    done;
+    C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n
+  done
+
 let threats () =
   let db = fork empty in
   let[@warning "-8"] [ note ] = ok (declare db [ prop "t/note" Ttext ]) in
@@ -550,6 +581,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin stream_codec (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"
