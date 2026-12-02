@@ -168,6 +168,50 @@ let off e =
   ignore (ok (define e.db [ Dl.el e.d ]));
   C.check (n_facts (view e.db) e.d.sub_class_of > 0) "defined again: classified again"
 
+(* ---- an ontology as an RDF load leaves it ---- *)
+
+(* the facts Cepheus_rdf writes for a Turtle ontology: each IRI a thing with rdf/iri, the triples as loaded in the
+   loader's properties (rdf/<predicate IRI>), the OWL vocabulary mapped to owl/ facts, every rdf:type an owl/Type:
+   blank nodes are anonymous (a labelled one too), declarations (rdf:type owl:Class, owl:NamedIndividual,
+   owl:Restriction) are no class assertions *)
+let rdf_load () =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  let o = d.owl in
+  let owl = "http://www.w3.org/2002/07/owl#" and ex = "http://example.org/med#" in
+  let[@warning "-8"] [ iri; raw_onp; raw_type; part ] =
+    ok (declare db [ prop ~many:true "rdf/iri" Ttext; prop ~many:true ("rdf/" ^ owl ^ "onProperty") Tlink;
+                     prop ~many:true "rdf/http://www.w3.org/1999/02/22-rdf-syntax-ns#type" Tlink; prop ~many:true "rdf/http://example.org/med#partOf" Tlink ])
+  in
+  let names = [ ex ^ "Heart"; ex ^ "Organ"; ex ^ "Endocardium"; owl ^ "Class"; owl ^ "Restriction"; owl ^ "NamedIndividual"; ex ^ "e1"; "_:f00d:r2"; ex ^ "partOf" ] in
+  let r = ok (write db (List.mapi (fun i n -> Add (-(i + 1), iri, Text n)) names)) in
+  let t n = thing r (-(1 + Option.get (List.find_index (( = ) n) names))) in
+  let heart = t (ex ^ "Heart") and organ = t (ex ^ "Organ") and endo = t (ex ^ "Endocardium") and cls = t (owl ^ "Class")
+  and restr = t (owl ^ "Restriction") and ni = t (owl ^ "NamedIndividual") and e1 = t (ex ^ "e1") and r2 = t "_:f00d:r2" in
+  (* Endocardium ⊑ ∃partOf.Heart through a blank node (no IRI) and Heart ⊑ ∃partOf.Organ through a labelled one *)
+  let r =
+    ok (write db
+          ([ Add (heart, o.sub_class_of, Link r2); Add (r2, o.on_property, Link part); Add (r2, o.some_values_from, Link organ);
+             Add (r2, raw_onp, Link (t (ex ^ "partOf"))); Add (r2, o.type_, Link restr); Add (r2, raw_type, Link restr);
+             Add (-1, o.on_property, Link part); Add (-1, o.some_values_from, Link heart); Add (-1, raw_onp, Link (t (ex ^ "partOf")));
+             Add (-1, o.type_, Link restr); Add (-1, raw_type, Link restr); Add (endo, o.sub_class_of, Link (-1));
+             Add (e1, o.type_, Link ni); Add (e1, o.type_, Link endo) ]
+           @ List.concat_map (fun c -> [ Add (c, o.type_, Link cls); Add (c, raw_type, Link cls) ]) [ heart; organ; endo ]))
+  in
+  let blank = thing r (-1) in
+  ignore (ok (define db [ Dl.el d ]));
+  let v = view db in
+  C.check (values v endo d.sub_class_of = []) "rdf: Endocardium's subsumers are no blank nodes";
+  C.check (values v heart d.sub_class_of = []) "rdf: a labelled blank node is anonymous";
+  C.check (n_facts v d.sub_class_of = 0 && values v blank d.sub_class_of = [] && values v r2 d.sub_class_of = []) "rdf: no subsumption of a blank node";
+  C.check (List.sort compare (values v e1 d.type_) = [ Link endo ]) "rdf: e1 is an Endocardium, its declaration no type";
+  C.check (values v heart d.type_ = [] && values v cls d.type_ = []) "rdf: a declared class is no individual";
+  (* the realisation of a later group skips declarations too *)
+  let r = ok (write db [ Add (-1, iri, Text (ex ^ "e2")); Add (-1, o.type_, Link ni); Add (-1, o.type_, Link heart); Add (-2, iri, Text (ex ^ "Lung")); Add (-2, o.type_, Link cls) ]) in
+  let v = view db in
+  C.check (values v (thing r (-1)) d.type_ = [ Link heart ] && values v (thing r (-1)) d.direct_type = [ Link heart ]) "rdf: e2, written later, is a Heart only";
+  C.check (values v (thing r (-2)) d.type_ = []) "rdf: Lung, declared later, is no individual"
+
 (* ---- random ontologies and data, group by group, against a saturation of everything from scratch ---- *)
 
 (* the reference: the whole view read again (axioms and data), saturated together (El_sat with the individuals'
@@ -469,6 +513,8 @@ let () =
   let rounds = try int_of_string (Sys.getenv "EL_KILLS") with _ -> 5 in
   section (Printf.sprintf "el: kill -9 during a classification change, %d rounds" rounds);
   kills rounds;
+  section "el: an ontology as an RDF load leaves it (blank nodes, declarations)";
+  rdf_load ();
   section "el: the taxonomy on 4 domains, chunks of 3 classes, against 1";
   taxonomy_domains 200;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in

@@ -84,6 +84,33 @@ the finding is a: Disease, Endocarditis, HeartDisease, Inflammation; most specif
   rule derived would come with its own proof.
 - The finding written after was **realised in its own group**: its four types, and its most specific one.
 
+**The same ontology beside a giant.** In OWL's functional syntax, the form Protégé saves and ELK, HermiT and
+Konclude read, the ontology above is these axioms:
+
+```text
+Prefix(:=<http://example.org/med#>)
+Ontology(<http://example.org/med>
+SubClassOf(:Heart :Organ)
+SubClassOf(:Inflammation :Disease)
+SubClassOf(:Endocardium ObjectSomeValuesFrom(:partOf :Heart))
+EquivalentClasses(:HeartDisease ObjectIntersectionOf(:Disease ObjectSomeValuesFrom(:findingSite :Heart)))
+SubClassOf(:Endocarditis :Inflammation)
+SubClassOf(:Endocarditis ObjectSomeValuesFrom(:findingSite :Endocardium))
+TransitiveObjectProperty(:partOf)
+SubObjectPropertyOf(ObjectPropertyChain(:findingSite :partOf) :findingSite)
+ClassAssertion(:Endocarditis :finding)
+)
+```
+
+ELK 0.6.0, through the OWL API 5.1.20 as Protégé runs it, classifies it the same: Endocarditis ⊑ Disease,
+HeartDisease, Inflammation; HeartDisease ⊑ Disease; Inflammation ⊑ Disease; Heart ⊑ Organ; and the finding has the
+same four types (the harness of the [benchmarks](benchmarks.md#the-el-reasoner-2026-12-02) compared the two outputs
+line by line). The 16 facts of the justification are six of these axioms: the two of Endocarditis, the one of
+Endocardium, the definition of HeartDisease, the chain, and Inflammation ⊑ Disease; Heart ⊑ Organ and the
+transitivity of partOf are not needed. The difference is where the ontology lives: for ELK, an object in a program's
+memory, loaded from its file at each start; in Cepheus, facts of a database, classified in the group that changed
+them, its classification read as facts by any question and kept in the journal.
+
 ## The vocabulary
 
 The reasoner reads the facts of [`Cepheus.Owl`](rules.md#the-vocabulary)'s vocabulary, asserted or derived by any

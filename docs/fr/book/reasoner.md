@@ -94,6 +94,35 @@ the finding is a: Disease, Endocarditis, HeartDisease, Inflammation; most specif
 - Le finding (la constatation sur un patient) écrit ensuite a été **réalisé dans son propre groupe** : ses quatre
   types, et son type le plus spécifique.
 
+**La même ontologie à côté d'un géant.** Dans la syntaxe fonctionnelle d'OWL (functional syntax), la forme
+qu'enregistre Protégé (l'éditeur d'ontologies le plus répandu) et que lisent ELK, HermiT et Konclude, l'ontologie
+ci-dessus est ces axiomes :
+
+```text
+Prefix(:=<http://example.org/med#>)
+Ontology(<http://example.org/med>
+SubClassOf(:Heart :Organ)
+SubClassOf(:Inflammation :Disease)
+SubClassOf(:Endocardium ObjectSomeValuesFrom(:partOf :Heart))
+EquivalentClasses(:HeartDisease ObjectIntersectionOf(:Disease ObjectSomeValuesFrom(:findingSite :Heart)))
+SubClassOf(:Endocarditis :Inflammation)
+SubClassOf(:Endocarditis ObjectSomeValuesFrom(:findingSite :Endocardium))
+TransitiveObjectProperty(:partOf)
+SubObjectPropertyOf(ObjectPropertyChain(:findingSite :partOf) :findingSite)
+ClassAssertion(:Endocarditis :finding)
+)
+```
+
+ELK 0.6.0, par l'OWL API 5.1.20 (la bibliothèque Java par laquelle Protégé appelle les reasoners), la classifie de la
+même façon : Endocarditis ⊑ Disease, HeartDisease, Inflammation ; HeartDisease ⊑ Disease ; Inflammation ⊑ Disease ;
+Heart ⊑ Organ ; et le finding a les quatre mêmes types (le harness des [benchmarks](benchmarks.md#the-el-reasoner-2026-12-02),
+les scripts qui font tourner les géants, a comparé les deux sorties ligne à ligne). Les 16 faits de la justification
+sont six de ces axiomes : les deux d'Endocarditis, celui d'Endocardium, la définition de HeartDisease, la chaîne, et
+Inflammation ⊑ Disease ; Heart ⊑ Organ et la transitivité de partOf ne servent pas. La différence est là où vit
+l'ontologie : pour ELK, un objet dans la mémoire d'un programme, chargé depuis son fichier à chaque démarrage ; dans
+Cepheus, des faits d'une base, classés dans le groupe qui les a changés, sa classification lue comme des faits par
+n'importe quelle question et gardée dans le journal.
+
 ## Le vocabulaire
 
 Le reasoner lit les faits du vocabulaire de [`Cepheus.Owl`](rules.md#the-vocabulary), affirmés ou dérivés par

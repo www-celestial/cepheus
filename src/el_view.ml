@@ -10,7 +10,13 @@
    A thing in a class position is a named class, unless it is anonymous: it has a defining fact (owl/IntersectionOf,
    owl/UnionOf, owl/OneOf, owl/ComplementOf, owl/OnProperty) and no fact outside the owl/ vocabulary (no name, no
    IRI). An anonymous thing is read as its expression wherever it is named; a named one with a definition is
-   equivalent to it (OWL's RDF mapping: the class and the expression are one set). *)
+   equivalent to it (OWL's RDF mapping: the class and the expression are one set).
+
+   An ontology loaded from RDF (Cepheus_rdf) is read the same: the loader's own properties (its vocabulary, and the
+   triples of the OWL, RDF and RDFS predicates as loaded, which the owl/ facts say again) name nothing, rdf/iri names
+   when it holds an IRI (a blank node's is "_:..."); so a blank node is anonymous, a class with an IRI is named. Its rdf:type triples are owl/Type facts: one whose class is of the OWL, RDF or RDFS
+   vocabulary (owl:Class, owl:ObjectProperty, owl:NamedIndividual, owl:Axiom, ...) declares an entity and is no class
+   assertion: the reasoner skips it. *)
 
 let reasoner_prop = "dl/Reasoner"
 let el = "el"
@@ -59,7 +65,21 @@ type vocab = {
   out_type : int;
   out_direct_type : int;
   owl_props : (int, unit) Hashtbl.t;  (* every owl/ property: the ontology's own facts *)
+  iri : int;  (* rdf/iri, when the RDF loader's vocabulary is declared, else -1 *)
+  loader : (int, unit) Hashtbl.t;  (* the RDF loader's own properties ([loader_property]): they name nothing *)
 }
+
+(* the namespaces of the OWL, RDF and RDFS vocabularies *)
+let w3c = [ "http://www.w3.org/2002/07/owl#"; "http://www.w3.org/1999/02/22-rdf-syntax-ns#"; "http://www.w3.org/2000/01/rdf-schema#" ]
+
+(* a property the RDF loader keeps for itself, by its name: its own vocabulary (rdf/predicate, rdf/kind, ...: a
+   word, no IRI) and the triples of the OWL, RDF and RDFS predicates as loaded (rdf/<their IRI>, with a suffix of
+   their objects' kind), which the owl/ facts say again; the triples of every other predicate (rdf/<its IRI>) are
+   data. rdf/iri is apart: it names a thing when it holds an IRI *)
+let loader_property name =
+  String.starts_with ~prefix:"rdf/" name && name <> "rdf/iri"
+  && (let rest = String.sub name 4 (String.length name - 4) in
+      (not (String.contains rest ':')) || List.exists (fun ns -> String.starts_with ~prefix:ns rest) w3c)
 
 let find_builtin (v : Store.view) builtin s =
   match Store.word v (Value.Text s) with
@@ -85,10 +105,11 @@ and vocab_ (v : Store.view) =
     | Some thing, Some nothing -> (
       try
         (* every owl/ property: Owl's vocabulary and the reasoner's extra inputs (Owl itself is above Reason) *)
-        let owl_props = Hashtbl.create 64 in
+        let owl_props = Hashtbl.create 64 and loader = Hashtbl.create 64 in
         for p = 0 to Schema.count v.schema - 1 do
           match Schema.find v.schema p with
-          | Some d when String.length d.name > 4 && String.sub d.name 0 4 = "owl/" -> Hashtbl.replace owl_props p ()
+          | Some d when String.starts_with ~prefix:"owl/" d.name -> Hashtbl.replace owl_props p ()
+          | Some d when loader_property d.name -> Hashtbl.replace loader p ()
           | _ -> ()
         done;
         let outs = Array.of_list (List.map p outputs) in
@@ -103,7 +124,7 @@ and vocab_ (v : Store.view) =
             equivalent_property = need "owl/EquivalentProperty"; transitive = need "owl/Transitive"; chain_of = need "owl/ChainOf";
             first = need "owl/First"; second = need "owl/Second"; reflexive = p "owl/Reflexive"; has_self = p "owl/HasSelf"; thing;
             nothing; outs; out_sub = outs.(0); out_direct = outs.(1); out_equiv = outs.(2); out_type = outs.(3);
-            out_direct_type = outs.(4); owl_props }
+            out_direct_type = outs.(4); owl_props; iri = p "rdf/iri"; loader }
       with Not_found -> None)
     | _ -> None)
 
@@ -130,12 +151,33 @@ let is_output (v : Store.view) p =
 
 (* ---- the ontology of a view ---- *)
 
-(* a thing with a defining fact and no fact outside the owl/ vocabulary: an expression, not a named class *)
+(* does a fact of property p, value word w, name its thing: a fact outside the owl/ vocabulary, the reasoner's
+   outputs and the RDF loader's own properties; rdf/iri when it holds an IRI, not a blank node's label *)
+let names (v : Store.view) (o : vocab) p w =
+  if p = o.iri then (match Store.value v Value.Ttext w with Value.Text s -> not (String.starts_with ~prefix:"_:" s) | _ -> true)
+  else not (Hashtbl.mem o.owl_props p || Array.mem p o.outs || Hashtbl.mem o.loader p)
+
+(* is c a class of the OWL, RDF or RDFS vocabulary (by its rdf/iri): a type of it declares, it asserts nothing *)
+let declaration (v : Store.view) (o : vocab) c =
+  o.iri >= 0 && c <> o.thing && c <> o.nothing
+  && (let r = ref false in
+      Store.iter_values v c o.iri (fun w ->
+          match Store.value v Value.Ttext w with
+          | Value.Text s -> if List.exists (fun ns -> String.starts_with ~prefix:ns s) w3c then r := true
+          | _ -> ());
+      !r)
+
+(* the same, remembered for the classes of one read *)
+let declarations (v : Store.view) (o : vocab) =
+  let h = Hashtbl.create 16 in
+  fun c -> match Hashtbl.find_opt h c with Some b -> b | None -> let b = declaration v o c in Hashtbl.replace h c b; b
+
+(* a thing with a defining fact and no fact that names it: an expression, not a named class *)
 let is_anonymous (v : Store.view) (o : vocab) x =
   let def = ref false and own = ref false in
-  Store.iter_facts v x (fun p _ ->
+  Store.iter_facts v x (fun p w ->
       if p = o.intersection_of || p = o.union_of || p = o.one_of || p = o.complement_of || p = o.on_property then def := true
-      else if not (Hashtbl.mem o.owl_props p) && not (Array.mem p o.outs) then own := true);
+      else if names v o p w then own := true);
   !def && not !own
 
 type read = {
@@ -169,12 +211,17 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
     | Some (Some b) -> b
     | Some None ->
       let own = ref false in
-      Store.iter_facts v x (fun p _ -> if (not (defining p)) && (not (Hashtbl.mem o.owl_props p)) && not (Array.mem p o.outs) then own := true);
+      Store.iter_facts v x (fun p w -> if (not (defining p)) && names v o p w then own := true);
       Hashtbl.replace anon x (Some (not !own));
       not !own
   in
   let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
-  let role p = if is_link p then (Hashtbl.replace roles p (); true) else false in
+  (* an object property of the ontology: a property of links, not of the owl/ vocabulary, the reasoner's or the RDF
+     loader's own *)
+  let role p =
+    if is_link p && not (Hashtbl.mem o.owl_props p || Hashtbl.mem o.loader p || Array.mem p o.outs) then (Hashtbl.replace roles p (); true)
+    else false
+  in
   (* an expression's class and the defining facts it reads *)
   let rec cls depth facts x : El_ast.cls =
     if x = o.thing then Thing
@@ -245,8 +292,14 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
           end))
     [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ];
   (* the properties: descriptions and chains *)
+  (* a description names its property only with an axiom (an RDF load describes every predicate it meets) *)
+  let has_axiom d =
+    List.exists
+      (fun q -> q >= 0 && (try Store.iter_values v d q (fun _ -> raise_notrace Exit); false with Exit -> true))
+      [ o.sub_property_of; o.equivalent_property; o.transitive; o.reflexive; o.domain; o.range ]
+  in
   Store.iter_prop v o.property (fun d p ->
-      if role p then begin
+      if has_axiom d && role p then begin
         let f q w = (d, q, w) in
         let base = (d, o.property, p) in
         List.iter (fun q -> if role q then add (El_ast.Role_sub (p, q)) [ base; f o.sub_property_of q ]) (values d o.sub_property_of);
@@ -262,10 +315,11 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
         add (El_ast.Chain ([ p1; p2 ], s)) [ (ch, o.chain_of, s); (ch, o.first, p1); (ch, o.second, p2) ]
       | _ -> ());
   let classified = Hashtbl.copy named in
+  let declaration = declarations v o in
   if not abox then begin
     let seen = Hashtbl.create 64 in
     Store.iter_prop v o.type_ (fun _ c ->
-        if c <> o.thing && c <> o.nothing && not (Hashtbl.mem seen c) then begin
+        if c <> o.thing && c <> o.nothing && not (Hashtbl.mem seen c) && not (declaration c) then begin
           Hashtbl.replace seen c ();
           (* a named class only the data names is no class of the ontology: not classified (its individuals get it
              as a type, and what ⊤ gets) *)
@@ -291,7 +345,7 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
      group's realisation finds them *)
   let individuals = Hashtbl.create 1024 in
   Store.iter_prop v o.type_ (fun x c ->
-      if c <> o.thing && mine x then begin
+      if c <> o.thing && mine x && not (declaration c) then begin
         Hashtbl.replace individuals x ();
         let cc, fc = cl c in
         add (El_ast.Inst (x, cc)) ((x, o.type_, c) :: fc)
@@ -427,7 +481,8 @@ let base ~caps ~threads v o =
 let all_individuals (v : Store.view) (o : vocab) (b : base) =
   let h = Hashtbl.create 1024 in
   let add x = if not (Hashtbl.mem b.tb.nominals x) then Hashtbl.replace h x () in
-  Store.iter_prop v o.type_ (fun x _ -> add x);
+  let declaration = declarations v o in
+  Store.iter_prop v o.type_ (fun x c -> if not (declaration c) then add x);
   List.iter (fun p -> Store.iter_prop v p (fun x y -> add x; add y)) [ o.same_as; o.different_from ];
   Hashtbl.iter (fun p () -> Store.iter_prop v p (fun x y -> add x; add y)) b.tb.roles;
   h
@@ -464,12 +519,13 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
   Array.iteri (fun i x -> Hashtbl.replace idx x i) inds;
   let unknown = Array.make (Array.length inds) [] in
   let unknown_of = unknown in
+  let declaration = declarations v o in
   let types =
     Array.map
       (fun x ->
         let l = ref [] in
         Store.iter_values v x o.type_ (fun c ->
-            if c <> o.thing then
+            if c <> o.thing && not (declaration c) then
               let cls =
                 match Hashtbl.find_opt b.tb.nodes c with
                 | Some e -> e
@@ -555,7 +611,8 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
         (* a thing is an individual while it has a type, an equality or a fact of the ontology's properties *)
         let any = ref false in
         let some p = if not !any then (Store.iter_values v x p (fun _ -> any := true); if not !any then Store.iter_things v p x (fun _ -> any := true)) in
-        List.iter some [ o.type_; o.same_as; o.different_from ];
+        Store.iter_values v x o.type_ (fun c -> if not (declaration c) then any := true);
+        List.iter some [ o.same_as; o.different_from ];
         Hashtbl.iter (fun p () -> some p) b.tb.roles;
         let ts = if !any then List.sort_uniq compare ts else [] in
         List.iter (fun c -> res := (x, o.out_type, c) :: !res) ts;
@@ -660,7 +717,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
             let touched = ref [] in
             Array.iter
               (fun (ch : Group.change) ->
-                if ch.p = o.type_ then touched := ch.e :: !touched
+                if ch.p = o.type_ then (match ch.v with Value.Link c when declaration v o c -> () | _ -> touched := ch.e :: !touched)
                 else if Hashtbl.mem b.tb.roles ch.p || ch.p = o.same_as || ch.p = o.different_from then (
                   touched := ch.e :: !touched;
                   match ch.v with Value.Link y -> touched := y :: !touched | _ -> ()))
@@ -713,7 +770,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
         let touched = ref [] in
         Array.iter
           (fun (ch : Group.change) ->
-            if ch.p = o.type_ then touched := ch.e :: !touched
+            if ch.p = o.type_ then (match ch.v with Value.Link c when declaration v o c -> () | _ -> touched := ch.e :: !touched)
             else if Hashtbl.mem b.tb.roles ch.p || ch.p = o.same_as || ch.p = o.different_from then (
               touched := ch.e :: !touched;
               match ch.v with Value.Link y -> touched := y :: !touched | _ -> ()))
