@@ -1516,8 +1516,9 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     (* ---- the text order: each text property's words sorted by their texts' bytes (each text read once) ---- *)
     let ts = stream o la.o_tord ra.tord in
     (* each word sorted by two keys of its text's first 14 bytes (7 a key, big-endian, a text shorter padded with
-       zeros) and, when both tie, by the two texts read again: the same order as the texts' bytes, stable, holding 3
-       words a text instead of the texts (a run of 1 million passages held them all, its largest transient) *)
+       zeros), then each stretch of tied keys by its texts, read once: the same order as the texts' bytes, stable,
+       holding 3 words a text and the texts of one stretch instead of every text (a run of 1 million passages held
+       them all, its largest transient) *)
     let key7 (t : string) at =
       let k = ref 0 in
       for j = at to at + 6 do k := (!k lsl 8) lor (if j < String.length t then Char.code (String.unsafe_get t j) else 0) done;
@@ -1532,12 +1533,19 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
             let k1 = Array.make n 0 and k2 = Array.make n 0 in
             Array.iteri (fun i w -> let t = Store.text v w in k1.(i) <- key7 t 0; k2.(i) <- key7 t 7) ws;
             let ix = Array.init n Fun.id in
-            Array.stable_sort
-              (fun i j ->
-                if k1.(i) <> k1.(j) then compare k1.(i) k1.(j)
-                else if k2.(i) <> k2.(j) then compare k2.(i) k2.(j)
-                else String.compare (Store.text v ws.(i)) (Store.text v ws.(j)))
-              ix;
+            Array.stable_sort (fun i j -> if k1.(i) <> k1.(j) then compare k1.(i) k1.(j) else compare k2.(i) k2.(j)) ix;
+            (* each stretch of tied keys sorted by its texts, each read once *)
+            let a = ref 0 in
+            while !a < n do
+              let z = ref (!a + 1) in
+              while !z < n && k1.(ix.(!z)) = k1.(ix.(!a)) && k2.(ix.(!z)) = k2.(ix.(!a)) do incr z done;
+              if !z - !a > 1 then begin
+                let g = Array.init (!z - !a) (fun k -> let i = ix.(!a + k) in Store.text v ws.(i), i) in
+                Array.stable_sort (fun (x, _) (y, _) -> String.compare x y) g;
+                Array.iteri (fun k (_, i) -> ix.(!a + k) <- i) g
+              end;
+              a := !z
+            done;
             Array.map (fun i -> ws.(i)) ix
           end)
         tw
