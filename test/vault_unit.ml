@@ -306,16 +306,32 @@ let () =
 
 let () =
   section "store: puts from four threads at once share their fsyncs (group commit); a power loss at any moment: every file confirmed before it reads back";
-  let total = ref 0 and finished = ref 0 and fsyncs = ref 0 in
+  let total = ref 0 and finished = ref 0 and fsyncs = ref 0 and shared = ref 0 in
+  (* the fsyncs each thread made (under the disk's mutex): a put none of whose thread's fsyncs forced its records found
+     them forced by another thread's, the group commit *)
+  let mine = Hashtbl.create 8 in
+  let own () = Option.value (Hashtbl.find_opt mine (Thread.id (Thread.self ()))) ~default:0 in
   for seed = 1 to 40 do
     let r = Rng.make (500 + seed) in
     let sim = Sim_disk.create (Rng.make (2000 + seed)) in
     let base = Sim_disk.disk sim in
     (* the simulated disk shared by threads: one call at a time, a yield before each (the threads interleave); an
-       fsync makes durable what was written before it, then lasts a while (others run meanwhile); after the power
-       loss every call fails *)
+       fsync makes durable what was written before it, then lasts a while (others run meanwhile). The power loss
+       comes at a call of the disk drawn at random (a moment of the puts' progress, not of the clock): from it no
+       file is confirmed, and every call fails *)
     let m = Mutex.create () and dead = ref false in
-    let g f = Thread.yield (); Mutex.protect m (fun () -> if !dead then raise Sim_disk.Crash; f ()) in
+    let cm = Mutex.create () and cut = ref false and confirmed = ref [] in
+    (* a run of the puts makes 160 to 400 calls of the disk: the power loss before the 300th, most often in the middle *)
+    let calls = ref 0 and loss = Rng.int r 300 and armed = ref false in
+    let power_loss () = Mutex.protect cm (fun () -> cut := true; dead := true; Sim_disk.crash sim) in
+    let g f =
+      Thread.yield ();
+      Mutex.protect m (fun () ->
+          if !dead then raise Sim_disk.Crash;
+          if !armed then incr calls;
+          if !calls > loss then (power_loss (); raise Sim_disk.Crash);
+          f ())
+    in
     let disk : Disk.t =
       { base with
         exists = (fun p -> g (fun () -> base.exists p));
@@ -326,7 +342,10 @@ let () =
         pread = (fun fd o b p n -> g (fun () -> base.pread fd o b p n));
         pwrite = (fun fd o b p n -> g (fun () -> base.pwrite fd o b p n));
         truncate = (fun fd n -> g (fun () -> base.truncate fd n));
-        fsync = (fun fd -> g (fun () -> incr fsyncs; base.fsync fd); for _ = 1 to 3 do Thread.yield () done);
+        fsync =
+          (fun fd ->
+            g (fun () -> incr fsyncs; Hashtbl.replace mine (Thread.id (Thread.self ())) (own () + 1); base.fsync fd);
+            for _ = 1 to 3 do Thread.yield () done);
         close = (fun fd -> g (fun () -> base.close fd));
         rename = (fun a b -> g (fun () -> base.rename a b));
         remove = (fun p -> g (fun () -> base.remove p));
@@ -337,7 +356,8 @@ let () =
     (* small packs: a pack is closed while another thread forces it *)
     Vault.pack_limit := 100_000 + Rng.int r 300_000;
     let v = ok "open" (Vault.open_ disk "/v" ~master) in
-    let cm = Mutex.create () and cut = ref false and confirmed = ref [] in
+    (* the calls of the puts are counted, not the open's *)
+    armed := true;
     let threads =
       List.init 4 (fun k ->
           let tr = Rng.make ((seed * 10) + k) in
@@ -347,16 +367,21 @@ let () =
                 for _ = 1 to 12 do
                   let n = match Rng.int tr 4 with 0 -> Rng.int tr 200_000 | _ -> Rng.int tr 20_000 in
                   let b = if Rng.int tr 2 = 0 then text tr n else random tr n in
+                  let before = Mutex.protect m own in
                   let root, _ = put ~r:tr v (k mod 2) b in
-                  Mutex.protect cm (fun () -> incr finished; if not !cut then confirmed := (b, root) :: !confirmed)
+                  let none_own = Mutex.protect m own = before in
+                  Mutex.protect cm (fun () ->
+                      incr finished;
+                      if none_own && n > 0 then incr shared;
+                      if not !cut then confirmed := (b, root) :: !confirmed)
                 done
               with _ -> ())
             ())
     in
-    for _ = 1 to Rng.int r 400 do Thread.yield () done;
-    (* the power loss: after it, no file is confirmed, and the disk takes no call *)
-    Mutex.protect cm (fun () -> cut := true; Mutex.protect m (fun () -> dead := true; Sim_disk.crash sim));
     List.iter Thread.join threads;
+    (* every put done before the drawn call: the power loss now *)
+    Mutex.protect m (fun () -> if not !dead then power_loss ());
+
     (match Vault.open_ base "/v" ~master with
      | Error e -> C.fail "seed %d: the vault does not open after the power loss: %s" seed (Vault.message e)
      | Ok v ->
@@ -365,8 +390,10 @@ let () =
        Vault.close v)
   done;
   Vault.pack_limit := 64 lsl 20;
+  Printf.printf "  %d files confirmed before a power loss, read back; %d puts finished, %d of them with no fsync of their own; %d fsyncs\n%!"
+    !total !finished !shared !fsyncs;
   C.check (!total > 100) "%d files confirmed before a power loss read back" !total;
-  C.check (!fsyncs < !finished) "%d puts finished with %d fsyncs (shared)" !finished !fsyncs
+  C.check (!shared * 10 >= !finished) "%d puts of %d forced by another thread's fsync (group commit)" !shared !finished
 
 let () =
   section "store: a process killed in the middle of a put, the vault opened again, the file put again, then a power loss: it reads back";
