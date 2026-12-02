@@ -21,14 +21,25 @@
   ../../server/cepheus_server.cmxa
   ../../server/cepheus_server.a
   ../../server/libcepheus_server_stubs.a
+  ../../rdf/base/cepheus_rdf_base.cmxa
+  ../../rdf/base/cepheus_rdf_base.a
+  ../../sparql/cepheus_sparql.cmxa
+  ../../sparql/cepheus_sparql.a
   (glob_files ../../src/.cepheus.objs/byte/*.cmi)
   (glob_files ../../src/.cepheus.objs/native/*.cmx)
   (glob_files ../../server/.cepheus_server.objs/byte/*.cmi)
-  (glob_files ../../server/.cepheus_server.objs/native/*.cmx))
+  (glob_files ../../server/.cepheus_server.objs/native/*.cmx)
+  (glob_files ../../rdf/base/.cepheus_rdf_base.objs/byte/*.cmi)
+  (glob_files ../../rdf/base/.cepheus_rdf_base.objs/native/*.cmx)
+  (glob_files ../../sparql/.cepheus_sparql.objs/byte/*.cmi)
+  (glob_files ../../sparql/.cepheus_sparql.objs/native/*.cmx))
  (action
   (progn
   (run %{ocamlopt} -w +a-4-9-40-41-42-44-45-50-70 -no-alias-deps -I %{env:CESIA_NATIVE=} -I ../../src
    -I ../../src/.cepheus.objs/byte -I ../../src/.cepheus.objs/native -I ../../server
-   -I ../../server/.cepheus_server.objs/byte -I ../../server/.cepheus_server.objs/native -I +unix -shared -o cepheus.cmxs
-   ../../src/cepheus.cmxa ../../server/cepheus_server.cmxa conn.ml binding.ml)
+   -I ../../server/.cepheus_server.objs/byte -I ../../server/.cepheus_server.objs/native
+   -I ../../rdf/base/.cepheus_rdf_base.objs/byte -I ../../rdf/base/.cepheus_rdf_base.objs/native
+   -I ../../sparql/.cepheus_sparql.objs/byte -I ../../sparql/.cepheus_sparql.objs/native -I +unix -shared -o cepheus.cmxs
+   ../../src/cepheus.cmxa ../../server/cepheus_server.cmxa ../../rdf/base/cepheus_rdf_base.cmxa ../../sparql/cepheus_sparql.cmxa
+   conn.ml binding.ml)
   (run strip cepheus.cmxs))))

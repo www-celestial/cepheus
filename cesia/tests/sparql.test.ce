@@ -1,0 +1,70 @@
+(* The package cepheus's SPARQL on forks of Empty: an update as one group, the forms of a query and the terms they
+   give, typed parameters (and that no value of one can change the query: SPARQL injection), errors as values. *)
+use cesia/cepheus
+use std/result
+use std/value
+
+defn people()
+  (** A fork with two people, written by a SPARQL update. *)
+  t = cepheus.Fork(cepheus.Empty)?
+  cepheus.SparqlUpdate("PREFIX : <http://example.org/> INSERT DATA { :ada a :Person ; :name \"Ada Lovelace\" ; :born 1815 ; :motto \"Poetical science\"@en . :babbage a :Person ; :name \"Charles Babbage\" ; :born 1791 . }", t)?
+  result.Ok(t)
+end
+
+defn isUpdateIsOneGroup()
+  t = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.SparqlUpdate("INSERT DATA { <http://example.org/a> <http://example.org/p> 1, 2, 3 }", t, why = "three")?
+  r.Added == 3 and r.Removed == 0 and r.Group != missing
+end
+
+defn isSelectGivesTerms()
+  t = people()?
+  r = cepheus.Sparql("PREFIX : <http://example.org/> SELECT ?p ?n ?y WHERE { ?p :name ?n ; :born ?y } ORDER BY ?y", t)?
+  value.Equal(r.Vars, ["p", "n", "y"]) and value.Len(r.Rows) == 2 and r.Rows[1].n == "Charles Babbage" and r.Rows[1].y == 1791 and r.Rows[2].p.Iri == "http://example.org/ada"
+end
+
+defn isLanguageTextIsALiteral()
+  t = people()?
+  r = cepheus.Sparql("SELECT ?m WHERE { ?p <http://example.org/motto> ?m }", t)?
+  r.Rows[1].m.Literal == "Poetical science" and r.Rows[1].m.Lang == "en"
+end
+
+defn isAskAndConstruct()
+  t = people()?
+  yes = cepheus.Sparql("ASK { ?p <http://example.org/born> 1815 }", t)?
+  g = cepheus.Sparql("CONSTRUCT { ?p a <http://example.org/Old> } WHERE { ?p <http://example.org/born> ?y FILTER(?y < 1800) }", t)?
+  yes and value.Len(g) == 1 and g[1].O.Iri == "http://example.org/Old"
+end
+
+defn isParametersAreValues()
+  t = people()?
+  r = cepheus.Sparql("SELECT ?p WHERE { ?p <http://example.org/name> ?name }", t, params = {name: "Ada Lovelace"})?
+  value.Len(r.Rows) == 1 and r.Rows[1].p.Iri == "http://example.org/ada"
+end
+
+defn isAnIriParameter()
+  t = people()?
+  r = cepheus.Sparql("SELECT ?y WHERE { ?who <http://example.org/born> ?y }", t, params = {who: cepheus.Iri("http://example.org/babbage")})?
+  r.Rows[1].y == 1791
+end
+
+defn isNoInjection()
+  (** A value that would close the string and add a pattern, were it pasted into the text: a value, no more. *)
+  t = people()?
+  evil = "x\" } UNION { ?p ?q ?name } #"
+  r = cepheus.Sparql("SELECT ?p WHERE { ?p <http://example.org/name> ?name }", t, params = {name: evil})?
+  value.Len(r.Rows) == 0
+end
+
+defn isSyntaxErrorIsAnErr()
+  t = people()?
+  wrong = cepheus.Sparql("SELECT WHERE {", t)
+  wrong.Error.Code == "syntax"
+end
+
+defn isDeleteWhereRemoves()
+  t = people()?
+  cepheus.SparqlUpdate("DELETE WHERE { ?p <http://example.org/born> ?y }", t)?
+  r = cepheus.Sparql("SELECT ?y WHERE { ?p <http://example.org/born> ?y }", t)?
+  value.Len(r.Rows) == 0
+end

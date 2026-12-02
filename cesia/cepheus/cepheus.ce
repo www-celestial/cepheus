@@ -331,6 +331,33 @@ Erase(owner, db) = erase(db, owner)
 (** The empty database, to fork for a test. *)
 Empty = "cepheus.Empty"
 
+(** An IRI, a term of SPARQL: a parameter of Sparql, or what an answer gives for one.
+
+      cepheus.Iri("http://schema.org/Person").Iri --> "http://schema.org/Person" *)
+Iri(text) = {Iri: text}
+
+(** A literal of SPARQL in a language (lang, as "en") or of a datatype (an IRI's text, as
+    "http://www.w3.org/2001/XMLSchema#date"): a parameter of Sparql, or what an answer gives for one. *)
+Literal(text, lang = missing, datatype = missing) = {Literal: text, Lang: lang, Datatype: datatype}
+
+(** A SPARQL 1.1 query over the database's RDF (loaded by cepheus load, written by SparqlUpdate), every pattern,
+    function, aggregate, path and form of the language: an Ok of {Vars, Rows} for a SELECT (a row a map of its
+    variables, missing for one with no value), an Ok of a Bool for an ASK, an Ok of a list of {S, P, O} for a
+    CONSTRUCT or a DESCRIBE; or an Err, its Code "syntax" (with the line and column), "timeout" or "invalid". A term is
+    a Text for a string, an Int for an xsd:integer, a Float for an xsd:double, a Bool for a boolean, {Iri} for an IRI,
+    {Blank} for a blank node, {Literal, Lang} or {Literal, Datatype} for any other literal. params gives the query's
+    variables their values before it runs (a map: {name: "Ada"} is ?name, "Ada"), the same kinds of terms: never text
+    pasted into the query, so that no value can change what it asks. It reads where the database is read here: a
+    fork, or a database on the server's machine (Code "remote" elsewhere: the server's SPARQL endpoint over HTTP).
+
+      cepheus.Sparql("SELECT ?p WHERE { ?p <http://schema.org/name> ?name }", db, params = {name: "Ada Lovelace"})? *)
+Sparql(query, db, params = missing, timeout = missing) = sparql(db, query, params, timeout)
+
+(** A SPARQL 1.1 update (INSERT DATA, DELETE DATA, DELETE/INSERT ... WHERE, CLEAR, DROP, CREATE, COPY, MOVE, ADD;
+    several, separated by ;) as one group of the database, all or nothing, why kept with it in the history: an Ok of
+    {Group, Added, Removed} (Group missing when nothing changed), or an Err. Its WHERE reads as Sparql does. *)
+SparqlUpdate(update, db, why = "sparql update") = sparqlUpdate(db, update, why)
+
 (** A database in this program's memory that starts as another (Empty, a fork, or a database read on the server's
     machine), with these kinds declared: an Ok of it. It reads and writes as a database, with the same checks, and
     nothing it writes goes anywhere: the database it started from doesn't change. *)
