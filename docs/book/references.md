@@ -794,9 +794,9 @@ cited on the [comparison](comparison.md) page.
   Cepheus' things and its three orders of a fact give RDF.
 - **[Weiss 2008]** C. Weiss, P. Karras, A. Bernstein. Hexastore: sextuple indexing for Semantic Web data management.
   *PVLDB* 1(1), 1008–1019, 2008. https://doi.org/10.14778/1453856.1453965 — The same idea, six orders.
-- **[Oxigraph]** T. Pellissier Tanon et al. Oxigraph, a graph database implementing SPARQL (0.5.13). https://oxigraph.org
-  — Measured beside Cepheus; it gives literals of known datatypes back canonical, as Cepheus does.
-- **[Jena]** The Apache Software Foundation. Apache Jena TDB2 (6.3.0). https://jena.apache.org — Measured beside
+- **[Oxigraph 0.5.13]** T. Pellissier Tanon et al. Oxigraph, a graph database implementing SPARQL (0.5.13).
+  https://oxigraph.org — Measured beside Cepheus; it gives literals of known datatypes back canonical, as Cepheus does.
+- **[Jena TDB2 6.3.0]** The Apache Software Foundation. Apache Jena TDB2 (6.3.0). https://jena.apache.org — Measured beside
   Cepheus (tdb2.tdbloader).
 - **[GO 2023]** The Gene Ontology Consortium. The Gene Ontology knowledgebase in 2023. *Genetics* 224(1), 2023.
   https://doi.org/10.1093/genetics/iyad031 — go.owl (CC BY 4.0), loaded and reasoned on.

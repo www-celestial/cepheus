@@ -37,11 +37,14 @@ n'est jamais récupéré sans permission) :
 }
 ```
 
+Puis (les commentaires du bloc, en anglais) : `--reason` définit OWL 2 RL avant de charger schema.org lui-même ;
+`--derived` ajoute à l'export ce que les règles ont dérivé ; sans lui, l'export rend exactement ce qui a été chargé.
+
 ```sh
-cepheus load db schemaorg-current-http.ttl --reason        # OWL 2 RL désormais, puis schema.org lui-même
+cepheus load db schemaorg-current-http.ttl --reason        # OWL 2 RL from now on, then schema.org itself
 cepheus load db books.jsonld --context https://schema.org/=jsonldcontext.jsonld
-cepheus dump db --derived --format ttl > closure.ttl      # avec ce que les règles ont dérivé
-cepheus dump db --format nq > db.nq                       # ce qui a été chargé, exactement
+cepheus dump db --derived --format ttl > closure.ttl      # with what the rules derived
+cepheus dump db --format nq > db.nq                       # what was loaded, exactly
 ```
 
 ```text

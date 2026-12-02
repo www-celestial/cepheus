@@ -852,32 +852,34 @@ Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparis
 - **[W3C RDF 2014]** R. Cyganiak, D. Wood, M. Lanthaler (eds.). RDF 1.1 Concepts and Abstract Syntax; with G. Carothers
   (ed.), RDF 1.1 N-Triples and RDF 1.1 N-Quads; E. Prud'hommeaux, G. Carothers (eds.), RDF 1.1 Turtle; G. Carothers,
   A. Seaborne (eds.), RDF 1.1 TriG; F. Gandon, G. Schreiber (eds.), RDF 1.1 XML Syntax. W3C Recommendations, 25
-  February 2014. https://www.w3.org/TR/rdf11-concepts/ — The terms, the six grammars Cepheus' readers follow, and the
-  skolem names (3.5) of blank nodes.
+  February 2014. https://www.w3.org/TR/rdf11-concepts/ — Les termes, les six grammaires que suivent les lecteurs de
+  Cepheus, et les noms skolem (3.5) des blank nodes.
 - **[W3C JSON-LD 2020]** G. Kellogg, P.-A. Champin, D. Longley (eds.). JSON-LD 1.1, and JSON-LD 1.1 Processing
-  Algorithms and API. W3C Recommendations, 16 July 2020. https://www.w3.org/TR/json-ld11-api/ — The context
-  processing, the expansion, the node map and the deserialization to RDF, as written there.
+  Algorithms and API. W3C Recommendations, 16 July 2020. https://www.w3.org/TR/json-ld11-api/ — Le traitement des
+  contextes, l'expansion, la node map et la désérialisation en RDF, tels qu'ils y sont écrits.
 - **[W3C OWL 2 RDF 2012]** P. F. Patel-Schneider, B. Motik (eds.). OWL 2 Web Ontology Language Mapping to RDF Graphs
-  (Second Edition). W3C Recommendation, 11 December 2012. https://www.w3.org/TR/owl2-mapping-to-rdf/ — OWL's RDF
-  form, mapped to the OWL library's vocabulary.
+  (Second Edition). W3C Recommendation, 11 December 2012. https://www.w3.org/TR/owl2-mapping-to-rdf/ — La forme RDF
+  d'OWL, traduite dans le vocabulaire de la bibliothèque OWL.
 - **[W3C XML 2008]** T. Bray et al. Extensible Markup Language (XML) 1.0 (Fifth Edition), 2008, and Namespaces in XML
-  1.0 (Third Edition), 2009. https://www.w3.org/TR/xml/ — The XML reader under RDF/XML; its entities, of which only
-  flat internal ones are read.
+  1.0 (Third Edition), 2009. https://www.w3.org/TR/xml/ — Le lecteur XML sous RDF/XML ; ses entités, dont seules les
+  internes plates sont lues.
 - **[RFC 3986]** T. Berners-Lee, R. Fielding, L. Masinter. Uniform Resource Identifier (URI): Generic Syntax. IETF,
-  2005. https://www.rfc-editor.org/rfc/rfc3986 — Section 5.2, a relative reference resolved against a base, word for word.
+  2005. https://www.rfc-editor.org/rfc/rfc3986 — La section 5.2, une référence relative résolue contre une base, mot
+  pour mot.
 - **[RFC 8785]** A. Rundgren, B. Jordan, S. Erdtman. JSON Canonicalization Scheme (JCS). IETF, 2020.
-  https://www.rfc-editor.org/rfc/rfc8785 — The text of an `rdf:JSON` literal.
+  https://www.rfc-editor.org/rfc/rfc8785 — Le texte d'un literal `rdf:JSON`.
 - **[W3C rdf-tests]** The W3C's test suites of RDF and SPARQL. https://github.com/w3c/rdf-tests (rdf/rdf11), and of
-  JSON-LD, https://github.com/w3c/json-ld-api (tests/toRdf) — Run by `test/rdf_suite.exe`, every count on
+  JSON-LD, https://github.com/w3c/json-ld-api (tests/toRdf) — Lancées par `test/rdf_suite.exe`, chaque compte dans
   [RDF et ontologies](rdf.md#les-syntaxes-et-les-suites-de-tests-du-w3c).
 - **[Neumann 2008]** T. Neumann, G. Weikum. RDF-3X: a RISC-style engine for RDF. *PVLDB* 1(1), 647–659, 2008.
-  https://doi.org/10.14778/1453856.1453927 — IRIs as dense ids and a triple kept in every order a join needs: what
-  Cepheus' things and its three orders of a fact give RDF.
+  https://doi.org/10.14778/1453856.1453927 — Les IRI en ids denses et un triplet gardé dans chaque ordre dont une
+  jointure a besoin : ce que donnent à RDF les things de Cepheus et les trois ordres d'un fait.
 - **[Weiss 2008]** C. Weiss, P. Karras, A. Bernstein. Hexastore: sextuple indexing for Semantic Web data management.
-  *PVLDB* 1(1), 1008–1019, 2008. https://doi.org/10.14778/1453856.1453965 — The same idea, six orders.
-- **[Oxigraph]** T. Pellissier Tanon et al. Oxigraph, a graph database implementing SPARQL (0.5.13). https://oxigraph.org
-  — Measured beside Cepheus; it gives literals of known datatypes back canonical, as Cepheus does.
-- **[Jena]** The Apache Software Foundation. Apache Jena TDB2 (6.3.0). https://jena.apache.org — Measured beside
-  Cepheus (tdb2.tdbloader).
+  *PVLDB* 1(1), 1008–1019, 2008. https://doi.org/10.14778/1453856.1453965 — La même idée, en six ordres.
+- **[Oxigraph 0.5.13]** T. Pellissier Tanon et al. Oxigraph, a graph database implementing SPARQL (0.5.13).
+  https://oxigraph.org — Mesuré à côté de Cepheus ; il rend les literals des datatypes connus sous leur forme
+  canonique, comme Cepheus.
+- **[Jena TDB2 6.3.0]** The Apache Software Foundation. Apache Jena TDB2 (6.3.0). https://jena.apache.org — Mesuré à
+  côté de Cepheus (tdb2.tdbloader).
 - **[GO 2023]** The Gene Ontology Consortium. The Gene Ontology knowledgebase in 2023. *Genetics* 224(1), 2023.
-  https://doi.org/10.1093/genetics/iyad031 — go.owl (CC BY 4.0), loaded and reasoned on.
+  https://doi.org/10.1093/genetics/iyad031 — go.owl (CC BY 4.0), chargé et raisonné.
