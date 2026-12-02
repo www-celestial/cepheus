@@ -145,7 +145,9 @@ the server's user's own: a folder that other users may write is refused.
 A copy holds every group confirmed before the copy of its journal started, the commit buffer's included (they are in
 the journal's page cache), and never a torn one. It leaves out `lock`, `shared` and `sessions`, and opens as a
 database of its own. Taken on a [replica](server.md#backups-from-the-replica), it costs the primary nothing and holds
-the groups the replica held: with a primary and a replica, back up the replica.
+the groups the replica held: with a primary and a replica, back up the replica. A replica does not copy the files
+of [the vault](vault.md) yet: its backup holds the facts that cite them, not their bytes. So back up the vault from the
+primary too, or back up the primary alone.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus

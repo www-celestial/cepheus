@@ -162,6 +162,8 @@ le cache de pages du journal), et jamais un groupe déchiré. Elle laisse de cô
 s'ouvre comme une base à part entière. Prise sur une [replica](server.md#les-sauvegardes-depuis-la-replica) (une
 copie de la base tenue à jour sur une autre machine), elle ne coûte rien au primary (le serveur qui reçoit les
 écritures) et tient les groupes que tenait la replica : avec un primary et une replica, sauvegardez la replica.
+Une replica ne copie pas encore les fichiers du [vault](vault.md) : sa sauvegarde tient les faits qui les citent, pas
+leurs octets. Sauvegardez donc aussi le vault depuis le primary, ou sauvegardez le primary seul.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus
