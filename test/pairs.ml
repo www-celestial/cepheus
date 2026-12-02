@@ -517,9 +517,11 @@ let disk_tests () =
   let before = Atomic.get Answer.pair_each in
   C.check (answers (view db) ~client ~date ~total = a0) "declared over a run of format 9: the same answers";
   C.check (Atomic.get Answer.pair_each = before) "declared over a run of format 9: the plain join";
-  (* merged: format 10, every run with the pair *)
+  (* merged: the current format (10 brought the pair; 11, full-text search's section, empty here), every run with it *)
   ok (snapshot db);
-  C.check (List.for_all (fun n -> run_format (Filename.concat (Filename.concat dir "snapshots") n) = 10) (runs_of dir)) "merged: format 10";
+  C.check
+    (List.for_all (fun n -> run_format (Filename.concat (Filename.concat dir "snapshots") n) = Snapshot.format) (runs_of dir))
+    "merged: format %d" Snapshot.format;
   C.check (Store.pair_ready (view db) ~p1:client ~p2:date) "merged: the pair read";
   C.check (answers (view db) ~client ~date ~total = a0) "merged, on the pair: the same answers";
   C.check (Atomic.get Answer.pair_each > before) "merged: the pair answers";
