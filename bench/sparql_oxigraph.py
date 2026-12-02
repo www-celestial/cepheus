@@ -13,6 +13,11 @@ if rest and rest[0] == "--load":
     store.flush()
 for f in rest:
     q = open(f).read()
+    if f.endswith(".ru"):
+        # an update once, then flushed (RocksDB's write-ahead log is not forced at each transaction)
+        t = time.perf_counter(); store.update(q); store.flush(); ms = (time.perf_counter() - t) * 1000
+        print("%s rows -1 median %.3f ms min %.3f ms n=1" % (f.rsplit("/", 1)[-1], ms, ms), flush=True)
+        continue
     def run():
         t = time.perf_counter()
         r = store.query(q)

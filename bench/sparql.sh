@@ -19,18 +19,22 @@ run "$OXIGRAPH_PYTHON" -I "$here/bench/sparql_oxigraph.py" "$ox" "$rounds" "$@"
 echo "# jena"
 xmx=$(python3 -I -c 'import sys; m = sys.argv[1]; n = float(m[:-1]) * (1024 if m[-1] == "G" else 1); print("%dm" % int(n * 0.6))' "$mem")
 for q in "$@"; do
-  out=$(run env JVM_ARGS="-Xmx$xmx" LC_ALL=C "$JENA_HOME/bin/tdb2.tdbquery" --loc "$jena" --query "$q" --repeat=1,"$rounds" --time --results=tsv 2>&1)
+  # rows as TSV; a graph (CONSTRUCT, DESCRIBE) as N-Triples, a triple a line
+  if grep -qiE '^[[:space:]]*(CONSTRUCT|DESCRIBE)' "$q"; then fmt=nt; else fmt=tsv; fi
+  out=$(run env JVM_ARGS="-Xmx$xmx" LC_ALL=C "$JENA_HOME/bin/tdb2.tdbquery" --loc "$jena" --query "$q" --repeat=1,"$rounds" --time --results=$fmt 2>&1) || true
   rows=$(printf '%s\n' "$out" | python3 -I -c 'import sys
 lines = sys.stdin.read().splitlines()
-# one answer a run: the header line "?x..." then its rows, until a "Time:" line
-n = 0; cur = None
+# one answer a run, until a "Time:" line: its rows after the header "?x...", or its triples (lines ending in " .")
+n = 0; cur = 0; header = False
 for l in lines:
     if l.startswith("Time:") or l.startswith("Total time"):
-        if cur is not None: n = cur
-        cur = None
-    elif l.startswith("?") and cur is None: cur = 0
-    elif cur is not None: cur += 1
-print(n)')
+        if l.startswith("Time:"): n = cur
+        cur = 0; header = False
+    elif sys.argv[1] == "nt":
+        if l.endswith(" ."): cur += 1
+    elif l.startswith("?") and not header: header = True
+    elif header: cur += 1
+print(n)' "$fmt")
   printf '%s\n' "$out" | python3 -I -c 'import sys
 ts = sorted(float(l.split()[1].replace(",", ".")) * 1000 for l in sys.stdin if l.startswith("Time:"))
 n = len(ts)

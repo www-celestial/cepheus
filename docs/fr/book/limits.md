@@ -221,6 +221,21 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
 | prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
 
+## SPARQL
+
+| quoi | limite ou défaut | où |
+|---|---|---|
+| une requête, un update | 1 Mio de texte ; les groupes, les expressions et les paths imbriqués à 256 niveaux ; un path de 1 000 pas ; 10 000 triple patterns | `Sparql_parse.max_length`, `max_depth`, `max_path_steps`, `max_triples` |
+| les solutions que tient une étape d'une requête | 1 000 000 (`[sparql] max_rows` sur le serveur) | `Sparql_eval.default_limits` |
+| les nœuds que la clôture d'un path atteint depuis un départ | 1 000 000 | `Sparql_eval.default_limits` |
+| une jointure demandée ligne par ligne (un bind join) | un côté gauche de 256 solutions au plus | `Sparql_eval.default_limits` |
+| les changements d'un update | 1 000 000 (un seul groupe) | `Sparql_update.default_options` |
+| le temps d'une requête ou d'un update | le `question_timeout` du serveur (30 s) ; aucun par défaut dans un programme | `[clients] question_timeout` |
+| le corps d'une requête HTTP, son en-tête | 16 Mio (`[sparql] max_body`) ; 64 Kio et 30 s | `server/sparql_http.ml` |
+| les connexions, les requêtes | 256 à la fois (`[sparql] max_connections`) ; `[sparql] rate` par seconde et par token (aucune borne par défaut) | `server/sparql_http.ml` |
+| SERVICE, LOAD | désactivés ; SERVICE vers les endpoints de `[sparql] service` seulement (curl : pas de redirection, 64 Mio, le temps de la requête) | `server/sparql_http.ml` |
+| une expression régulière | 65 536 octets, 20 000 pas de son programme ; pas de back-reference | `Sparql_regex` |
+
 ## Les outils de mesure
 
 | quoi | valeur | où |

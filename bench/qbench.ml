@@ -1,6 +1,7 @@
 (* SPARQL queries timed in one process on a database's directory: each query file N rounds (the first not counted:
    it warms the page cache as a server's first query would), its answer read whole (rows decoded and named); a line a
-   query: its name, its rows, its median and fastest time in milliseconds. bench/sparql.sh runs it beside the giants.
+   query: its name, its rows, its median and fastest time in milliseconds; an update (a .ru file) once, durable, its
+   triples changed. bench/sparql.sh runs it beside the giants.
      qbench.exe DIR ROUNDS QUERY.rq... *)
 
 let () =
@@ -10,6 +11,17 @@ let () =
   List.iter
     (fun f ->
       let text = In_channel.with_open_bin f In_channel.input_all in
+      if Filename.check_suffix f ".ru" then begin
+        (* an update: once (a second time would change nothing), durable as any group *)
+        let t = Unix.gettimeofday () in
+        let n =
+          match Cepheus_sparql.update (Cepheus_rdf.backend db) text with
+          | Ok s -> s.added + s.removed
+          | Error e -> prerr_endline (f ^ ": " ^ Cepheus_sparql.Sparql_update.error_message e); -1
+        in
+        Printf.printf "%s rows %d median %.3f ms min %.3f ms n=1\n%!" (Filename.basename f) n ((Unix.gettimeofday () -. t) *. 1000.) ((Unix.gettimeofday () -. t) *. 1000.)
+      end
+      else
       let v = Cepheus.view db in
       let run () =
         let t = Unix.gettimeofday () in

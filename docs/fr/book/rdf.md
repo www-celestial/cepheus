@@ -238,7 +238,7 @@ retraits compris), et la **dernière étape** du chargement là où il ne sait p
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` tels quels ; `owl:assertionProperty` par une règle |
 
 Tout est aussi gardé tel que chargé (le `rdf:first` et le `rdf:rest` des listes, les axiomes bruts), si bien que
-`cepheus dump` rend les fichiers, et qu'une requête SPARQL (plus tard) voit le RDF tel qu'il a été écrit.
+`cepheus dump` rend les fichiers, et qu'une requête [SPARQL](sparql.md) voit le RDF tel qu'il a été écrit.
 
 **Ce sur quoi aucune règle ne raisonne est dit, jamais jeté.** La dernière étape le liste, avec un compte et les
 premiers sujets : `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` et un `maxCardinality` au-dessus
@@ -390,23 +390,11 @@ le plus à LUBM(100).
   lentement et, au-delà de quelque 10 000 propriétés, hors de la mémoire (plus haut).
 - Un chargement à la fois par base.
 
-## SPARQL : le plan
+## SPARQL
 
-SPARQL 1.1 n'est pas encore là. Le design, pour que ce soit un seul moteur (les questions de Cepheus), pas un second :
-
-- **La traduction.** Un basic graph pattern (un ensemble de triples à variables) est une question : chaque pattern
-  `?s P ?o` est les patterns des propriétés de P (une par sorte d'objet : un `Or` d'elles, ou la seule sorte à
-  laquelle un `FILTER(lang(?o) = "en")` ou un datatype réduit) ; `?s ?p ?o` un `Or` sur chaque propriété. `OPTIONAL`
-  est `Optional` (un pattern) ou une question avec un `Not` ; les comparaisons de `FILTER` sont des intervalles, `In`,
-  `Prefix`, `Less` ; `UNION` est `Or` ; `ORDER BY`, `LIMIT` et `OFFSET` sont Sort, Limit et un curseur ; les agrégats
-  le select `Group` du serveur ; `GRAPH ?g` les propriétés de graphes, ?g lié depuis leurs noms ; `CONSTRUCT` les
-  writers du dump sur les lignes d'une question ; les property paths `p+` et `p*` le module de clôture, par une règle
-  définie pour le chemin.
-- **Le protocole.** SPARQL 1.1 Protocol en HTTP sur le serveur, en lecture seule par défaut (un token qui peut écrire
-  pour SPARQL Update), chaque requête sous le `question_timeout` du serveur, une borne sur ses lignes et sur les
-  requêtes qu'un token fait par seconde.
-- **Les tests et les mesures.** La suite SPARQL 1.1 du W3C (le sparql11 de rdf-tests), comptée ; les 14 requêtes de
-  LUBM et l'explore mix du Berlin SPARQL Benchmark à côté de Jena Fuseki et d'Oxigraph.
+SPARQL 1.1, Query et Update, ses formats de résultats et son protocole en HTTP : [SPARQL](sparql.md). Un basic graph
+pattern (un ensemble de triples à variables) est fait de questions de Cepheus sur les propriétés du mapping de cette
+page, un update (une requête qui change les données) un seul groupe.
 
 ## Références
 

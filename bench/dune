@@ -58,3 +58,10 @@
  (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; BSBM-shaped N-Triples and the queries of its explore and update mixes (bench/bsbm_nt.ml), for bench/sparql.sh
+(executable
+ (name bsbm_nt)
+ (modules bsbm_nt)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

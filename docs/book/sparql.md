@@ -288,8 +288,35 @@ The three give the same number of rows for every query. Median time, in millisec
   93 ms, Cepheus 295 and 272. The question itself takes Cepheus 25 to 60 ms (`--explain` says it); the rest is the
   naming of each thing of the answer, its IRI read from the IRI table one thing at a time, which Jena reads from its
   node table in bulk. Oxigraph, which names the same way, is slower than both there.
-- **What is not measured here.** Writes beside queries (the BSBM update mix), the giants over HTTP (Fuseki, Oxigraph's
-  server): the protocol's own cost is the same for all three, a few hundred microseconds a request.
+- **BSBM.** The Berlin SPARQL Benchmark (Bizer, Schultz 2009, version 3.1): products of a hierarchy of types, their
+  features, producers, vendors' offers, reviews by people. Its official generator is a Java program; the data here is
+  `bench/bsbm_nt.ml`'s, BSBM's schema, vocabulary and ratios (20 offers and 10 reviews a product, a product's features
+  its type's), 1,000 products: 331,470 triples. Its explore mix's 11 queries (3.1 has no query 6), 5 instances each
+  drawn from the data, each run 11 times after one not counted, as above; the three give the same rows for each of the
+  55 instances. The median of the instances' medians:
+
+| query | what it asks | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
+|---|---|---|---|---|
+| q1 | products of a type with two features | **0.178 ms** | 1.13 ms | 11.0 ms |
+| q2 | a product's details (3 OPTIONAL) | **0.455 ms** | 1.26 ms | 13.0 ms |
+| q3 | with a feature, without another (OPTIONAL, !bound) | **0.155 ms** | 0.788 ms | 13.0 ms |
+| q4 | UNION of two feature sets, OFFSET | **0.404 ms** | 3.67 ms | 17.0 ms |
+| q5 | similar products (FILTER arithmetic) | **0.720 ms** | 14.1 ms | 82.0 ms |
+| q7 | a product's offers and reviews (nested OPTIONAL) | **0.460 ms** | 1.90 ms | 22.0 ms |
+| q8 | its reviews in English (langMatches, ORDER BY) | **0.288 ms** | 1.01 ms | 12.0 ms |
+| q9 | DESCRIBE a reviewer | **0.098 ms** | 0.208 ms | 4.00 ms |
+| q10 | offers by US vendors (ORDER BY a cast) | **0.107 ms** | 1.24 ms | 9.00 ms |
+| q11 | an offer's every triple (variable predicates, UNION) | **0.141 ms** | 0.319 ms | 3.00 ms |
+| q12 | CONSTRUCT an offer's export | **0.173 ms** | 0.688 ms | 5.00 ms |
+
+  Its update mix, 21 of each (each run once, on the same stores): a new offer (`INSERT DATA`, 10 triples) Cepheus
+  7.6 ms (from 3.3 to 16.8), Oxigraph 81 ms; an offer deleted (`DELETE WHERE`, 10 triples) 6.0 ms and 41 ms. Cepheus
+  makes each update a durable group (its frame forced to the disk before it answers); Oxigraph's figure is its
+  update followed by a flush of its store (RocksDB forces no write-ahead log at a transaction's end: without the
+  flush, an update is a fraction of a millisecond and not durable). Jena's updates are not timed: its command starts
+  a JVM for each.
+- **What is not measured here.** The giants over HTTP (Fuseki, Oxigraph's server): the protocol's own cost is the same
+  for all three, a few hundred microseconds a request.
 
 ## The protocol, its rights and its limits
 
@@ -358,6 +385,7 @@ exist. An update needs the right to write the whole database.
 - Ngo, Porat, Ré, Rudra, "Worst-case optimal join algorithms" (PODS 2012) and Ngo, Ré, Rudra, "Skew strikes back"
   (SIGMOD Record 2013): Generic Join, which answers a basic graph pattern.
 - R. Cox, "Regular Expression Matching: the Virtual Machine Approach" (2009), after R. Pike's: the Pike VM.
+- Bizer, Schultz, "The Berlin SPARQL Benchmark" (International Journal on Semantic Web and Information Systems 5(2), 2009).
 - Guo, Pan, Heflin, "LUBM: a benchmark for OWL knowledge base systems" (Journal of Web Semantics 3, 2005).
 - The W3C's test suites: github.com/w3c/rdf-tests (sparql/sparql11, sparql/sparql10).
 - Oxigraph (oxigraph.org, 0.5.13), Apache Jena TDB2 (jena.apache.org, 6.3.0): the giants measured.
