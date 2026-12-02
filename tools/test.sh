@@ -78,8 +78,8 @@ step 1 $b/reasoning.exe
 step 1 env CEPHEUS_TMP="$tmp" $b/rulechange.exe "${CHANGE_KILLS:-10}"
 step 1 env CEPHEUS_TMP="$tmp" $b/owl.exe "${OWL_SEEDS:-200}"
 step 1 env CEPHEUS_TMP="$tmp" EL_KILLS="${EL_KILLS:-5}" $b/el.exe "${EL_SEEDS:-2000}"
-# the reasoner as a plugin (lib/cepheus/cepheus_dl.cmxs): loaded at its first use only, the threats of loading code,
-# installs laid out by copies of the programs, a copy of cepheus serving
+# the reasoner as a plugin the program carries (src/plugin.ml, plugins/): loaded at its first use only, once; the
+# threats of loading code (none carried, the file in memory sealed, another build, another OCaml); cepheus alone serving
 step 1 env CEPHEUS_TMP="$tmp" $b/dl_plugin.exe
 step 5 $b/exhaustive.exe
 step 2 $b/sim.exe --seeds "${SEEDS:-300}"

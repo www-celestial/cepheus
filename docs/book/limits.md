@@ -45,7 +45,7 @@ defaults, and the cache's size (`set_cache`).
 | the EL reasoner's properties | at most 65,535 after its chains of three or more are cut in two (its links hold a property in 16 bits) | `El_sat.saturate` |
 | the EL reasoner's input | a union on a left side split into at most 64 alternatives (beyond, read as a whole); an anonymous expression read to a depth of 64 (deeper, a named class) | `El_index.alternatives`, `El_view.read` |
 | the EL reasoner's kept saturation | the last one made, for the ontology of the last view that needed it (a process, all its databases) | `El_view.cache` |
-| the EL reasoner's code | a plugin, `cepheus_dl.cmxs`, loaded once a process at the first group that needs it, from one place: `lib/cepheus/` in the folder above the program's own (its links followed); a regular file, it and its folders not writable by everyone (but with the sticky bit), owned by root, the program's user or the owner of the program's file; of this very build (the CRCs of every interface and implementation it uses); never unloaded | `El_hook.get`, `Plugin.load` |
+| the EL reasoner's code | a plugin, `cepheus_dl.cmxs`, carried inside the `cepheus` command (as SPARQL's engine, below), loaded once a process at the first group that needs it, whatever domains ask at once; on Linux from a sealed memfd opened as `/proc/self/fd/N` (`/proc` needed), elsewhere from a file of `TMPDIR` (else `/tmp`), mode 0600, removed once loaded; of this very build (the CRCs of every interface and implementation it uses); never unloaded; a program that does not carry it refuses the group that needs it | `El_hook.get`, `Plugin.ensure`, `Plugin.load`, `plugins/carried.c` |
 | a closure module | prp-trp, or the linear pair over another property, with distinct variables, no constant, no range; on a property of links that takes many values, none unique; one module a property | `Reason.find_modules` |
 | operations in a group | no other limit; every `Expect` is checked against the state before the group | |
 | a batch | up to 4,096 waiting writes resolved at once | `Engine.max_batch` |
@@ -240,7 +240,7 @@ defaults, and the cache's size (`set_cache`).
 | connections, requests | 256 at once (`[sparql] max_connections`); `[sparql] rate` a second a token (none by default) | `sparql/plugin/sparql_http.ml` |
 | SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `sparql/plugin/sparql_http.ml` |
 | a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference | `Sparql_regex` |
-| SPARQL's engine | inside the `cepheus` command, loaded only by `cepheus sparql` and by a server with `[sparql]` (before its databases open: one that cannot load it does not start, saying why); on Linux from a sealed memfd opened as `/proc/self/fd/N` (`/proc` needed), elsewhere from a file of `TMPDIR` (else `/tmp`), removed once loaded | `bin/sparql_plugin.ml`, `bin/sparql_blob.c` |
+| SPARQL's engine | a plugin, `cepheus_sparql.cmxs`, carried inside the `cepheus` command as the reasoner's (above), loaded only by `cepheus sparql` and by a server with `[sparql]` (before its databases open: one that cannot load it does not start, saying why) | `Sparql_hook.load`, `Plugin.ensure` |
 
 ## Measurement tools
 

@@ -693,7 +693,7 @@ let serve (cfg : Config.t) =
     Engine.frame_limit := Cluster.frame_limit
   end;
   (* [sparql]: its engine loaded first, so that a server that cannot load it says so before anything opens *)
-  match (match cfg.sparql with Some _ -> !Sparql_hook.load () | None -> Ok ()) with
+  match (match cfg.sparql with Some _ -> Sparql_hook.load () | None -> Ok ()) with
   | Error m -> Error ("[sparql]: " ^ m)
   | Ok () ->
   match lock_data cfg.data with

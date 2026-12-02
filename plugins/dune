@@ -1,0 +1,59 @@
+; The plugins of Cepheus (src/plugin.ml), the one way a part of it loads on its first use: the EL reasoner (dl/) and
+; SPARQL's engine (sparql/, sparql/plugin/). Each is built whole from its own libraries and none of the program's,
+; linked with only the symbols the runtime's loader asks for exported (on Linux: plugin.map; every other reference
+; bound inside the file, so that its load looks up no symbol), and stripped. A program that links the library
+; cepheus_plugins carries them in its read-only data (carried.c) and registers them as it starts (Carried): the cepheus
+; command, and the tests that load them as it does.
+
+(rule
+ (targets plugin_ldflags)
+ (action
+  (with-stdout-to plugin_ldflags
+   (system "if [ '%{ocaml-config:system}' = linux ]; then printf -- '-ccopt\\n-Wl,--version-script=plugin.map\\n'; fi"))))
+
+(rule
+ (targets cepheus_dl.cmxs)
+ (deps
+  plugin.map
+  ../dl/cepheus_dl.cmxa
+  ../dl/cepheus_dl.a
+  (glob_files ../dl/.cepheus_dl.objs/native/*.cmx))
+ (action
+  (progn
+   (run %{ocamlopt} -shared -linkall %{read-lines:plugin_ldflags} -o cepheus_dl.cmxs ../dl/cepheus_dl.cmxa)
+   (run strip cepheus_dl.cmxs))))
+
+(rule
+ (targets cepheus_sparql.cmxs)
+ (deps
+  plugin.map
+  ../sparql/cepheus_sparql.cmxa
+  ../sparql/cepheus_sparql.a
+  ../sparql/plugin/cepheus_sparql_plugin.cmxa
+  ../sparql/plugin/cepheus_sparql_plugin.a
+  (glob_files ../sparql/.cepheus_sparql.objs/native/*.cmx)
+  (glob_files ../sparql/plugin/.cepheus_sparql_plugin.objs/native/*.cmx))
+ (action
+  (progn
+   (run %{ocamlopt} -shared -linkall %{read-lines:plugin_ldflags} -o cepheus_sparql.cmxs ../sparql/cepheus_sparql.cmxa
+    ../sparql/plugin/cepheus_sparql_plugin.cmxa)
+   (run strip cepheus_sparql.cmxs))))
+
+; their checksums in a header that carried.c includes, so that a new plugin compiles the C file again (a C file of a
+; folder depends on the folder's headers)
+(rule
+ (targets carried.h)
+ (deps cepheus_dl.cmxs cepheus_sparql.cmxs)
+ (action
+  (with-stdout-to carried.h
+   (progn
+    (echo "/* the plugins that carried.c carries (POSIX cksum):\n")
+    (run cksum cepheus_dl.cmxs cepheus_sparql.cmxs)
+    (echo "*/\n")))))
+
+(library
+ (name cepheus_plugins)
+ (libraries cepheus unix)
+ (library_flags (-linkall))
+ (foreign_stubs (language c) (names carried) (flags (:standard -O2 -Wall -Wa,-I,plugins -Wa,-I,.)))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

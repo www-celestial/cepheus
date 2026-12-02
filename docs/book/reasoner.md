@@ -328,35 +328,33 @@ axioms. Computed when asked; nothing is stored at write time.
 
 The reasoner's code is not in every program that links Cepheus: it is a library of its own (`dl/`, `Cepheus_dl`),
 built as a plugin, `cepheus_dl.cmxs` (an OCaml plugin: a shared library the running program links to itself,
-630 KB), which the core loads at the first group that needs it: the group that defines `dl/el`, a later group
+@@DLSIZE@@), which the core loads at the first group that needs it: the group that defines `dl/el`, a later group
 of a database whose reasoner is on, or `why` of one of its facts. A program that never classifies (a server whose
 databases have no `dl/el`, the commands, a program of yours that does not use it) maps none of it: its memory and its
 times are those of a Cepheus without the reasoner ([benchmarks](benchmarks.md#the-paths-that-existed-before)). Opening a
 database whose reasoner is on loads nothing, nor does reading the reasoner's facts: they are facts.
 
-- **Where.** One place, found from the program's own file, its links followed: `lib/cepheus/` in the folder above the
-  program's folder. An install puts it there (`PREFIX/bin/cepheus`, `PREFIX/lib/cepheus/cepheus_dl.cmxs`: the
-  [quick start](quickstart.md#1-build-and-install)), and so does the build (`_build/default/bin/main.exe`,
-  `_build/default/lib/cepheus/cepheus_dl.cmxs`): the tests and the benches find it as an installed `cepheus` does.
-  Never a path from the data, the working folder or the environment.
-- **Checked before it is mapped**: a regular file; neither it nor any folder above it writable by everyone (but a
-  folder with the sticky bit, as `/tmp`, where no one may rename or remove what another made); each owned by root, by
-  the user the program runs as, or by the owner of the program's file. **Checked before any of its code runs**: it is
-  of this very build, every interface it was compiled against and every implementation it calls the program's own
-  (their CRCs, as OCaml's Dynlink checks them); a plugin of another build, or of another OCaml, is refused.
-- **Missing or refused**: the program starts and works as before. The group that needs the reasoner is refused,
-  `Invalid "the reasoner dl/el needs its plugin cepheus_dl.cmxs, which did not load: PATH: missing"` (or why it was
-  refused), and the view is the one before; a server answers the write that asked for it so. In a database whose
-  reasoner is on, every group that writes is such a group (the reasoner keeps its facts exact at each one, its
-  removal included): without the plugin, that database is read, not written. A plugin installed later is taken at the
-  next group; one refused for its build stays refused until the program starts again. `why` of a reasoner's fact
-  raises `Failure` with the same words.
-- **Its cost, once a process**: at the first group that needs it, 0.68 ms to check and load it, and
-  0.68 MB more memory ([benchmarks](benchmarks.md#the-paths-that-existed-before)).
+- **Where: inside the program.** The `cepheus` command carries the plugin in its own file (its read-only data, which
+  no start reads), as it carries [SPARQL's](sparql.md#the-protocol-its-rights-and-its-limits): the one way a plugin of
+  Cepheus comes to a program (`Plugin`, `plugins/`). `cepheus` is the one file to install; no file is looked for
+  beside it, so none can be missing, put there by another user, or of another build. At its first use the plugin
+  becomes a file in memory (on Linux a memfd, sealed against any write before it is loaded; elsewhere a file of the
+  temporary folder, mode 0600, removed once loaded).
+- **Checked before any of its code runs**: it is of this very build, every interface it was compiled against and
+  every implementation it calls the program's own (their CRCs, as OCaml's Dynlink checks them); a plugin of another
+  build, or of another OCaml, is refused. Loaded once a process, whatever domains ask at once.
+- **A program that does not carry it** (most programs of yours, the tests): the program starts and works as before.
+  The group that needs the reasoner is refused, `Invalid "the reasoner dl/el needs its plugin cepheus_dl, which did
+  not load: this program does not carry it (...)"`, and the view is the one before; a server answers the write that
+  asked for it so. In a database whose reasoner is on, every group that writes is such a group (the reasoner keeps its
+  facts exact at each one, its removal included): such a program reads that database, it does not write it. `why` of
+  a reasoner's fact raises `Failure` with the same words.
+- **Its cost, once a process**: at the first group that needs it, @@DLLOAD@@ to make its file, check and load it, and
+  @@DLMEM@@ more memory; @@DLDISK@@ more on the disk for `cepheus`, which no start reads
+  ([benchmarks](benchmarks.md#the-paths-that-existed-before)).
 - **A program of yours** that links the library `cepheus_dl` (dune: `(libraries cepheus cepheus_dl)`) and calls
   `Cepheus_dl.El_view.install ()` has the reasoner from its start and loads no plugin: the reasoner's own tests and
-  benches run it so. Otherwise a program of yours finds the plugin as `cepheus` does, in `lib/cepheus/` beside its
-  `bin/`.
+  benches run it so. One that links the library `cepheus_plugins` carries the plugins as `cepheus` does.
 
 ## What it promises, and how it is tested
 

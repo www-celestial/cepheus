@@ -1,5 +1,0 @@
-; The reasoner's plugin at its place: lib/cepheus/ beside the bin/ of the program (src/el_hook.ml), as an install puts
-; it (PREFIX/bin/cepheus, PREFIX/lib/cepheus/cepheus_dl.cmxs). A program of the build (bin/main.exe, the tests and
-; benches) finds it here, as an installed one finds its own.
-(rule
- (copy ../../dl/cepheus_dl.cmxs cepheus_dl.cmxs))

@@ -1,60 +1,6 @@
 (executable
  (name main)
- (modules main rdf_cmd transfer_cmd sparql_plugin sparql_units)
- (libraries cepheus cepheus_server cepheus_rdf unix threads.posix)
- (foreign_stubs (language c) (names sparql_blob) (flags (:standard -O2 -Wall -Wa,-I,bin -Wa,-I,.)))
+ (libraries cepheus cepheus_server cepheus_rdf cepheus_plugins unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
-; SPARQL's engine, a plugin carried inside the command (bin/sparql_blob.c) and loaded only when used (Sparql_plugin):
-; the SPARQL library and the endpoint with cepheus sparql (sparql/plugin), whole, and nothing of the command's own
-; libraries, which the command holds already. On Linux, the version script leaves exported only the symbols the
-; runtime's loader asks for (the rest bound inside the file: no symbol lookup when it loads). Stripped.
-(rule
- (targets plugin_ldflags)
- (action
-  (with-stdout-to plugin_ldflags
-   (system "if [ '%{ocaml-config:system}' = linux ]; then printf -- '-ccopt\\n-Wl,--version-script=plugin.map\\n'; fi"))))
-
-(rule
- (targets cepheus-sparql.cmxs)
- (deps
-  plugin.map
-  ../sparql/cepheus_sparql.cmxa
-  ../sparql/cepheus_sparql.a
-  ../sparql/plugin/cepheus_sparql_plugin.cmxa
-  ../sparql/plugin/cepheus_sparql_plugin.a
-  (glob_files ../sparql/.cepheus_sparql.objs/native/*.cmx)
-  (glob_files ../sparql/plugin/.cepheus_sparql_plugin.objs/native/*.cmx))
- (action
-  (progn
-   (run %{ocamlopt} -shared -linkall %{read-lines:plugin_ldflags} -o cepheus-sparql.cmxs ../sparql/cepheus_sparql.cmxa
-    ../sparql/plugin/cepheus_sparql_plugin.cmxa)
-   (run strip cepheus-sparql.cmxs))))
-
-; the plugin's checksum in a header that sparql_blob.c includes, so that a new plugin compiles the C file again (a C
-; file of a folder depends on the folder's headers)
-(rule
- (targets sparql_blob.h)
- (deps cepheus-sparql.cmxs)
- (action
-  (with-stdout-to sparql_blob.h
-   (progn
-    (echo "/* the plugin that sparql_blob.c carries (POSIX cksum): ")
-    (run cksum cepheus-sparql.cmxs)
-    (echo " */\n")))))
-
-; the plugin's units in their order, and the magic of this OCaml's plugins (Sparql_plugin checks it)
-(rule
- (targets sparql_units.ml)
- (deps cepheus-sparql.cmxs)
- (action
-  (with-stdout-to sparql_units.ml
-   (progn
-    (echo "let magic = \"")
-    (run %{ocamlopt} -config-var cmxs_magic_number)
-    (echo "\"\nlet units = [\n")
-    (pipe-stdout
-     (run %{bin:ocamlobjinfo} cepheus-sparql.cmxs)
-     (run awk "/^Globals defined:/ { g = 1; next } g && /^\\t/ { sub(/^\\t/, \"\"); printf \"  \\\"%s\\\";\\n\", $0; next } { g = 0 }"))
-    (echo "]\n")))))

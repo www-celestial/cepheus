@@ -1555,7 +1555,7 @@ par les rapports des tours ; dans un fork 0,82 s [0,81 ; 0,84] contre 0,78 [0,76
   règles d'OWL 2 RL, 58 KB de plus à vérifier à son chargement (4,58 MB) ; le code propre de l'interface native (le
   binding) est plus petit de 14 KB qu'avant.
 - SPARQL (`Sparql`, `SparqlUpdate`) est dans le moteur, et le moteur est maintenant lié avec les seuls symboles que
-  demande le chargeur de Cesia exportés (sous Linux : `bin/plugin.map`, un version script de l'éditeur de liens),
+  demande le chargeur de Cesia exportés (sous Linux : `plugins/plugin.map`, un version script de l'éditeur de liens),
   toute autre référence résolue dans le fichier, si bien que son chargement ne cherche aucun symbole (10 148
   relocations ramenées à environ 450). Le premier appel, quatre moteurs tour à tour ($n = 21$, épinglé, une charge de
   2,6 à 4,5) : le moteur d'avant SPARQL 32,5 ms (5,12 MB), le même lié ainsi 28,1 (4,57 MB), avec SPARQL lié ainsi

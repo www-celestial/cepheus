@@ -351,14 +351,15 @@ exist. An update needs the right to write the whole database.
 
 **What it costs the rest.** SPARQL's engine (the parser, the evaluator, the endpoint and `cepheus sparql`) is inside
 the `cepheus` command, which stays one file, but it loads only for `cepheus sparql` and in a server whose cluster.toml
-has `[sparql]`, as the server starts, before its databases open (on Linux from a sealed memfd, a file in memory;
-elsewhere from a file of the temporary folder, removed once loaded). OCaml's runtime works at every start for each
-piece of code a program links (its table of frame descriptors, one a call site): linked into the command, SPARQL's
-4,600 would have cost every command 0.3 ms (5 %) and 0.6 MB. Loaded so, every other command, and a server without
-`[sparql]`, start and hold memory as the version before SPARQL did (measured against the version before it, $n = 21$
-alternated, pinned, under a load of 3 to 5.5: `cepheus load --help` 6.82 ms against 6.82, 14.6 MB against 14.5; a
-server with LUBM(10) ready in 75.9 ms against 73.7, 83.7 MB against 82.7; the loads of LUBM(1), LUBM(10) and
-schema.org, OWL 2 RL on LUBM(1), and the dumps the same, $n = 11$, no difference the Mann-Whitney test finds at 5 %).
+has `[sparql]`, as the server starts, before its databases open: a plugin the command carries, loaded as the EL
+reasoner's is ([its code, a plugin](reasoner.md#its-code-a-plugin): on Linux from a sealed memfd, a file in memory).
+OCaml's runtime works at every start for each piece of code a program links (its table of frame descriptors, one a
+call site): linked into the command, SPARQL's 4,600 would have cost every command 0.3 ms (5 %) and 0.6 MB. Loaded so,
+every other command, and a server without `[sparql]`, start and hold memory as the version before SPARQL did (measured
+against the version before it, $n = 21$ alternated, pinned, under a load of 3 to 5.5: `cepheus load --help` 6.82 ms
+against 6.82, 14.6 MB against 14.5; a server with LUBM(10) ready in 75.9 ms against 73.7, 83.7 MB against 82.7; the
+loads of LUBM(1), LUBM(10) and schema.org, OWL 2 RL on LUBM(1), and the dumps the same, $n = 11$, no difference the
+Mann-Whitney test finds at 5 %).
 
 ## Threats, each with its test
 

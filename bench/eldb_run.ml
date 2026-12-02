@@ -2,7 +2,7 @@
    mapped (the last step of the load, and the mapping's rules), then the reasoner's rule defined: the time of the load
    and of the classification (the group that defines the rule: the ontology read from the view, the saturation, the
    derived facts put into the view), the facts given, and the lines of the giants' harness (SUB, UNSAT, TYPE, by IRI).
-   Usage: eldb.exe FILE [OUT.tax|-] [DIR (on disk)]. eldb.exe reasons through the plugin (lib/cepheus/cepheus_dl.cmxs,
+   Usage: eldb.exe FILE [OUT.tax|-] [DIR (on disk)]. eldb.exe reasons through the plugin it carries (cepheus_plugins,
    loaded by the group that defines the rule, as in the server); eldb_linked.exe, the same with the reasoner linked in
    (bench/eldb_linked.ml): the two measure what the plugin costs the reasoner's own work. *)
 

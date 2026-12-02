@@ -375,15 +375,16 @@ Un update demande le droit d'écrire toute la base.
 
 **Ce qu'il coûte au reste.** Le moteur de SPARQL (le parser, l'évaluateur, l'endpoint et `cepheus sparql`) est dans la
 commande `cepheus`, qui reste un seul fichier, mais il ne se charge que pour `cepheus sparql` et dans un serveur dont
-le cluster.toml a `[sparql]`, au démarrage du serveur, avant que ses bases s'ouvrent (sous Linux depuis un memfd
-scellé, un fichier en mémoire ; ailleurs depuis un fichier du dossier temporaire, supprimé une fois chargé). Le
-runtime d'OCaml travaille à chaque démarrage pour chaque morceau de code qu'un programme lie (sa table des frame
-descriptors, un par site d'appel) : liés dans la commande, les 4 600 de SPARQL auraient coûté à chaque commande 0,3 ms
-(5 %) et 0,6 Mo. Chargé ainsi, toute autre commande, et un serveur sans `[sparql]`, démarrent et tiennent la mémoire
-comme la version d'avant SPARQL (mesuré face à la version d'avant, $n = 21$ en alternance, épinglé, sous une charge de
-3 à 5,5 : `cepheus load --help` 6,82 ms contre 6,82, 14,6 Mo contre 14,5 ; un serveur avec LUBM(10) prêt en 75,9 ms
-contre 73,7, 83,7 Mo contre 82,7 ; les chargements de LUBM(1), LUBM(10) et schema.org, OWL 2 RL sur LUBM(1), et les
-dumps les mêmes, $n = 11$, aucune différence que le test de Mann-Whitney trouve à 5 %).
+le cluster.toml a `[sparql]`, au démarrage du serveur, avant que ses bases s'ouvrent : un plugin que porte la
+commande, chargé comme celui du reasoner EL ([son code, un plugin](reasoner.md#son-code-un-plugin) : sous Linux depuis
+un memfd scellé, un fichier en mémoire). Le runtime d'OCaml travaille à chaque démarrage pour chaque morceau de code
+qu'un programme lie (sa table des frame descriptors, un par site d'appel) : liés dans la commande, les 4 600 de SPARQL
+auraient coûté à chaque commande 0,3 ms (5 %) et 0,6 Mo. Chargé ainsi, toute autre commande, et un serveur sans
+`[sparql]`, démarrent et tiennent la mémoire comme la version d'avant SPARQL (mesuré face à la version d'avant,
+$n = 21$ en alternance, épinglé, sous une charge de 3 à 5,5 : `cepheus load --help` 6,82 ms contre 6,82, 14,6 Mo
+contre 14,5 ; un serveur avec LUBM(10) prêt en 75,9 ms contre 73,7, 83,7 Mo contre 82,7 ; les chargements de LUBM(1),
+LUBM(10) et schema.org, OWL 2 RL sur LUBM(1), et les dumps les mêmes, $n = 11$, aucune différence que le test de
+Mann-Whitney trouve à 5 %).
 
 ## Les menaces, chacune avec son test
 

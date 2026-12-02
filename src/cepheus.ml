@@ -3,6 +3,7 @@ module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
 module El_hook = El_hook
+module Plugin = Plugin
 module Engine = Engine
 module Group = Group
 module Pack = Pack

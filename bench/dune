@@ -51,7 +51,7 @@
 (executables
  (names elclassify eldb eldb_linked elwrite)
  (modules elclassify eldb eldb_linked eldb_run elwrite ontofile ofn)
- (libraries cepheus cepheus_dl cepheus_rdf unix threads.posix)
+ (libraries cepheus cepheus_dl cepheus_rdf cepheus_plugins unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 

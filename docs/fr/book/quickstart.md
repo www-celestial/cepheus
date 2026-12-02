@@ -27,7 +27,6 @@ export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte
 dune build --profile release
 mkdir -p ~/.local/bin
 install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
-install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs ~/.local/lib/cepheus/cepheus_dl.cmxs
 cepheus
 ```
 
@@ -42,10 +41,10 @@ usage: cepheus serve|stop|status --config FILE
 
 `CESIA_NATIVE` nomme le dossier de l'interface native de ce Cesia (`cesia_v1.cmi`) : avec elle, la compilation fait
 aussi le moteur, `_build/default/cesia/native/cepheus.cmxs`. La compilation prend moins d'une minute sur 8 cœurs.
-`~/.local/bin` doit être dans votre `PATH` (la liste des dossiers où le shell cherche les commandes). Le second
-`install` met le code du [reasoner EL](reasoner.md) là où `cepheus` le cherche, `lib/cepheus/` dans le dossier
-au-dessus de son propre `bin/` : un plugin (un fichier de code chargé par le programme pendant qu'il tourne), chargé par
-le premier groupe qui classifie, si bien qu'un serveur qui ne classifie jamais n'en tient rien
+`~/.local/bin` doit être dans votre `PATH` (la liste des dossiers où le shell cherche les commandes). `cepheus` est le
+seul fichier à installer : le code du [reasoner EL](reasoner.md) et celui de [SPARQL](sparql.md) sont des plugins (du
+code chargé par le programme pendant qu'il tourne) qu'il porte en lui-même, chargés par le premier groupe qui classifie
+et la première requête SPARQL, si bien qu'un serveur qui ne fait ni l'un ni l'autre n'en tient rien
 ([son code, un plugin](reasoner.md#son-code-un-plugin)).
 
 ## 2. Démarrer un serveur

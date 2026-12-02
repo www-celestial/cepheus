@@ -1439,7 +1439,7 @@ process, 1.32× [1.22, 1.53] by the rounds' ratios; in a fork 0.82 s [0.81, 0.84
   alone, the same program in both folders, 1.013 [1.00, 1.05]: the noise. The engine holds OWL 2 RL's rules, 58 KB
   more to check at its load (4.58 MB); the binding's own code is 14 KB smaller than before.
 - SPARQL (`Sparql`, `SparqlUpdate`) is in the engine, and the engine is now linked with only the symbols Cesia's
-  loader asks for exported (on Linux: `bin/plugin.map`), every other reference bound inside the file, so that its
+  loader asks for exported (on Linux: `plugins/plugin.map`), every other reference bound inside the file, so that its
   load looks up no symbol (10,148 relocations to about 450). The first call, four engines in turn ($n = 21$, pinned,
   a load of 2.6 to 4.5): the engine before SPARQL 32.5 ms (5.12 MB), the same linked so 28.1 (4.57 MB), with SPARQL
   linked so 32.6 (5.29 MB), with SPARQL linked as before 36.4 (6.00 MB). SPARQL costs a first call 4.5 ms: its

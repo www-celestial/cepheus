@@ -316,13 +316,12 @@ let ops cmd args =
   exit code
 
 let () =
-  (* SPARQL's engine, loaded by cepheus sparql and by a server with [sparql] only (Sparql_plugin) *)
-  Sparql_hook.load := Sparql_plugin.ensure;
   match Array.to_list Sys.argv with
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
   | _ :: "sparql" :: rest -> (
-    match Sparql_plugin.ensure (), !Sparql_hook.command with
+    (* SPARQL's engine, a plugin this command carries (plugins/), loaded here and by a server with [sparql] only *)
+    match Sparql_hook.load (), !Sparql_hook.command with
     | Ok (), Some sparql -> sparql rest
     | Ok (), None -> die "SPARQL's engine loaded without its command"
     | Error m, _ -> die "%s" m)
