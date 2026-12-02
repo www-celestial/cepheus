@@ -320,12 +320,18 @@ let () =
   let stamp t = let t = Unix.localtime t in
     Printf.sprintf "%04d-%02d-%02dT%02d%02d%02d" (t.tm_year + 1900) (t.tm_mon + 1) t.tm_mday t.tm_hour t.tm_min t.tm_sec in
   let now = Unix.time () in
-  let planted = List.init 10 (fun i -> dst ^ ".before-restore-" ^ stamp (now +. float i)) in
+  let candidates = List.init 10 (fun i -> dst ^ ".before-restore-" ^ stamp (now +. float i)) in
+  (* The earlier --replace may already have created the name for this second. Preserve it and only plant free names;
+     otherwise this test itself fails nondeterministically when both restores happen in one second. *)
+  let taken = List.filter Sys.file_exists candidates in
+  let taken_contents = List.map (fun p -> p, Array.to_list (Sys.readdir p)) taken in
+  let planted = List.filter (fun p -> not (Sys.file_exists p)) candidates in
   List.iter (fun p -> Unix.mkdir p 0o700; Out_channel.with_open_bin (p // "mine") (fun oc -> output_string oc "mine")) planted;
   C.check (code (fun () -> Ops.restore ~target:(Ops.Group 40) ~replace:true d dst) = Ops.exit_ok) "the same restore again over it, its aside name taken";
   let asides = List.filter (fun n -> contains n "r.before-restore-" && Filename.check_suffix n "-2") (Array.to_list (Sys.readdir root)) in
   C.check (List.length asides = 1 && Sys.file_exists (root // List.hd asides // "journal")) "the database moved aside as ...-2 (%s)" (String.concat " " asides);
-  C.check (List.for_all (fun p -> Sys.readdir p = [| "mine" |]) planted) "the folders of the names taken unchanged";
+  C.check (List.for_all (fun p -> Sys.readdir p = [| "mine" |]) planted) "the planted folders of the names taken unchanged";
+  C.check (List.for_all (fun (p, names) -> Array.to_list (Sys.readdir p) = names) taken_contents) "the pre-existing aside was left unchanged";
   List.iter C.rmrf planted;
   C.check (Replica.load_epochs dst = [ 1, 1; 4, 41 ]) "above the replaced database's epoch too (4)";
   (* the vault: files in packs of 64 KiB, so that closed packs have their index *)

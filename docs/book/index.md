@@ -37,6 +37,9 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 8. [A case: never sell the same seat twice](case-seats.md): a real problem solved step by step, from its statement
    to the proof that it is solved (a test, generated schedules, a TLA+ model, kill -9 with a checker of the history,
    the speed beside SQLite and PostgreSQL).
+9. [RDF and ontologies](rdf.md): the files the world publishes (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)
+   loaded streaming and resumable, an ontology reasoned on by OWL 2 RL, a database written back as RDF; the exact
+   mapping, the W3C's test suites, real ontologies, the speed beside Oxigraph and Jena TDB2, the threats, SPARQL's plan.
 
 **Reference**
 - [API](api.md): every public function and type, with its parameters, result, errors and an example.

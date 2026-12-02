@@ -40,7 +40,7 @@
 (executable
  (name examples)
  (modules examples example_runner)
- (libraries cepheus cepheus_vault unix threads.posix)
+ (libraries cepheus cepheus_vault cepheus_rdf unix threads.posix)
  (flags (:standard -w +a-4-9-26-27-32..42-44-45-50-60-70)))
 
 (rule
@@ -97,6 +97,7 @@
  (libraries cepheus cepheus_server check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 ; The text analyzer and the Levenshtein automata (test/analyze_test.ml), with the samples of test/data. With
 ; --full DIR it also reads the downloaded files (see the test's header); with --bench it measures iter.
 (executable
@@ -110,3 +111,10 @@
  (alias runtest)
  (deps (glob_files data/*))
  (action (run %{exe:analyze_test.exe} --data data)))
+
+(executables
+ (names rdf_suite rdf_unit)
+ (modules rdf_suite rdf_unit)
+ (libraries cepheus cepheus_rdf unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

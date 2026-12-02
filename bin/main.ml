@@ -18,6 +18,9 @@
      cepheus replicate PEER --config FILE         this server (stopped) becomes a replica of PEER at its next start
      cepheus promote [--force] --config FILE      the running replica becomes a primary (an admin token in
                                                   CEPHEUS_TOKEN); --force without its primary's handover
+     cepheus load DIR FILE... [options]           RDF files (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD) into
+                                                  a database's directory, streaming, resumable (bin/rdf_cmd.ml)
+     cepheus dump DIR [--format F] [--derived]    a database's RDF out
      cepheus verify DIR                           a database's files checked, nothing changed; each damage named
      cepheus backup --config FILE DEST            every database of FILE's server copied while it serves, into
                                                   DEST/DATE, checked
@@ -39,6 +42,7 @@ let usage () =
     \       cepheus replicate PEER --config FILE\n\
     \       cepheus promote [--force] --config FILE\n\
     \       cepheus import|export DB ... --config FILE (cepheus import --help)\n\
+    \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus verify DIR\n\
     \       cepheus backup --config FILE DEST\n\
     \       cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]\n\
@@ -311,6 +315,7 @@ let ops cmd args =
 let () =
   match Array.to_list Sys.argv with
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
+  | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
   | _ :: (("verify" | "backup" | "restore") as cmd) :: rest -> ops cmd rest
   | _ :: cmd :: rest -> (
     let config, dbs, admin, dir, pos = parse rest in

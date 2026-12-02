@@ -71,6 +71,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **BLAKE2b** — une fonction de hachage cryptographique (RFC 7693) : à partir de n'importe quels octets, 32 octets
   (BLAKE2b-256) dont on ne peut pas retrouver l'entrée. Le serveur ne garde les tokens que sous la forme de leur hash
   BLAKE2b-256. [serveur](server.md#les-tokens)
+- **blank node** (nœud anonyme) — un nœud RDF sans IRI (`_:b1`, `[ ]`) : une chose sans nom dans Cepheus, ou
+  nommée par un nom de skolem quand son document la nomme. [rdf](rdf.md#le-mapping)
 - **block** (thing block, row block ; un bloc) — l'unité dans laquelle sont codées les valeurs d'un run : 128 choses
   (par chose : un en-tête avec une base et une largeur pour chaque propriété, puis un record par chose avec ses
   propriétés à une valeur, et des colonnes pour les autres) ou 128 lignes d'une propriété (par propriété : valeurs et
@@ -393,6 +395,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   runtime lock, pour que k requêtes tournent en même temps. [serveur](server.md#ce-que-cest-et-pourquoi)
 - **inverted index** (un index inversé) — pour chaque mot, les choses dont les textes le tiennent (et combien de fois,
   et où) : ce que lit une recherche au lieu de chaque texte. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+- **IRI** — Internationalized Resource Identifier (RFC 3987) : l'adresse web qui nomme une chose ou un prédicat en
+  RDF ; dans Cepheus une chose avec le fait `[t rdf/iri "IRI"]`, la table des IRI gardée dans la base. [rdf](rdf.md#le-mapping)
 - **isolation** — ce qu'une transaction peut voir des autres qui tournent en même temps.
   [concepts](concepts.md#lisolation--exactement-ce-que-voient-un-lecteur-et-un-writer)
 - **journal** — le write-ahead log de Cepheus : des segments faits de frames de groupes.
@@ -445,6 +449,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   moins de runs. [théorie](theory.md#9-niveaux-sur-disque-et-grands-groupes)
 - **linearizability** — chaque opération semble prendre effet à un seul instant entre son appel et son retour
   (Herlihy et Wing 1990) ; un groupe, en tant qu'écriture sur un seul objet, est linearizable.
+- **literal (RDF)** — une valeur de RDF écrite en texte avec son datatype (`"36"^^xsd:integer`) ou sa langue
+  (`"Ada"@en`) ; dans Cepheus la valeur exacte de son datatype, sinon son texte. [rdf](rdf.md#le-mapping)
 - **live question** (une question vivante), **watch** (un watch) — une question tenue à jour : sa réponse, puis le
   changement de ses lignes à chaque groupe durable qui les change (`cepheus.Watch`).
   [Cepheus depuis Cesia](cesia.md#watch--les-questions-vivantes), [G21](guarantees.md#g21-les-questions-vivantes)
@@ -465,6 +471,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   écrit dans l'ensemble attend et change (Fekete et al. 2005).
 - **median** (la médiane) — la valeur du milieu d'un groupe dans l'ordre (entre les deux du milieu pour un nombre pair) :
   `Median(x)`, le quantile 0,5. [Cesia](cesia.md#les-rapports--avg-countx-values-quantile-variance-stddev-trunc)
+- **membre (d'un prédicat)** — la chose qui décrit à la bibliothèque OWL une des propriétés d'un prédicat RDF
+  (une par sorte d'objet) : `[m rdf/predicate t_P] [m rdf/kind "suffixe"] [m owl/Property p]`. [rdf](rdf.md#le-mapping)
 - **memory BIO** — un buffer d'OpenSSL en mémoire qui tient lieu de réseau : OpenSSL lit les octets qu'on lui donne et
   y écrit les octets à envoyer, sans jamais toucher au socket, donc il n'attend jamais. [serveur](server.md#tls)
 - **merge** — la fusion du delta et des runs les plus récents en un seul nouveau fichier de run ; il tourne en
@@ -485,6 +493,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [Cesia](cesia.md#les-fenêtres--running-rank-prev-each)
 - **mutual TLS** — du TLS où les deux côtés montrent un certificat de la même CA ; entre serveurs Cepheus (un primary et
   ses replicas, sur le port des peers), pas pour les programmes, qui montrent un token. [serveur](server.md#tls)
+- **named graph** (graphe nommé) — un graphe d'un dataset RDF qui a un nom (N-Quads, TriG, le `@graph` de JSON-LD) :
+  ses triples vont dans des propriétés à eux, `rdf/P graph G`. [rdf](rdf.md#le-mapping)
 - **native package** (un package natif) — un package Cesia dont les fonctions sont, sous leur code Cesia, un moteur en
   OCaml compilé une fois : la façon dont Cesia fait tourner de l'OCaml qui vient d'un autre projet ; en faire tourner un
   demande la permission `native=LABEL`, une confiance totale, comme `ffi=` pour le C. [Cesia](cesia.md#le-package)
@@ -572,6 +582,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **rank table** (rank directory) — un bit pour chaque numéro de chose et, tous les 32 bits, combien de bits sont à 1
   avant eux : « la chose e est-elle là, et à quel slot ? », c'est un mot et un popcount (Jacobson 1989). Chaque partie
   d'un run en a une. [théorie](theory.md#3-index)
+- **RDF** — le Resource Description Framework du W3C : des données en triples `sujet prédicat objet`, en six
+  syntaxes (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD) ; un triple est un fait de Cepheus. [rdf](rdf.md)
 - **read amplification** — combien de runs une lecture doit visiter : un par niveau en leveling, au plus 3 à 10 M de
   faits. [architecture](architecture.md#les-merges--un-log-structured-merge-tree-à-leveling)
 - **read your writes** — une session guarantee (Terry et al. 1994) : une lecture envoyée après l'arrivée du reçu d'une
@@ -686,6 +698,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   sa tête. Ses faits ne déclenchent rien, donc un changement en fait des faits par un seul tri à la fin de son
   raisonnement, plutôt qu'un par un dans son working set.
   [règles](rules.md#les-changements-des-règles-en-arrière-plan)
+- **skolem (nom de)** — le nom qui remplace un blank node (RDF 1.1 Concepts, 3.5) : dans Cepheus `"_:" ^ scope ^
+  ":" ^ label`, le scope étant le digest du fichier, si bien qu'un fichier chargé deux fois donne les mêmes choses.
+  [rdf](rdf.md#le-mapping)
 - **slice** — les candidats qu'un pattern offre à une variable quand son autre côté est connu : les valeurs d'une
   propriété pour une chose, ou les choses qui ont une valeur. Dans un run, c'est une suite de lignes, triée : deux
   d'entre elles à un même niveau sont intersectées par leapfrog. [théorie](theory.md)
