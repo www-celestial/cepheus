@@ -148,3 +148,69 @@ let rec vars acc = function
   | Project (_, vs) -> List.fold_left (fun acc v -> if List.mem v acc then acc else v :: acc) acc vs
 
 let in_scope a = List.rev (vars [] a)
+
+(* ---- the algebra as text, for EXPLAIN and the figures: one operator a line, its operands indented ---- *)
+
+let show_term (t : term) =
+  match t with
+  | Sparql_term.Iri s -> "<" ^ s ^ ">"
+  | Sparql_term.Thing x -> "#" ^ string_of_int x
+  | Sparql_term.Bnode b -> "_:" ^ b
+  | Sparql_term.Lit l -> Printf.sprintf "%S%s" l.lex (if l.lang <> "" then "@" ^ l.lang else if l.dt = Sparql_term.xsd_string then "" else "^^<" ^ l.dt ^ ">")
+
+let show_node = function Var v -> "?" ^ v | Const t -> show_term t | Blank b -> "_:" ^ b
+
+let rec show_path = function
+  | Link i -> "<" ^ i ^ ">"
+  | Inv p -> "^" ^ show_path p
+  | Seq (a, b) -> show_path a ^ "/" ^ show_path b
+  | Alt (a, b) -> "(" ^ show_path a ^ "|" ^ show_path b ^ ")"
+  | Star p -> "(" ^ show_path p ^ ")*"
+  | Plus p -> "(" ^ show_path p ^ ")+"
+  | Opt p -> "(" ^ show_path p ^ ")?"
+  | Neg l -> "!(" ^ String.concat "|" (List.map (fun (i, p) -> (if i then "^" else "") ^ "<" ^ p ^ ">") l) ^ ")"
+
+let rec show_expr = function
+  | Evar v -> "?" ^ v
+  | Econst t -> show_term t
+  | Eor (a, b) -> "(" ^ show_expr a ^ " || " ^ show_expr b ^ ")"
+  | Eand (a, b) -> "(" ^ show_expr a ^ " && " ^ show_expr b ^ ")"
+  | Ecmp (o, a, b) -> "(" ^ show_expr a ^ (match o with `Eq -> " = " | `Ne -> " != " | `Lt -> " < " | `Gt -> " > " | `Le -> " <= " | `Ge -> " >= ") ^ show_expr b ^ ")"
+  | Ein (a, l, n) -> show_expr a ^ (if n then " NOT IN (" else " IN (") ^ String.concat ", " (List.map show_expr l) ^ ")"
+  | Earith (o, a, b) -> "(" ^ show_expr a ^ (match o with `Add -> " + " | `Sub -> " - " | `Mul -> " * " | `Div -> " / ") ^ show_expr b ^ ")"
+  | Eneg a -> "-" ^ show_expr a
+  | Eplus a -> "+" ^ show_expr a
+  | Enot a -> "!" ^ show_expr a
+  | Ecall (n, l) | Efunc (n, l) -> n ^ "(" ^ String.concat ", " (List.map show_expr l) ^ ")"
+  | Eexists (b, _) | Xexists (b, _) -> if b then "EXISTS {...}" else "NOT EXISTS {...}"
+  | Eagg (f, d, a, _) ->
+    (match f with Count -> "COUNT" | Sum -> "SUM" | Min -> "MIN" | Max -> "MAX" | Avg -> "AVG" | Sample -> "SAMPLE" | Group_concat -> "GROUP_CONCAT")
+    ^ "(" ^ (if d then "DISTINCT " else "") ^ (match a with Some e -> show_expr e | None -> "*") ^ ")"
+
+let show_alg (a : alg) =
+  let b = Buffer.create 256 in
+  let line d s = Buffer.add_string b (String.make (2 * d) ' '); Buffer.add_string b s; Buffer.add_char b '\n' in
+  let rec go d = function
+    | Bgp ts -> line d "bgp"; List.iter (fun t -> line (d + 1) (show_node t.s ^ " " ^ show_node t.p ^ " " ^ show_node t.o)) ts
+    | Path (s, p, o) -> line d ("path " ^ show_node s ^ " " ^ show_path p ^ " " ^ show_node o)
+    | Join (x, y) -> line d "join"; go (d + 1) x; go (d + 1) y
+    | Leftjoin (x, y, e) -> line d ("leftjoin" ^ match e with Some e -> " " ^ show_expr e | None -> ""); go (d + 1) x; go (d + 1) y
+    | Afilter (es, x) -> line d ("filter " ^ String.concat " && " (List.map show_expr es)); go (d + 1) x
+    | Aunion (x, y) -> line d "union"; go (d + 1) x; go (d + 1) y
+    | Agraph (g, x) -> line d ("graph " ^ show_node g); go (d + 1) x
+    | Extend (x, v, e) -> line d ("extend ?" ^ v ^ " = " ^ show_expr e); go (d + 1) x
+    | Aminus (x, y) -> line d "minus"; go (d + 1) x; go (d + 1) y
+    | Table (vs, rows) -> line d (Printf.sprintf "values (%s): %d rows" (String.concat " " (List.map (fun v -> "?" ^ v) vs)) (List.length rows))
+    | Aservice (g, x, s, _) -> line d ("service " ^ (if s then "silent " else "") ^ show_node g); go (d + 1) x
+    | Agroup (keys, aggs, x) ->
+      line d ("group by (" ^ String.concat ", " (List.map (fun (e, v) -> show_expr e ^ match v with Some v -> " as ?" ^ v | None -> "") keys) ^ ") "
+              ^ String.concat ", " (List.map (fun (v, e) -> "?" ^ v ^ " = " ^ show_expr e) aggs));
+      go (d + 1) x
+    | Project (x, vs) -> line d ("project " ^ String.concat " " (List.map (fun v -> "?" ^ v) vs)); go (d + 1) x
+    | Distinct x -> line d "distinct"; go (d + 1) x
+    | Reduced x -> line d "reduced"; go (d + 1) x
+    | Orderby (x, l) -> line d ("order by " ^ String.concat ", " (List.map (fun (desc, e) -> (if desc then "desc " else "") ^ show_expr e) l)); go (d + 1) x
+    | Slice (x, o, l) -> line d (Printf.sprintf "slice %d %s" o (match l with Some n -> string_of_int n | None -> "all")); go (d + 1) x
+  in
+  go 0 a;
+  Buffer.contents b

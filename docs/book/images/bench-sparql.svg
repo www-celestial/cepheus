@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="644" viewBox="0 0 900 644">
+<title>SPARQL queries beside Oxigraph and Jena TDB2</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.h{font-weight:600}
+.sm{font-size:11.5px}
+.s{fill:#57606a}
+.off{fill:#8c959f}
+.bg{fill:#ffffff}
+.grid{stroke:#eaeef2;stroke-width:1}
+.s1{fill:#257de0}
+.s2{fill:#f47230}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.s{fill:#9198a1}
+.off{fill:#6e7681}
+.bg{fill:#0d1117}
+.grid{stroke:#262c36}
+.s1{fill:#338ced}
+.s2{fill:#e76624}
+}
+</style>
+<rect class="bg" width="900" height="644"/>
+<text class="h" x="16" y="26">LUBM's 14 queries on LUBM(10), with OWL 2 RL's closure: the median time of each side</text>
+<rect class="s1" x="16" y="40" width="12" height="12" rx="2"/>
+<text class="sm" x="34" y="51">Cepheus</text>
+<rect class="s2" x="236" y="40" width="12" height="12" rx="2"/>
+<text class="sm" x="254" y="51">Oxigraph 0.5.13</text>
+<rect class="off" x="456" y="40" width="12" height="12" rx="2"/>
+<text class="sm" x="474" y="51">Jena TDB2 6.3.0</text>
+<line class="grid" x1="90" y1="62" x2="90" y2="588"/>
+<text class="s sm" x="90" y="604" text-anchor="middle">0.01 ms</text>
+<line class="grid" x1="201" y1="62" x2="201" y2="588"/>
+<text class="s sm" x="201" y="604" text-anchor="middle">0.1 ms</text>
+<line class="grid" x1="313" y1="62" x2="313" y2="588"/>
+<text class="s sm" x="313" y="604" text-anchor="middle">1 ms</text>
+<line class="grid" x1="425" y1="62" x2="425" y2="588"/>
+<text class="s sm" x="425" y="604" text-anchor="middle">10 ms</text>
+<line class="grid" x1="536" y1="62" x2="536" y2="588"/>
+<text class="s sm" x="536" y="604" text-anchor="middle">100 ms</text>
+<line class="grid" x1="648" y1="62" x2="648" y2="588"/>
+<text class="s sm" x="648" y="604" text-anchor="middle">1 s</text>
+<line class="grid" x1="760" y1="62" x2="760" y2="588"/>
+<text class="s sm" x="760" y="604" text-anchor="middle">10 s</text>
+<text class="sm h" x="16" y="88">q1</text>
+<rect class="s1" x="90" y="70" width="97" height="8" rx="1"/>
+<text class="sm" x="193" y="78">0.075 ms</text>
+<rect class="s2" x="90" y="79" width="161" height="8" rx="1"/>
+<text class="sm" x="257" y="87">0.280 ms</text>
+<rect class="off" x="90" y="88" width="256" height="8" rx="1"/>
+<text class="sm" x="352" y="96">2.00 ms</text>
+<text class="sm h" x="16" y="125">q2</text>
+<rect class="s1" x="90" y="107" width="330" height="8" rx="1"/>
+<text class="sm" x="426" y="115">9.06 ms</text>
+<rect class="s2" x="90" y="116" width="587" height="8" rx="1"/>
+<text class="sm" x="683" y="124">1,807 ms</text>
+<rect class="off" x="90" y="125" width="487" height="8" rx="1"/>
+<text class="sm" x="583" y="133">233 ms</text>
+<text class="sm h" x="16" y="162">q3</text>
+<rect class="s1" x="90" y="144" width="79" height="8" rx="1"/>
+<text class="sm" x="175" y="152">0.051 ms</text>
+<rect class="s2" x="90" y="153" width="143" height="8" rx="1"/>
+<text class="sm" x="239" y="161">0.191 ms</text>
+<rect class="off" x="90" y="162" width="276" height="8" rx="1"/>
+<text class="sm" x="372" y="170">3.00 ms</text>
+<text class="sm h" x="16" y="199">q4</text>
+<rect class="s1" x="90" y="181" width="134" height="8" rx="1"/>
+<text class="sm" x="230" y="189">0.159 ms</text>
+<rect class="s2" x="90" y="190" width="274" height="8" rx="1"/>
+<text class="sm" x="370" y="198">2.85 ms</text>
+<rect class="off" x="90" y="199" width="301" height="8" rx="1"/>
+<text class="sm" x="397" y="207">5.00 ms</text>
+<text class="sm h" x="16" y="236">q5</text>
+<rect class="s1" x="90" y="218" width="211" height="8" rx="1"/>
+<text class="sm" x="307" y="226">0.781 ms</text>
+<rect class="s2" x="90" y="227" width="321" height="8" rx="1"/>
+<text class="sm" x="417" y="235">7.58 ms</text>
+<rect class="off" x="90" y="236" width="354" height="8" rx="1"/>
+<text class="sm" x="450" y="244">15.0 ms</text>
+<text class="sm h" x="16" y="273">q6</text>
+<rect class="s1" x="90" y="255" width="499" height="8" rx="1"/>
+<text class="sm" x="595" y="263">295 ms</text>
+<rect class="s2" x="90" y="264" width="526" height="8" rx="1"/>
+<text class="sm" x="622" y="272">519 ms</text>
+<rect class="off" x="90" y="273" width="462" height="8" rx="1"/>
+<text class="sm" x="558" y="281">140 ms</text>
+<text class="sm h" x="16" y="310">q7</text>
+<rect class="s1" x="90" y="292" width="118" height="8" rx="1"/>
+<text class="sm" x="214" y="300">0.116 ms</text>
+<rect class="s2" x="90" y="301" width="228" height="8" rx="1"/>
+<text class="sm" x="324" y="309">1.12 ms</text>
+<rect class="off" x="90" y="310" width="301" height="8" rx="1"/>
+<text class="sm" x="397" y="318">5.00 ms</text>
+<text class="sm h" x="16" y="347">q8</text>
+<rect class="s1" x="90" y="329" width="416" height="8" rx="1"/>
+<text class="sm" x="512" y="337">54.2 ms</text>
+<rect class="s2" x="90" y="338" width="525" height="8" rx="1"/>
+<text class="sm" x="621" y="346">505 ms</text>
+<rect class="off" x="90" y="347" width="438" height="8" rx="1"/>
+<text class="sm" x="534" y="355">84.0 ms</text>
+<text class="sm h" x="16" y="384">q9</text>
+<rect class="s1" x="90" y="366" width="431" height="8" rx="1"/>
+<text class="sm" x="527" y="374">73.8 ms</text>
+<rect class="s2" x="90" y="375" width="622" height="8" rx="1"/>
+<text class="sm" x="718" y="383">3,762 ms</text>
+<rect class="off" x="90" y="384" width="556" height="8" rx="1"/>
+<text class="sm" x="652" y="392">964 ms</text>
+<text class="sm h" x="16" y="421">q10</text>
+<rect class="s1" x="90" y="403" width="77" height="8" rx="1"/>
+<text class="sm" x="173" y="411">0.049 ms</text>
+<rect class="s2" x="90" y="412" width="139" height="8" rx="1"/>
+<text class="sm" x="235" y="420">0.178 ms</text>
+<rect class="off" x="90" y="421" width="276" height="8" rx="1"/>
+<text class="sm" x="372" y="429">3.00 ms</text>
+<text class="sm h" x="16" y="458">q11</text>
+<rect class="s1" x="90" y="440" width="175" height="8" rx="1"/>
+<text class="sm" x="271" y="448">0.376 ms</text>
+<rect class="s2" x="90" y="449" width="307" height="8" rx="1"/>
+<text class="sm" x="403" y="457">5.64 ms</text>
+<rect class="off" x="90" y="458" width="347" height="8" rx="1"/>
+<text class="sm" x="443" y="466">13.0 ms</text>
+<text class="sm h" x="16" y="495">q12</text>
+<rect class="s1" x="90" y="477" width="192" height="8" rx="1"/>
+<text class="sm" x="288" y="485">0.527 ms</text>
+<rect class="s2" x="90" y="486" width="333" height="8" rx="1"/>
+<text class="sm" x="429" y="494">9.75 ms</text>
+<rect class="off" x="90" y="495" width="375" height="8" rx="1"/>
+<text class="sm" x="471" y="503">23.0 ms</text>
+<text class="sm h" x="16" y="532">q13</text>
+<rect class="s1" x="90" y="514" width="139" height="8" rx="1"/>
+<text class="sm" x="235" y="522">0.178 ms</text>
+<rect class="s2" x="90" y="523" width="204" height="8" rx="1"/>
+<text class="sm" x="300" y="531">0.685 ms</text>
+<rect class="off" x="90" y="532" width="373" height="8" rx="1"/>
+<text class="sm" x="469" y="540">22.0 ms</text>
+<text class="sm h" x="16" y="569">q14</text>
+<rect class="s1" x="90" y="551" width="495" height="8" rx="1"/>
+<text class="sm" x="591" y="559">272 ms</text>
+<rect class="s2" x="90" y="560" width="500" height="8" rx="1"/>
+<text class="sm" x="596" y="568">302 ms</text>
+<rect class="off" x="90" y="569" width="443" height="8" rx="1"/>
+<text class="sm" x="539" y="577">93.0 ms</text>
+<text class="s sm" x="16" y="624">Log scale. Each store opened once, each query 21 times after one not counted, every process pinned to two physical cores. Times:</text>
+<text class="s sm" x="16" y="641">docs/book/sparql.md.</text>
+</svg>

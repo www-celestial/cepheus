@@ -226,7 +226,7 @@ say it (kept up to date by every later write, retractions included), and the loa
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` as they are; `owl:assertionProperty` by a rule |
 
 Everything is also kept as loaded (the lists' `rdf:first` and `rdf:rest`, the raw axioms), so that `cepheus dump`
-gives the files back, and a SPARQL query (later) sees RDF as it was written.
+gives the files back, and a [SPARQL](sparql.md) query sees RDF as it was written.
 
 **What no rule reasons on is said, never dropped.** The last step lists it, with a count and the first subjects:
 `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` and a `maxCardinality` above 1 (outside OWL 2 RL),
@@ -370,22 +370,10 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
   some 10,000 properties, beyond memory (above).
 - One load at a time a database.
 
-## SPARQL: the plan
+## SPARQL
 
-SPARQL 1.1 is not here yet. The design, so that it is one engine (Cepheus' questions), not a second one:
-
-- **Translation.** A basic graph pattern is a question: each triple pattern `?s P ?o` is the patterns of P's
-  properties (one a kind of object: an `Or` of them, or the one kind a `FILTER(lang(?o) = "en")` or a datatype
-  narrows to); `?s ?p ?o` an `Or` over every property. `OPTIONAL` is `Optional` (one pattern) or a question with a
-  `Not`; `FILTER` comparisons are ranges, `In`, `Prefix`, `Less`; `UNION` is `Or`; `ORDER BY`, `LIMIT` and `OFFSET`
-  are Sort, Limit and a cursor; aggregates the server's `Group` select; `GRAPH ?g` the graph properties, ?g bound from
-  their names; `CONSTRUCT` the dump's writers over a question's rows; property paths `p+` and `p*` the closure module,
-  through a rule defined for the path.
-- **The protocol.** SPARQL 1.1 Protocol over HTTP on the server, read only by default (a token that may write for
-  SPARQL Update), each query under the server's `question_timeout`, a bound on its rows and on the requests a token
-  makes a second.
-- **Tests and measures.** The W3C's SPARQL 1.1 suite (rdf-tests' sparql11), counted; LUBM's 14 queries and the Berlin
-  SPARQL Benchmark's explore mix beside Jena Fuseki and Oxigraph.
+SPARQL 1.1, Query and Update, its results formats and its protocol over HTTP: [SPARQL](sparql.md). A basic graph
+pattern is Cepheus questions over the properties of this page's mapping, an update one group.
 
 ## References
 

@@ -15,4 +15,5 @@ let () =
   Model.draw docs;
   Machine.draw docs;
   Bench.draw docs;
-  Rdf.draw docs
+  Rdf.draw docs;
+  Sparql.draw docs

@@ -221,6 +221,21 @@ defaults, and the cache's size (`set_cache`).
 | a list (the last step) | 100,000 members | `Rdf_owl` |
 | predicates times kinds | the 65,520 property ids, shared with rules | `Schema` |
 
+## SPARQL
+
+| what | limit or default | where |
+|---|---|---|
+| a query, an update | 1 MiB of text; groups, expressions and paths nested 256 deep; a path of 1,000 steps; 10,000 triple patterns | `Sparql_parse.max_length`, `max_depth`, `max_path_steps`, `max_triples` |
+| the solutions a step of a query holds | 1,000,000 (`[sparql] max_rows` on the server) | `Sparql_eval.default_limits` |
+| the nodes a path's closure reaches from one start | 1,000,000 | `Sparql_eval.default_limits` |
+| a join asked row by row (a bind join) | a left side of at most 256 solutions | `Sparql_eval.default_limits` |
+| the changes of an update | 1,000,000 (one group) | `Sparql_update.default_options` |
+| a query's or an update's time | the server's `question_timeout` (30 s); none by default in a program | `[clients] question_timeout` |
+| a request's body, its head | 16 MiB (`[sparql] max_body`); 64 KiB and 30 s | `server/sparql_http.ml` |
+| connections, requests | 256 at once (`[sparql] max_connections`); `[sparql] rate` a second a token (none by default) | `server/sparql_http.ml` |
+| SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `server/sparql_http.ml` |
+| a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference | `Sparql_regex` |
+
 ## Measurement tools
 
 | what | value | where |

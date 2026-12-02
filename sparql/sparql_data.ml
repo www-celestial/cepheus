@@ -333,6 +333,17 @@ type vkind = Kany | Kthing | Klit of M.okind
 (* the solutions of the patterns, over [nv] variables (each solution an array, unbound None), in the graphs [gs] *)
 let max_combinations = ref 256
 
+(* EXPLAIN: told each Cepheus question a basic graph pattern asks, with its rows (the command's --explain) *)
+let explain : (string -> unit) option ref = ref None
+
+let explain_question d (q : Query.t) nrows ~ms =
+  match !explain with
+  | None -> ()
+  | Some f ->
+    let name p = match Schema.find d.view.schema p with Some x -> x.name | None -> string_of_int p in
+    let term = function Query.Var x -> "?" ^ string_of_int x | Query.Thing t -> "#" ^ string_of_int t | Query.Val v -> Value.to_string v in
+    f (Printf.sprintf "question %s: %d rows in %.3f ms" (String.concat " " (List.map (fun (pt : Query.pattern) -> Printf.sprintf "[%s %s %s]" (term pt.e) (name pt.p) (term pt.v)) q.where)) nrows ms)
+
 let bgp d (gs : gkey list) nv (pats : pat list) : S.t option array list =
   check_time d;
   (* a constant subject or object that no thing or value can be: nothing matches *)
@@ -410,7 +421,9 @@ let bgp d (gs : gkey list) nv (pats : pat list) : S.t option array list =
                  if (not !ok) || not (ground_ok ()) then []
                  else if where = [] then [ Array.make nv None ]
                  else begin
+                   let t0 = if !explain = None then 0. else Unix.gettimeofday () in
                    let rows = rows_of_find d { vars = !n; where; ranges = [] } in
+                   explain_question d { vars = !n; where; ranges = [] } (List.length rows) ~ms:((Unix.gettimeofday () -. t0) *. 1000.);
                    let back = Array.make !n (-1) in
                    Array.iteri (fun x l -> if l >= 0 then back.(l) <- x) local;
                    List.filter_map

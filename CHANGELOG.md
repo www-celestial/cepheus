@@ -123,6 +123,19 @@ stay as they are, or a later version reads and speaks both the old and the new.
   the exact value of its datatype (a decimal Money of 6 digits after the point, a date with its zone) or else its
   text: no literal lost. One property for every language and one for the decimals: Wikidata's labels in hundreds of
   languages no longer make a property each.
+- **SPARQL 1.1** ([docs/book/sparql.md](docs/book/sparql.md)), our own parser, algebra and evaluator: Query (every
+  form, pattern, function, aggregate, path, subquery, `SERVICE`), Update (one Cepheus group a request, all or
+  nothing), the JSON, XML, CSV and TSV results; a basic graph pattern is Cepheus questions (Generic Join). The W3C's
+  suites: SPARQL 1.1 525 of 531, 1.0 468 of 478 (the others: literals of non-canonical lexical forms, held by their
+  values). The protocol over HTTP on the server (`[sparql]` in cluster.toml: the same tokens, a right per kind that
+  names RDF graphs, `max_rows`, `max_body`, `rate`, SERVICE to listed endpoints only); `cepheus sparql DIR QUERY`
+  (`--update`, `--at-group N` the database as it was after a group, `--explain`); Cesia's `cepheus.Sparql` and
+  `cepheus.SparqlUpdate` with typed parameters. LUBM's 14 queries: faster than Oxigraph 0.5.13 and Jena TDB2 6.3.0
+  on 14 of 14 at LUBM(1) and 12 of 14 at LUBM(10) (Jena ahead on the two large answers).
+- **The library `cepheus_rdf_base`**: RDF without the engine (the syntaxes, the mapping, the reads of a view), which
+  the Cesia package's engine links; `cepheus_rdf` keeps the loads and the dumps, its names the same.
+- **The token's right per kind names graphs**: `{ read = ["rdf", "owl"], graphs = ["default", "http://..."] }` (or
+  `--database 'kb=read:rdf,owl;graphs:default,http://...'`): the properties of another graph are none to it.
 - **OWL's RDF form reasoned on**: rules give the members of a predicate its domains, ranges, characteristics and
   property axioms kind by kind, and restrictions their properties; a load's last step writes lists, keys, chains of
   any length and the n-ary axioms' pairs, and lists what no rule reasons on (minCardinality, hasSelf, data ranges...).
