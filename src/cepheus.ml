@@ -7,6 +7,7 @@ module Search = Search
 module Codec = Codec
 module Crc32c = Crc32c
 module Disk = Disk
+module El_hook = El_hook
 module Engine = Engine
 module Group = Group
 module Pack = Pack
@@ -235,6 +236,41 @@ module Owl = struct
 
   (* the description thing of a property: the thing whose owl/Property is p, if one *)
   let description (t : t) (v : view) p = match Store.iter_things v t.property p (fun e -> raise_notrace (Found e)) with () -> None | exception Found e -> Some e
+end
+
+(* ---- the EL reasoner: its vocabulary and its rule (its code: dl/, a plugin, El_hook) ---- *)
+
+module Dl = struct
+  type t = {
+    owl : Owl.t;
+    reasoner : int;
+    sub_class_of : int;
+    direct_sub_class_of : int;
+    equivalent_class : int;
+    type_ : int;
+    direct_type : int;
+    reflexive : int;
+    has_self : int;
+  }
+
+  let vocabulary =
+    let l n = n, Value.Tlink, true, false in
+    [ (El_hook.reasoner_prop, Value.Ttext, false, false); l "dl/SubClassOf"; l "dl/DirectSubClassOf"; l "dl/EquivalentClass";
+      l "dl/Type"; l "dl/DirectType"; ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
+
+  let setup db =
+    match Owl.setup db with
+    | Error e -> Error e
+    | Ok owl -> (
+      match declare db (List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) vocabulary) with
+      | Ok [ reasoner; sub_class_of; direct_sub_class_of; equivalent_class; type_; direct_type; reflexive; has_self ] ->
+        Ok { owl; reasoner; sub_class_of; direct_sub_class_of; equivalent_class; type_; direct_type; reflexive; has_self }
+      | Ok _ -> Error (Invalid "Dl.setup: the vocabulary")
+      | Error e -> Error e)
+
+  let el t =
+    { Rules.name = "dl/el"; vars = 0; where = []; ranges = [];
+      head = Give { e = Thing t.owl.thing; p = t.reasoner; v = Val (Text El_hook.el) } }
 end
 
 type proof = Reason.proof =

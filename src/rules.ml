@@ -276,6 +276,18 @@ let[@inline never] of_text name text =
     Ok r
   with Parse m -> Error m
 
+(* ---- the reasoner's rule ---- *)
+
+(* [dl/el]: no body, the head [#t dl/Reasoner "el"]. A rule with no body was refused before the reasoner (its body
+   has no pattern outside Not), so no database holds another meaning of it *)
+let is_reasoner (v : Store.view) r =
+  r.where = [] && r.ranges = [] && r.vars = 0
+  &&
+  match r.head with
+  | Give { e = Query.Thing _; p; v = Query.Val (Value.Text "el") } -> (
+    match Schema.find v.schema p with Some d -> d.name = "dl/Reasoner" && d.typ = Value.Ttext | None -> false)
+  | _ -> false
+
 (* ---- checks, when a rule is written ---- *)
 
 let pattern_vars (q : Query.pattern) =
@@ -321,7 +333,7 @@ let[@inline never] check (v : Store.view) r =
       r.where;
     let sh = split r in
     let pos = sh.pos in
-    if pos.where = [] then bad "its body has no pattern outside Not";
+    if pos.where = [] && not (is_reasoner v r) then bad "its body has no pattern outside Not";
     let all = pos.where @ List.concat_map Array.to_list (Array.to_list sh.nots) in
     let seen = Array.make r.vars false in
     List.iter

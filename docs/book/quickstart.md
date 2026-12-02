@@ -23,6 +23,7 @@ export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte
 dune build --profile release
 mkdir -p ~/.local/bin
 install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
+install -D -m 644 _build/default/lib/cepheus/cepheus_dl.cmxs ~/.local/lib/cepheus/cepheus_dl.cmxs
 cepheus
 ```
 
@@ -37,7 +38,9 @@ usage: cepheus serve|stop|status --config FILE
 
 `CESIA_NATIVE` names the folder of that Cesia's native interface (`cesia_v1.cmi`): with it, the build also makes the
 engine, `_build/default/cesia/native/cepheus.cmxs`. The build takes under a minute on 8 cores. `~/.local/bin` must be
-in your `PATH`.
+in your `PATH`. The second `install` puts the code of the [EL reasoner](reasoner.md) where `cepheus` looks for it,
+`lib/cepheus/` in the folder above its own `bin/`: a plugin, loaded by the first group that classifies, so that a server
+that never classifies holds none of it ([its code, a plugin](reasoner.md#its-code-a-plugin)).
 
 ## 2. Start a server
 

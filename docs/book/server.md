@@ -1059,7 +1059,9 @@ happen: a leader confirms nothing without a majority.
 
 A replica's data directory holds the files of its primary's databases (their id, their runs, their segments), so
 [`cepheus backup`](production.md#backups) with the replica's `cluster.toml` copies them while the replica runs, and
-the primary does no work for it: on a primary and a replica, back up the replica. The copy holds the groups the
+the primary does no work for it: on a primary and a replica, back up the replica. A replica does not copy the files
+of [the vault](vault.md) yet, so its backup holds the facts that cite them, not their bytes: back up the vault from the
+primary too, or back up the primary alone. The copy holds the groups the
 replica held (a few behind the primary at most, its lag in `cepheus status`), and `epochs` too: a copy without it
 would start again at epoch 1, and a promoted history would refuse it as a replica. The backup script of earlier
 versions copies them the same way.

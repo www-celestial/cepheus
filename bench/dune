@@ -52,6 +52,17 @@
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
+; the EL reasoner alone, on an ontology in OWL functional syntax (bench/ofn.ml, the form of ELK's tests and ORE's
+; corpus): its phases and its classification (elclassify, linked with the reasoner); and in a database (eldb, elwrite):
+; an ontology file loaded by Cepheus_rdf (bench/ontofile.ml), classified by the reasoner's rule, its data realised
+; group by group, the reasoner its plugin, loaded at the first group as in the server (they name none of its modules)
+(executables
+ (names elclassify eldb eldb_linked elwrite)
+ (modules elclassify eldb eldb_linked eldb_run elwrite ontofile ofn)
+ (libraries cepheus cepheus_dl cepheus_rdf unix threads.posix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 ; LUBM-shaped N-Triples with UBA's IRIs (bench/lubm_nt.ml), for the RDF loads beside the giants
 (executable
  (name lubm_nt)

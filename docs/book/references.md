@@ -603,6 +603,67 @@ cited on the [comparison](comparison.md) page.
   — Reads that differ by a parameter sharing one state: the templates of live questions, whose constants are
   parameters.
 
+## The EL reasoner
+
+- **[Baader 2005]** F. Baader, S. Brandt, C. Lutz. Pushing the EL Envelope. *IJCAI* 2005, 364–368.
+  https://ijcai.org/proceedings/2005/15
+  — The profile's language (EL++) and its polynomial classification by completion rules; rule CR6 (nominals), which
+  ELK and Cepheus do not apply.
+- **[Baader 2008]** F. Baader, S. Brandt, C. Lutz. Pushing the EL Envelope Further. *OWLED* 2008 DC, CEUR Workshop
+  Proceedings 496. https://ceur-ws.org/Vol-496/owled2008dc_paper_3.pdf (authors in the paper's order; the CEUR
+  contents list gives F. Baader, C. Lutz, S. Brandt)
+  — Ranges: the filler of an existential on a right side taken with the property's ranges, complete under OWL 2 EL's
+  restriction on ranges and chains.
+- **[Kazakov 2011]** Y. Kazakov, M. Krötzsch, F. Simančík. Concurrent Classification of EL Ontologies. *ISWC* 2011,
+  LNCS 7031, 305–320. https://doi.org/10.1007/978-3-642-25073-6_20
+  — Saturation on several workers: a context processed by one worker at a time, conclusions sent to the other
+  contexts' queues, activation flags; Cepheus's domains do the same.
+- **[Kazakov 2013]** Y. Kazakov, P. Klinov. Incremental Reasoning in OWL EL without Bookkeeping. *ISWC* 2013,
+  LNCS 8218, 232–247. https://doi.org/10.1007/978-3-642-41335-3_15
+  — Not built: incremental maintenance of the saturation itself under deletions; Cepheus saturates the ontology again
+  on a change of its axioms (in the background) and realises the data group by group.
+- **[Kazakov 2014]** Y. Kazakov, M. Krötzsch, F. Simančík. The Incredible ELK: From Polynomial Procedures to Efficient
+  Reasoning with EL Ontologies. *Journal of Automated Reasoning* 53(1), 1–61, 2014.
+  https://doi.org/10.1007/s10817-013-9296-3
+  — The calculus Cepheus runs: class expressions indexed with their polarity, contexts, existential links (Cepheus's
+  backward and forward links), propagations, the taxonomy from the saturation by transitive reduction; its test
+  ontologies.
+- **[Schlobach 2003]** S. Schlobach, R. Cornet. Non-Standard Reasoning Services for the Debugging of Description Logic
+  Terminologies. *IJCAI* 2003, 355–361. https://ijcai.org/proceedings/2003/53
+  — Minimal axiom sets as the explanation of an entailment: the paper's MUPS (minimal unsatisfiability-preserving
+  sub-TBoxes), the sets later called justifications or MinAs.
+- **[Kalyanpur 2007]** A. Kalyanpur, B. Parsia, M. Horridge, E. Sirin. Finding All Justifications of OWL DL
+  Entailments. *ISWC* 2007 + *ASWC* 2007, LNCS 4825, 267–280. https://doi.org/10.1007/978-3-540-76298-0_20
+  — The black-box method: a justification found by removing axioms and asking the reasoner again; Cepheus removes them
+  by halves inside a module.
+- **[Suntisrivaraporn 2008]** B. Suntisrivaraporn. Module Extraction and Incremental Classification: A Pragmatic
+  Approach for EL+ Ontologies. *ESWC* 2008, LNCS 5021, 230–244. https://doi.org/10.1007/978-3-540-68234-9_19
+  — The reachability-based module, found in linear time: the module of a subsumption's left side keeps that
+  subsumption, so every justification of it lies in the module.
+- **[Motik 2009]** B. Motik, R. Shearer, I. Horrocks. Hypertableau Reasoning for Description Logics. *Journal of
+  Artificial Intelligence Research* 36, 165–228, 2009. https://doi.org/10.1613/jair.2811
+  — The plan for OWL 2 DL: DL-clauses, absorption, hyperresolution-like expansion, anywhere blocking.
+- **[Glimm 2012]** B. Glimm, I. Horrocks, B. Motik, R. Shearer, G. Stoilos. A Novel Approach to Ontology
+  Classification. *Journal of Web Semantics* 14, 84–101, 2012. https://doi.org/10.1016/j.websem.2011.12.007
+  — The plan's classification: known and possible subsumers from the models built.
+- **[Glimm 2014]** B. Glimm, I. Horrocks, B. Motik, G. Stoilos, Z. Wang. HermiT: An OWL 2 Reasoner. *Journal of
+  Automated Reasoning* 53(3), 245–269, 2014. https://doi.org/10.1007/s10817-014-9305-1
+  — A giant measured against (HermiT 1.4.5), and the design of the plan for OWL 2 DL.
+- **[Steigmiller 2014]** A. Steigmiller, T. Liebig, B. Glimm. Konclude: System Description. *Journal of Web Semantics*
+  27–28, 78–85, 2014. https://doi.org/10.1016/j.websem.2014.06.003
+  — A giant measured against (Konclude 0.7.0); its saturation before the tableau, the plan's first pass.
+- **[Horrocks 2006]** I. Horrocks, O. Kutz, U. Sattler. The Even More Irresistible SROIQ. *KR* 2006, 57–67.
+  https://aaai.org/papers/kr06-009-the-even-more-irresistible-sroiq/
+  — The plan's role chains: regular role hierarchies, by automata.
+- **[Parsia 2017]** B. Parsia, N. Matentzoglu, R. S. Gonçalves, B. Glimm, A. Steigmiller. The OWL Reasoner Evaluation
+  (ORE) 2015 Competition Report. *Journal of Automated Reasoning* 59(4), 455–482, 2017.
+  https://doi.org/10.1007/s10817-017-9406-8
+  — The corpus of the benchmarks (its EL classification track) and the method of comparing reasoners'
+  classifications.
+- **[Sirin 2007]** E. Sirin, B. Parsia, B. Cuenca Grau, A. Kalyanpur, Y. Katz. Pellet: A Practical OWL-DL Reasoner.
+  *Journal of Web Semantics* 5(2), 51–53, 2007. https://doi.org/10.1016/j.websem.2007.03.004
+  — A giant measured against, as its fork Openllet 2.6.5.
+
 ## Replication and many machines
 
 - **[Ongaro 2014]** D. Ongaro, J. Ousterhout. In Search of an Understandable Consensus Algorithm. *USENIX ATC* 2014,

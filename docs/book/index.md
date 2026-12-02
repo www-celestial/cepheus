@@ -31,10 +31,13 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 5. [Testing](testing.md): forks for an application's tests, and how Cepheus itself is tested.
 6. [Rules](rules.md): Datalog rules kept by the writer — derived facts, semi-naive evaluation, Backward/Forward for
    retractions, constraints, the budget, `why`, and what a write with rules costs.
-7. [The file vault](vault.md): files kept in the database: chunks cut by their content (FastCDC), named by a keyed
+7. [The EL reasoner](reasoner.md): OWL 2 EL, the profile of the medical ontologies, by ELK's consequence-based
+   calculus on several domains — classification, consistency, realisation, a justification for every answer,
+   kept up to date at every group as derived facts; against ELK, Konclude, HermiT and Openllet.
+8. [The file vault](vault.md): files kept in the database: chunks cut by their content (FastCDC), named by a keyed
    BLAKE2b and stored once, compressed (LZ4 warm, Zstandard cold), sealed (AEGIS-256) under their owner's key, read by
    ranges and checked at every read; erasing an owner; what a copy lacks, by Merkle trees.
-8. [A case: never sell the same seat twice](case-seats.md): a real problem solved step by step, from its statement
+9. [A case: never sell the same seat twice](case-seats.md): a real problem solved step by step, from its statement
    to the proof that it is solved (a test, generated schedules, a TLA+ model, kill -9 with a checker of the history,
    the speed beside SQLite and PostgreSQL).
 9. [RDF and ontologies](rdf.md): the files the world publishes (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)

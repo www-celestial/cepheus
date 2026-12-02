@@ -474,7 +474,10 @@ has the same rule (RewriteAtRecovery); without it, a published group is not dura
 **least model** of its asserted facts under the rules defined at its group (with `Not` and aggregates: the **perfect
 model** of the stratified rules, [Apt 1988], [Przymusinski 1988]): a fact is in the view if and only if it is
 asserted or it has a proof (a finite tree of rule instances whose leaves are asserted facts). And a fact is marked
-asserted in the view if and only if it is asserted.
+asserted in the view if and only if it is asserted. With the EL reasoner's rule `dl/el` defined, the facts of its
+`dl/` properties are, on top of that model, exactly what the ontology and the data of the view entail under OWL 2 EL
+(its subsumptions, equivalences, unsatisfiable classes and types: the top stratum, [reasoner](reasoner.md#in-the-database));
+for an inconsistent ontology, the one fact `[owl:Thing dl/EquivalentClass owl:Nothing]`.
 
 *Conditions.* Rules as this version has them: Datalog with stratified `Not` and aggregates (`Sum`, `Count`, `Min`,
 `Max`) and without new things in heads, each
@@ -606,7 +609,9 @@ thirteen variants that must break, a Raft member's take-back and a change's run 
 
 *Promise.* `why v e p x` on a fact of v returns a well-founded proof: its leaves are asserted facts of v, its nodes
 instances of rules defined at v whose body facts are its children, every child proved before its parent; on a triple
-that is not a fact of v it returns `None`.
+that is not a fact of v it returns `None`. A fact of the EL reasoner is a node `dl/el` whose children are the facts of a
+justification (a minimal set of the ontology's axioms and data that entails it), each proved in turn: none of them is
+the reasoner's (it reads no `dl/` fact), so the tree stays well-founded.
 
 *Proof.* The proof is built by B/F's backward check on v, nothing deleted: a fact is proved when it is asserted, or when
 an instance whose body facts are all proved has it as head; the instance that proved each fact is kept at that moment,
