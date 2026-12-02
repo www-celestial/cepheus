@@ -24,14 +24,14 @@ while [ "$r" -le "$rounds" ]; do
       name=${rt%[0-9]}; th=${rt#$name}
       tax="$out/tax/$o.$rt.tax"
       [ "$r" -eq 1 ] || tax=/dev/null
-      t0=$(date +%s.%N)
+      t0=$(date +%s%N)
       if [ "$name" = cepheus ]; then
         line=$(timeout "$timeout" taskset -c "$cpus" nice -n 15 "$exe" "$f" "$th" "$tax" 2>/dev/null || echo '{"timeout":true}')
       else
         line=$("$DLBENCH/classify.sh" "$name" "$f" "$th" "$tax" "$timeout" 2>/dev/null || true)
       fi
-      t1=$(date +%s.%N)
-      echo "{\"round\":$r,\"ontology\":\"$o\",\"run\":\"$rt\",\"wall_s\":$(echo "$t1 - $t0" | bc),\"result\":${line:-null}}" >> "$out/results.jsonl"
+      t1=$(date +%s%N)
+      echo "{\"round\":$r,\"ontology\":\"$o\",\"run\":\"$rt\",\"wall_ms\":$(( (t1 - t0) / 1000000 )),\"result\":${line:-null}}" >> "$out/results.jsonl"
     done
   done
   r=$((r + 1))
