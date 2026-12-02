@@ -978,7 +978,7 @@ let rec answer ?(order = Top.none) ?(extra = []) ?(budget = max_int) ?stop ?tick
          then each group's first k rows and their copies kept in that order: no buffer a group, no second sort *)
       let k = order.limit in
       let w = if masked then cols + 1 else cols in
-      ignore (projector p give);
+      let _projected = projector p give in
       let words = Array.map (getter p) give and miss = Array.map (misser p) give in
       let width = weight * max 1 cols in
       (* room for one more row: its first word *)
