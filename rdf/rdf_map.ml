@@ -4,8 +4,8 @@
      thing, kept in the database); a named blank node's text is "_:" ^ scope ^ ":" ^ label, the scope naming the load
      (no IRI starts with "_:", a scheme starting with a letter). An anonymous blank node is a thing with no name.
    - A predicate is one property a kind of object it takes: "rdf/P" for IRIs and blank nodes (a link), "rdf/P @" for
-     its texts in a language, every language in one property (the value is the tag, '@', then the text: "en@Hello",
-     so that the texts of one language are one Prefix of it), "rdf/P ^^D" for a literal of datatype D (a decimal of
+     its texts in a language, every language in one property (the value is the tag in lower case, as RDF 1.1's value
+     space holds it, '@', then the text: "en@Hello", so that the texts of one language are one Prefix of it), "rdf/P ^^D" for a literal of datatype D (a decimal of
      at most 6 digits after its point in one property, Money of 6 digits), "rdf/P ^^D SHAPE" when its value needs a
      shape (a date's zone as written, "lex" for a literal Cepheus holds as its text), and " graph G" after any of them
      for a named graph's triples. IRIs hold no space, so a name parses back. The OWL vocabulary's link predicates of
@@ -318,7 +318,7 @@ exception Bad_tag of string
    not of BCP 47's characters (RDF 1.1 asks a well-formed one; RDF/XML's xml:lang and JSON-LD's @language can write
    any text) *)
 let of_literal ~lex ~dt ~lang : okind * Value.typ * Value.t =
-  if lang <> "" then if tag_ok lang then Lang, Ttext, Text (lang ^ "@" ^ lex) else raise (Bad_tag lang)
+  if lang <> "" then if tag_ok lang then Lang, Ttext, Text (String.lowercase_ascii lang ^ "@" ^ lex) else raise (Bad_tag lang)
   else
     let lexical () = Typed (dt, "lex"), Value.Ttext, Value.Text lex in
     if dt = T.xsd_string then Typed (dt, ""), Ttext, Text lex

@@ -41,8 +41,8 @@ let () =
   check "a decimal past 4.6 x 10^12 is its text" (kind "4611687000000" "decimal" = " ^^" ^ x ^ "decimal lex");
   (* a language's texts: one property for every language, the tag beside the text *)
   let lk, _, lv = Rdf_map.of_literal ~lex:"Bonjour @ vous" ~dt:T.lang_string ~lang:"fr-CA" in
-  check "every language is one property" (Rdf_map.suffix_of lk None = " @" && lv = Text "fr-CA@Bonjour @ vous");
-  check "a language's text back" (Rdf_map.to_literal lk lv = T.Literal { lex = "Bonjour @ vous"; dt = T.lang_string; lang = "fr-CA" });
+  check "every language is one property" (Rdf_map.suffix_of lk None = " @" && lv = Text "fr-ca@Bonjour @ vous");
+  check "a language's text back, its tag in lower case" (Rdf_map.to_literal lk lv = T.Literal { lex = "Bonjour @ vous"; dt = T.lang_string; lang = "fr-ca" });
   check "a tag that is not BCP 47's characters is refused"
     (match Rdf_map.of_literal ~lex:"x" ~dt:T.lang_string ~lang:"a@b" with exception Rdf_map.Bad_tag _ -> true | _ -> false);
   check "a date's zone shapes its property" (kind "2026-11-27T10:30:00+02:00" "dateTime" = " ^^" ^ x ^ "dateTime +02:00")

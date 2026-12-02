@@ -180,7 +180,9 @@ s'épuisent, avec un message, avant que le groupe qui demande le suivant soit é
 Ce qui change au retour, c'est seulement une forme lexicale qui n'est pas canonique : `"01"^^xsd:integer` revient en
 `"1"`, `"1e10"^^xsd:double` en `"1.0E10"`, `"12.50"^^xsd:decimal` en `"12.5"` et `"+3"` en `"3.0"` (le décimal
 canonique de XSD : un chiffre de chaque côté du point), `"1"^^xsd:boolean` en `"true"` : la même valeur, comme Oxigraph
-les rend. Tout autre literal revient tel qu'il a été écrit (une date garde son fuseau, un tag de langue sa casse).
+les rend. Tout autre literal revient tel qu'il a été écrit (une date garde son fuseau) ; un tag de langue revient en
+minuscules (`"Hi"@EN` en `"Hi"@en` : RDF 1.1 compare les tags sans la casse, son espace de valeurs les tient en
+minuscules), si bien que `"Hi"@EN` et `"Hi"@en` sont un seul terme.
 
 Pourquoi une propriété pour toutes les langues et une pour les décimaux : une propriété est une section de chaque run,
 ses tables de rangs et ses mots ; les labels d'un dataset en des centaines de langues, une propriété chacune, faisaient

@@ -172,8 +172,9 @@ a message, before the group that needs the next one is written.
 What changes on the way back is only a lexical form that is not canonical: `"01"^^xsd:integer` comes back as `"1"`,
 `"1e10"^^xsd:double` as `"1.0E10"`, `"12.50"^^xsd:decimal` as `"12.5"` and `"+3"` as `"3.0"` (XSD's canonical
 decimal: a digit each side of the point), `"true"` stays `"true"` and `"1"^^xsd:boolean` comes back `"true"`: the
-same value, as Oxigraph gives them back. Every other literal comes back as it was written (a date keeps its zone, a
-language tag its case).
+same value, as Oxigraph gives them back. Every other literal comes back as it was written (a date keeps its zone); a
+language tag comes back in lower case (`"Hi"@EN` as `"Hi"@en`: RDF 1.1 compares tags without case, its value space
+holds them in lower case), so that `"Hi"@EN` and `"Hi"@en` are one term.
 
 Why one property for every language and one for the decimals: a property is a section of each run, its rank tables
 and its words; a dataset's labels in hundreds of languages, one property each, made Wikidata's 6,801 predicates (in
