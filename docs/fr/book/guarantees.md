@@ -553,7 +553,12 @@ des règles stratifiées, c'est-à-dire rangées en strata, des étages dont cha
 que ce que donnent les étages plus bas, le perfect model étant le least model calculé étage par étage ; [Apt 1988],
 [Przymusinski 1988]) : un fait est dans la vue si et seulement s'il est affirmé ou s'il a une
 preuve (un arbre fini d'instances de règles dont les feuilles sont des faits affirmés). Et un fait est marqué affirmé
-dans la vue si et seulement s'il est affirmé.
+dans la vue si et seulement s'il est affirmé. Avec la règle `dl/el` du reasoner EL (le moteur qui calcule ce
+qu'implique une ontologie OWL 2 EL) définie, les faits de ses propriétés `dl/` sont, au-dessus de ce modèle, exactement
+ce que l'ontologie et les données de la vue impliquent sous OWL 2 EL (ses subsomptions, c'est-à-dire ses « tout A est
+un B », ses équivalences, ses classes insatisfiables et ses types : le top stratum, la couche calculée en dernier,
+[reasoner](reasoner.md#in-the-database)) ; pour une ontologie incohérente, le seul fait
+`[owl:Thing dl/EquivalentClass owl:Nothing]`.
 
 *Conditions.* Les règles telles que cette version les a : du Datalog avec `Not` et des agrégats (`Sum`, `Count`, `Min`,
 `Max`) stratifiés et sans nouvelles choses dans les têtes, chaque règle range-restricted (chaque variable de la tête
@@ -708,7 +713,10 @@ consensus qui garde le même log sur plusieurs serveurs, et le run à lui des fa
 
 *Promesse.* `why v e p x` sur un fait de v renvoie une preuve bien fondée : ses feuilles sont des faits affirmés de v,
 ses nœuds des instances de règles définies à v dont les faits du corps sont ses enfants, chaque enfant prouvé avant son
-parent ; sur un triplet qui n'est pas un fait de v, elle renvoie `None`.
+parent ; sur un triplet qui n'est pas un fait de v, elle renvoie `None`. Un fait du reasoner EL est un nœud `dl/el`
+dont les enfants sont les faits d'une justification (un ensemble minimal des axiomes et des données de l'ontologie qui
+l'implique), chacun prouvé à son tour : aucun d'eux n'est un fait du reasoner (il ne lit aucun fait `dl/`), donc
+l'arbre reste bien fondé.
 
 *Preuve.* La preuve est construite par la vérification arrière de B/F sur v, sans rien supprimer : un fait est prouvé
 quand il est affirmé, ou quand une instance dont les faits du corps sont tous prouvés l'a pour tête ; l'instance qui a

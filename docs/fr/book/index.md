@@ -36,12 +36,17 @@ exacte.
 5. [Tester](testing.md) : les forks pour les tests d'une application, et comment Cepheus lui-même est testé.
 6. [Règles](rules.md) : les règles Datalog tenues par le writer — les faits dérivés, la semi-naive evaluation,
    Backward/Forward pour les retraits, les contraintes, le budget, `why`, et ce que coûte une écriture avec des règles.
-7. [Le vault de fichiers](vault.md) : des fichiers gardés dans la base de données : des chunks (des morceaux)
+7. [Le reasoner EL](reasoner.md) : OWL 2 EL, le profil (la partie d'OWL) des ontologies médicales, par le calcul
+   consequence-based d'ELK (qui dérive les conséquences des axiomes jusqu'à ce que rien de nouveau ne vienne) sur
+   plusieurs domains — la classification (chaque « tout A est un B » entre les classes), la cohérence, la réalisation
+   (chaque classe de chaque individu), une justification (un ensemble minimal d'axiomes qui l'implique) pour chaque
+   réponse, tenues à jour à chaque groupe comme des faits dérivés ; face à ELK, Konclude, HermiT et Openllet.
+8. [Le vault de fichiers](vault.md) : des fichiers gardés dans la base de données : des chunks (des morceaux)
    découpés selon leur contenu (FastCDC), nommés par un BLAKE2b à clé et stockés une seule fois, compressés (LZ4 pour
    les fichiers tièdes, Zstandard pour les froids), scellés (AEGIS-256) sous la clé de leur propriétaire, lus par
    plages et vérifiés à chaque lecture ; l'effacement d'un propriétaire ; ce qui manque à une copie, grâce aux Merkle
    trees (des arbres de hachages).
-8. [Un cas : ne jamais vendre deux fois la même place](case-seats.md) : un vrai problème résolu pas à pas, de son
+9. [Un cas : ne jamais vendre deux fois la même place](case-seats.md) : un vrai problème résolu pas à pas, de son
    énoncé jusqu'à la preuve qu'il est résolu (un test, des ordonnancements générés, un modèle TLA+, kill -9 avec un
    vérificateur de l'historique, la vitesse à côté de SQLite et de PostgreSQL).
 
