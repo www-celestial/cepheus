@@ -123,6 +123,54 @@ l'ontologie : pour ELK, un objet dans la mémoire d'un programme, chargé depuis
 Cepheus, des faits d'une base, classés dans le groupe qui les a changés, sa classification lue comme des faits par
 n'importe quelle question et gardée dans le journal.
 
+**La même ontologie depuis un fichier.** Un fichier d'ontologie (RDF/XML, la forme sous laquelle la plupart des
+ontologies sont publiées, Turtle, N-Triples, JSON-LD) devient ces faits par [Cepheus_rdf](rdf.md) : le chargement, sa
+dernière étape (`map_owl` : listes, chaînes) et les règles du mapping (la traduction du RDF en faits), puis la règle du
+reasoner. Ici l'ontologie ci-dessus en Turtle :
+
+```ocaml
+open Cepheus
+module R = Cepheus_rdf
+
+let onto = {|@prefix : <http://example.org/med#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+:Heart rdfs:subClassOf :Organ .
+:Inflammation rdfs:subClassOf :Disease .
+:Endocardium rdfs:subClassOf [ owl:onProperty :partOf ; owl:someValuesFrom :Heart ] .
+:HeartDisease owl:equivalentClass [ owl:intersectionOf ( :Disease [ owl:onProperty :findingSite ; owl:someValuesFrom :Heart ] ) ] .
+:Endocarditis rdfs:subClassOf :Inflammation , [ owl:onProperty :findingSite ; owl:someValuesFrom :Endocardium ] .
+:partOf a owl:ObjectProperty , owl:TransitiveProperty .
+:findingSite a owl:ObjectProperty ; owl:propertyChainAxiom ( :findingSite :partOf ) .
+:finding a owl:NamedIndividual , :Endocarditis .|}
+
+let () =
+  let db = fork empty in
+  let vo = Result.get_ok (R.setup db) in
+  let d = Result.get_ok (Dl.setup db) in
+  ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) onto));
+  ignore (Result.get_ok (R.map_owl db vo));
+  (* the mapping's rules (lists, chains, the predicates' properties), then the reasoner *)
+  ignore (Result.get_ok (define db (R.rules (view db) vo @ [ Dl.el d ])));
+  let v = view db in
+  let med = "http://example.org/med#" in
+  let thing n = Option.get (R.thing v vo (med ^ n)) in
+  let name t = match R.iri v vo t with R.Iri s -> String.sub s (String.length med) (String.length s - String.length med) | _ -> "_" in
+  let show p x = String.concat ", " (List.sort compare (List.filter_map (function Link c -> Some (name c) | _ -> None) (values v x p))) in
+  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (thing "Endocarditis"));
+  Printf.printf "the finding is a: %s\n" (show d.type_ (thing "finding"))
+```
+
+```output
+Endocarditis is a: Disease, HeartDisease, Inflammation
+the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
+```
+
+Un blank node (`[ owl:onProperty ... ]`, un nœud RDF sans IRI) est une expression anonyme ; une classe qui a une IRI
+est nommée ; `rdf:type owl:NamedIndividual`, `owl:Class` ou `owl:ObjectProperty` déclare et n'est pas un type : le
+reasoner saute les types des vocabulaires OWL, RDF et RDFS ([le vocabulaire](#the-vocabulary)). Le fichier de la Gene
+Ontology, 130 MB de RDF/XML, est classifié ainsi dans [Ce que cela coûte](#what-it-costs-and-against-the-giants).
+
 ## Le vocabulaire
 
 Le reasoner lit les faits du vocabulaire de [`Cepheus.Owl`](rules.md#the-vocabulary), affirmés ou dérivés par
@@ -148,6 +196,15 @@ pas, et les sorties du reasoner :
   du web sémantique, une sorte d'URL). Elle est lue comme son expression partout où elle est nommée (la restriction -2
   plus haut est ∃findingSite.Heart) ; une classe nommée avec une définition (un nom et un `owl/IntersectionOf`) lui est
   équivalente, comme le dit la traduction d'OWL en RDF.
+- **Une ontologie chargée depuis RDF** ([Cepheus_rdf](rdf.md)) : un blank node est anonyme et une chose qui a une IRI
+  (`rdf/iri`) est nommée, quels que soient leurs autres faits : les propriétés propres du chargeur (`rdf/predicate`,
+  `rdf/kind`, ...) et les triples des prédicats d'OWL, de RDF et de RDFS tels que chargés
+  (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ... : les faits `owl/` les redisent) ne nomment rien. Un type dont
+  la classe est de ces vocabulaires (`owl:Class`, `owl:NamedIndividual`, `owl:Axiom`, ...) déclare une entité et est
+  sauté ; une propriété d'objets est une propriété que nomment une restriction, une chaîne ou un axiome de sa
+  description (un chargement décrit chaque prédicat qu'il rencontre). `owl:ReflexiveProperty` et `owl:hasSelf true`
+  deviennent `owl/Reflexive` et `owl/HasSelf` quand `Dl.setup` les a déclarées avant que les règles du mapping soient
+  définies.
 - **Les classes classifiées** sont les classes nommées que nomment les axiomes de l'ontologie. Une classe que seules
   les données nomment (le type d'un individu et rien d'autre) est un type de ses individus, pas classifiée.
 - **Une ontologie incohérente** (un individu dans deux classes disjointes, ⊤ ⊑ ⊥ ; ⊤ : owl:Thing, tout ; ⊥ :

@@ -111,6 +111,53 @@ transitivity of partOf are not needed. The difference is where the ontology live
 memory, loaded from its file at each start; in Cepheus, facts of a database, classified in the group that changed
 them, its classification read as facts by any question and kept in the journal.
 
+**The same ontology from a file.** An ontology file (RDF/XML, the form most ontologies are published in, Turtle,
+N-Triples, JSON-LD) becomes these facts through [Cepheus_rdf](rdf.md): the load, its last step (`map_owl`: lists,
+chains) and the mapping's rules, then the reasoner's rule. Here the ontology above in Turtle:
+
+```ocaml
+open Cepheus
+module R = Cepheus_rdf
+
+let onto = {|@prefix : <http://example.org/med#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+:Heart rdfs:subClassOf :Organ .
+:Inflammation rdfs:subClassOf :Disease .
+:Endocardium rdfs:subClassOf [ owl:onProperty :partOf ; owl:someValuesFrom :Heart ] .
+:HeartDisease owl:equivalentClass [ owl:intersectionOf ( :Disease [ owl:onProperty :findingSite ; owl:someValuesFrom :Heart ] ) ] .
+:Endocarditis rdfs:subClassOf :Inflammation , [ owl:onProperty :findingSite ; owl:someValuesFrom :Endocardium ] .
+:partOf a owl:ObjectProperty , owl:TransitiveProperty .
+:findingSite a owl:ObjectProperty ; owl:propertyChainAxiom ( :findingSite :partOf ) .
+:finding a owl:NamedIndividual , :Endocarditis .|}
+
+let () =
+  let db = fork empty in
+  let vo = Result.get_ok (R.setup db) in
+  let d = Result.get_ok (Dl.setup db) in
+  ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) onto));
+  ignore (Result.get_ok (R.map_owl db vo));
+  (* the mapping's rules (lists, chains, the predicates' properties), then the reasoner *)
+  ignore (Result.get_ok (define db (R.rules (view db) vo @ [ Dl.el d ])));
+  let v = view db in
+  let med = "http://example.org/med#" in
+  let thing n = Option.get (R.thing v vo (med ^ n)) in
+  let name t = match R.iri v vo t with R.Iri s -> String.sub s (String.length med) (String.length s - String.length med) | _ -> "_" in
+  let show p x = String.concat ", " (List.sort compare (List.filter_map (function Link c -> Some (name c) | _ -> None) (values v x p))) in
+  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (thing "Endocarditis"));
+  Printf.printf "the finding is a: %s\n" (show d.type_ (thing "finding"))
+```
+
+```output
+Endocarditis is a: Disease, HeartDisease, Inflammation
+the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
+```
+
+A blank node (`[ owl:onProperty ... ]`) is an anonymous expression; a class with an IRI is named; `rdf:type
+owl:NamedIndividual`, `owl:Class` or `owl:ObjectProperty` declares and is no type: the reasoner skips the types of the
+OWL, RDF and RDFS vocabularies ([the vocabulary](#the-vocabulary)). The Gene Ontology's file, 130 MB of RDF/XML, is
+classified this way in [What it costs](#what-it-costs-and-against-the-giants).
+
 ## The vocabulary
 
 The reasoner reads the facts of [`Cepheus.Owl`](rules.md#the-vocabulary)'s vocabulary, asserted or derived by any
@@ -134,6 +181,14 @@ not, and the reasoner's outputs:
   `owl/OnProperty`) and no fact outside the `owl/` vocabulary: no name, no IRI. It is read as its expression wherever
   it is named (the restriction -2 above is ∃findingSite.Heart); a named class with a definition (a name and an
   `owl/IntersectionOf`) is equivalent to it, as OWL's mapping to RDF says.
+- **An ontology loaded from RDF** ([Cepheus_rdf](rdf.md)): a blank node is anonymous and a thing with an IRI
+  (`rdf/iri`) named, whatever their other facts: the loader's own properties (`rdf/predicate`, `rdf/kind`, ...) and the
+  triples of the OWL, RDF and RDFS predicates as loaded (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ...: the `owl/`
+  facts say them again) name nothing. A type whose class is of those vocabularies (`owl:Class`,
+  `owl:NamedIndividual`, `owl:Axiom`, ...) declares an entity and is skipped; an object property is one that a
+  restriction, a chain or an axiom of its description names (a load describes every predicate it meets).
+  `owl:ReflexiveProperty` and `owl:hasSelf true` become `owl/Reflexive` and `owl/HasSelf` when `Dl.setup` declared
+  them before the mapping's rules were defined.
 - **The classes classified** are the named classes the ontology's axioms name. A class only the data names (an
   individual's type and nothing else) is a type of its individuals, not classified.
 - **An inconsistent ontology** (an individual in two disjoint classes, ⊤ ⊑ ⊥) has a single output fact,
