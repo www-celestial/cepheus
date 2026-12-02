@@ -22,7 +22,7 @@
                                                   a database's directory, streaming, resumable (bin/rdf_cmd.ml)
      cepheus dump DIR [--format F] [--derived]    a database's RDF out
      cepheus sparql DIR QUERY | --update U        a SPARQL 1.1 query or update on a database's directory
-                                                  (bin/sparql_cmd.ml)
+                                                  (sparql/plugin/sparql_cmd.ml)
      cepheus verify DIR                           a database's files checked, nothing changed; each damage named
      cepheus backup --config FILE DEST            every database of FILE's server copied while it serves, into
                                                   DEST/DATE, checked
@@ -316,10 +316,16 @@ let ops cmd args =
   exit code
 
 let () =
+  (* SPARQL's engine, loaded by cepheus sparql and by a server with [sparql] only (Sparql_plugin) *)
+  Sparql_hook.load := Sparql_plugin.ensure;
   match Array.to_list Sys.argv with
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
-  | _ :: "sparql" :: rest -> Sparql_cmd.main rest
+  | _ :: "sparql" :: rest -> (
+    match Sparql_plugin.ensure (), !Sparql_hook.command with
+    | Ok (), Some sparql -> sparql rest
+    | Ok (), None -> die "SPARQL's engine loaded without its command"
+    | Error m, _ -> die "%s" m)
   | _ :: (("verify" | "backup" | "restore") as cmd) :: rest -> ops cmd rest
   | _ :: cmd :: rest -> (
     let config, dbs, admin, dir, pos = parse rest in

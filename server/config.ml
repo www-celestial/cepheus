@@ -5,7 +5,7 @@ type peer = { pname : string; address : string; clients : string option  (* wher
 
 type tls = { ca : string; cert : string; key : string }
 
-(* [sparql]: the SPARQL 1.1 Protocol over HTTP (server/sparql_http.ml) *)
+(* [sparql]: the SPARQL 1.1 Protocol over HTTP (sparql/plugin/sparql_http.ml) *)
 type sparql = {
   listen : string * int;  (* host, port: plain HTTP on the loopback, HTTPS ([tls]) elsewhere *)
   public : string list;  (* databases read without a token (their reads only) *)

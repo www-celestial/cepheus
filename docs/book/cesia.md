@@ -1438,6 +1438,14 @@ process, 1.32× [1.22, 1.53] by the rounds' ratios; in a fork 0.82 s [0.81, 0.84
   alternated); the first call, which loads the engine, 18.87 ms against 18.78 (1.007 [0.98, 1.02]); `io.Print(1)`
   alone, the same program in both folders, 1.013 [1.00, 1.05]: the noise. The engine holds OWL 2 RL's rules, 58 KB
   more to check at its load (4.58 MB); the binding's own code is 14 KB smaller than before.
+- SPARQL (`Sparql`, `SparqlUpdate`) is in the engine, and the engine is now linked with only the symbols Cesia's
+  loader asks for exported (on Linux: `bin/plugin.map`), every other reference bound inside the file, so that its
+  load looks up no symbol (10,148 relocations to about 450). The first call, four engines in turn ($n = 21$, pinned,
+  a load of 2.6 to 4.5): the engine before SPARQL 32.5 ms (5.12 MB), the same linked so 28.1 (4.57 MB), with SPARQL
+  linked so 32.6 (5.29 MB), with SPARQL linked as before 36.4 (6.00 MB). SPARQL costs a first call 4.5 ms: its
+  0.72 MB, which Cesia reads whole and fingerprints twice (the lock's check, the engine's), and its 14 units' header
+  and frame tables. Against the engine before SPARQL, $n = 41$ alternated: 31.5 ms against 30.9 (+2.1 %), 20.5 MB
+  against 20.9.
 
 **The rest of the program.** The package's reader and, on the server's machine, its follower are domains of the
 program's process, and OCaml 5 stops every domain at each minor collection, while the follower's state lives in the

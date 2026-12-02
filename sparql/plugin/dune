@@ -1,0 +1,8 @@
+; SPARQL's engine as the cepheus command loads it (bin/): the HTTP endpoint (Sparql_http) and cepheus sparql
+; (Sparql_cmd), each filling its place in Cepheus_server.Sparql_hook as it loads. Linked whole into the plugin that the
+; command carries (bin/dune), never into the command itself.
+(library
+ (name cepheus_sparql_plugin)
+ (libraries cepheus cepheus_server cepheus_rdf cepheus_sparql unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

@@ -231,10 +231,11 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | une jointure demandée ligne par ligne (un bind join) | un côté gauche de 256 solutions au plus | `Sparql_eval.default_limits` |
 | les changements d'un update | 1 000 000 (un seul groupe) | `Sparql_update.default_options` |
 | le temps d'une requête ou d'un update | le `question_timeout` du serveur (30 s) ; aucun par défaut dans un programme | `[clients] question_timeout` |
-| le corps d'une requête HTTP, son en-tête | 16 Mio (`[sparql] max_body`) ; 64 Kio et 30 s | `server/sparql_http.ml` |
-| les connexions, les requêtes | 256 à la fois (`[sparql] max_connections`) ; `[sparql] rate` par seconde et par token (aucune borne par défaut) | `server/sparql_http.ml` |
-| SERVICE, LOAD | désactivés ; SERVICE vers les endpoints de `[sparql] service` seulement (curl : pas de redirection, 64 Mio, le temps de la requête) | `server/sparql_http.ml` |
+| le corps d'une requête HTTP, son en-tête | 16 Mio (`[sparql] max_body`) ; 64 Kio et 30 s | `sparql/plugin/sparql_http.ml` |
+| les connexions, les requêtes | 256 à la fois (`[sparql] max_connections`) ; `[sparql] rate` par seconde et par token (aucune borne par défaut) | `sparql/plugin/sparql_http.ml` |
+| SERVICE, LOAD | désactivés ; SERVICE vers les endpoints de `[sparql] service` seulement (curl : pas de redirection, 64 Mio, le temps de la requête) | `sparql/plugin/sparql_http.ml` |
 | une expression régulière | 65 536 octets, 20 000 pas de son programme ; pas de back-reference | `Sparql_regex` |
+| le moteur de SPARQL | dans la commande `cepheus`, chargé seulement par `cepheus sparql` et par un serveur avec `[sparql]` (avant que ses bases s'ouvrent : un serveur qui ne peut pas le charger ne démarre pas, en disant pourquoi) ; sous Linux depuis un memfd scellé (un fichier en mémoire) ouvert comme `/proc/self/fd/N` (`/proc` nécessaire), ailleurs depuis un fichier de `TMPDIR` (sinon `/tmp`), supprimé une fois chargé | `bin/sparql_plugin.ml`, `bin/sparql_blob.c` |
 
 ## Les outils de mesure
 

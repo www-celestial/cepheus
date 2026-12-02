@@ -349,6 +349,17 @@ those: the properties of another graph are none to it, over SPARQL as over Find,
 `GRAPH ?g`, `FROM <g>` and `FROM NAMED <g>` tell it no more of a graph it may not read than of one that does not
 exist. An update needs the right to write the whole database.
 
+**What it costs the rest.** SPARQL's engine (the parser, the evaluator, the endpoint and `cepheus sparql`) is inside
+the `cepheus` command, which stays one file, but it loads only for `cepheus sparql` and in a server whose cluster.toml
+has `[sparql]`, as the server starts, before its databases open (on Linux from a sealed memfd, a file in memory;
+elsewhere from a file of the temporary folder, removed once loaded). OCaml's runtime works at every start for each
+piece of code a program links (its table of frame descriptors, one a call site): linked into the command, SPARQL's
+4,600 would have cost every command 0.3 ms (5 %) and 0.6 MB. Loaded so, every other command, and a server without
+`[sparql]`, start and hold memory as the version before SPARQL did (measured against the version before it, $n = 21$
+alternated, pinned, under a load of 3 to 5.5: `cepheus load --help` 6.82 ms against 6.82, 14.6 MB against 14.5; a
+server with LUBM(10) ready in 75.9 ms against 73.7, 83.7 MB against 82.7; the loads of LUBM(1), LUBM(10) and
+schema.org, OWL 2 RL on LUBM(1), and the dumps the same, $n = 11$, no difference the Mann-Whitney test finds at 5 %).
+
 ## Threats, each with its test
 
 | threat | what Cepheus does | test |
@@ -363,6 +374,7 @@ exist. An update needs the right to write the whole database.
 | a graph or a property one may not read | not in the dataset the reader sees | `test/sparql_unit.ml` and `test/sparql_http.sh` (a token that reads the default graph only) |
 | SERVICE reaching inside the network (SSRF), LOAD reading the server's files | both off; SERVICE only to the endpoints of `[sparql] service` (by curl: bounded time and size, no redirect) | SERVICE and LOAD refused by default |
 | a flood of requests | `rate` a token, `max_connections`, `max_body`, a request's head within 30 s and 64 KiB | `test/sparql_http.sh`: 150 of a burst of 200 refused with 429, another token not slowed |
+| SPARQL's engine changed between its writing and its load | its bytes are the command's own (its read-only data), written into a memfd sealed against any write, growth or shrink before it is loaded (Linux); elsewhere a file of mode 0600 that mkstemp made, removed once loaded | `test/sparql_http.sh`: the server with `[sparql]` maps the sealed memfd, a command that asks nothing of SPARQL never loads it |
 
 ## Limits
 

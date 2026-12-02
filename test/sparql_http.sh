@@ -40,6 +40,13 @@ fails=0
 check() { # what, got, want
   if [ "$2" = "$3" ]; then :; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi
 }
+
+# SPARQL's engine, carried inside the command, is loaded by this server (its [sparql]) and by no command that asks
+# nothing of SPARQL (Linux: its sealed memfd in the server's maps; the loader's trace of a command)
+if [ -r "/proc/$spid/maps" ]; then
+  check "the engine in the server with [sparql]" "$(grep -c 'memfd:cepheus-sparql' "/proc/$spid/maps" | sed 's/^[1-9][0-9]*$/loaded/')" "loaded"
+  check "the engine in a command without SPARQL" "$(LD_DEBUG=files $B token list --config "$dir/c/cluster.toml" 2>&1 > /dev/null | grep -c 'file=/proc/self/fd/')" "0"
+fi
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
 # an update: one group

@@ -132,7 +132,15 @@ stay as they are, or a later version reads and speaks both the old and the new.
   names RDF graphs, `max_rows`, `max_body`, `rate`, SERVICE to listed endpoints only); `cepheus sparql DIR QUERY`
   (`--update`, `--at-group N` the database as it was after a group, `--explain`); Cesia's `cepheus.Sparql` and
   `cepheus.SparqlUpdate` with typed parameters. LUBM's 14 queries: faster than Oxigraph 0.5.13 and Jena TDB2 6.3.0
-  on 14 of 14 at LUBM(1) and 12 of 14 at LUBM(10) (Jena ahead on the two large answers).
+  on 14 of 14 at LUBM(1) and 12 of 14 at LUBM(10) (Jena ahead on the two large answers). Its engine is inside the
+  `cepheus` command and loads only for `cepheus sparql` and in a server with `[sparql]`: the other commands and
+  servers start and hold memory as before (`cepheus load --help` 6.82 ms against 6.82, a server with LUBM(10)
+  ready in 75.9 ms against 73.7, 83.7 MB against 82.7, $n = 21$ and 11, no difference at 5 %).
+- **The Cesia client's engine links with only the symbols Cesia's loader asks for exported** (Linux): its other
+  references bound inside the file, its load looks up no symbol (10,148 relocations to about 450): 4.4 ms less at a
+  program's first call (28.1 ms against 32.5 for the engine before SPARQL). SPARQL in the engine costs 4.5 ms of it
+  (0.72 MB that Cesia reads and fingerprints twice, 14 units), so that the first call is 2.1 % slower than before
+  SPARQL (31.5 ms against 30.9, $n = 41$).
 - **The library `cepheus_rdf_base`**: RDF without the engine (the syntaxes, the mapping, the reads of a view), which
   the Cesia package's engine links; `cepheus_rdf` keeps the loads and the dumps, its names the same.
 - **The token's right per kind names graphs**: `{ read = ["rdf", "owl"], graphs = ["default", "http://..."] }` (or

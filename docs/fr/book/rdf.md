@@ -355,13 +355,17 @@ le plus à LUBM(100).
   (Oxigraph 22 s, 1 845 Mo, 268 Mo ; Jena 59 s, 2 263 Mo, 664 Mo). Oxigraph reste devant en temps et en disque : les
   runs de Cepheus sont rangés par propriété (chacune ses sections, ses rank tables), si bien que 6 846 propriétés sont
   autant de sections dans chaque run, son journal garde chaque texte une fois de plus, et chacun de ses 13 groupes est
-  durable. La tranche entière (15 564 651 triples,
-  les 100 premiers Mo du dump compressé : 9 370 prédicats, 668 langues), dans une borne de 2,7 Go de mémoire (la
-  machine n'a jamais eu les 4,5 Go libres que demande une borne de 3 Go à côté de ses autres jobs) : Cepheus a atteint
-  la borne après 31 de ses groupes, 7,75 millions de triples, la moitié de la tranche, en 104 s, et la borne l'a arrêté
-  (il dépassait 5,2 Go avant le changement du mapping). Un chargement est borné en mémoire pour ses données, pas encore
-  pour des milliers de propriétés fois des centaines de milliers de choses : les merges du moteur les tiennent toutes ;
-  la prochaine étape est de fusionner selon les propriétés qu'un groupe touche.
+  durable. La tranche entière (15 564 651 triples, les 100 premiers Mo du dump compressé : 9 370 prédicats, 668
+  langues), dans une borne de 2,7 Go de mémoire (la machine n'a jamais eu les 4,5 Go libres que demande une borne de 3
+  Go à côté de ses autres jobs) : Cepheus a atteint la borne après 31 de ses groupes, 7,75 millions de triples, la
+  moitié de la tranche, en 104 s, et la borne l'a arrêté (il dépassait 5,2 Go avant le changement du mapping). Sa
+  mémoire grandit avec ce qu'il a chargé : son pic 289 Mo à 1 million de triples, 725 Mo à 3 millions, 1 869 Mo à 7
+  millions (avant le changement du mapping, mesuré de même : 340, 1 008 et 2 970 Mo), presque tout dans le tas d'OCaml
+  (1 779 Mo à 7 millions) : le cache de pages du chargement (1 Gio par défaut, comme celui d'un serveur, que
+  `cepheus load` n'a pas d'option pour baisser) se remplit à mesure que les runs s'écrivent, son cache d'IRI en tient
+  jusqu'à 2 millions, et les merges ajoutent leur travail par-dessus (pendant l'un d'eux la mémoire est montée
+  d'environ 450 Mo, puis redescendue) ; la borne compte aussi les pages des fichiers qu'il écrit. Borner un chargement
+  par la mémoire qu'on lui donne est la prochaine étape.
 - **Aucun des deux géants ne raisonne.** Oxigraph n'a pas de raisonneur ; celui de Jena (un modèle d'inférence en
   mémoire) ne matérialise pas dans TDB2 au chargement ; RDFox, le système dont Cepheus suit la matérialisation, n'a pas
   de licence gratuite pour être mesuré ici, et GraphDB Free demande une inscription pour être téléchargé : aucun des

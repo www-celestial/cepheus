@@ -71,7 +71,9 @@ type options = {
   base : string;
   timeout : float option;
   max_changes : int;
-  load : string -> (R.Rdf.syntax * string, string) result;  (* LOAD's reader: an IRI to its syntax and text *)
+  load : string -> (T.quad list, string) result;
+      (* LOAD's reader: an IRI to its quads, read and parsed by the caller (so that the RDF parsers stay out of a
+         program that links SPARQL alone, as the engine of Cesia's package); its Error, the message LOAD gives *)
   who : int option;
   why : string;
   may_write_graph : string option -> bool;  (* rights: a graph the writer may change (None: the default graph) *)
@@ -310,18 +312,15 @@ let rec do_op w (op : update_op) =
   | Load { silent; src; into } -> (
     match w.opts.load src with
     | Error m -> if not silent then stop (Refused m)
-    | Ok (syntax, text) -> (
-      match R.Rdf.parse_string ~base:src syntax text with
-      | quads ->
-        let b = batch () in
-        let term = function T.Iri i -> S.Iri i | T.Blank l -> S.Bnode ("load_" ^ l) | T.Literal l -> S.Lit { lex = l.lex; dt = l.dt; lang = l.lang } in
-        List.iter
-          (fun (q : T.quad) ->
-            let g = match into, q.g with Some g, _ -> Some g | None, Some (T.Iri g) -> Some g | _ -> None in
-            insert w b (term q.s, S.Iri q.p, term q.o, g))
-          quads;
-        flush w b
-      | exception R.Rdf.Error { line; col; msg } -> if not silent then stop (Refused (Printf.sprintf "LOAD <%s>: %d:%d: %s" src line col msg))))
+    | Ok quads ->
+      let b = batch () in
+      let term = function T.Iri i -> S.Iri i | T.Blank l -> S.Bnode ("load_" ^ l) | T.Literal l -> S.Lit { lex = l.lex; dt = l.dt; lang = l.lang } in
+      List.iter
+        (fun (q : T.quad) ->
+          let g = match into, q.g with Some g, _ -> Some g | None, Some (T.Iri g) -> Some g | _ -> None in
+          insert w b (term q.s, S.Iri q.p, term q.o, g))
+        quads;
+      flush w b)
   | Clear (silent, r) -> (
     match r with
     | Default -> clear_graph w None

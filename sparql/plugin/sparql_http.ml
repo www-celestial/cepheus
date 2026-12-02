@@ -14,6 +14,7 @@
      service (by curl, a bounded time and size, no redirect); none by default. LOAD: off. *)
 
 open Cepheus
+open Cepheus_server
 module Q = Cepheus_sparql.Sparql_query
 module U = Cepheus_sparql.Sparql_update
 module CS = Cepheus_sparql
@@ -28,7 +29,7 @@ type config = Config.sparql = {
   max_connections : int;
 }
 
-type db = { name : string; view : unit -> Store.view; live : Engine.live }
+type db = Sparql_hook.db = { name : string; view : unit -> Store.view; live : Engine.live }
 
 let log fmt = Printf.ksprintf (fun s -> try prerr_endline ("cepheus: sparql: " ^ s) with Sys_error _ -> ()) fmt
 
@@ -187,7 +188,8 @@ let service_call allowed_eps ~timeout ep text _vars =
   if not (List.mem ep allowed_eps) then Error (Printf.sprintf "SERVICE <%s> is not one of [sparql] service" ep)
   else begin
     let qf = Filename.temp_file "cepheus-service" ".rq" and out = Filename.temp_file "cepheus-service" ".srj" in
-    Out_channel.with_open_bin qf (fun oc -> output_string oc text);
+    (* Stdlib's channels, not Out_channel: the plugin calls only modules the command links (bin/sparql_plugin.ml) *)
+    (let oc = open_out_bin qf in Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc text));
     let argv =
       [| "curl"; "-sS"; "--fail"; "--proto"; "=https,http"; "--max-redirs"; "0"; "--max-time"; string_of_int (max 1 (int_of_float timeout));
          "--max-filesize"; "67108864"; "-H"; "Accept: application/sparql-results+json"; "--data-urlencode"; "query@" ^ qf; "-o"; out; ep |]
@@ -367,7 +369,7 @@ let connection ctx io =
 
 type t = { sock : Unix.file_descr; thread : Thread.t; stop : bool Atomic.t }
 
-let loopback host = host = "127.0.0.1" || host = "::1" || host = "localhost"
+let loopback = Sparql_hook.loopback
 
 let start (cfg : config) ~tls ~dbs ~tokens ~timeout ~reads ~writes =
   let host, port = cfg.listen in
@@ -427,3 +429,6 @@ let stop t =
   (try Unix.shutdown t.sock Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ());
   Thread.join t.thread;
   try Unix.close t.sock with Unix.Unix_error _ -> ()
+
+(* the server's place for the endpoint, filled as this plugin loads *)
+let () = Sparql_hook.start := Some (fun cfg ~tls ~dbs ~tokens ~timeout ~reads ~writes -> let t = start cfg ~tls ~dbs ~tokens ~timeout ~reads ~writes in { Sparql_hook.stop = (fun () -> stop t) })

@@ -334,15 +334,19 @@ Other jobs ran beside on the machine (a load average of 3 to 26): the intervals 
 - **Where Oxigraph wins: many predicates.** Wikidata's first 3 million triples name 6,813 predicates, with labels in
   hundreds of languages. Before the mapping put every language of a predicate in one property (and its decimals in
   one), they made 10,860 properties, and Cepheus loaded them in 104 s, 971 MB of memory, 673 MB on the disk; they make
-  6,846 now, and it loads them in 32 s, 717 MB, 409 MB (Oxigraph 22 s, 1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664
-  MB). Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by property (each its sections, its rank
-  tables), so 6,846 properties are as many sections in every run, its journal keeps every text once more, and each of
-  its 13 groups is durable. The whole slice (15,564,651 triples, the first
-  100 MB of the compressed dump: 9,370 predicates, 668 languages), in a bound of 2.7 GB of memory (the machine never
-  had the 4.5 GB free that a bound of 3 GB asks beside its other jobs): Cepheus reached the bound after 31 of its
-  groups, 7.75 million triples, half the slice, in 104 s, and the bound stopped it (it went past 5.2 GB before the
-  mapping's change). A load is bounded in memory for its data, not yet for thousands of properties times hundreds of
-  thousands of things: the engine's merges hold them all; the next step is to merge by the properties a group touches.
+  6,846 now, and it loads them in 32 s, 717 MB, 409 MB (Oxigraph 22 s, 1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664 MB).
+  Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by property (each its sections, its rank tables),
+  so 6,846 properties are as many sections in every run, its journal keeps every text once more, and each of its 13
+  groups is durable. The whole slice (15,564,651 triples, the first 100 MB of the compressed dump: 9,370 predicates,
+  668 languages), in a bound of 2.7 GB of memory (the machine never had the 4.5 GB free that a bound of 3 GB asks
+  beside its other jobs): Cepheus reached the bound after 31 of its groups, 7.75 million triples, half the slice, in
+  104 s, and the bound stopped it (it went past 5.2 GB before the mapping's change). Its memory grows with what it has
+  loaded: its peak 289 MB at 1 million triples, 725 MB at 3 million, 1,869 MB at 7 million (before the mapping's
+  change, measured the same way: 340, 1,008 and 2,970 MB), almost all of it OCaml's heap (1,779 MB at 7 million): the
+  load's cache of pages (1 GiB by default, as a server's, which `cepheus load` has no option to lower) fills as the
+  runs are written, its cache of IRIs holds up to 2 million, and the merges add their work on top (during one of them
+  the memory rose by about 450 MB, then fell back); the bound counts the pages of the files it writes too. Bounding a
+  load by the memory it is given is the next step.
 - **Neither giant reasons.** Oxigraph has no reasoner; Jena's (an in-memory inference model) does not materialise into
   TDB2 at load time; RDFox, the system whose materialisation Cepheus follows, has no free licence to measure here, and
   GraphDB Free asks for a registration to be downloaded: neither is measured (their published numbers:

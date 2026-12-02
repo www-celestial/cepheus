@@ -231,10 +231,11 @@ defaults, and the cache's size (`set_cache`).
 | a join asked row by row (a bind join) | a left side of at most 256 solutions | `Sparql_eval.default_limits` |
 | the changes of an update | 1,000,000 (one group) | `Sparql_update.default_options` |
 | a query's or an update's time | the server's `question_timeout` (30 s); none by default in a program | `[clients] question_timeout` |
-| a request's body, its head | 16 MiB (`[sparql] max_body`); 64 KiB and 30 s | `server/sparql_http.ml` |
-| connections, requests | 256 at once (`[sparql] max_connections`); `[sparql] rate` a second a token (none by default) | `server/sparql_http.ml` |
-| SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `server/sparql_http.ml` |
+| a request's body, its head | 16 MiB (`[sparql] max_body`); 64 KiB and 30 s | `sparql/plugin/sparql_http.ml` |
+| connections, requests | 256 at once (`[sparql] max_connections`); `[sparql] rate` a second a token (none by default) | `sparql/plugin/sparql_http.ml` |
+| SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `sparql/plugin/sparql_http.ml` |
 | a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference | `Sparql_regex` |
+| SPARQL's engine | inside the `cepheus` command, loaded only by `cepheus sparql` and by a server with `[sparql]` (before its databases open: one that cannot load it does not start, saying why); on Linux from a sealed memfd opened as `/proc/self/fd/N` (`/proc` needed), elsewhere from a file of `TMPDIR` (else `/tmp`), removed once loaded | `bin/sparql_plugin.ml`, `bin/sparql_blob.c` |
 
 ## Measurement tools
 

@@ -90,3 +90,6 @@ let main args =
   in
   close db;
   exit status
+
+(* the command's place for cepheus sparql, filled as this plugin loads *)
+let () = Cepheus_server.Sparql_hook.command := Some main

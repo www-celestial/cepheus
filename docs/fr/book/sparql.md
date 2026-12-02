@@ -373,6 +373,18 @@ pour lui, en SPARQL comme avec Find, si bien que `ASK { GRAPH <g> {...} }`, `GRA
 `FROM NAMED <g>` ne lui en disent pas plus sur un graphe qu'il ne peut pas lire que sur un graphe qui n'existe pas.
 Un update demande le droit d'écrire toute la base.
 
+**Ce qu'il coûte au reste.** Le moteur de SPARQL (le parser, l'évaluateur, l'endpoint et `cepheus sparql`) est dans la
+commande `cepheus`, qui reste un seul fichier, mais il ne se charge que pour `cepheus sparql` et dans un serveur dont
+le cluster.toml a `[sparql]`, au démarrage du serveur, avant que ses bases s'ouvrent (sous Linux depuis un memfd
+scellé, un fichier en mémoire ; ailleurs depuis un fichier du dossier temporaire, supprimé une fois chargé). Le
+runtime d'OCaml travaille à chaque démarrage pour chaque morceau de code qu'un programme lie (sa table des frame
+descriptors, un par site d'appel) : liés dans la commande, les 4 600 de SPARQL auraient coûté à chaque commande 0,3 ms
+(5 %) et 0,6 Mo. Chargé ainsi, toute autre commande, et un serveur sans `[sparql]`, démarrent et tiennent la mémoire
+comme la version d'avant SPARQL (mesuré face à la version d'avant, $n = 21$ en alternance, épinglé, sous une charge de
+3 à 5,5 : `cepheus load --help` 6,82 ms contre 6,82, 14,6 Mo contre 14,5 ; un serveur avec LUBM(10) prêt en 75,9 ms
+contre 73,7, 83,7 Mo contre 82,7 ; les chargements de LUBM(1), LUBM(10) et schema.org, OWL 2 RL sur LUBM(1), et les
+dumps les mêmes, $n = 11$, aucune différence que le test de Mann-Whitney trouve à 5 %).
+
 ## Les menaces, chacune avec son test
 
 | menace | ce que fait Cepheus | test |
@@ -387,6 +399,7 @@ Un update demande le droit d'écrire toute la base.
 | un graphe ou une propriété qu'on ne peut pas lire | absent du dataset que voit le lecteur | `test/sparql_unit.ml` et `test/sparql_http.sh` (un token qui ne lit que le graphe par défaut) |
 | SERVICE qui atteint l'intérieur du réseau (SSRF : le serveur poussé à appeler des adresses internes), LOAD qui lit les fichiers du serveur | tous deux désactivés ; SERVICE seulement vers les endpoints de `[sparql] service` (par curl : temps et taille bornés, pas de redirection) | SERVICE et LOAD refusés par défaut |
 | une inondation de requêtes | `rate` par token, `max_connections`, `max_body`, l'en-tête d'une requête en 30 s et 64 Kio au plus | `test/sparql_http.sh` : 150 d'une rafale de 200 refusées avec 429, un autre token pas ralenti |
+| le moteur de SPARQL changé entre son écriture et son chargement | ses octets sont ceux de la commande (ses données en lecture seule), écrits dans un memfd (un fichier en mémoire) scellé contre toute écriture, croissance ou réduction avant d'être chargé (Linux) ; ailleurs un fichier de mode 0600 fait par mkstemp, supprimé une fois chargé | `test/sparql_http.sh` : le serveur avec `[sparql]` a le memfd scellé dans ses maps, une commande qui ne demande rien à SPARQL ne le charge jamais |
 
 ## Les limites
 
