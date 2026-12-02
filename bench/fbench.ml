@@ -99,12 +99,25 @@ let parse_object (s : string) =
 
 (* ---- measures ---- *)
 
-let rss_peak () =
+(* a field of /proc/self/status, in kB *)
+let status field =
   let ic = open_in "/proc/self/status" in
-  let r = ref 0 in
-  (try while true do let l = input_line ic in if String.length l > 6 && String.sub l 0 6 = "VmHWM:" then r := Scanf.sscanf l "VmHWM: %d kB" Fun.id done with End_of_file -> ());
+  let r = ref 0 and n = String.length field in
+  (try while true do let l = input_line ic in if String.length l > n && String.sub l 0 n = field then r := Scanf.sscanf (String.sub l (n + 1) (String.length l - n - 1)) " %d kB" Fun.id done with End_of_file -> ());
   close_in ic;
   !r
+
+let rss_peak () = status "VmHWM:"
+
+(* FBENCH_TRACE set: after each group of a load, its documents, the time, the resident set and the OCaml heap on
+   stderr, to see where the memory goes *)
+let trace = Sys.getenv_opt "FBENCH_TRACE" <> None
+let say_mem t0 what =
+  if trace then begin
+    let g = Gc.quick_stat () in
+    Printf.eprintf "fbench %s: %.1f s, rss %d MB (peak %d), major heap %d MB, its top %d MB\n%!" what (Unix.gettimeofday () -. t0)
+      (status "VmRSS:" / 1024) (rss_peak () / 1024) (g.heap_words * 8 / 1048576) (g.top_heap_words * 8 / 1048576)
+  end
 
 let rec du path =
   match (Unix.lstat path).st_kind with
@@ -124,6 +137,8 @@ let title_weight = 1.
 let load docs dir batch ~plain =
   (* FBENCH_LARGE_MIN: the operations a group needs to take the large groups' way (Resolve.large_min) *)
   (match Sys.getenv_opt "FBENCH_LARGE_MIN" with Some n -> Resolve.large_min := int_of_string n | None -> ());
+  (* FBENCH_CACHE: the cache's size in MiB (Cepheus.set_cache; 1 GiB by default) *)
+  (match Sys.getenv_opt "FBENCH_CACHE" with Some m -> set_cache (int_of_string m lsl 20) | None -> ());
   let db = ok "open" (open_ dir) in
   (* the schema from the first document: its other fields' types *)
   let ic = open_in_bin docs in
@@ -138,7 +153,7 @@ let load docs dir batch ~plain =
   let t0 = now () and n = ref 0 and bytes = ref 0 in
   let ops = ref [] and k = ref 0 in
   let flush () =
-    if !ops <> [] then (ignore (ok "write" (write db !ops)); ops := []; k := 0)
+    if !ops <> [] then (ignore (ok "write" (write db !ops)); ops := []; k := 0; say_mem t0 (Printf.sprintf "%d documents" !n))
   in
   (try
      while true do
@@ -164,8 +179,10 @@ let load docs dir batch ~plain =
   flush ();
   close_in ic;
   let t1 = now () in
+  say_mem t0 "before the snapshot";
   ok "snapshot" (snapshot db);
   let t2 = now () in
+  say_mem t0 "after the snapshot";
   close db;
   let size = du dir in
   Printf.printf "documents %d, text %d bytes, load %.1f s, snapshot %.1f s, %.0f docs/s, %d bytes on disk (%.2f of the text), peak %d MB\n%!" !n !bytes

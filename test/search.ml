@@ -433,6 +433,9 @@ let disk_run seed =
   let disk = Sim_disk.disk sim in
   Engine.compact_min := 20 + Rng.int r 80;
   Resolve.large_min := 30;
+  (* small chunks and spools: a large group's or a rebuild's documents in several segments, the sections through files *)
+  Sbuild.chunk_bytes := 64 + Rng.int r 4096;
+  Sbuild.spill := 256 + Rng.int r 65536;
   let old = Rng.int r 4 = 0 in
   Snapshot.format10 := old;
   let db = ref (ok (open_on disk "db")) in

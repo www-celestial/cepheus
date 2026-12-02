@@ -526,6 +526,37 @@ let holds (b : Store.base) p lang =
 (* The search sections of the run a merge writes: [src] the runs it takes (newest first), [bottom] when they are all
    the view's, [bulk] a large group's facts. Returns the parts a and t (their spools under [dir]). *)
 
+(* The documents of things [all] (sorted) analysed and inverted by chunks of [chunk_bytes] bytes of text at most (a
+   document alone past it), each a segment of [sp]: memory bounded by the chunk, whatever the documents' count *)
+let chunked sp p lang (all : int array) (texts : int -> string list) =
+  let segs = ref [] and i = ref 0 in
+  let w = Buffer.create 65536 in
+  while !i < Array.length all do
+    let j = ref !i and bytes = ref 0 and held = Hashtbl.create 1024 in
+    while !j < Array.length all && (!j = !i || !bytes < !chunk_bytes) do
+      let x = texts all.(!j) in
+      List.iter (fun t -> bytes := !bytes + String.length t) x;
+      Hashtbl.replace held all.(!j) x;
+      incr j
+    done;
+    let ts = invert_texts lang (Array.sub all !i (!j - !i)) (fun e -> Option.value (Hashtbl.find_opt held e) ~default:[]) in
+    let sg = segw sp in
+    Array.iter
+      (fun (t, (x : ents)) ->
+        if x.n > 0 then begin
+          let o = { on = x.n; oe = x.things; otf = x.tf; odl = x.dl; ops = x.pstart; opn = Array.length x.pos; opos = x.pos; osum = 0 } in
+          let sum = ref 0 in
+          for k = 0 to x.n - 1 do sum := !sum + if t = "" then x.dl.(k) else x.tf.(k) done;
+          encode ~word:(Postings.is_word t) o w;
+          seg_term sg t ~n:x.n ~sum:!sum ~lo:x.things.(0) ~hi:x.things.(x.n - 1) w
+        end)
+      ts;
+    segs := seg_finish sg :: !segs;
+    say "property %d: %d documents (%d bytes) inverted into a segment" p (!j - !i) !bytes;
+    i := !j
+  done;
+  List.rev !segs
+
 let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk : Bulk.t) =
   let t_start = clock () in
   let pa = part disk (Filename.concat dir (name ^ ".search-a.tmp")) and pt = part disk (Filename.concat dir (name ^ ".search-t.tmp")) in
@@ -547,7 +578,12 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           end
         in
         let indexed = Array.for_all (fun (r : Store.run) -> holds r.a p lang >= 0 && (Store.sr_find r.t p < 0 || holds r.t p lang >= 0)) src in
-        if indexed then begin
+        let delta_holds = match Store.delta_search v p with Some pd -> not (Postings.SMap.is_empty pd.terms) | None -> false in
+        if indexed && Array.length bulk_es > 0 && Array.length src = 0 && not delta_holds then
+          (* a large group's documents alone (no run taken, no change of p in the delta): its entries are its
+             documents', added, none retracted: inverted by chunks, a segment each, as a rebuild *)
+          pa.props <- (p, Analyze.code lang, chunked pa.sp p lang bulk_es bulk_texts) :: pa.props
+        else if indexed then begin
           (* the copy: every source's cursors, newest first *)
           let srcs = ref [] in
           if Array.length bulk_es > 0 then begin
@@ -603,35 +639,7 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           let old = Array.of_list (List.sort_uniq compare !es) in
           let all = Array.of_list (List.sort_uniq compare (Array.to_list old @ Array.to_list bulk_es)) in
           let texts e = Store.field_texts v e p @ bulk_texts e in
-          (* chunks of [chunk_bytes] bytes of text at most (a document alone past it): each inverted in memory, a
-             segment *)
-          let segs = ref [] and i = ref 0 in
-          let w = Buffer.create 65536 in
-          while !i < Array.length all do
-            let j = ref !i and bytes = ref 0 and held = Hashtbl.create 1024 in
-            while !j < Array.length all && (!j = !i || !bytes < !chunk_bytes) do
-              let x = texts all.(!j) in
-              List.iter (fun t -> bytes := !bytes + String.length t) x;
-              Hashtbl.replace held all.(!j) x;
-              incr j
-            done;
-            let ts = invert_texts lang (Array.sub all !i (!j - !i)) (fun e -> Option.value (Hashtbl.find_opt held e) ~default:[]) in
-            let sg = segw pa.sp in
-            Array.iter
-              (fun (t, (x : ents)) ->
-                if x.n > 0 then begin
-                  let o = { on = x.n; oe = x.things; otf = x.tf; odl = x.dl; ops = x.pstart; opn = Array.length x.pos; opos = x.pos; osum = 0 } in
-                  let sum = ref 0 in
-                  for k = 0 to x.n - 1 do sum := !sum + if t = "" then x.dl.(k) else x.tf.(k) done;
-                  encode ~word:(Postings.is_word t) o w;
-                  seg_term sg t ~n:x.n ~sum:!sum ~lo:x.things.(0) ~hi:x.things.(x.n - 1) w
-                end)
-              ts;
-            segs := seg_finish sg :: !segs;
-            say "property %d: rebuilt %d documents (%d bytes) into a segment" p (!j - !i) !bytes;
-            i := !j
-          done;
-          pa.props <- (p, Analyze.code lang, List.rev !segs) :: pa.props
+          pa.props <- (p, Analyze.code lang, chunked pa.sp p lang all texts) :: pa.props
         end
       end)
     (Schema.searches v.schema);
