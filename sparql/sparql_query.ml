@@ -30,11 +30,13 @@ type options = {
   default_graphs : string list option;  (* the protocol's default-graph-uri: overrides FROM *)
   named_graphs : string list option;  (* named-graph-uri: overrides FROM NAMED *)
   may_read_graph : string option -> bool;  (* rights: a graph the reader may read (None: the default graph) *)
+  may_read_prop : (int -> bool) option;  (* rights: a property the reader may read; any other is no property to it *)
   prefixes : (string * string) list;
 }
 
 let default_options =
-  { base = ""; timeout = None; limits = E.default_limits; service = None; default_graphs = None; named_graphs = None; may_read_graph = (fun _ -> true); prefixes = [] }
+  { base = ""; timeout = None; limits = E.default_limits; service = None; default_graphs = None; named_graphs = None; may_read_graph = (fun _ -> true);
+    may_read_prop = None; prefixes = [] }
 
 (* ---- every variable of an algebra, numbered ---- *)
 
@@ -133,11 +135,15 @@ let describe env (what : S.t list) =
   done;
   List.rev !out
 
-let run ?(opts = default_options) (v : Cepheus.view) (text : string) : (answer, error) result =
+let rec run ?(opts = default_options) (v : Cepheus.view) (text : string) : (answer, error) result =
+  match Sparql_parse.query ~base:opts.base ~prefixes:opts.prefixes text with
+  | q -> run_parsed ~opts v q
+  | exception Sparql_parse.Syntax (l, c, m) -> Error (Syntax (l, c, m))
+
+and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answer, error) result =
   try
-    let q = Sparql_parse.query ~base:opts.base ~prefixes:opts.prefixes text in
     let a, vars = Sparql_alg.query q in
-    let d = D.make ?timeout:opts.timeout v in
+    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) v in
     let env = make_env { opts with base = (if q.qbase <> "" then q.qbase else opts.base) } d a ~from:q.from ~from_named:q.from_named in
     let sols = E.eval env env.ds.default a in
     match q.form with

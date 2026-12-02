@@ -48,11 +48,13 @@ type options = {
   why : string;
   may_write_graph : string option -> bool;  (* rights: a graph the writer may change (None: the default graph) *)
   prefixes : (string * string) list;
+  using : string list option;  (* the protocol's using-graph-uri: every WHERE's default graph *)
+  using_named : string list option;  (* using-named-graph-uri *)
 }
 
 let default_options =
   { base = ""; timeout = None; max_changes = 1_000_000; load = (fun iri -> Error (Printf.sprintf "LOAD <%s>: this database reads no document (LOAD is off)" iri));
-    who = None; why = "sparql update"; may_write_graph = (fun _ -> true); prefixes = [] }
+    who = None; why = "sparql update"; may_write_graph = (fun _ -> true); prefixes = []; using = None; using_named = None }
 
 type summary = { group : int option;  (* None: nothing changed, nothing written *) added : int; removed : int }
 
@@ -265,6 +267,10 @@ let rec do_op w (op : update_op) =
     flush w b
   | Delete_where qs -> do_op w (Modify { with_ = None; delete = qs; insert = []; using = []; using_named = []; where = as_group qs })
   | Modify { with_; delete = dels; insert = ins; using; using_named; where } ->
+    (* the protocol's using-graph-uri and using-named-graph-uri: refused beside USING or WITH (SPARQL 1.1 Protocol, 2.2.3) *)
+    if (w.opts.using <> None || w.opts.using_named <> None) && (using <> [] || using_named <> [] || with_ <> None) then
+      stop (Refused "using-graph-uri or using-named-graph-uri beside USING or WITH");
+    let using = match w.opts.using with Some l -> l | None -> using and using_named = match w.opts.using_named with Some l -> l | None -> using_named in
     let pattern = Sparql_alg.pattern where in
     let env, sols = solve w (where_opts w ~with_ ~using ~using_named) pattern in
     let default = with_ in

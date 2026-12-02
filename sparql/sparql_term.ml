@@ -390,7 +390,8 @@ let iri_of_thing : (int -> t) ref = ref (fun _ -> Iri "")
 
 let order_class = function None -> 0 | Some (Bnode _) -> 1 | Some (Iri _) -> 2 | Some (Lit _) -> 3 | Some (Thing _) -> -1
 
-let lit_class v = match v with Vnum _ -> 0 | Vbool _ -> 1 | Vdt _ -> 2 | Vstr _ -> 3 | Vlang _ -> 4 | Vother _ -> 5
+(* texts with and without a language order together, by their text, then their tag *)
+let lit_class v = match v with Vnum _ -> 0 | Vbool _ -> 1 | Vdt _ -> 2 | Vstr _ | Vlang _ -> 3 | Vother _ -> 5
 
 let order (resolve : t -> t) a b =
   let a = Option.map resolve a and b = Option.map resolve b in
@@ -402,7 +403,7 @@ let order (resolve : t -> t) a b =
     | Some _ -> compare (x.lex, x.dt, x.lang) (y.lex, y.dt, y.lang)
     | None ->
       let c = compare (lit_class vx) (lit_class vy) in
-      if c <> 0 then c else compare (x.dt, x.lex, x.lang) (y.dt, y.lex, y.lang))
+      if c <> 0 then c else if lit_class vx = 3 then compare (x.lex, x.lang) (y.lex, y.lang) else compare (x.dt, x.lex, x.lang) (y.dt, y.lex, y.lang))
   | Some (Bnode x), Some (Bnode y) | Some (Iri x), Some (Iri y) -> compare x y
   | _ -> compare (order_class a) (order_class b)
 

@@ -5,6 +5,17 @@ type peer = { pname : string; address : string; clients : string option  (* wher
 
 type tls = { ca : string; cert : string; key : string }
 
+(* [sparql]: the SPARQL 1.1 Protocol over HTTP (server/sparql_http.ml) *)
+type sparql = {
+  listen : string * int;  (* host, port: plain HTTP on the loopback, HTTPS ([tls]) elsewhere *)
+  public : string list;  (* databases read without a token (their reads only) *)
+  max_rows : int;  (* solutions any step of a query may hold *)
+  max_body : int;  (* bytes a request's body may have *)
+  rate : int;  (* requests a second a token (an address without one) may send; 0: no bound *)
+  service : string list;  (* the endpoints SERVICE may ask (none: SERVICE is off) *)
+  max_connections : int;
+}
+
 type t = {
   file : string;  (* the configuration's path *)
   name : string;
@@ -23,6 +34,7 @@ type t = {
   question_timeout : int;  (* seconds a question may take (a Find, a Watch's first answer); 0: no limit *)
   slow_ms : int;  (* a question or a write that takes this many milliseconds or more is logged (Timings); 0: none *)
   databases : string list;
+  sparql : sparql option;
 }
 
 let default_port = 7400
@@ -151,7 +163,7 @@ let of_toml file (doc : (string * Toml.value) list) =
   let need where t k = match str where t k with Some s -> s | None -> bad "[%s] needs %s" where k in
   List.iter
     (fun (k, _) ->
-      if not (List.mem k [ "cluster"; "peer"; "clients"; "tls"; "storage"; "log"; "database" ]) then bad "unknown section %s" k)
+      if not (List.mem k [ "cluster"; "peer"; "clients"; "tls"; "storage"; "log"; "database"; "sparql" ]) then bad "unknown section %s" k)
     doc;
   let cl = match table "cluster" with Some t -> t | None -> bad "[cluster] is missing" in
   known "cluster" cl [ "name"; "id"; "me" ];
@@ -241,8 +253,31 @@ let of_toml file (doc : (string * Toml.value) list) =
   if databases = [] then bad "[[database]] is missing: the server holds the databases this file declares";
   if List.length (List.sort_uniq compare databases) <> List.length databases then bad "two [[database]] have the same name";
   let port = match listen with Some (_, p) -> p | None -> default_port in
+  let sparql =
+    match table "sparql" with
+    | None -> None
+    | Some t ->
+      known "sparql" t [ "listen"; "public"; "max_rows"; "max_body"; "rate"; "service"; "max_connections" ];
+      let listen = host_port "[sparql] listen" (need "sparql" t "listen") in
+      let loopback = match fst listen with "127.0.0.1" | "::1" | "localhost" -> true | _ -> false in
+      if (not loopback) && tls = None then bad "[sparql] listen = %S needs [tls]: HTTP only on the loopback, HTTPS elsewhere" (fst listen);
+      let names k =
+        match List.assoc_opt k t with
+        | None -> []
+        | Some (Toml.Array l) -> List.map (function Toml.String x -> x | _ -> bad "[sparql] %s is a list of strings" k) l
+        | Some _ -> bad "[sparql] %s is a list of strings" k
+      in
+      let public = names "public" in
+      List.iter (fun d -> if not (List.mem d databases) then bad "[sparql] public names %S, no [[database]]" d) public;
+      let service = names "service" in
+      List.iter (fun e -> if not (String.length e > 7 && (String.sub e 0 7 = "http://" || (String.length e > 8 && String.sub e 0 8 = "https://"))) then bad "[sparql] service %S: an http or https URL" e) service;
+      let int k lo hi d = match List.assoc_opt k t with Some (Toml.Int n) when n >= lo && n <= hi -> n | Some _ -> bad "[sparql] %s must be an integer from %d to %d" k lo hi | None -> d in
+      Some
+        { listen; public; service; max_rows = int "max_rows" 1 1_000_000_000 1_000_000; max_body = int "max_body" 1024 (1 lsl 30) (16 lsl 20);
+          rate = int "rate" 0 1_000_000 0; max_connections = int "max_connections" 1 65536 256 }
+  in
   { file; name; id; me; peers; listen; socket; port; tls; data; cache; domains; max_connections; idle_timeout; question_timeout; slow_ms;
-    databases }
+    databases; sparql }
 
 let load file =
   match Toml.parse_file file with

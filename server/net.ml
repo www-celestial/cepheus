@@ -899,6 +899,17 @@ let serve (cfg : Config.t) =
                 Option.map (fun s -> Thread.create (accept_loop s true tls_ctx) ()) tcp ]
           in
           let peer_acceptor = match peer, peer_ctx with Some s, Some ctx -> Some (Thread.create (Replica.peer_listener rep ctx s) ()) | _ -> None in
+          (* [sparql]: the SPARQL Protocol over HTTP, on its own port *)
+          let sparql =
+            Option.map
+              (fun sc ->
+                let lead_why () = match srv.lead () with None -> None | Some (_, why, _) -> Some why in
+                Sparql_http.start sc ~tls:tls_ctx ~timeout:(Float.of_int cfg.question_timeout)
+                  ~dbs:(Array.to_list (Array.map (fun d -> { Sparql_http.name = d.core.name; view = d.core.view; live = d.live }) dbs))
+                  ~tokens:(fun () -> Atomic.get srv.tokens) ~reads:lead_why
+                  ~writes:(fun () -> match srv.read_only () with Some m -> Some m | None -> lead_why ()))
+              cfg.sparql
+          in
           (* every second: tokens.toml reloaded when it changed, the session tables saved, a tier of runs merged by a
              writer idle since the last second (Engine.tidy), a writer that stopped on a failed disk stops the server
              (G10: systemd starts it again, and recovery decides) *)
@@ -938,7 +949,8 @@ let serve (cfg : Config.t) =
           log "ready in %.1f ms: %s; %s%s; %d I/O domains, at most %d connections; server %s, cluster %s" opened_ms
             (String.concat ", " (Array.to_list (Array.map (fun d -> Printf.sprintf "%s at group %d" d.core.name (d.core.view ()).group) dbs)))
             (match Config.socket_path cfg with Some p -> "socket " ^ p | None -> "no socket")
-            (match cfg.listen with Some (h, p) -> Printf.sprintf ", tcp %s:%d" h p | None -> "")
+            ((match cfg.listen with Some (h, p) -> Printf.sprintf ", tcp %s:%d" h p | None -> "")
+             ^ match cfg.sparql with Some { listen = h, p; _ } -> Printf.sprintf ", SPARQL http%s://%s:%d/DB/sparql" (if Sparql_http.loopback h then "" else "s") h p | None -> "")
             cfg.domains cfg.max_connections sid cfg.id;
           (match role with Replica.Replica_of p -> log "a replica of %s: its writes go to the primary" p | _ -> ());
           Replica.start_followers rep;
@@ -965,6 +977,7 @@ let serve (cfg : Config.t) =
           let close_listener s = try Unix.shutdown s Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> () in
           Option.iter close_listener sock;
           Option.iter close_listener tcp;
+          Option.iter Sparql_http.stop sparql;
           List.iter Thread.join acceptors;
           Option.iter Unix.close sock;
           Option.iter Unix.close tcp;

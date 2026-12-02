@@ -50,3 +50,11 @@
  (modules lubm_nt)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; SPARQL queries timed in one process (bench/sparql.sh: beside Oxigraph and Jena)
+(executable
+ (name qbench)
+ (modules qbench)
+ (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

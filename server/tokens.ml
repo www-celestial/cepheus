@@ -17,9 +17,13 @@
      databases = { compta = { read = ["compte", "transaction"], add = ["transaction"] } }
 
    read: Get, Find and Watch of the facts of those kinds only; add: Write of facts of those kinds, and declaring their
-   properties. Such a token never reads locally (a local reader maps the whole database): its reads go to the server. *)
+   properties. Such a token never reads locally (a local reader maps the whole database): its reads go to the server.
+   graphs: of an RDF dataset's named graphs, those it may read (their IRIs; "default" for the default graph); none
+   said: every graph of the kinds it reads. A graph it may not read is no graph to it, over SPARQL as over Find:
 
-type right = Read | Write | Kinds of { read : string list; add : string list }
+     databases = { kb = { read = ["rdf", "owl"], graphs = ["default", "http://example.org/public"] } } *)
+
+type right = Read | Write | Kinds of { read : string list; add : string list; graphs : string list }
 
 type token = { name : string; hash : string;  (* 32 raw bytes *) databases : (string * right) list; admin : bool }
 
@@ -85,14 +89,17 @@ let right t db = List.assoc_opt db t.databases
 let kind_of = Cepheus.Schema.kind_of
 
 let reads_kind r k = match r with Read | Write -> true | Kinds x -> List.mem k x.read
+
+(* may a right read a graph of an RDF dataset (None: the default graph): every one, unless it lists them *)
+let reads_graph r g = match r with Read | Write -> true | Kinds { graphs = []; _ } -> true | Kinds x -> List.mem (match g with Some g -> g | None -> "default") x.graphs
 let adds_kind r k = match r with Write -> true | Read -> false | Kinds x -> List.mem k x.add
 
 (* as cepheus token add takes it and token list shows it *)
 let right_name = function
   | Read -> "read"
   | Write -> "write"
-  | Kinds { read; add } ->
-    String.concat ";" (List.filter_map (fun (w, l) -> if l = [] then None else Some (w ^ ":" ^ String.concat "," l)) [ "read", read; "add", add ])
+  | Kinds { read; add; graphs } ->
+    String.concat ";" (List.filter_map (fun (w, l) -> if l = [] then None else Some (w ^ ":" ^ String.concat "," l)) [ "read", read; "add", add; "graphs", graphs ])
 
 (* "read", "write", or "read:K,K;add:K": the right of --database DB=RIGHT *)
 let right_of_name s =
@@ -102,17 +109,20 @@ let right_of_name s =
   | _ -> (
     let parts = List.map (fun p -> String.split_on_char ':' p) (String.split_on_char ';' s) in
     let kinds w = List.concat_map (function [ x; l ] when x = w -> String.split_on_char ',' l | _ -> []) parts in
+    (* a graph's IRI holds ':': "graphs:" takes the rest of its part, IRIs separated by ',' *)
+    let graphs = List.concat_map (fun p -> if String.length p > 7 && String.sub p 0 7 = "graphs:" then String.split_on_char ',' (String.sub p 7 (String.length p - 7)) else []) (String.split_on_char ';' s) in
+    let parts = List.filter (function "graphs" :: _ -> false | _ -> true) parts in
     let known = List.for_all (function [ ("read" | "add"); l ] -> List.for_all Config.valid_name (String.split_on_char ',' l) | _ -> false) parts in
     match kinds "read", kinds "add" with
     | [], [] -> None
-    | read, add when known -> Some (Kinds { read; add })
+    | read, add when known -> Some (Kinds { read; add; graphs })
     | _ -> None)
 
 let right_toml = function
   | (Read | Write) as r -> Toml.quote (right_name r)
-  | Kinds { read; add } ->
+  | Kinds { read; add; graphs } ->
     let list l = "[" ^ String.concat ", " (List.map Toml.quote l) ^ "]" in
-    "{ " ^ String.concat ", " (List.filter_map (fun (w, l) -> if l = [] then None else Some (w ^ " = " ^ list l)) [ "read", read; "add", add ]) ^ " }"
+    "{ " ^ String.concat ", " (List.filter_map (fun (w, l) -> if l = [] then None else Some (w ^ " = " ^ list l)) [ "read", read; "add", add; "graphs", graphs ]) ^ " }"
 
 let of_toml (doc : (string * Toml.value) list) =
   let fail fmt = Printf.ksprintf (fun m -> raise (Config.Bad m)) fmt in
@@ -154,10 +164,16 @@ let of_toml (doc : (string * Toml.value) list) =
                       List.map (function Toml.String k when Config.valid_name k -> k | _ -> fail "token %s: the kinds of %s on %s are names of kinds" name w db) l
                     | Some _ -> fail "token %s: %s on %s is a list of kinds" name w db
                   in
-                  List.iter (fun (k, _) -> if k <> "read" && k <> "add" then fail "token %s: the right on %s takes read and add, not %s" name db k) kinds;
+                  List.iter (fun (k, _) -> if k <> "read" && k <> "add" && k <> "graphs" then fail "token %s: the right on %s takes read, add and graphs, not %s" name db k) kinds;
+                  let graphs =
+                    match List.assoc_opt "graphs" kinds with
+                    | None -> []
+                    | Some (Toml.Array l) -> List.map (function Toml.String g when g <> "" && not (String.contains g ' ') -> g | _ -> fail "token %s: graphs on %s are IRIs (or \"default\")" name db) l
+                    | Some _ -> fail "token %s: graphs on %s is a list of IRIs" name db
+                  in
                   (match names "read", names "add" with
                    | [], [] -> fail "token %s: the right on %s names no kind" name db
-                   | read, add -> db, Kinds { read; add })
+                   | read, add -> db, Kinds { read; add; graphs })
                 | _ -> fail "token %s: the right on %s must be \"read\", \"write\" or { read = [...], add = [...] }" name db)
               l
           | Some _ -> fail "token %s: databases = { name = \"read\" | \"write\" | { read = [...], add = [...] }, ... }" name

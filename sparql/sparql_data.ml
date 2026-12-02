@@ -32,6 +32,7 @@ type t = {
   graph_prop : int option;  (* rdf/graph: a CREATEd graph's mark *)
   timeout : float option;
   deadline : float;  (* Unix time past which the query stops *)
+  graph_ok : string -> bool;  (* rights: a named graph the reader may read (any other is no graph to it) *)
 }
 
 let check_time d = if d.deadline < infinity && Unix.gettimeofday () > d.deadline then raise Timeout
@@ -105,11 +106,25 @@ let internal_of (v : view) (vo : M.vocab option) =
       Atomic.set internal_cache (Some (v, h));
       h)
 
-let make ?timeout (v : view) =
+(* the schema as a reader sees it: only the properties it may read (its rights, before any output) *)
+let filtered (s : schema) read =
+  let props = List.filter (fun pr -> read pr.id) s.props in
+  let by_key = Hashtbl.create 1024 and by_graph = Hashtbl.create 16 and of_id = Hashtbl.create 1024 in
+  List.iter
+    (fun pr ->
+      let k = pr.graph, pr.pred in
+      Hashtbl.replace by_key k (pr :: Option.value (Hashtbl.find_opt by_key k) ~default:[]);
+      Hashtbl.replace by_graph pr.graph (pr :: Option.value (Hashtbl.find_opt by_graph pr.graph) ~default:[]);
+      Hashtbl.replace of_id pr.id pr)
+    (List.rev props);
+  { props; by_key; by_graph; of_id; graphs = List.filter (fun g -> Hashtbl.mem by_graph (Some g)) s.graphs }
+
+let make ?timeout ?read ?(graph_ok = fun _ -> true) (v : view) =
   let vo = vocab_of_view v in
   let deadline = match timeout with Some s -> Unix.gettimeofday () +. s | None -> infinity in
-  { view = v; vo; sch = schema_of v vo; internal = internal_of v vo; iris = Hashtbl.create 64; names = Hashtbl.create 256;
-    graph_prop = property v "rdf/graph"; timeout; deadline }
+  let sch = match read with Some f -> filtered (schema_of v vo) f | None -> schema_of v vo in
+  { view = v; vo; sch; internal = internal_of v vo; iris = Hashtbl.create 64; names = Hashtbl.create 256;
+    graph_prop = property v "rdf/graph"; timeout; deadline; graph_ok }
 
 (* ---- terms and things ---- *)
 
@@ -211,7 +226,7 @@ let named_graphs d =
       (fun pr -> match find d.view { vars = 2; where = [ { e = Var 0; p = pr.id; v = Var 1 } ]; ranges = [] } with Ok (_ :: _) -> true | _ -> false)
       (Option.value (Hashtbl.find_opt d.sch.by_graph (Some g)) ~default:[])
   in
-  List.sort_uniq compare (created @ List.filter has_fact d.sch.graphs)
+  List.filter d.graph_ok (List.sort_uniq compare (created @ List.filter has_fact d.sch.graphs))
 
 let graph_exists d g = List.mem g (named_graphs d)
 

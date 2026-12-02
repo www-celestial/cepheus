@@ -238,6 +238,14 @@ let writable c ~id ~kind i =
 (* May a token with rights per kind read property p: it reads p's kind, and every kind the derived facts of p can come
    from through the rules (Reason.sources; any kind, for a rule over a variable property), so that a derived fact
    tells it nothing of the facts it may not read. *)
+(* an RDF dataset's property of a named graph ("rdf/P ... graph G"), read only by a right that may read G *)
+let reads_graph_of r name =
+  match r with
+  | Tokens.Kinds { graphs = _ :: _; _ } when String.length name > 4 && String.sub name 0 4 = "rdf/" ->
+    let k = let rec find i = if i + 7 > String.length name then -1 else if String.sub name i 7 = " graph " then i else find (i + 1) in find 4 in
+    Tokens.reads_graph r (if k < 0 then None else Some (String.sub name (k + 7) (String.length name - k - 7)))
+  | _ -> true
+
 let reads_prop (v : Store.view) r p =
   (Schema.is_system p && p <> Schema.p_same)
   ||
@@ -245,8 +253,8 @@ let reads_prop (v : Store.view) r p =
   match Schema.find v.schema p with
   | None -> false
   | Some d ->
-    let reads q = Schema.is_system q || match Schema.find v.schema q with Some dq -> Tokens.reads_kind r (Tokens.kind_of dq.name) | None -> true in
-    (p = Schema.p_same || Tokens.reads_kind r (Tokens.kind_of d.name))
+    let reads q = Schema.is_system q || match Schema.find v.schema q with Some dq -> Tokens.reads_kind r (Tokens.kind_of dq.name) && reads_graph_of r dq.name | None -> true in
+    (p = Schema.p_same || (Tokens.reads_kind r (Tokens.kind_of d.name) && reads_graph_of r d.name))
     &&
     match Reason.sources v p with
     | Some qs -> List.for_all reads qs
