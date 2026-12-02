@@ -179,7 +179,10 @@ Ada
    graph, one a kind of object ([the mapping](rdf.md#the-mapping): links, a datatype, texts in a language): each choice
    of a property for each pattern whose variables agree on their kinds is one Cepheus question, answered by Generic
    Join over the engine's indexes (`?x a ub:Student . ?x ub:takesCourse ?c` is one question of two patterns). A
-   predicate that is a variable is read by index lookups from each solution.
+   predicate that is a variable is read by index lookups from each solution. A `FILTER(lang(?x) = "en")` on the
+   pattern is asked of the question too, as the prefix `en@` of the sorted texts of the predicate's property of
+   languages ([the mapping](rdf.md#the-mapping)): only the texts in English are read (the French labels of Wikidata's
+   first 3 million triples: 10,098 read in 0.2 s, where all 583,203 labels took 5.8 s).
 4. **The operators above** work on solution sequences (bag semantics): joins by hash, or, when the left side is small
    and the right a pattern, the right asked once for each left solution with its values in place (a bind join: "the
    courses of this student" is an index lookup); `EXISTS` substitutes the row's values in its pattern; a path's

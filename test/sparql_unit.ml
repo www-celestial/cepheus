@@ -128,6 +128,17 @@ let () =
   check "nor through FROM" (rows (Q.run ~opts v "SELECT * FROM <urn:hidden> WHERE { ?s ?p ?o }") = 0);
   check "a reader that may: the graph" (rows (Q.run v "SELECT ?g WHERE { GRAPH ?g { ?s ?p ?o } }") = 1)
 
+(* FILTER(lang(?x) = "tag") pushed into the question: the same rows as without it *)
+let () =
+  let db = fresh () in
+  ignore (update db "INSERT DATA { <urn:a> <urn:l> \"A\"@en, \"Ah\"@fr, \"plain\", 3 . <urn:b> <urn:l> \"B\"@en-GB . <urn:c> <urn:m> \"C\"@en }");
+  let v = view db in
+  check "lang = en: the texts in English only" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(lang(?l) = \"en\") }") = 1);
+  check "lang = EN: none (lang gives the tag in lower case)" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(lang(?l) = \"EN\") }") = 0);
+  check "and with another condition" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(lang(?l) = \"fr\" && STRLEN(?l) = 2) }") = 1);
+  check "under a variable predicate too" (rows (Q.run v "SELECT ?p ?l WHERE { ?s ?p ?l FILTER(lang(?l) = \"en\") }") = 2);
+  check "langMatches is not pushed, and right" (rows (Q.run v "SELECT ?l WHERE { ?s <urn:l> ?l FILTER(langMatches(lang(?l), \"en\")) }") = 2)
+
 (* SERVICE and LOAD: off unless allowed *)
 let () =
   let db = fresh () in

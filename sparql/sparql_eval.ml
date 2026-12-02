@@ -181,6 +181,11 @@ and eval env (gs : D.gkey list) (a : alg) : sol list =
     | Path (s, p, o) -> path env gs s p o
     | Join (l, r) -> join env gs l r
     | Leftjoin (l, r, e) -> leftjoin env gs l r e
+    | Afilter (es, Bgp ts) when langs_of env es <> [] ->
+      (* lang(?x) = "tag" pushed into the basic graph pattern's questions; the filter still applies *)
+      let rows = D.bgp ~langs:(langs_of env es) env.d gs env.nv (List.map (fun (t : triple) -> { D.ps = place env t.s; pp = place env t.p; po = place env t.o }) ts) in
+      let fs = List.map (ebv_of env) es in
+      List.filter (fun s -> List.for_all (fun f -> f s) fs) rows
     | Afilter (es, a) ->
       let rows = eval env gs a in
       let fs = List.map (ebv_of env) es in
@@ -255,6 +260,20 @@ and eval env (gs : D.gkey list) (a : alg) : sol list =
 
 (* a pattern a bind join may ask with the left side's values in place: a BGP, a path with no zero-length step (a
    zero-length path from a constant would match the constant itself, outside the graph) *)
+(* the filters [lang(?x) = "tag"] (either side), conjuncts of the filter's list: (x's index, tag); a tag of BCP 47's
+   characters only, x not fixed *)
+and langs_of env es =
+  let rec conj acc = function
+    | Eand (a, b) -> conj (conj acc a) b
+    | Ecmp (`Eq, Ecall ("LANG", [ Evar v ]), Econst (S.Lit { lex; lang = ""; dt })) | Ecmp (`Eq, Econst (S.Lit { lex; lang = ""; dt }), Ecall ("LANG", [ Evar v ]))
+      when dt = S.xsd_string && Cepheus_rdf_base.Rdf_kinds.tag_ok lex ->
+      let i = var_index env v in
+      let fixed = match env.fixed with Some f -> i >= 0 && f.(i) <> None | None -> false in
+      if i >= 0 && not fixed then (i, lex) :: acc else acc
+    | _ -> acc
+  in
+  List.fold_left conj [] es
+
 and is_lookup = function Bgp _ -> true | Path (_, p, _) -> zero_free p | Join (a, b) -> is_lookup a && is_lookup b | _ -> false
 
 and zero_free = function
