@@ -99,6 +99,44 @@ Results", SC 2015. [Le Boudec 2010] J.-Y. Le Boudec, "Performance Evaluation of 
 EPFL Press, 2010. [Tene 2015] G. Tene, "How NOT to Measure Latency", talk, Strange Loop 2015, and the HdrHistogram and
 wrk2 tools.
 
+## Full-text search (2026-12-02), on 2 million passages
+
+**Method.** The corpus: 2,009,644 Wikipedia passages of MIRACL v1.0 (Apache 2.0): 1,405,365 in French and 604,279 in
+English, 768 MB of titles and texts (126.5 million words), with the MIRACL dev questions that have a judged passage in
+it (343 French, 640 English) for the relevance. Each engine indexes the title and the text of each passage in its
+language (French: elision, stop words, a French stemmer; English: stop words, Porter's stemmer), keeps the passage's id
+and a category (0 to 9, a tenth of the passages each) for the filters, and answers each query with its 20 best hits
+by its own score (BM25 for Cepheus, Tantivy, Lucene, SQLite's bm25(), Meilisearch's ranking rules; PostgreSQL's
+ts_rank_cd, and the same index without any ranking). The query sets (seed 20261127, 200 a language): one word, two
+words that must both match, a phrase of 2 or 3 words, a prefix of 3 to 5 letters, a word with one edit that the corpus
+never holds (a misspelt word, at one edit), one or two words with a filter on the category, and the 983 MIRACL
+questions as their words with OR, ranked. Each side: Cepheus's `fbench` (the engine in the process, a question
+`Match` + the id + the filter, `Sort` by the score, `Limit 20`, its cache 1 GiB), Tantivy 0.27 and Lucene 10.6
+(programs on their library, the index memory-mapped), SQLite 3.54 FTS5 (Python's sqlite3, the `porter` and `unicode61
+remove_diacritics 2` tokenizers), PostgreSQL 18.6 (`tsvector` columns generated per language, GIN indexes,
+`websearch_to_tsquery`, through psql's `\timing`), Meilisearch 1.58 (its HTTP server, `searchableAttributes` title then
+text, typo tolerance on). A query's time: from the query given to its 20 ids known, one query at a time, after one
+untimed pass. Rounds alternated (the order of the sides turned each round), each round every kind once on each side;
+the median of the rounds' medians, in brackets their least and largest; every process pinned to the same 4 logical
+CPUs (2 physical cores) by `taskset`, a server's too, in a systemd scope of 3 GB without swap.
+
+**Building the index** (each engine's own load of the 2,009,644 passages, once; a machine shared with other jobs, a load
+average of 5 to 13 on its 8 threads, so these are one run each and their order, not their last digit, is the result):
+
+| Engine | Load | Peak resident memory | On disk |
+|---|---|---|---|
+| Cepheus (`fbench load`, batches of 50,000, default settings, a 3 GB container) | 538 s, then 178 s to merge (2,806 passages a second) | 1,653 MB | 2,175 MB (2.83 times the text) |
+| Tantivy 0.27 (4 threads) | 83 s | 859 MB | 943 MB |
+| Lucene 10.6 (4 threads) | 101 s | 1,322 MB | 835 MB |
+| SQLite 3.54 FTS5 (1 thread) | 165 s | 21 MB | 1,457 MB (the texts included) |
+
+**Where the giants win.** A search engine's library builds its index 5 to 8 times faster and 2.3 to 2.6 times smaller:
+Tantivy and Lucene index documents that are written once and never read back as facts, where Cepheus keeps each
+passage as facts of a database (its journal, its runs, its views at every group) and builds the index beside them, in
+the same runs, so that a search at any view is exact; SQLite holds the texts in a few hundred MB more than Tantivy and
+in 21 MB of memory, one thread at a time. The times of the queries against Tantivy, Lucene, SQLite, PostgreSQL and
+Meilisearch on this corpus, and their relevance on the MIRACL questions, are measured in the release's pass.
+
 ## The EL reasoner (2026-12-02)
 
 The [EL reasoner](reasoner.md) beside the reasoners the ontology community uses, on the same machine and the same

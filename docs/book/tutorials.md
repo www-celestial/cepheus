@@ -1624,8 +1624,10 @@ scores how close the words are and knows neither how rare a word is in the table
 finds a word misspelt and a word's prefix from the index (PostgreSQL's `:*` prefix goes through the stemmer first, and
 it has no fuzzy word: `pg_trgm` on a table of the words would be needed); a search's counts and scores are those of
 the question's view, exact at every group (PostgreSQL's are those of its transaction too). Measured on 2 million
-Wikipedia passages in French and English ([the benchmarks](benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)):
-RESULTS.
+Wikipedia passages in French and English ([the benchmarks](benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)),
+Cepheus builds its index in 538 s and 178 s of merging, 2.2 GB on disk and 1.65 GB of memory at most; Tantivy and
+Lucene build theirs 5 to 8 times faster and 2.3 to 2.6 times smaller, as they keep no view of the passages at every
+group. The queries' times against PostgreSQL and the search engines are measured in the release's pass.
 
 **Where PostgreSQL still wins**: its text search has a dictionary for each of twenty-odd languages, thesauruses and
 synonyms (`ALTER TEXT SEARCH CONFIGURATION`); Cepheus has French, English and `simple`, and no synonyms. A
