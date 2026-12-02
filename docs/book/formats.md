@@ -267,9 +267,11 @@ a list of n entries:
 The segments of a part hold increasing, disjoint ranges of things, so a term's entries in a part are its lists in the
 segments' order. A merge that takes runs which all hold p's entries copies them, term after term, the newest place of
 an entry deciding its state, as for the facts: a term only one run holds is copied as its bytes are, the others
-decoded, merged and coded again; a large group's new documents are analysed by the merge on up to 4 domains. A bottom
-merge that takes a run without p's entries (written before p was declared searchable, or of format 10) analyses every
-document of p again, 16 MiB of text at a time, a segment each. A view reads p's entries only when every one of its
+decoded, merged and coded again (a term of 65,536 entries or more in its sources streamed, a block of 128 at a time:
+its memory is its coded bytes); a large group's new documents are analysed by the merge on up to 4 domains (when the
+merge takes nothing else, 4 MiB of text at a time, a segment each). A bottom merge that takes a run without p's
+entries (written before p was declared searchable, or of format 10) analyses every document of p again, 4 MiB of text
+at a time, a segment each. A view reads p's entries only when every one of its
 runs holds them in its language and version; until then a `Match` on p analyses its facts (the same rows and scores,
 slower). The section's room is its exact size: it is made before the run is laid out, in a spool (memory, a file
 beside the run past 16 MiB).

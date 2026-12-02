@@ -298,7 +298,9 @@ entrées de p les copie, terme après terme, la place la plus récente d'une ent
 faits : un terme qu'un seul run tient est copié tel que sont ses octets, les autres décodés, fusionnés et codés de
 nouveau ; les nouveaux documents d'un grand groupe sont analysés par le merge sur jusqu'à 4 domains. Un bottom merge
 qui prend un run sans les entrées de p (écrit avant que p soit déclarée cherchable, ou du format 10) analyse de nouveau
-chaque document de p, 16 MiB de texte à la fois, un segment chacun. Une vue ne lit les entrées de p que quand chacun
+chaque document de p, 4 MiB de texte à la fois, un segment chacun. Un terme de 65 536 entrées ou plus dans ses sources
+est lu et écrit en flux (stream), un bloc de 128 à la fois : sa mémoire est celle de ses octets codés ; un grand groupe
+mergé seul est lui aussi analysé 4 MiB de texte à la fois, un segment chacun. Une vue ne lit les entrées de p que quand chacun
 de ses runs les tient dans sa langue et sa version ; jusque-là, un `Match` sur p analyse ses faits (les mêmes lignes
 et les mêmes scores, plus lentement). La place de la section est sa taille exacte : elle est faite avant que le run
 soit disposé, dans un spool (en mémoire, puis dans un fichier à côté du run au-delà de 16 MiB).

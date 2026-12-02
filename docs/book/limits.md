@@ -22,7 +22,7 @@ defaults, and the cache's size (`set_cache`).
 | `by` | any `int` (0 by default) | `Cepheus.write` |
 | `why` | any text (`""` by default) | `Cepheus.write` |
 | a searchable text | the first 1,048,576 bytes of a value analysed (the rest kept, not searchable); a word of more than 255 bytes skipped, its position counted; a thing's values of the property one document, 100 positions between two values (a phrase never spans two); invalid UTF-8 bytes read as separators; languages `fr`, `en`, `simple` (stored as 1, 2, 3) | `Analyze.max_bytes`, `Analyze.max_word`, `Postings.gap` |
-| search entries | a term's list in a run: its things, tf, dl and positions, a list of 4 entries or fewer as varints, longer ones as columns of 128; a term block of 64 terms; a rebuild inverts 16 MiB of text at a time, a segment each; a merge's search sections spooled in memory, to a file beside the run past 16 MiB | `Store.term_block`, `Postings.short`, `Sbuild.chunk_bytes`, `Sbuild.spill` |
+| search entries | a term's list in a run: its things, tf, dl and positions, a list of 4 entries or fewer as varints, longer ones as columns of 128; a term block of 64 terms; a rebuild or a large group merged alone inverts 4 MiB of text at a time, a segment each (about 120 MB of lists while they are made); a merge streams a term of 65,536 entries or more in its sources, a block of 128 at a time; a merge's search sections spooled in memory, to a file beside the run past 16 MiB | `Store.term_block`, `Postings.short`, `Sbuild.chunk_bytes`, `Sbuild.stream_min`, `Sbuild.spill` |
 
 ## Writes
 
