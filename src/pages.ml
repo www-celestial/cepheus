@@ -117,6 +117,22 @@ let read_file f =
 
 let read_int f = Option.bind (read_file f) (fun s -> int_of_string_opt (String.trim s))
 
+(* the number of a line of /proc/meminfo that starts with [key] ("MemTotal:      11674672 kB"), read by hand: Scanf
+   would add its module to every program (679 frame descriptors, which the runtime hashes at start-up) *)
+let kb_of l key =
+  let n = String.length key and len = String.length l in
+  if len <= n || String.sub l 0 n <> key then None
+  else begin
+    let i = ref n and v = ref 0 and any = ref false in
+    while !i < len && l.[!i] = ' ' do incr i done;
+    while !i < len && l.[!i] >= '0' && l.[!i] <= '9' do
+      v := (!v * 10) + Char.code l.[!i] - 48;
+      any := true;
+      incr i
+    done;
+    if !any then Some !v else None
+  end
+
 (* The bytes of memory the process may use: the smallest limit of its control groups (cgroup v2: memory.max of its group
    and of each group above it; v1: memory.limit_in_bytes of its memory group) and the machine's memory (MemTotal);
    max_int where none of them can be read (a system without /proc). *)
@@ -141,10 +157,7 @@ let memory_limit () =
        (String.split_on_char '\n' s));
   (match read_file "/proc/meminfo" with
    | None -> ()
-   | Some s ->
-     List.iter
-       (fun l -> match Scanf.sscanf_opt l "MemTotal: %d kB" Fun.id with Some kb -> take (kb * 1024) | None -> ())
-       (String.split_on_char '\n' s));
+   | Some s -> List.iter (fun l -> Option.iter (fun kb -> take (kb * 1024)) (kb_of l "MemTotal:")) (String.split_on_char '\n' s));
   !lim
 
 (* The default room: 1 GiB, or an eighth of [memory_limit ()] when that is less (at least 16 pages). The pages live in

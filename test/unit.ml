@@ -1002,6 +1002,9 @@ let () =
     | Some s -> List.fold_left (fun a l -> match Scanf.sscanf_opt l "MemTotal: %d kB" Fun.id with Some k -> k * 1024 | None -> a) max_int (String.split_on_char '\n' s)
     | None -> max_int
   in
+  C.check (Pages.kb_of "MemTotal:       11674672 kB" "MemTotal:" = Some 11674672 && Pages.kb_of "MemFree: 5 kB" "MemTotal:" = None
+           && Pages.kb_of "MemTotal:" "MemTotal:" = None)
+    "a line of /proc/meminfo read by hand";
   C.check (lim > 0 && lim <= total) "the memory limit (%d MB) is at most the machine's (%d MB)" (lim lsr 20) (total lsr 20);
   (* the process's own group, when cgroup v2 says its memory.max *)
   (match Pages.read_file "/proc/self/cgroup" with
