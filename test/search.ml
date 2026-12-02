@@ -536,6 +536,47 @@ let text_order () =
     "text order: %d texts of the run in the order of their bytes" n;
   close db
 
+(* A load's memory stays bounded: a searchable property loaded in large groups, merged and snapshotted, first 20,000
+   documents, then 80,000; the top of the major heap above where it began may grow at most twice for 4 times the
+   documents (measured 2026-12-02: 1.5 times, and 1.2 times without the search; a path that holds a run's texts or a
+   term's list whole grows near 4 times). Run first, alone, on one domain, on the real disk (the simulated one keeps
+   its files in the heap), with a small cache, chunks, spool and stream threshold, so that each bounded path is taken
+   at this scale. *)
+let memory_bound () =
+  let domains = !Bulk.domains and large = !Resolve.large_min and sm = !Sbuild.stream_min and cb = !Sbuild.chunk_bytes and sp = !Sbuild.spill in
+  Bulk.domains := 1;
+  Resolve.large_min := 1000;
+  Sbuild.stream_min := 2048;
+  Sbuild.chunk_bytes := 128 lsl 10;
+  Sbuild.spill := 256 lsl 10;
+  set_cache (2 lsl 20);
+  let r = Rng.make 11 in
+  let vocab = Array.init 4000 (fun i -> Printf.sprintf "w%dx%d" i (i * 7919 mod 1000)) in
+  let doc () = String.concat " " (List.init 60 (fun _ -> vocab.(min (Array.length vocab - 1) (Rng.int r 50 * Rng.int r 80)))) in
+  (* on the real disk: the simulated one keeps its files in the heap *)
+  let tmp = Option.value (Sys.getenv_opt "CEPHEUS_TMP") ~default:(Filename.get_temp_dir_name ()) in
+  let dir = Filename.concat tmp (Printf.sprintf "cepheus-search-memory-%d" (Unix.getpid ())) in
+  let db = ok (open_ dir) in
+  let[@warning "-8"] [ p ] = ok (declare db [ prop "m/text" Ttext ]) in
+  ok (search db [ (p, "en") ]);
+  let load n = for _ = 1 to n / 2000 do ignore (ok (write db (List.init 2000 (fun i -> Add (-1 - i, p, Text (doc ())))))) done; ok (snapshot db) in
+  let top () = Gc.full_major (); (Gc.quick_stat ()).top_heap_words * 8 in
+  let h0 = top () in
+  load 20_000;
+  let h1 = top () in
+  load 60_000;
+  let h2 = top () in
+  Printf.printf "memory bound: the top heap %d KB above the start after 20,000 documents, %d KB after 80,000\n" ((h1 - h0) / 1024) ((h2 - h0) / 1024);
+  C.check (h2 - h0 <= 2 * (h1 - h0)) "memory bound: 4 times the documents, the top heap %d KB above the start against %d KB (at most twice)" ((h2 - h0) / 1024) ((h1 - h0) / 1024);
+  close db;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)));
+  Bulk.domains := domains;
+  Resolve.large_min := large;
+  Sbuild.stream_min := sm;
+  Sbuild.chunk_bytes := cb;
+  Sbuild.spill := sp;
+  set_cache (1 lsl 30)
+
 let threats () =
   let db = fork empty in
   let[@warning "-8"] [ note ] = ok (declare db [ prop "t/note" Ttext ]) in
@@ -604,6 +645,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin stream_codec (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"
