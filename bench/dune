@@ -44,12 +44,13 @@
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
-; the EL reasoner alone, on an ontology in OWL functional syntax (bench/ofn.ml): its phases and its classification
-; (elclassify); and in a database (eldb, bench/elload.ml): the ontology loaded as facts, classified by its rule
+; the EL reasoner alone, on an ontology in OWL functional syntax (bench/ofn.ml, the form of ELK's tests and ORE's
+; corpus): its phases and its classification (elclassify); and in a database (eldb, elwrite): an ontology file loaded
+; by Cepheus_rdf (bench/ontofile.ml), classified by the reasoner's rule, its data realised group by group
 (executables
  (names elclassify eldb elwrite)
- (modules elclassify eldb elwrite elload ofn)
- (libraries cepheus unix threads.posix)
+ (modules elclassify eldb elwrite ontofile ofn)
+ (libraries cepheus cepheus_rdf unix threads.posix)
  (ocamlopt_flags (:standard -O3 -inline 200))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
