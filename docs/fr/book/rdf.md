@@ -242,7 +242,9 @@ Tout est aussi gardé tel que chargé (le `rdf:first` et le `rdf:rest` des liste
 
 **Ce sur quoi aucune règle ne raisonne est dit, jamais jeté.** La dernière étape le liste, avec un compte et les
 premiers sujets : `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` et un `maxCardinality` au-dessus
-de 1 (hors d'OWL 2 RL), `owl:hasSelf`, `owl:ReflexiveProperty`, les data ranges (`owl:onDatatype`,
+de 1 (hors d'OWL 2 RL), `owl:hasSelf` et `owl:ReflexiveProperty` (sauf si le vocabulaire du [reasoner
+EL](reasoner.md) est déclaré, `Cepheus.Dl.setup` : ils sont alors ses entrées `owl/HasSelf` et `owl/Reflexive`), les
+data ranges (`owl:onDatatype`,
 `owl:withRestrictions`, un `oneOf` de literals), un `hasValue` d'un literal (aucune règle de la bibliothèque n'en
 prend), une clé dont la propriété a des valeurs de plusieurs sortes ou pas encore (relancez la dernière étape après
 les données : `Cepheus_rdf.map_owl`). Leurs triples sont dans la base ; seul le raisonnement les laisse.
@@ -300,9 +302,11 @@ se chargent en un dixième à un cinquième de seconde dans chaque store sauf Je
 **La Gene Ontology avec OWL 2 RL : 630 s.** Ses 1,4 M de triples tiennent environ 30 000 restrictions
 (`owl:someValuesFrom` sur `part_of` et les autres relations), et les règles de schéma d'OWL 2 RL comparent deux à deux
 les restrictions sur une même propriété (scm-svf1 : ∃p.C ⊑ ∃p.D quand C ⊑ D), sur une hiérarchie de sous-classes que
-les règles ferment aussi : la clôture tient 3 641 066 faits, dont 2 196 023 dérivés, calculés en 10,5 minutes. Un
-raisonneur EL (la Gene Ontology est en OWL 2 EL) la classifie en quelques secondes : c'est le travail du job suivant, à
-côté de ces règles. (Avant que la propriété d'une restriction soit faite dès qu'elle est nommée, le chargement prenait
+les règles ferment aussi : la clôture tient 3 641 066 faits, dont 2 196 023 dérivés, calculés en 10,5 minutes. Le
+[reasoner EL](reasoner.md) (la Gene Ontology est en OWL 2 EL) la classifie en quelques secondes par ce chargement, à
+côté de ces règles ou sans elles : les mêmes 355 356 subsomptions qu'ELK ([ses
+chiffres](reasoner.md#ce-que-cela-coûte-et-face-aux-géants)). (Avant que la propriété d'une restriction soit faite dès
+qu'elle est nommée, le chargement prenait
 7,8 s, ses restrictions laissées sans propriété jusqu'à la dernière étape, que le budget de travail refusait alors :
 les 630 s sont le prix du raisonnement sur elles.)
 

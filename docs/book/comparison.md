@@ -4,7 +4,9 @@ Two kinds of comparison, never mixed. **Measured**: PostgreSQL 18.6 and SQLite 3
 run under the method of [benchmarks](benchmarks.md) (the same data, the same questions, the same answers checked on
 both sides, medians of 21 runs with their 95 % intervals, under a shared lock that keeps other heavy jobs off the
 machine). **By design**: Oracle, Datomic, RocksDB, Neo4j, FoundationDB and CockroachDB, which are not installed here,
-compared only on what their own documentation says, quoted with its link; no number is given for them.
+compared only on what their own documentation says, quoted with its link; no number is given for them. The OWL
+reasoners ELK, Konclude, HermiT and Openllet, measured beside [the EL reasoner](reasoner.md), have [a section of
+their own](#measured-the-owl-reasoners).
 
 ## Measured: PostgreSQL 18.6
 
@@ -108,6 +110,31 @@ links, an index on every searched column, `ANALYZE`, a 1 GiB page cache), both o
 | Q1, Q2, Q3, Q4, Q5 with run format 8, one core (2026-11-11) | **0.39 µs**, **0.64 µs**, **2.87 ms**, **130 ms**, **256 ms** | 0.69 µs, 1.42 µs, 4.18 ms, 369 ms, 1.05 s | Cepheus on all five, Q5 by 4.1 times: the column order and leapfrog intersections ([benchmarks](benchmarks.md#the-column-order-and-leapfrog-intersections-2026-11-11-at-10-million-facts)) |
 | larger than memory with run format 8, cold, 128 MB cap, 32 MB caches, Q1 to Q5 | **0.44 µs**, **0.69 µs**, **3.13 ms**, **129 ms**, **263 ms** | 2.89 µs, 1.48 µs, 112 ms, 552 ms, 1.14 s | Cepheus on all five; at a 48 MB cap its triangles take 260 ms against SQLite's 1.02 s |
 | at a 48 MB cap, 16 MB caches, where neither file fits, cold: Q1 to Q4 with run format 7 (2026-11-09), Q5 with run format 8 (2026-11-11) | **23.3 µs**, **0.66 µs**, **82.5 ms**, **300 ms**, **260 ms** [249, 274] | 40.7 µs, 1.37 µs, 444 ms, 1.22 s, 1.02 s | Cepheus on all five: Q1 to Q4 by 1.7 to 5.4 times; Q5 by 3.9 times, read from the column of `follows` (1.6 MB), where format 7 read the follow links in its thing blocks, among the invoices, and took more than 2.5 min a run ([benchmarks](benchmarks.md#the-column-order-and-leapfrog-intersections-2026-11-11-at-10-million-facts)) |
+
+## Measured: the OWL reasoners
+
+The [EL reasoner](reasoner.md) against the reasoners the ontology community uses, installed on the test machine and
+run on the same nine ontologies of medicine and biology, each classification compared with ours line by line; every
+number, the method and the statistics in [benchmarks](benchmarks.md#the-el-reasoner-2026-12-02) (each side pinned to
+the same 4 logical CPUs, 5 rounds alternated, on a busy machine: medians, not a quiet machine's times).
+
+| | reasons with | how | where the ontology lives | classification on 4 threads | memory |
+|---|---|---|---|---|---|
+| **Cepheus** | OWL 2 EL, complete; sound beyond it, the rest kept as atomic classes | ELK's consequence-based calculus on OCaml domains | facts of a database, classified at the group that changes them, the data realised group by group | the fastest on all nine | the least |
+| **ELK 0.6.0** | OWL 2 EL (axioms outside it ignored) | the same calculus, Java threads | an OWL API object in a program's memory | 2.3 to 11 times slower | 2 to 9 times more |
+| **Konclude 0.7.0** | all of OWL 2 DL | saturation first, a tableau where it cannot decide; C++ threads | a file read at each run | 1.6 to 3.7 times slower where it finishes; crashed on 2, out of memory on 1 | 2 to 6 times more |
+| **HermiT 1.4.5** | all of OWL 2 DL | hypertableau, one thread | an OWL API object | one thread: 25 times slower on GO 2006, 8 on FMA; refuses 2 (a property hierarchy OWL 2 DL forbids), out of memory on 2, past 180 s on 3 | 5 to 20 times more |
+| **Openllet 2.6.5** | all of OWL 2 DL | tableau (Pellet's), one thread | an OWL API object | one thread: 12 times slower on GO 2006; past 180 s on the eight others | 12 times more on GO 2006 |
+
+- *Same*: ELK's classification is ours on all nine ontologies and on the 248 of ORE 2015's EL corpus; Konclude's and
+  HermiT's are ours wherever the ontology is in OWL 2 EL.
+- *Different*: the ontology is data in Cepheus. Its classification and the types of its individuals are facts of the
+  database, read by any question at the speed of a fact, kept up to date at each group (a change of the axioms in the
+  background, a new individual in its own group, 227 µs at the median on the Gene Ontology), and in the journal; the
+  giants hold an ontology in a program's memory, loaded from its file, and answer that program.
+- *Where they win*: Konclude, HermiT and Openllet reason with all of OWL 2 DL (on 40 of ORE's OWL 2 DL ontologies
+  Cepheus finds 99.2 % of their subsumptions and misses one inconsistency); Konclude classifies ChEBI lite faster on
+  one thread; ELK reasons incrementally when axioms are added or removed, where Cepheus saturates the ontology again.
 
 ## By design
 

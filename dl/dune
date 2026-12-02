@@ -1,0 +1,8 @@
+; The EL reasoner (docs/book/reasoner.md): a library of its own, so that its code is the plugin cepheus_dl.cmxs that
+; the core maps at the reasoner's first use (src/el_hook.ml), never in a program that does not classify. A program that
+; links this library has the reasoner from its start (El_view installs it) and loads no plugin.
+(library
+ (name cepheus_dl)
+ (libraries cepheus unix threads.posix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -open Cepheus -w +a-4-9-40-41-42-44-45-50-70)))

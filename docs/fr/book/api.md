@@ -479,6 +479,30 @@ n-aires (qui portent sur n choses à la fois) sous forme de leurs paires. `same 
 x, par id, x compris ([x] quand aucune autre chose ne lui est égale) ; `get`, `values`, `things` et les questions
 lisent une chose qu'ils nomment comme le représentant de sa classe. Le tout : [OWL 2 RL](rules.md#owl-2-rl-une-bibliothèque-de-règles).
 
+## Le reasoner EL
+
+```ocaml signature
+module Dl : sig
+  type t = { owl : Owl.t; reasoner : int; sub_class_of : int; direct_sub_class_of : int; equivalent_class : int;
+             type_ : int; direct_type : int; reflexive : int; has_self : int }
+  val vocabulary : (string * typ * bool * bool) list           (* the properties Dl.setup declares beside Owl's *)
+  val setup : db -> (t, error) result
+  val el : t -> rule
+end
+```
+
+`Dl.setup db` est `Owl.setup db`, puis les propriétés du reasoner (le moteur qui calcule ce qu'implique une ontologie
+OWL 2 EL) déclarées en un seul groupe (`owl/Reflexive`, `owl/HasSelf`, `dl/Reasoner`, `dl/SubClassOf`,
+`dl/DirectSubClassOf`, `dl/EquivalentClass`, `dl/Type`, `dl/DirectType`), une seule fois. `Dl.el d` est la règle du
+reasoner, `dl/el` : `define db [ Dl.el d ]` met le reasoner en marche (l'ontologie est classifiée, c'est-à-dire que
+chaque « tout A est un B » entre ses classes est calculé, et ses individus sont réalisés, c'est-à-dire que chaque
+classe de chacun est calculée, dans ce groupe ; en arrière-plan sur une base sur le disque), `undefine db [ "dl/el" ]`
+l'arrête (ses faits s'en vont). Dès lors, chaque groupe tient les faits `dl/` exacts, comme les faits dérivés des
+règles ; `why` de l'un d'eux donne `By { rule = "dl/el"; from }`, `from` étant un ensemble minimal de faits de
+l'ontologie qui l'implique. L'écriture d'un fait `dl/` est refusée, et de même une règle qui en lit un. Le code du
+reasoner est un plugin, chargé par le premier groupe qui en a besoin : un programme qui ne classifie jamais n'en tient
+rien ([son code, un plugin](reasoner.md#son-code-un-plugin)). Le tout : [le reasoner EL](reasoner.md).
+
 ## Lire
 
 ```ocaml signature

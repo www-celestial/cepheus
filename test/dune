@@ -11,6 +11,14 @@
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
+; the EL reasoner: its ontologies written as facts, and loaded from Turtle by Cepheus_rdf
+(executable
+ (name el)
+ (modules el)
+ (libraries cepheus cepheus_dl cepheus_rdf check unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 (rule
  (alias runtest)
  (action (run %{exe:unit.exe})))
@@ -43,13 +51,15 @@
  (libraries cepheus cepheus_vault cepheus_rdf cepheus_sparql unix threads.posix)
  (flags (:standard -w +a-4-9-26-27-32..42-44-45-50-60-70)))
 
+; the reasoner's example classifies through its plugin, at its place in the build (lib/cepheus/)
 (rule
  (alias runtest)
+ (deps ../lib/cepheus/cepheus_dl.cmxs)
  (action (run %{exe:examples.exe})))
 
 (executables
- (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs)
- (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs)
+ (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
+ (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs dl_plugin)
  (libraries cepheus cepheus_server cepheus_vault check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

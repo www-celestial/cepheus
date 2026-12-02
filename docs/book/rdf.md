@@ -230,7 +230,9 @@ gives the files back, and a [SPARQL](sparql.md) query sees RDF as it was written
 
 **What no rule reasons on is said, never dropped.** The last step lists it, with a count and the first subjects:
 `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` and a `maxCardinality` above 1 (outside OWL 2 RL),
-`owl:hasSelf`, `owl:ReflexiveProperty`, data ranges (`owl:onDatatype`, `owl:withRestrictions`, a `oneOf` of literals),
+`owl:hasSelf` and `owl:ReflexiveProperty` (unless the [EL reasoner](reasoner.md)'s vocabulary is declared,
+`Cepheus.Dl.setup`: then they are its inputs `owl/HasSelf` and `owl/Reflexive`), data ranges (`owl:onDatatype`,
+`owl:withRestrictions`, a `oneOf` of literals),
 a `hasValue` of a literal (no rule of the library takes one), a key whose property has values of several kinds or
 none yet (run the last step again after the data: `Cepheus_rdf.map_owl`). Their triples are in the database; only the
 reasoning leaves them.
@@ -287,8 +289,10 @@ Jena, whose JVM starts in 2 to 4 s.
 **The Gene Ontology with OWL 2 RL: 630 s.** Its 1.4 M triples hold about 30,000 restrictions
 (`owl:someValuesFrom` over `part_of` and the other relations), and OWL 2 RL's schema rules compare restrictions on one
 property pairwise (scm-svf1: ∃p.C ⊑ ∃p.D when C ⊑ D), over a subclass hierarchy that the rules close too: the closure
-holds 3,641,066 facts, of which 2,196,023 derived, computed in 10.5 minutes. An EL reasoner (the Gene Ontology is in
-OWL 2 EL) classifies it in seconds: that is the next job's, beside these rules. (Before a restriction's property was
+holds 3,641,066 facts, of which 2,196,023 derived, computed in 10.5 minutes. The [EL reasoner](reasoner.md) (the
+Gene Ontology is in OWL 2 EL) classifies it in seconds through this loader, beside these rules or without them: the
+same 355,356 subsumptions as ELK ([its numbers](reasoner.md#what-it-costs-and-against-the-giants)). (Before a
+restriction's property was
 made as soon as named, the load took 7.8 s, its restrictions left without a property until the last step, which the
 work budget then refused: the 630 s are the price of reasoning on them.)
 

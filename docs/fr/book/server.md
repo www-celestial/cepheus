@@ -1186,7 +1186,9 @@ leader ne confirme rien sans une majorité.
 Le répertoire de données d'une replica tient les fichiers des bases de son primary (leur id, leurs runs, leurs
 segments), si bien que [`cepheus backup`](production.md#les-sauvegardes) avec le `cluster.toml` de la replica les copie
 pendant que la replica tourne, et le primary ne fait aucun travail pour cela : avec un primary et une replica,
-sauvegardez la replica. La copie tient les groupes que tenait la replica (quelques-uns derrière le primary au plus, son
+sauvegardez la replica. Une replica ne copie pas encore les fichiers du [vault](vault.md) : sa sauvegarde tient
+les faits qui les citent, pas leurs octets. Sauvegardez donc aussi le vault depuis le primary, ou le primary seul.
+La copie tient les groupes que tenait la replica (quelques-uns derrière le primary au plus, son
 retard dans `cepheus status`), et `epochs` aussi : une copie sans lui recommencerait à l'epoch 1, et un historique
 promu la refuserait comme replica. Le script de sauvegarde des versions d'avant les copie de la même façon.
 

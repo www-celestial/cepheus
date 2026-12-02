@@ -459,6 +459,28 @@ describes property p (`[d, owl/Property, Link p]`), if one. `all_different`, `di
 equal things, by id, itself included ([x] when it has none); `get`, `values`, `things` and the questions read a thing
 they name as its class's representative. The whole: [OWL 2 RL](rules.md#owl-2-rl-a-library-of-rules).
 
+## The EL reasoner
+
+```ocaml signature
+module Dl : sig
+  type t = { owl : Owl.t; reasoner : int; sub_class_of : int; direct_sub_class_of : int; equivalent_class : int;
+             type_ : int; direct_type : int; reflexive : int; has_self : int }
+  val vocabulary : (string * typ * bool * bool) list           (* the properties Dl.setup declares beside Owl's *)
+  val setup : db -> (t, error) result
+  val el : t -> rule
+end
+```
+
+`Dl.setup db` is `Owl.setup db`, then the reasoner's properties declared in one group (`owl/Reflexive`,
+`owl/HasSelf`, `dl/Reasoner`, `dl/SubClassOf`, `dl/DirectSubClassOf`, `dl/EquivalentClass`, `dl/Type`,
+`dl/DirectType`), once. `Dl.el d` is the reasoner's rule, `dl/el`: `define db [ Dl.el d ]` turns the reasoner on
+(the ontology is classified and its individuals realised in that group, in the background on a database on disk),
+`undefine db [ "dl/el" ]` turns it off (its facts go). From then on every group keeps the `dl/` facts exact, as the
+rules' derived facts; `why` of one gives `By { rule = "dl/el"; from }`, `from` a minimal set of the ontology's facts
+that entails it. A write of a `dl/` fact is refused, and so is a rule that reads one. The reasoner's code is a plugin,
+loaded by the first group that needs it: a program that never classifies holds none of it
+([its code, a plugin](reasoner.md#its-code-a-plugin)). The whole: [the EL reasoner](reasoner.md).
+
 ## Reading
 
 ```ocaml signature

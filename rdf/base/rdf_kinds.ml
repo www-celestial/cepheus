@@ -453,12 +453,18 @@ let characteristic_classes =
 
 let nn_integer = T.xsd ^ "nonNegativeInteger"
 
+(* the two inputs of OWL 2 EL that OWL 2 RL's library has not, mapped when the EL reasoner's vocabulary is declared
+   (Cepheus.Dl.setup: owl/Reflexive, owl/HasSelf): owl:ReflexiveProperty and owl:hasSelf true *)
+let el_classes = [ "ReflexiveProperty" ]
+let has_self = T.owl ^ "hasSelf", " ^^" ^ T.xsd_boolean
+
 (* the members the rules read: (predicate, suffix) *)
 let rule_members =
   List.map (fun p -> p, "")
     [ T.rdfs ^ "subPropertyOf"; T.owl ^ "equivalentProperty"; T.owl ^ "inverseOf"; T.owl ^ "propertyDisjointWith";
       T.owl ^ "onProperty"; T.owl ^ "assertionProperty" ]
   @ List.concat_map (fun p -> [ p, " ^^" ^ nn_integer; p, " ^^" ^ T.xsd_integer ]) [ T.owl ^ "maxCardinality"; T.owl ^ "maxQualifiedCardinality" ]
+  @ [ has_self ]
 
 (* the thing of an IRI in a view, if it has one. rdf/iri is many-valued and not unique: OWL's equality makes two
    things one, and the representative holds both IRIs (the engine's rewriting); the load keeps the table one thing an
@@ -503,6 +509,7 @@ let setup_via (b : backend) : (vocab, error) result =
   name_builtin o.thing (T.owl ^ "Thing");
   name_builtin o.nothing (T.owl ^ "Nothing");
   List.iter (fun (c, _) -> ignore (thing (T.owl ^ c))) characteristic_classes;
+  List.iter (fun c -> ignore (thing (T.owl ^ c))) el_classes;
   ignore (thing T.rdf_nil);
   List.iter
     (fun (pred, suffix) ->

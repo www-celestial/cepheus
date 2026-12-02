@@ -68,7 +68,19 @@ let rules (v : view) (vo : vocab) : rule list =
       ([ pat r onp t; extra; pat m vo.predicate t; pat m o.property q ] @ if links then [ link_only ] else [])
       (pat r o.on_property q)
   in
-  List.map2 characteristic characteristic_classes fields
+  (* OWL 2 EL's own inputs, for the EL reasoner, when its vocabulary is declared *)
+  let el =
+    (* a database set up before these were part of the setup has neither: none of these rules then *)
+    let raw_self = property_of v vo ~pred:(fst has_self) ~suffix:(snd has_self) in
+    match property v "owl/Reflexive", property v "owl/HasSelf", thing_of v vo (T.owl ^ "ReflexiveProperty"), raw_self with
+    | Some reflexive, Some self, Some _, Some raw_self ->
+      [ characteristic ("ReflexiveProperty", `Link) reflexive;
+        rule "hasSelf" 2 [ pat r raw_self tru ] (pat r self tru);
+        on_property "hasSelf" (pat r raw_self tru) ~links:true ]
+    | _ -> []
+  in
+  el
+  @ List.map2 characteristic characteristic_classes fields
   @ [ rule "domain" 7 [ pat t o.domain c; pat m vo.predicate t ] (pat m o.domain c);
       rule "range" 7 [ pat t o.range c; pat m vo.predicate t; link_only ] (pat m o.range c);
       per_kind "subPropertyOf" (T.rdfs ^ "subPropertyOf") o.sub_property_of ~links:false;

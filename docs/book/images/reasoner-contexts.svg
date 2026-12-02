@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="826" height="387" viewBox="0 0 826 387">
+<title>The EL reasoner's contexts and backward links on the first ontology of the reasoner's page</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.c{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.h{font-weight:600}
+.s{fill:#57606a}
+.a{fill:#3a5ad9}
+.bg{fill:#ffffff}
+.row{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.s{fill:#9198a1}
+.a{fill:#8fa8ff}
+.bg{fill:#0d1117}
+.row{fill:#161b22;stroke:#3d444d}
+}
+</style>
+<rect class="bg" width="826" height="387"/>
+<text class="h" x="16" y="22">Contexts after the saturation: each one's subsumers, and the backward links into it</text>
+<rect class="row" x="16" y="50" width="250" height="160" rx="6"/>
+<text class="h" x="26" y="70">context Endocarditis</text>
+<text class="c" xml:space="preserve" x="26" y="90">Disease</text>
+<text class="c" xml:space="preserve" x="26" y="108">Disease ⊓ ∃findingSite.Heart</text>
+<text class="c" xml:space="preserve" x="26" y="126">Endocarditis</text>
+<text class="c" xml:space="preserve" x="26" y="144">HeartDisease</text>
+<text class="c" xml:space="preserve" x="26" y="162">Inflammation</text>
+<text class="c" xml:space="preserve" x="26" y="180">∃findingSite.Endocardium</text>
+<text class="c" xml:space="preserve" x="26" y="198">∃findingSite.Heart</text>
+<rect class="row" x="296" y="50" width="250" height="70" rx="6"/>
+<text class="h" x="306" y="70">context Endocardium</text>
+<text class="c" xml:space="preserve" x="306" y="90">Endocardium</text>
+<text class="c" xml:space="preserve" x="306" y="108">∃partOf.Heart</text>
+<rect class="row" x="576" y="50" width="250" height="70" rx="6"/>
+<text class="h" x="586" y="70">context Heart</text>
+<text class="c" xml:space="preserve" x="586" y="90">Heart</text>
+<text class="c" xml:space="preserve" x="586" y="108">Organ</text>
+<text class="h" x="16" y="240">Backward links (y ⊑ ∃r.x: y has an r-successor in x):</text>
+<text class="c a" xml:space="preserve" x="26" y="262">Endocarditis ←findingSite− Endocardium</text>
+<text class="c a" xml:space="preserve" x="26" y="280">Endocardium ←partOf− Heart</text>
+<text class="c a" xml:space="preserve" x="26" y="298">Endocarditis ←findingSite− Heart</text>
+<text class="s" x="16" y="326">Endocarditis ←findingSite− Heart comes from the chain findingSite ∘ partOf ⊑ findingSite (R∘);</text>
+<text class="s" x="16" y="343">Heart, with ∃findingSite.Heart negative, propagates ∃findingSite.Heart back along it (R∃+); then Disease</text>
+<text class="s" x="16" y="360">⊓ ∃findingSite.Heart (R⊓+) and HeartDisease (R⊑).</text>
+</svg>
