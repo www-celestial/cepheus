@@ -10,8 +10,10 @@
                                           the language's fields sorted by its score, Limit K (20), the filter a
                                           pattern (field=value, an Int or a Text of doc/); its rows' ids and its
                                           time: OUT, TSV qid rank docid latency_us.
-     fbench writes DIR N [--searchable]   N groups of one document each (a title and a text), confirmed one by
-                                          one: writes per second, with or without the fields searchable. *)
+     fbench writes DIR N [--searchable] [--memory]
+                                          N groups of one document each (a title and a text), confirmed one by
+                                          one: writes per second, with or without the fields searchable; with
+                                          --memory on a fork in memory (no disk, no fsync: the CPU's cost alone). *)
 
 open Cepheus
 
@@ -247,8 +249,8 @@ let query dir queries out ~both ~limit =
 
 (* ---- writes ---- *)
 
-let writes dir n ~searchable =
-  let db = ok "open" (open_ dir) in
+let writes dir n ~searchable ~memory =
+  let db = if memory then fork empty else ok "open" (open_ dir) in
   let[@warning "-8"] [ title; text ] = ok "declare" (declare db [ prop "w/title" Ttext; prop "w/text" Ttext ]) in
   if searchable then ok "search" (search db [ (title, "en"); (text, "en") ]);
   let r = Rng.make 7 in
@@ -257,7 +259,7 @@ let writes dir n ~searchable =
   let t0 = now () in
   for _ = 1 to n do ignore (ok "write" (write db [ Add (-1, title, Text (sentence 6)); Add (-1, text, Text (sentence 60)) ])) done;
   let dt = now () -. t0 in
-  Printf.printf "writes %d (%s), %.1f s, %.0f writes/s, %.1f us a write\n%!" n (if searchable then "searchable" else "not searchable") dt (float n /. dt) (dt *. 1e6 /. float n);
+  Printf.printf "writes %d (%s%s), %.1f s, %.0f writes/s, %.1f us a write\n%!" n (if searchable then "searchable" else "not searchable") (if memory then ", in memory" else "") dt (float n /. dt) (dt *. 1e6 /. float n);
   close db
 
 (* ---- where the bytes of the search sections go ---- *)
@@ -305,5 +307,5 @@ let () =
     let rec opts both limit = function "--fields" :: f :: r -> opts (f = "both") limit r | "--limit" :: k :: r -> opts both (int_of_string k) r | _ -> both, limit in
     let both, limit = opts true 20 rest in
     query dir queries out ~both ~limit
-  | _ :: "writes" :: dir :: n :: rest -> writes dir (int_of_string n) ~searchable:(List.mem "--searchable" rest)
-  | _ -> prerr_endline "fbench load DOCS DIR [--batch N] | query DIR QUERIES OUT [--fields text|both] [--limit K] | writes DIR N [--searchable]"; exit 2
+  | _ :: "writes" :: dir :: n :: rest -> writes dir (int_of_string n) ~searchable:(List.mem "--searchable" rest) ~memory:(List.mem "--memory" rest)
+  | _ -> prerr_endline "fbench load DOCS DIR [--batch N] | query DIR QUERIES OUT [--fields text|both] [--limit K] | writes DIR N [--searchable] [--memory]"; exit 2
