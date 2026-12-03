@@ -1006,6 +1006,15 @@ let () =
            && Pages.kb_of "MemTotal:" "MemTotal:" = None)
     "a line of /proc/meminfo read by hand";
   C.check (lim > 0 && lim <= total) "the memory limit (%d MB) is at most the machine's (%d MB)" (lim lsr 20) (total lsr 20);
+  (* the small files read whole, 1 KiB at a time, at most 64 KiB; a missing one is none *)
+  let file = Filename.temp_file "cepheus-read" ".txt" in
+  let body = String.init 70_000 (fun i -> Char.chr (32 + (i * 7 mod 90))) in
+  Out_channel.with_open_bin file (fun oc -> output_string oc (String.sub body 0 5000));
+  C.check (Pages.read_file file = Some (String.sub body 0 5000)) "a file of 5,000 bytes read whole";
+  Out_channel.with_open_bin file (fun oc -> output_string oc body);
+  C.check (Pages.read_file file = Some (String.sub body 0 65536)) "a file of 70,000 bytes: its first 64 KiB";
+  Sys.remove file;
+  C.check (Pages.read_file file = None) "a missing file: none";
   (* the process's own group, when cgroup v2 says its memory.max *)
   (match Pages.read_file "/proc/self/cgroup" with
    | Some s ->

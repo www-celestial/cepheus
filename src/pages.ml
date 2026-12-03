@@ -110,10 +110,26 @@ let freq e = Char.code (Bytes.unsafe_get e.b.tfreq e.k)
 
 let set_capacity bytes = capacity := max 16 (bytes / size)
 
+(* The whole of a small file of /proc or /sys (at most 64 KiB), read 1 KiB at a time into a buffer of its size: a
+   channel takes 64 KiB of buffer for each file, and In_channel.input_all as much again (its first room for a file
+   whose size /proc does not say), which the process then keeps resident: 272 KB more for the 7 files read in a
+   systemd scope, 1 % of a reader's memory. *)
 let read_file f =
-  match open_in_bin f with
-  | ic -> Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () -> Some (In_channel.input_all ic))
-  | exception Sys_error _ -> None
+  match Unix.openfile f [ O_RDONLY; O_CLOEXEC ] 0 with
+  | exception Unix.Unix_error _ -> None
+  | fd ->
+    Fun.protect
+      ~finally:(fun () -> Unix.close fd)
+      (fun () ->
+        let chunk = Bytes.create 1024 and out = Buffer.create 128 in
+        let rec go () =
+          match Unix.read fd chunk 0 1024 with
+          | 0 -> Some (Buffer.contents out)
+          | n -> Buffer.add_subbytes out chunk 0 n; if Buffer.length out < 65536 then go () else Some (Buffer.contents out)
+          | exception Unix.Unix_error (EINTR, _, _) -> go ()
+          | exception Unix.Unix_error _ -> None
+        in
+        go ())
 
 let read_int f = Option.bind (read_file f) (fun s -> int_of_string_opt (String.trim s))
 
