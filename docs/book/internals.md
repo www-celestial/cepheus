@@ -192,9 +192,11 @@ Match (Ask), a snapshot and an open whose journal needs it (Engine); its client 
 
 **Cesia's engine and the plugin.** Cesia fingerprints the whole engine (`native/cepheus-TAG.cmxs`, BLAKE2 of each byte
 as it reads it) and maps it at the first call of every program that uses Cepheus; the plugin, 0.9 MB, would be paid at
-that call by every program, searching or not. So on Linux the engine holds none of it: it is 5.47 MB against `main`'s
-5.32 (search's share of the core), and a program's first call takes 21.0 ms against 20.6 (21 runs each alternated,
-Cesia 91b638c0; 21.5 ms when the index's reading was in the core, 5.61 MB). It carries the plugin's digest
+that call by every program, searching or not. So on Linux the engine holds none of it: it is 5.10 MB against the
+version before's 5.32 (search's share of the core, 0.15 MB, and less the copies that `-inline 200` made of the server
+library's client side, 0.37 MB: `server/dune`), and a program's first call takes 21.0 ms against 22.7 (21 runs each
+alternated, THP off, Cesia cf50cea2). A release's engine has no plugin beside it yet (`cesia pkg` fetches the engine alone): its programs send their Matches
+to the server, and read a database with a searchable property through it. The engine carries the plugin's digest
 (BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the file beside it,
 `native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine reads that file
 once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes the bytes it

@@ -111,27 +111,37 @@ stay as they are, or a later version reads and speaks both the old and the new.
   use: the first group that writes a searchable property, the first merge of one, the first Match or `snippet`. The
   `cepheus` command carries it inside its own file (no file to install beside it); a program that never searches maps
   none of it, and the command stays under the 65,536 frame descriptors past which every start of an OCaml program
-  costs 0.7 ms more (61,492, with the reasoner and SPARQL carried as well: 989 more than before: the core's share of
+  costs 0.7 ms more (53,898, with the reasoner and SPARQL carried as well, against 60,503 before: the core's share of
   search, a searchable property's declaration, the delta's entries, the Match of a question, the wire, the plugin's
-  loader, and the cache's default room). Each plugin's memfd stays open while the process lives, so that two plugins
+  loader, and the cache's default room, adds 989; the server library's own inlining, below, takes 7,594 away). Each plugin's memfd stays open while the process lives, so that two plugins
   loaded one after the other are two files to the runtime's loader (it knows a library by its name: a memfd closed
   once loaded gave its /proc/self/fd/N to the next one, refused then as the one already loaded). An OCaml program
   links `cepheus_plugins` to carry it, or `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has
   it neither way refuses those with `Invalid`, saying why, and its client sends its Matches to the server. Its load:
-  1.0 ms and 0.95 MB of resident memory, once a process (11 runs) ([the API](docs/book/api.md),
+  1.1 ms and 0.95 MB of resident memory, once a process (11 runs) ([the API](docs/book/api.md),
   [internals](docs/book/internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
   Cesia's engine holds none of it on Linux (Cesia reads and fingerprints the whole engine at each program's first
   call): it carries the plugin's digest, and the plugin is the file `native/cepheus_search-TAG.cmxs` beside it, read
   at the first search, checked against that digest, loaded from memory. A program's first call takes 21.0 ms against
-  20.6 before (2 % more, p 0.006, 21 runs each alternated, Cesia 91b638c0): Cesia reads and fingerprints the engine's
-  every byte at each program's first call, and the engine is 5.47 MB against 5.32 (search's share of the core: the
-  declarations, Match, the delta's entries, the plugin's loader; with the index's reading in it too, 5.61 MB and 21.5
-  ms); its peak memory the same, 16.1 MB ([Cesia](docs/book/cesia.md#match-search-ranked),
-  [quickstart](docs/book/quickstart.md)).
-- **The command's start** keeps 1.9 MB less resident (11.2 MB against 13.2, 15 % less, 21 runs each alternated): the
-  units' initialisations, which every start runs, sit side by side at the head of its code (`-function-sections`,
-  `bin/order.ld` where the linker takes it: GNU ld 2.43 and later), where they were spread over its 6 MB of code, each
-  bringing in the 64 KB around it.
+  22.7 before (7.5 % less, p 0.036, 21 runs each alternated, THP off, Cesia cf50cea2), its peak memory 14.6 MB against
+  15.3: Cesia reads and fingerprints the engine's every byte at each program's first call, and the engine is 5.10 MB
+  against 5.32 (search's share of the core, the declarations, Match, the delta's entries and the plugin's loader, adds
+  0.15 MB; the server library's own inlining, below, takes 0.37 MB away). A release's engine has no plugin beside it
+  yet (`cesia pkg` fetches the engine alone): its programs send their Matches to the server
+  ([Cesia](docs/book/cesia.md#match-search-ranked), [quickstart](docs/book/quickstart.md)).
+- **The command's start** keeps 2.4 MB less resident (10.7 MB against 13.1, 19 % less) and takes 11.7 ms against
+  12.7 (8 % less; 21 runs each alternated, THP off): the units' initialisations, which every start runs, sit side by
+  side at the head of its code (`-function-sections`, `bin/order.ld` where the linker takes it: GNU ld 2.43 and
+  later), where they were spread over its 6 MB of code, each bringing in the 64 KB around it; and the server library's
+  code is smaller (below).
+- **The server library with the compiler's own inlining**, not `-inline 200` (`server/dune`): Cesia's engine links
+  its client side, and each copy that `-inline 200` made of it was bytes that Cesia fingerprints, maps and relocates at
+  every program's first call (the engine 0.37 MB smaller, the command 7,594 frame descriptors fewer). The server's
+  requests take the same time: through the Unix socket, a server on 1 M facts, 11 rounds alternated, a round trip
+  9.55 µs against 9.27, a point read 10.2 against 10.3, Q3 418 µs against 430, Q4 6.36 ms against 6.31 (p 0.26 or
+  more). The core keeps `-inline 200`: there its copies are the read path itself (Store, Snapshot, Query, Top; with
+  the compiler's own inlining the core was 1.6 MB smaller and a question's steps 2 to 16 % slower: Closure, OCaml's
+  inliner without flambda, inlines a module's small helpers where `-inline` says, which no `[@inline]` reaches).
 - On the disk: a journal (a write-ahead log: every group is written and forced there before it is confirmed), and
   runs, the sorted files of a log-structured merge tree in levels, each page checked by its CRC-32C at every read
   ([how it works](docs/book/architecture.md), [file formats](docs/book/formats.md)).
