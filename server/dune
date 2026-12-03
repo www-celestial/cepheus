@@ -3,5 +3,10 @@
  (libraries cepheus cepheus_vault unix threads.posix)
  (foreign_stubs (language c) (names tls_stubs fdpass_stubs space_stubs) (flags (:standard -O2 -Wall)))
  (c_library_flags (-lssl -lcrypto))
- (ocamlopt_flags (:standard -O3 -inline 200))
+ ; The compiler's own inlining, not the core's -inline 200: Cesia's engine links this library's client side (Client,
+ ; Wire, the follower), and each copy that -inline 200 made of it was bytes that Cesia fingerprints, maps and relocates
+ ; at every program's first call (the engine 5.10 MB with full-text search's share of the core, against 5.47 with it).
+ ; The core keeps -inline 200: there its copies are the read path (Store, Snapshot, Query, Top: a question's steps 3 to
+ ; 16 % slower without them, the local helpers that Closure inlines included).
+ (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

@@ -4,7 +4,8 @@
 ; (threads) or the server's. Stripped of its symbol table (the dynamic symbols stay): a fifth smaller, so its
 ; fingerprint, checked at each first call, takes 0.7 ms less. Its own two modules with the compiler's default inlining,
 ; not the library's -inline 200: this glue is no hot path (a Find's times are the same), and each copy that inlining
-; makes is bytes the first call fingerprints, maps and relocates (48 KB of code less). tools/test.sh copies it to
+; makes is bytes the first call fingerprints, maps and relocates (48 KB of code less); the server library's client
+; side, linked here, has the compiler's default inlining too (server/dune says why). tools/test.sh copies it to
 ; native/cepheus-TAG.cmxs; built only when CESIA_NATIVE is set. SPARQL's engine is linked in.
 ;
 ; On Linux, linked with engine.map (plugins/plugin.map and the symbols full-text search binds to): only the symbols
