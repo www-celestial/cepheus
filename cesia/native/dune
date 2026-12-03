@@ -11,7 +11,8 @@
 ; On Linux, linked with engine.map (plugins/plugin.map and the symbols full-text search binds to): only the symbols
 ; Cesia's loader asks for and those stay exported, every other reference is bound inside the file (-Bsymbolic: the
 ; exported ones too), so that its load looks up no symbol (10,148 relocations to about 450, the file 0.7 MB smaller
-; with SPARQL in it). Full-text search (the plugin cepheus_search.cmxs, the
+; with SPARQL in it); its relocations done at the load and then read-only, as the plugins' (-z now, -z relro: full
+; RELRO on every toolchain). Full-text search (the plugin cepheus_search.cmxs, the
 ; command's) is not in it: it is the file native/cepheus_search-TAG.cmxs beside it, loaded at the first search
 ; (src/plugin.ml, Plugin.beside) once its bytes match the digest that search_link.ml carries; so a program that never
 ; searches pays nothing for it, at its first call or after (1 MB the first call would fingerprint, about 6 ms). The
@@ -25,7 +26,7 @@
  (deps plugin.map ../../plugins/cepheus_search.cmxs)
  (action
   (system
-   "P=../../plugins/cepheus_search.cmxs\nif [ '%{ocaml-config:system}' = linux ]; then\n  nm -D --undefined-only $P | awk '$2 ~ /^(camlCepheus|cepheus_)/ {print $2}' | sort -u > needs\n  { sed -n '1,/^  global:/p' plugin.map; sed 's/.*/    \"&\";/' needs; sed -n '/^  global:/,$p' plugin.map | sed 1d; } > engine.map\n  { printf -- '-ccopt\\n-Wl,--version-script=engine.map\\n-ccopt\\n-Wl,-Bsymbolic\\n'; grep '^cepheus_' needs | sed 's/.*/-ccopt\\n-Wl,-u,&/'; } > engine_link\n  printf '(* made by cesia/native/dune: the plugins this engine loads from beside its file, with their digests *)\\nlet () = Cepheus.Plugin.carried := Cepheus.Plugin.beside [ (\"cepheus_search\", \"%s\") ]\\n' \"$(b2sum -l 256 $P | cut -d' ' -f1)\" > search_link.ml\nelse\n  : > needs\n  echo '/* not used on this system */' > engine.map\n  printf -- '../../search/cepheus_search.cmxa\\n' > engine_link\n  printf '(* made by cesia/native/dune: full-text search linked in *)\\nlet () = Cepheus_search.Search.install ()\\n' > search_link.ml\nfi\n")))
+   "P=../../plugins/cepheus_search.cmxs\nif [ '%{ocaml-config:system}' = linux ]; then\n  nm -D --undefined-only $P | awk '$2 ~ /^(camlCepheus|cepheus_)/ {print $2}' | sort -u > needs\n  { sed -n '1,/^  global:/p' plugin.map; sed 's/.*/    \"&\";/' needs; sed -n '/^  global:/,$p' plugin.map | sed 1d; } > engine.map\n  { printf -- '-ccopt\\n-Wl,--version-script=engine.map\\n-ccopt\\n-Wl,-Bsymbolic\\n-ccopt\\n-Wl,-z,now\\n-ccopt\\n-Wl,-z,relro\\n'; grep '^cepheus_' needs | sed 's/.*/-ccopt\\n-Wl,-u,&/'; } > engine_link\n  printf '(* made by cesia/native/dune: the plugins this engine loads from beside its file, with their digests *)\\nlet () = Cepheus.Plugin.carried := Cepheus.Plugin.beside [ (\"cepheus_search\", \"%s\") ]\\n' \"$(b2sum -l 256 $P | cut -d' ' -f1)\" > search_link.ml\nelse\n  : > needs\n  echo '/* not used on this system */' > engine.map\n  printf -- '../../search/cepheus_search.cmxa\\n' > engine_link\n  printf '(* made by cesia/native/dune: full-text search linked in *)\\nlet () = Cepheus_search.Search.install ()\\n' > search_link.ml\nfi\n")))
 
 (rule
  (targets
