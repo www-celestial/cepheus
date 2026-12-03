@@ -73,6 +73,52 @@ stay as they are, or a later version reads and speaks both the old and the new.
 - A **fork** is a database in the program's memory that starts as a view: written to with every check, never to the
   disk, made without a copy; the base of an application's tests and of what-if questions
   ([forks](docs/book/concepts.md#forks)).
+- **Full-text search**: a text property declared searchable in a language (`cepheus/search`, property 10;
+  `Cepheus.search db [ (notes, "en") ]`; Cesia's `Text(search = "fr")`; `fr`, `en` or `simple`), and the question's
+  item `Match` (Cesia's `cepheus.Match(x, fields, "query", score)`), which binds the things whose fields match and
+  their BM25 score (BM25F over several fields, each with its weight), so that `Sort` by the score, `Limit`, `After`, a
+  filter, a facet (`Count` by any property), `Not`, `Or` join it as any pattern. The query: words (all of them), `"a
+  phrase"`, `a OR b`, `-word`, `prefix*`, `word~` (a misspelt word, 1 or 2 edits by a Levenshtein automaton over the
+  dictionary), with caps on clauses and expansions and the question's timeout. The analyzer: Unicode 16.0 word
+  boundaries (UAX #29), case folded, NFKC, accents folded with the text kept as it was for the highlights, French
+  elisions, stop words, the Snowball stemmers of French and English (Porter 2); `Snippet` marks the matched words in
+  the best window of a text. The index lives in the runs (run format 11, a section `search` a part: each term's
+  things, frequencies and positions, compressed in blocks of 128), merged as the facts are, so that a search at any
+  view is exact (counts and scores of that view: time travel); a view whose runs lack it reads the facts instead, the
+  same rows. Protocol 11 carries `Match`; a reader allowed some kinds only searches the fields of those. On 2 million
+  Wikipedia passages: loaded in 538 s and merged in 178 s, 2.2 GB on disk (Tantivy and Lucene: 83 and 101 s). A
+  searchable write (a title of 6 words and a text of 60) costs 429 µs of CPU against a plain one's 19.7 (a fork in
+  memory, 11 rounds alternated: the analysis 67 µs of it, the rest the delta's entries of its terms); a durable write,
+  forced to the disk, 6.3 ms against 5.1 (p 0.19). A load of the 2 million passages peaks at 1.65 GB in a 3 GB
+  container. A database of format 10 opens as before; a version before this one opens a database of format 11 by
+  replaying its journal and stops at the declaration (it knows no property 10), nothing lost ([tutorial
+  16](docs/book/tutorials.md#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets),
+  [Match](docs/book/cesia.md#match-search-ranked), [formats](docs/book/formats.md),
+  [benchmarks](docs/book/benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)).
+- **The cache's default room** is 1 GiB or an eighth of the memory the process may use when that is less (its control
+  groups' `memory.max`, the machine's memory), decided when the first page needs room: a process in a small container
+  keeps its cache and the collector's room on it under its limit. `set_cache` and `[storage] cache` set it as before.
+- **Full-text search's code is a plugin**, `cepheus_search` (the analyzer with its Unicode tables and stemmers, the
+  index's build at a merge, the queries, the highlights), loaded at its first use: the first group that writes a
+  searchable property, the first merge of one, the first Match or `snippet`. The `cepheus` command carries it inside
+  its own file (no file to install beside it); a program that never searches maps none of it, and the command stays
+  under the 65,536 frame descriptors past which every start of an OCaml program costs 0.7 ms more (62,447, with the
+  reasoner and SPARQL carried as well). Each plugin's memfd stays open while the process lives, so that two plugins
+  loaded one after the other are two files to the runtime's loader (it knows a library by its name: a memfd closed
+  once loaded gave its /proc/self/fd/N to the next one, refused then as the one already loaded). An OCaml program
+  links `cepheus_plugins` to carry it, or `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has
+  it neither way refuses those with `Invalid`, saying why, and its client sends its Matches to the server. Its load:
+  0.97 ms and 0.7 to 0.9 MB of resident memory, once a process ([the API](docs/book/api.md),
+  [internals](docs/book/internals.md#full-text-search-analyze-postings-sbuild-search-the-plugin-cepheus_search)).
+  Cesia's engine holds none of it on Linux (Cesia reads and fingerprints the whole engine at each program's first
+  call): it carries the plugin's digest, and the plugin is the file `native/cepheus_search-TAG.cmxs` beside it, read
+  at the first search, checked against that digest, loaded from memory; a program's first call takes 22.6 ms, as
+  without search (22.7, 21 runs each alternated, Cesia 91b638c0), its peak memory 0.8 % less
+  ([Cesia](docs/book/cesia.md#match-search-ranked), [quickstart](docs/book/quickstart.md)).
+- **The command's start** keeps 2.1 MB less resident (11.1 MB against 13.1, 16 % less, 21 runs each alternated): the
+  units' initialisations, which every start runs, sit side by side at the head of its code (`-function-sections`,
+  `bin/order.ld` where the linker takes it: GNU ld 2.43 and later), where they were spread over its 6 MB of code, each
+  bringing in the 64 KB around it.
 - On the disk: a journal (a write-ahead log: every group is written and forced there before it is confirmed), and
   runs, the sorted files of a log-structured merge tree in levels, each page checked by its CRC-32C at every read
   ([how it works](docs/book/architecture.md), [file formats](docs/book/formats.md)).

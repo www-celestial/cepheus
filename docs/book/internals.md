@@ -188,20 +188,21 @@ Match (Ask), a snapshot and an open whose journal needs it (Engine); its client 
 (`Client.local_for`) and stops following a database at the first group that writes a searchable property
 (`Follower.Unsearchable`).
 
-**Cesia's engine and the plugin.** Cesia reads and fingerprints the whole engine (`native/cepheus-TAG.cmxs`) at the
-first call of every program that uses Cepheus, about 6 ms a MB; the plugin would be 1 MB of it, a third more for
-that call (32.5 ms in `main`, 35.0 with it). So on Linux the engine holds none of it: it carries the plugin's digest
-(BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the file beside it,
-`native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine reads that file
-once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes the bytes it
-checked into a sealed memfd, which the loader maps: the file beside is never mapped, so a change to it after its
-check changes nothing, and a file another build or another hand wrote is refused before anything runs. Cesia loads
-the engine with its own loader, `RTLD_LOCAL`, so the engine first makes itself global (`dladdr`, then `dlopen` with
-`RTLD_NOLOAD | RTLD_GLOBAL`: it finds the engine already there by its name, or loads nothing) and reads its own
-units' CRCs from its header, which no map of the runtime holds, to check the plugin's against them. The engine
-exports the symbols the plugin binds to and no other (`engine.map`: about 47, from the plugin's own undefined
-symbols; `-Bsymbolic` binds the engine's own references inside it), and its build fails if it lacks one of them.
-Elsewhere than Linux, the engine links the plugin in.
+**Cesia's engine and the plugin.** Cesia fingerprints the whole engine (`native/cepheus-TAG.cmxs`, BLAKE2 of each byte
+as it reads it) and maps it at the first call of every program that uses Cepheus; the plugin, 0.8 MB, would be paid at
+that call by every program, searching or not. So on Linux the engine holds none of it (a program's first call: 22.6
+ms, as `main`'s 22.7, 21 runs each alternated, Cesia 91b638c0; the engine 5.6 MB against 5.3, its search parts in the
+core): it carries the plugin's digest (BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the
+file beside it, `native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine
+reads that file once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes
+the bytes it checked into a sealed memfd, which the loader maps: the file beside is never mapped, so a change to it
+after its check changes nothing, and a file another build or another hand wrote is refused before anything runs. Cesia
+loads the engine with its own loader, `RTLD_LOCAL`, so the engine first makes itself global (`dladdr`, then `dlopen`
+with `RTLD_NOLOAD | RTLD_GLOBAL`: it finds the engine already there by its name, or loads nothing) and reads its own
+units' CRCs from its header, which no map of the runtime holds, to check the plugin's against them. The engine exports
+the symbols the plugin binds to and no other (`engine.map`: about 47, from the plugin's own undefined symbols;
+`-Bsymbolic` binds the engine's own references inside it), and its build fails if it lacks one of them. Elsewhere than
+Linux, the engine links the plugin in.
 
 **The command's start.** Every unit's initialisation runs at each start, and each sits at the end of its unit's code;
 the kernel maps a program's code by 64 KB around each page that runs (fault-around), so these scattered few KB made
