@@ -2,5 +2,5 @@ std/
 deps/
 site/
 .cesia/
-# made by tools/deps.sh until Cepheus and Ceti have tagged releases
+# written by cesia pkg install, for the Cesia of each machine
 cesia.lock

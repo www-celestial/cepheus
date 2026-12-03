@@ -1,0 +1,118 @@
+name: release
+
+# A tag vX.Y.Z makes the release vX.Y.Z of Cepheus: its notes, the section of CHANGELOG.md for that version, and the
+# engines of its Cesia package, which cesia pkg fetches beside the code of the tag, from the address that [native] engines
+# of cesia.toml gives. An engine is compiled against the native interface of the release of Cesia that cesia.toml asks
+# for (its lib/native), with exactly the OCaml that built that Cesia, as cesia.Native() names it, and is published only
+# once the tests of the Cesia side have run on it against a real server (test/cesia.sh). cepheus-engines.txt lists each
+# engine with its fingerprint, which cesia pkg checks and keeps in cesia.lock. Run again by hand (Run workflow, with the
+# tag), it adds to the same release the engine of a newer release of Cesia built with another OCaml: the tag stays.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag whose release gets the engine of the newest Cesia, as v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    # Cesia's releases run on Linux for x86-64 (and macOS and Windows, which Cepheus doesn't run on).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Cesia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=cesia-linux-x86_64.tar.gz
+          need=$(sed -n 's/^cesia = "\(.*\)"$/\1/p' cesia.toml)
+          newest=$(gh release list --repo www-celestial/cesia-lang --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -z "$newest" ] || [ "$(printf '%s\n%s\n' "$need" "${newest#v}" | sort -V | head -1)" != "$need" ]; then
+            echo "::error::cesia.toml asks for Cesia $need, which has no release yet: an engine is built against a release of Cesia alone."
+            exit 1
+          fi
+          echo "cesia.toml asks for Cesia $need: $newest"
+          gh release download "$newest" --repo www-celestial/cesia-lang --pattern "$archive*" --dir download
+          (cd download && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$(cut -d' ' -f1 < "$archive.sha256")" ])
+          mkdir -p "$HOME/.cesia"
+          tar -xzf "download/$archive" -C "$HOME/.cesia"
+          echo "$HOME/.cesia/bin" >> "$GITHUB_PATH"
+          [ -f "$HOME/.cesia/lib/native/cesia_v1.cmi" ] || { echo "::error::Cesia $newest has no lib/native/cesia_v1.cmi, the native interface an engine is compiled against."; exit 1; }
+          tag=$("$HOME/.cesia/bin/cesia" run tools/tag.ce)
+          ocaml=${tag#*-ocaml}
+          ocaml=${ocaml%%-*}
+          case "$ocaml" in *+*) echo "::error::Cesia $newest was built with OCaml $ocaml, whose options this workflow doesn't build."; exit 1 ;; esac
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "OCAML=$ocaml" >> "$GITHUB_ENV"
+      - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3
+        with:
+          ocaml-compiler: ${{ env.OCAML }}
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+          opam install -y dune
+          CESIA_NATIVE="$HOME/.cesia/lib/native" opam exec -- dune build --profile release bin/main.exe cesia/native/cepheus.cmxs
+          mkdir -p native
+          install -m 644 _build/default/cesia/native/cepheus.cmxs "native/cepheus-$TAG.cmxs"
+      # The examples of the book's Cesia pages, TLS, local reads, watches, files, and a kill -9 of the server, on this
+      # engine loaded by this Cesia.
+      - name: Test
+        run: sh test/cesia.sh "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: engine
+          path: native/cepheus-*.cmxs
+
+  publish:
+    needs: engine
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: engine
+          path: engines
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          # The list: the engines the release has already, for other releases of Cesia, then the new one.
+          gh release download "$TAG_NAME" --pattern cepheus-engines.txt --dir old 2> /dev/null || mkdir -p old
+          touch old/cepheus-engines.txt
+          for f in engines/cepheus-*.cmxs; do
+            t=${f##*/cepheus-}
+            t=${t%.cmxs}
+            grep -v "^$t " old/cepheus-engines.txt > old/kept.txt || true
+            mv old/kept.txt old/cepheus-engines.txt
+            echo "$t blake2:$(b2sum -l 256 "$f" | cut -d' ' -f1)" >> old/cepheus-engines.txt
+          done
+          sort old/cepheus-engines.txt > engines/cepheus-engines.txt
+          cat engines/cepheus-engines.txt
+          # The notes: the section of CHANGELOG.md for this version.
+          awk -v v="## ${TAG_NAME#v}" '$0 == v || index($0, v " (") == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section ## ${TAG_NAME#v}."; exit 1; }
+          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release upload "$TAG_NAME" engines/* --clobber
+          else
+            gh release create "$TAG_NAME" engines/* --title "Cepheus ${TAG_NAME#v}" --notes-file notes.md --verify-tag
+          fi

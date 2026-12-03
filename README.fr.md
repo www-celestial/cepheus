@@ -148,6 +148,22 @@ faits de 13 à 16 fois plus vite (13,2 s contre 174,0 s ; 10,6 contre 166,7 dans
 et pourquoi, et comment Cepheus se compare par sa conception à Oracle, Datomic, RocksDB, Neo4j, FoundationDB et
 CockroachDB : [comparaison](docs/fr/book/comparison.md).
 
+## Installation
+
+La release (la version publiée) est v0.1.0. Les versions avant v1.0.0 sont expérimentales : l'API et le format des
+fichiers peuvent encore changer avec ce qu'apprennent de vraies apps. Le serveur, `cepheus`, et la bibliothèque OCaml :
+clonez la release et compilez-la, comme le montre pas à pas le [démarrage rapide](docs/fr/book/quickstart.md) :
+
+```bash
+git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
+cd ~/cepheus && dune build --profile release
+install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
+```
+
+Un programme Cesia prend le package `cesia/cepheus` avec `cesia pkg add github.com/www-celestial/cepheus@v0.1.0
+cesia/cepheus`, qui apporte son moteur depuis la release ; il demande Cesia 1.3 ou plus récent
+([Cepheus depuis Cesia](docs/fr/book/cesia.md)).
+
 ## Compiler et tester
 
 - `dune build` ; `dune test` lance les tests unitaires et les tests de propriétés, l'énumération exhaustive des crashs,

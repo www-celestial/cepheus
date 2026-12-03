@@ -12,18 +12,19 @@ tourner en production : [le guide de production](production.md).
 - OCaml 5 avec dune (l'outil de compilation d'OCaml), un compilateur C, et les en-têtes d'OpenSSL 3 (le package
   `libssl-dev` sur Debian et Ubuntu, `openssl-devel` sur Fedora ; un package est du code ou un logiciel groupé sous un
   nom, qui s'installe d'un coup).
-- Pour le programme Cesia : Cesia compilé depuis ses sources avec ce même OCaml (le README de Cesia, section « From the
-  sources »), ici dans `~/cesia`. Le **moteur** du package, la partie OCaml du client, est compilé contre l'interface
-  native du Cesia qui le chargera (le fichier compilé qui décrit ce que Cesia offre au code OCaml qu'il charge)
-  ([le package](cesia.md#le-package)), et une release de Cesia (une version publiée) ne contient pas encore cette
-  interface.
+- Pour le programme Cesia : Cesia 1.3 ou plus récent. Le **moteur** du package, la partie OCaml du client, est compilé
+  contre l'interface native du Cesia qui le chargera (le fichier compilé qui décrit ce que Cesia offre au code OCaml
+  qu'il charge) ([le package](cesia.md#le-package)) : la release de Cepheus (sa version publiée) apporte le moteur
+  compilé pour chaque release de Cesia, que `cesia pkg` va chercher avec le package. Un Cesia compilé depuis ses sources
+  (le README de Cesia, section « From the sources »), ici dans `~/cesia`, prend le moteur que l'étape 1 compile contre
+  lui, avec le même OCaml.
 
 ## 1. Compiler et installer
 
 ```sh
-git clone https://github.com/www-celestial/cepheus.git ~/cepheus
+git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
 cd ~/cepheus
-export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte
+export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte   # a Cesia built from its sources only
 dune build --profile release
 mkdir -p ~/.local/bin
 install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
@@ -39,13 +40,14 @@ usage: cepheus serve|stop|status --config FILE
        cepheus promote [--force] --config FILE
 ```
 
-`CESIA_NATIVE` nomme le dossier de l'interface native de ce Cesia (`cesia_v1.cmi`) : avec elle, la compilation fait
-aussi le moteur, `_build/default/cesia/native/cepheus.cmxs`. La compilation prend moins d'une minute sur 8 cœurs.
+`v0.1.0` est la release de ce livre. `CESIA_NATIVE` nomme le dossier de l'interface native d'un Cesia (`cesia_v1.cmi`) :
+avec elle, la compilation fait aussi le moteur, `_build/default/cesia/native/cepheus.cmxs`, dont l'étape 3 n'a besoin
+qu'avec un Cesia compilé depuis ses sources ; avec une release de Cesia, ne la mettez pas. La compilation prend moins d'une minute sur 8 cœurs.
 `~/.local/bin` doit être dans votre `PATH` (la liste des dossiers où le shell cherche les commandes). `cepheus` est le
-seul fichier à installer : le code du [reasoner EL](reasoner.md) et celui de [SPARQL](sparql.md) sont des plugins (du
-code chargé par le programme pendant qu'il tourne) qu'il porte en lui-même, chargés par le premier groupe qui classifie
-et la première requête SPARQL, si bien qu'un serveur qui ne fait ni l'un ni l'autre n'en tient rien
-([son code, un plugin](reasoner.md#son-code-un-plugin)).
+seul fichier à installer : le code du [reasoner EL](reasoner.md), celui de [SPARQL](sparql.md) et celui de la
+[recherche plein texte](api.md#recherche--un-index-de-mots) sont des plugins (du code chargé par le programme pendant qu'il
+tourne) qu'il porte en lui-même, chargés par le premier groupe qui classifie, la première requête SPARQL et la première
+recherche, si bien qu'un serveur qui n'en fait aucun n'en tient rien ([son code, un plugin](reasoner.md#son-code-un-plugin)).
 
 ## 2. Démarrer un serveur
 
@@ -78,38 +80,42 @@ et chaque commande : [le serveur](server.md#faire-tourner-un-serveur).
 ## 3. Un projet pour le programme
 
 Un programme Cesia prend le client comme dépendance (du code d'un autre projet que le sien utilise) : le package
-`cesia/cepheus` de ce dépôt. La manière propre à Cesia est `cesia pkg add`, qui va chercher une release marquée d'un tag
-(le nom git d'une version) ; Cepheus n'en a pas encore, alors mettez le package dans le `deps/` du projet à partir de
-votre compilation, comme le ferait `cesia pkg`, et écrivez son `cesia.lock` :
+`cesia/cepheus` de ce dépôt, à la release `v0.1.0` (le tag, le nom git de cette version) :
 
 ```sh
-mkdir -p ~/todo/deps/www-celestial/cepheus/cesia ~/todo/deps/www-celestial/cepheus/native
-cd ~/cepheus
-cp cesia.toml ~/todo/deps/www-celestial/cepheus/
-cp -R cesia/cepheus ~/todo/deps/www-celestial/cepheus/cesia/
-tag=$(cesia run tools/tag.ce)
-cp _build/default/cesia/native/cepheus.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
-cp _build/default/plugins/cepheus_search.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
+cd ~ && cesia new todo && cd todo
+cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
-Puis créez `~/todo/cesia.toml` :
-
-```toml
-[project]
-name = "todo"
-
-[deps.cepheus]
-from = "github.com/www-celestial/cepheus"
-version = "v0.1.0"
-take = ["cesia/cepheus"]
+```text
+std/ holds the libraries of Cesia 1.3.0.
+Created todo. Run it: cd todo && cesia do run
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
 ```
 
-et écrivez le lock file, l'empreinte de chaque fichier de `deps/`, que Cesia vérifie avant de charger le moteur :
+`cesia pkg add` écrit la table `[deps.cepheus]` à la fin de `~/todo/cesia.toml`, met le package dans
+`deps/www-celestial/cepheus`, avec le moteur que la release de Cepheus a compilé pour ce Cesia, et écrit `cesia.lock`, le
+lock file : l'empreinte de chaque fichier de `deps/`, que Cesia vérifie avant d'en charger un, et celle du moteur de
+chaque système.
+
+Un Cesia compilé depuis ses sources n'a pas de moteur dans la release, puisque son OCaml est le vôtre : `cesia pkg add`
+met le package et dit où va le moteur. Mettez-y celui de l'étape 1, puis installez de nouveau, ce qui le garde et écrit
+son empreinte dans le lock file :
 
 ```sh
-cd ~/todo
-cesia run --allow read,write ~/cepheus/tools/lock.ce
+mkdir -p deps/www-celestial/cepheus/native
+tag=$(cesia run ~/cepheus/tools/tag.ce)
+cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
+cesia pkg install
+cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
 ```
+
+La dernière ligne met le code de la [recherche plein texte](cesia.md#match--une-recherche-classée) à côté du moteur, qui n'en
+tient rien (Cesia calcule l'empreinte de chaque octet du moteur au premier appel de chaque programme) : le moteur lit ce
+fichier à sa première recherche, une fois ses octets conformes à l'empreinte qu'il porte, il doit donc venir de la même
+compilation. Le moteur d'une release n'a pas encore ce fichier à côté de lui (`cesia pkg` ne va chercher que le moteur) :
+un programme installé ainsi envoie ses Match au serveur, qui y répond, et lit une base qui a une propriété cherchable par
+le serveur, pas dans le programme.
 
 ## 4. Un premier programme
 

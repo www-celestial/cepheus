@@ -32,12 +32,12 @@ contient le reste. Chaque commande a été lancée telle qu'elle est écrite, et
 
 ## Ce qu'il faut
 
-- Cepheus compilé avec le moteur de son client Cesia, et la commande `cepheus` dans le `PATH` : les étapes 1 et 2 du
-  [démarrage rapide](quickstart.md). Le checkout (la copie locale du dépôt git) est ici `~/cepheus`.
-- Cesia 1.1 ou plus récent, celui contre lequel le moteur a été compilé ; il apporte libsodium (une bibliothèque de
-  cryptographie), dont `std/crypto` se sert pour les mots de passe.
-- Pour les tests end-to-end : Firefox, et un checkout de Ceti, ici `~/ceti`. Pour les mesures : ApacheBench (`ab`, un
-  outil qui envoie des requêtes HTTP en nombre et mesure leurs réponses).
+- La commande `cepheus` dans le `PATH` : les étapes 1 et 2 du [démarrage rapide](quickstart.md). Le checkout (la copie
+  locale du dépôt git) est ici `~/cepheus`.
+- Cesia 1.3 ou plus récent ; il apporte libsodium (une bibliothèque de cryptographie), dont `std/crypto` se sert pour
+  les mots de passe. Avec un Cesia compilé depuis ses sources, le moteur de l'étape 1 du démarrage rapide aussi.
+- Pour les tests end-to-end : Firefox. Pour les mesures : ApacheBench (`ab`, un outil qui envoie des requêtes HTTP en
+  nombre et mesure leurs réponses).
 
 ## 1. Le projet
 
@@ -47,7 +47,7 @@ cesia new invoices
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.1.0.
+std/ holds the libraries of Cesia 1.3.0.
 Created invoices. Run it: cd invoices && cesia do run
 ```
 
@@ -57,7 +57,12 @@ dépendances (le code d'autres projets que l'application utilise) dans `deps/` :
 ```sh
 cd ~/invoices
 cp -R ~/cepheus/examples/invoices/cesia.toml ~/cepheus/examples/invoices/src ~/cepheus/examples/invoices/tests ~/cepheus/examples/invoices/tools ~/cepheus/examples/invoices/bench .
-CEPHEUS=~/cepheus CETI=~/ceti tools/deps.sh
+cesia pkg install
+```
+
+```text
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
+deps/www-celestial/ceti: v0.1.0, src/browser.
 ```
 
 `cesia.toml` nomme les dépendances comme le font les packages de Cesia (un package : un dossier de fichiers Cesia
@@ -75,12 +80,11 @@ version = "v0.1.0"
 take = ["src/browser"]
 ```
 
-Ni l'une ni l'autre n'a encore de release marquée d'un tag (une version publiée), donc `cesia pkg install` ne peut pas
-aller les chercher : `tools/deps.sh` fait ce qu'il ferait, à partir des deux checkouts. Il copie le package Cesia de
-Cepheus et son **moteur** (la partie OCaml du client, compilée avec le checkout de Cepheus,
-[le package](cesia.md#le-package)) dans `deps/www-celestial/cepheus`, le `src/browser` de Ceti dans
-`deps/www-celestial/ceti`, et écrit `cesia.lock`, l'empreinte de chaque fichier, que Cesia vérifie avant de charger un
-fichier. Sans `CETI`, il n'installe que Cepheus : ce qu'il faut à l'application pour tourner.
+`cesia pkg install` va chercher les deux à ces tags : le package Cesia de Cepheus et son **moteur** (la partie OCaml du
+client, que la release de Cepheus contient pour chaque release de Cesia, [le package](cesia.md#le-package)) dans
+`deps/www-celestial/cepheus`, le `src/browser` de Ceti dans `deps/www-celestial/ceti`, et écrit `cesia.lock`,
+l'empreinte de chaque fichier, que Cesia vérifie avant de charger un fichier. Avec un Cesia compilé depuis ses sources,
+le moteur est celui de l'étape 1 du démarrage rapide, mis en place comme le dit son étape 3.
 
 Les dossiers du projet :
 
@@ -93,7 +97,7 @@ invoices/
   src/users/users.ce    adds a user
   src/seed/seed.ce      fills an empty database with made-up data
   tests/e2e/            the end-to-end tests, in Firefox
-  tools/                deps.sh, lock.ce, e2e.sh
+  tools/                e2e.sh
   bench/                the measures of this page
 ```
 

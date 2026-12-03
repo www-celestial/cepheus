@@ -9,17 +9,18 @@ for your home directory). Running it in production: [the production guide](produ
 - Linux on x86-64 or arm64, with the processor's CRC-32C instruction ([limits](limits.md#files-and-the-platform)).
 - OCaml 5 with dune, a C compiler, and the headers of OpenSSL 3 (the package `libssl-dev` on Debian and Ubuntu,
   `openssl-devel` on Fedora).
-- For the Cesia program: Cesia built from its sources with that same OCaml (Cesia's README, "From the sources"), here
-  in `~/cesia`. The package's **engine**, the OCaml part of the client, is compiled against the native interface of
-  the Cesia that will load it ([the package](cesia.md#the-package)), and a release of Cesia does not hold that
-  interface yet.
+- For the Cesia program: Cesia 1.3 or later. The package's **engine**, the OCaml part of the client, is compiled
+  against the native interface of the Cesia that will load it ([the package](cesia.md#the-package)): Cepheus's release
+  brings the engine built for each release of Cesia, which `cesia pkg` fetches with the package. A Cesia built from its
+  sources (Cesia's README, "From the sources"), here in `~/cesia`, takes the engine that step 1 builds against it, with
+  the same OCaml.
 
 ## 1. Build and install
 
 ```sh
-git clone https://github.com/www-celestial/cepheus.git ~/cepheus
+git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
 cd ~/cepheus
-export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte
+export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte   # a Cesia built from its sources only
 dune build --profile release
 mkdir -p ~/.local/bin
 install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
@@ -35,9 +36,10 @@ usage: cepheus serve|stop|status --config FILE
        cepheus promote [--force] --config FILE
 ```
 
-`CESIA_NATIVE` names the folder of that Cesia's native interface (`cesia_v1.cmi`): with it, the build also makes the
-engine, `_build/default/cesia/native/cepheus.cmxs`. The build takes under a minute on 8 cores. `~/.local/bin` must be in
-your `PATH`. `cepheus` is the one file to install: the code of the [EL reasoner](reasoner.md), of [SPARQL](sparql.md)
+`v0.1.0` is the release of this book. `CESIA_NATIVE` names the folder of a Cesia's native interface (`cesia_v1.cmi`):
+with it, the build also makes the engine, `_build/default/cesia/native/cepheus.cmxs`, which step 3 needs only with a
+Cesia built from its sources; with a release of Cesia, leave it out. The build takes under a minute on 8 cores. `~/.local/bin` must be
+in your `PATH`. `cepheus` is the one file to install: the code of the [EL reasoner](reasoner.md), of [SPARQL](sparql.md)
 and of [full-text search](api.md#search-an-index-of-words) are plugins it carries inside itself, loaded by the first
 group that classifies, the first SPARQL request and the first search, so that a server that does none of them holds none
 of it ([its code, a plugin](reasoner.md#its-code-a-plugin)).
@@ -68,38 +70,41 @@ Every key of `cluster.toml` and every command: [the server](server.md#running-a-
 
 ## 3. A project for the program
 
-A Cesia program takes the client as a dependency, the package `cesia/cepheus` of this repository. Cesia's own way is
-`cesia pkg add`, which fetches a tagged release; Cepheus has none yet, so put the package in the project's `deps/`
-from your build, as `cesia pkg` would, and write its `cesia.lock`:
+A Cesia program takes the client as a dependency, the package `cesia/cepheus` of this repository, at the release
+`v0.1.0`:
 
 ```sh
-mkdir -p ~/todo/deps/www-celestial/cepheus/cesia ~/todo/deps/www-celestial/cepheus/native
-cd ~/cepheus
-cp cesia.toml ~/todo/deps/www-celestial/cepheus/
-cp -R cesia/cepheus ~/todo/deps/www-celestial/cepheus/cesia/
-tag=$(cesia run tools/tag.ce)
-cp _build/default/cesia/native/cepheus.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
-cp _build/default/plugins/cepheus_search.cmxs ~/todo/deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
+cd ~ && cesia new todo && cd todo
+cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
-Then make `~/todo/cesia.toml`:
-
-```toml
-[project]
-name = "todo"
-
-[deps.cepheus]
-from = "github.com/www-celestial/cepheus"
-version = "v0.1.0"
-take = ["cesia/cepheus"]
+```text
+std/ holds the libraries of Cesia 1.3.0.
+Created todo. Run it: cd todo && cesia do run
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
 ```
 
-and write the lock, the fingerprint of each file of `deps/`, which Cesia checks before it loads the engine:
+`cesia pkg add` writes the table `[deps.cepheus]` at the end of `~/todo/cesia.toml`, puts the package in
+`deps/www-celestial/cepheus`, with the engine that Cepheus's release built for this Cesia, and writes `cesia.lock`: the
+fingerprint of each file of `deps/`, which Cesia checks before it loads one, and of the engine of each system.
+
+A Cesia built from its sources has no engine in the release, since its OCaml is your own: `cesia pkg add` puts the
+package and says where the engine goes. Put the one of step 1 there, then install again, which keeps it and writes
+its fingerprint in the lock:
 
 ```sh
-cd ~/todo
-cesia run --allow read,write ~/cepheus/tools/lock.ce
+mkdir -p deps/www-celestial/cepheus/native
+tag=$(cesia run ~/cepheus/tools/tag.ce)
+cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
+cesia pkg install
+cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
 ```
+
+The last line puts [full-text search](cesia.md#match-search-ranked)'s code beside the engine, which holds none of it
+(Cesia fingerprints the engine's every byte at each program's first call): the engine reads that file at its first
+search, once its bytes match the digest the engine carries, so it must come from the same build. A release's engine
+has no such file beside it yet (`cesia pkg` fetches the engine alone): a program installed so sends its Matches to the
+server, which answers them, and reads a database with a searchable property through the server, not in the program.
 
 ## 4. A first program
 

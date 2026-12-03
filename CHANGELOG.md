@@ -1,10 +1,16 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 (2026-12-03)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and
 of the Cesia packages `cepheus` and `owl`, the wire protocol, the files on the disk, the commands and `cluster.toml`
 stay as they are, or a later version reads and speaks both the old and the new.
+
+- **The release**: `cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus` takes the Cesia package, with
+  its engine, which the release holds for each release of Cesia (`[native] engines` in `cesia.toml`, the list
+  `cepheus-engines.txt` with the fingerprint of each, built and tested on the tag by `.github/workflows/release.yml`).
+  The package needs Cesia 1.3; the server, OCaml 5 and OpenSSL 3. Versions below v1.0.0 are experimental: an API may
+  still change with what real apps teach, never a file on the disk or the wire protocol without a way to read the old.
 
 ### The database
 
