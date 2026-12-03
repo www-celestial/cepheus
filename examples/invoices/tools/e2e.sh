@@ -1,13 +1,13 @@
 #!/bin/sh
 # The end-to-end tests (tests/e2e): a Cepheus server of their own in a new folder, with the app's two tokens; the tests
-# serve the app themselves and drive Firefox through Ceti, which tools/deps.sh puts in deps/ (CETI=...). At the end
-# the server stops and its folder goes, whatever happened.
-#   CETI=~/ceti tools/deps.sh && tools/e2e.sh [PATH [OPTIONS of cesia test]]   (PATH: tests/e2e by default)
+# serve the app themselves and drive Firefox through Ceti, which cesia pkg install puts in deps/. At the end the server
+# stops and its folder goes, whatever happened.
+#   cesia pkg install && tools/e2e.sh [PATH [OPTIONS of cesia test]]   (PATH: tests/e2e by default)
 set -e
 cd "$(dirname "$0")/.."
 app=$PWD
 B=cepheus
-[ -d deps/www-celestial/ceti ] || { echo "no Ceti in deps/: run CETI=<a checkout of Ceti> tools/deps.sh"; exit 1; }
+[ -d deps/www-celestial/ceti ] || { echo "no Ceti in deps/: run cesia pkg install"; exit 1; }
 tmp=$(mktemp -d "${E2E_TMP:-${TMPDIR:-/tmp}}/e2e.XXXXXX")
 port=$((21000 + $$ % 20000))
 $B cluster init e2e --dir "$tmp/s" > /dev/null

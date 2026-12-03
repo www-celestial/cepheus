@@ -1,14 +1,16 @@
 name: pages
 
 # The site of Cepheus, its book and the reference of its Cesia package, as cesia doc --site makes them from this commit, on
-# the nightly Cesia, as its release gives it: built for every push and pull request, published on GitHub Pages from main
-# alone (https://www-celestial.github.io/cepheus/). A formula that can't be written, a link that leads nowhere, a French
-# page that drifts from its English one, or a Cesia example that doesn't check, fails it, and nothing is published.
+# the Cesia that cesia.toml asks for, as its release gives it: the newest release of Cesia at or above that version, or the
+# nightly one while that version isn't released, so that the book is checked by a Cesia its readers can have. Built for
+# every push and pull request, published on GitHub Pages from main alone (https://www-celestial.github.io/cepheus/). A
+# formula that can't be written, a link that leads nowhere, a French page that drifts from its English one, a Cesia example
+# that doesn't check, or a failed download of Cesia, fails it, and nothing is published.
 on:
   push:
     branches: [main]
   pull_request:
-  # By hand too, Run workflow on main: the site again, with a new nightly Cesia.
+  # By hand too, Run workflow on main: the site again, with a new release of Cesia.
   workflow_dispatch:
 
 permissions:
@@ -24,13 +26,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Cesia nightly
+      - name: Cesia
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           archive=cesia-linux-x86_64.tar.gz
-          # A failed download fails the check: a green check means the site was built.
-          gh release download nightly --repo www-celestial/cesia-lang --pattern "$archive*" --dir download
+          need=$(sed -n 's/^cesia = "\(.*\)"$/\1/p' cesia.toml)
+          newest=$(gh release list --repo www-celestial/cesia-lang --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$need" "${newest#v}" | sort -V | head -1)" = "$need" ]; then tag=$newest; else tag=nightly; fi
+          echo "cesia.toml asks for Cesia $need: $tag"
+          gh release download "$tag" --repo www-celestial/cesia-lang --pattern "$archive*" --dir download
           (cd download && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$(cut -d' ' -f1 < "$archive.sha256")" ])
           mkdir -p "$HOME/.cesia"
           tar -xzf "download/$archive" -C "$HOME/.cesia"

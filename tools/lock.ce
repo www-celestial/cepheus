@@ -1,5 +1,7 @@
 (** Writes the cesia.lock of the current folder for its deps/, under the label cepheus, as cesia pkg install writes it:
-    the fingerprint of every file, so that Cesia loads the engine only as it was installed. Run with --allow read,write. *)
+    the fingerprint of every file, so that Cesia loads the engine only as it was installed. For test/cesia.sh, which
+    tests the package of this checkout, its changes not yet in a tag; a program takes a release with cesia pkg add.
+    Run with --allow read,write. *)
 use std/sys
 use std/cesia
 use std/list

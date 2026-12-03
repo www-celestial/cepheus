@@ -24,11 +24,11 @@ what follows it is what it printed (`/home/you` stands for the home directory).
 
 ## What you need
 
-- Cepheus built with its Cesia client's engine, and the `cepheus` command on the `PATH`: steps 1 and 2 of the
-  [quick start](quickstart.md). The checkout is `~/cepheus` here.
-- Cesia 1.1 or later, the one the engine was built against; it brings libsodium, which `std/crypto` uses for the
-  passwords.
-- For the end-to-end tests: Firefox, and a checkout of Ceti, here `~/ceti`. For the measures: ApacheBench (`ab`).
+- The `cepheus` command on the `PATH`: steps 1 and 2 of the [quick start](quickstart.md). The checkout is `~/cepheus`
+  here.
+- Cesia 1.3 or later; it brings libsodium, which `std/crypto` uses for the passwords. With a Cesia built from its
+  sources, the engine of step 1 of the quick start too.
+- For the end-to-end tests: Firefox. For the measures: ApacheBench (`ab`).
 
 ## 1. The project
 
@@ -38,7 +38,7 @@ cesia new invoices
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.1.0.
+std/ holds the libraries of Cesia 1.3.0.
 Created invoices. Run it: cd invoices && cesia do run
 ```
 
@@ -48,7 +48,12 @@ dependencies in `deps/`:
 ```sh
 cd ~/invoices
 cp -R ~/cepheus/examples/invoices/cesia.toml ~/cepheus/examples/invoices/src ~/cepheus/examples/invoices/tests ~/cepheus/examples/invoices/tools ~/cepheus/examples/invoices/bench .
-CEPHEUS=~/cepheus CETI=~/ceti tools/deps.sh
+cesia pkg install
+```
+
+```text
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
+deps/www-celestial/ceti: v0.1.0, src/browser.
 ```
 
 `cesia.toml` names the dependencies the way Cesia's packages do, a repository and a tag:
@@ -65,11 +70,11 @@ version = "v0.1.0"
 take = ["src/browser"]
 ```
 
-Neither has a tagged release yet, so `cesia pkg install` cannot fetch them: `tools/deps.sh` does what it would, from
-the two checkouts. It copies the Cesia package of Cepheus and its **engine** (the OCaml part of the client, built
-with the Cepheus checkout, [the package](cesia.md#the-package)) into `deps/www-celestial/cepheus`, Ceti's
-`src/browser` into `deps/www-celestial/ceti`, and writes `cesia.lock`, the fingerprint of every file, which Cesia
-checks before it loads one. Without `CETI`, it installs Cepheus only: what the app needs to run.
+`cesia pkg install` fetches both at those tags: the Cesia package of Cepheus and its **engine** (the OCaml part of the
+client, which Cepheus's release holds for each release of Cesia, [the package](cesia.md#the-package)) into
+`deps/www-celestial/cepheus`, Ceti's `src/browser` into `deps/www-celestial/ceti`, and writes `cesia.lock`, the
+fingerprint of every file, which Cesia checks before it loads one. With a Cesia built from its sources, the engine is
+the one of step 1 of the quick start, put in place as its step 3 says.
 
 The project's folders:
 
@@ -82,7 +87,7 @@ invoices/
   src/users/users.ce    adds a user
   src/seed/seed.ce      fills an empty database with made-up data
   tests/e2e/            the end-to-end tests, in Firefox
-  tools/                deps.sh, lock.ce, e2e.sh
+  tools/                e2e.sh
   bench/                the measures of this page
 ```
 

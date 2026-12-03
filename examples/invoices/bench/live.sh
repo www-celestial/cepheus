@@ -1,7 +1,7 @@
 #!/bin/sh
 # The dashboard's change in Firefox (bench/live), with 1 page then 10, ROUNDS rounds (21) of 10 payments, on the
 # seed of bench/run.sh (OUT/srv, its server running; the user bench made by bench/run.sh OUT pages). Ceti in deps/
-# (CETI=... tools/deps.sh). One line of JSON a round in OUT/live.jsonl.
+# (cesia pkg install). One line of JSON a round in OUT/live.jsonl.
 #   bench/live.sh OUT
 set -e
 cd "$(dirname "$0")/.."

@@ -1,6 +1,6 @@
 [project]
 name = "invoices"
-cesia = "1.1"
+cesia = "1.3"
 
 [deps.cepheus]
 from = "github.com/www-celestial/cepheus"
