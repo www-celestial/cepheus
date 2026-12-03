@@ -99,17 +99,19 @@ stay as they are, or a later version reads and speaks both the old and the new.
   groups' `memory.max`, the machine's memory), decided when the first page needs room: a process in a small container
   keeps its cache and the collector's room on it under its limit. `set_cache` and `[storage] cache` set it as before.
 - **Full-text search's code is a plugin**, `cepheus_search` (the analyzer with its Unicode tables and stemmers, the
-  index's build at a merge, the queries, the highlights), loaded at its first use: the first group that writes a
-  searchable property, the first merge of one, the first Match or `snippet`. The `cepheus` command carries it inside
-  its own file (no file to install beside it); a program that never searches maps none of it, and the command stays
-  under the 65,536 frame descriptors past which every start of an OCaml program costs 0.7 ms more (62,447, with the
-  reasoner and SPARQL carried as well). Each plugin's memfd stays open while the process lives, so that two plugins
-  loaded one after the other are two files to the runtime's loader (it knows a library by its name: a memfd closed
-  once loaded gave its /proc/self/fd/N to the next one, refused then as the one already loaded). An OCaml program
-  links `cepheus_plugins` to carry it, or `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has
-  it neither way refuses those with `Invalid`, saying why, and its client sends its Matches to the server. Its load:
-  0.97 ms and 0.7 to 0.9 MB of resident memory, once a process ([the API](docs/book/api.md),
-  [internals](docs/book/internals.md#full-text-search-analyze-postings-sbuild-search-the-plugin-cepheus_search)).
+  entries' coding, the index's reading and its build at a merge, the queries, the highlights), loaded at its first
+  use: the first group that writes a searchable property, the first merge of one, the first Match or `snippet`. The
+  `cepheus` command carries it inside its own file (no file to install beside it); a program that never searches maps
+  none of it, and the command stays under the 65,536 frame descriptors past which every start of an OCaml program
+  costs 0.7 ms more (61,477, with the reasoner and SPARQL carried as well: 974 more than before, the core's share of
+  search: a searchable property's declaration, the delta's entries, the Match of a question, the wire). Each
+  plugin's memfd stays open while the process lives, so that two plugins loaded one after the other are two files to
+  the runtime's loader (it knows a library by its name: a memfd closed once loaded gave its /proc/self/fd/N to the
+  next one, refused then as the one already loaded). An OCaml program links `cepheus_plugins` to carry it, or
+  `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has it neither way refuses those with
+  `Invalid`, saying why, and its client sends its Matches to the server. Its load: 0.97 ms and 0.7 to 0.9 MB of
+  resident memory, once a process ([the API](docs/book/api.md),
+  [internals](docs/book/internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
   Cesia's engine holds none of it on Linux (Cesia reads and fingerprints the whole engine at each program's first
   call): it carries the plugin's digest, and the plugin is the file `native/cepheus_search-TAG.cmxs` beside it, read
   at the first search, checked against that digest, loaded from memory; a program's first call takes 22.6 ms, as

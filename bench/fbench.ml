@@ -290,16 +290,16 @@ let stats dir =
   Array.iteri
     (fun j (r : Store.run) ->
       let b = r.a in
-      let q = Store.sr_q b in
+      let q = Sread.sr_q b in
       Printf.printf "run %d: part a %d bytes, its search section %d bytes, %d properties\n" j (b.len - b.o_erank) (b.len - b.o_search) q;
       for k = 0 to q - 1 do
-        let body = Store.sr_body b in
+        let body = Sread.sr_body b in
         let terms = ref 0 and words = ref 0 and tl = ref 0 and wl = ref 0 and nl = ref 0 and recs = ref 0 and ten = ref 0 and wen = ref 0 and short = ref 0 in
-        for sg = 0 to Store.sr_segments b k - 1 do
-          let nb = Store.sr_seg b k sg 1 and dir = body + Store.sr_seg b k sg 2 in
+        for sg = 0 to Sread.sr_segments b k - 1 do
+          let nb = Sread.sr_seg b k sg 1 and dir = body + Sread.sr_seg b k sg 2 in
           for bl = 0 to nb - 1 do
             let x = body + Store.ci64 b (dir + (8 * bl)) in
-            let blk = Store.decode_block b x ~fields:true in
+            let blk = Sread.decode_block b x ~fields:true in
             recs := !recs + (blk.lists - x);
             Array.iteri
               (fun i t ->
@@ -312,7 +312,7 @@ let stats dir =
           done
         done;
         Printf.printf "  property %d: %d terms (%d entries, lists %d bytes), %d words (%d entries, lists %d bytes), norms %d bytes, records %d bytes, %d lists of 1 or 2 entries\n"
-          (Store.sr_entry b k 0) !terms !ten !tl !words !wen !wl !nl !recs !short
+          (Sread.sr_entry b k 0) !terms !ten !tl !words !wen !wl !nl !recs !short
       done)
     v.runs;
   close db

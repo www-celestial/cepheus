@@ -1,7 +1,6 @@
 module Bulk = Bulk
 module Fulltext = Fulltext
 module Lang = Lang
-module Postings = Postings
 module Search_hook = Search_hook
 module Codec = Codec
 module Crc32c = Crc32c

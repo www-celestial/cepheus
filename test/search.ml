@@ -2,8 +2,8 @@
    many-valued one, both searchable, beside a text that is not), written, changed, retracted, the delta merged at
    random into runs (alone on top, with the newest runs, or all: a bottom run), large groups, a declaration before
    the data or after it. After each step, every term's entries the view can read are checked against the analysis of
-   the facts by brute force: the things that hold it, each one's tf, dl and positions (Store.search_list), and the
-   counts of every term and of the norm (Store.search_count). [search.exe --seeds N], [search.exe --seed N] replays
+   the facts by brute force: the things that hold it, each one's tf, dl and positions (Sread.search_list), and the
+   counts of every term and of the norm (Sread.search_count). [search.exe --seeds N], [search.exe --seed N] replays
    one. *)
 
 open Cepheus
@@ -71,7 +71,7 @@ let unready = ref 0
 let check_entries seed (v : Store.view) =
   List.iter
     (fun (p, lang) ->
-      if not (Store.search_ready v p lang) then incr unready
+      if not (Sread.search_ready v p lang) then incr unready
       else begin
         incr ready;
         let want = expected v p lang in
@@ -79,22 +79,22 @@ let check_entries seed (v : Store.view) =
         List.iter
           (fun t ->
             let w = Option.value (Hashtbl.find_opt want t) ~default:[] in
-            let l = Store.search_list v p t ~positions:true in
+            let l = Sread.search_list v p t ~positions:true in
             let got = List.init l.n (fun i -> l.things.(i), l.tf.(i), l.dl.(i), Array.sub l.pos l.pstart.(i) l.tf.(i)) in
             incr list_checks;
             if got <> w then
               C.fail "seed %d: term %S of property %d: got %d entries [%s], want %d [%s] (%d runs, delta %b)" seed t p l.n
                 (String.concat "; " (List.map (fun (e, tf, dl, _) -> Printf.sprintf "%d:%d/%d" e tf dl) got)) (List.length w)
                 (String.concat "; " (List.map (fun (e, tf, dl, _) -> Printf.sprintf "%d:%d/%d" e tf dl) w))
-                (Array.length v.runs) (Store.delta_search v p <> None);
-            let n, s = Store.search_count v p t in
+                (Array.length v.runs) (Sread.delta_search v p <> None);
+            let n, s = Sread.search_count v p t in
             let wn = List.length w and ws = List.fold_left (fun s (_, tf, dl, _) -> s + if t = "" then dl else tf) 0 w in
             C.check (n = wn && s = ws) "seed %d: the counts of %S of property %d: %d and %d, want %d and %d (%d runs: %s; delta %d)" seed t p n s wn ws
               (Array.length v.runs)
               (String.concat " " (Array.to_list (Array.map (fun (r : Store.run) ->
-                   let k = Store.sr_find r.a p and kt = Store.sr_find r.t p in
-                   Printf.sprintf "[a %d t %d]" (if k >= 0 then fst (Store.part_counts r.a k t) else -1) (if kt >= 0 && r.t.n > 0 then fst (Store.part_counts r.t kt t) else -1)) v.runs)))
-              (match Store.delta_search v p with Some pd -> Postings.dcount pd t | None -> 0))
+                   let k = Sread.sr_find r.a p and kt = Sread.sr_find r.t p in
+                   Printf.sprintf "[a %d t %d]" (if k >= 0 then fst (Sread.part_counts r.a k t) else -1) (if kt >= 0 && r.t.n > 0 then fst (Sread.part_counts r.t kt t) else -1)) v.runs)))
+              (match Sread.delta_search v p with Some pd -> Postings.dcount pd t | None -> 0))
           terms
       end)
     (Schema.searches v.schema)
@@ -424,7 +424,7 @@ let run seed =
   (* in the end, a bottom merge: every run holds the index *)
   v := compact !v;
   check_entries seed !v;
-  C.check (List.for_all (fun (p, l) -> Store.search_ready !v p l) (Schema.searches !v.schema)) "seed %d: a bottom merge leaves the index ready" seed
+  C.check (List.for_all (fun (p, l) -> Sread.search_ready !v p l) (Schema.searches !v.schema)) "seed %d: a bottom merge leaves the index ready" seed
 
 (* ---- on a database: the engine's merges, large groups, closes, power losses, runs of format 10 ---- *)
 
@@ -479,7 +479,7 @@ let disk_run seed =
   let v = view !db in
   check_entries seed v;
   check_questions seed r v;
-  C.check (List.for_all (fun (p, l) -> Store.search_ready v p l) (Schema.searches v.schema)) "seed %d: on the disk, a snapshot leaves the index ready" seed;
+  C.check (List.for_all (fun (p, l) -> Sread.search_ready v p l) (Schema.searches v.schema)) "seed %d: on the disk, a snapshot leaves the index ready" seed;
   close !db;
   Snapshot.format10 := false
 

@@ -96,14 +96,14 @@ type fx = {
       (* every word, by lists, for an automaton's walk: the count, a word, a word and its term, a faster seek *)
 }
 
-(* the field read from the view's entries (every run holds them: Store.search_ready) *)
+(* the field read from the view's entries (every run holds them: Sread.search_ready) *)
 let of_entries (v : Store.view) p lang w =
-  let n, s = Store.search_count v p "" in
+  let n, s = Sread.search_count v p "" in
   { p; lang; w; ndocs = n; avgdl = (if n = 0 then 1. else float s /. float n);
-    list = (fun t ~positions -> Store.search_list v p t ~positions);
-    count = (fun t -> fst (Store.search_count v p t));
-    prefix = (fun pre limit -> Store.search_words v p pre ~limit);
-    word_lists = (fun () -> Store.search_word_lists v p) }
+    list = (fun t ~positions -> Sread.search_list v p t ~positions);
+    count = (fun t -> fst (Sread.search_count v p t));
+    prefix = (fun pre limit -> Sread.search_words v p pre ~limit);
+    word_lists = (fun () -> Sread.search_word_lists v p) }
 
 (* the field read from its facts, every document analysed (a view some run of which lacks p's entries): the whole
    field inverted in memory once a view, kept for the next question on the same view *)
@@ -138,9 +138,9 @@ let of_facts ?stop (v : Store.view) p lang w =
     count = (fun t -> (get t).n);
     prefix =
       (fun pre limit ->
-        (* as Store.search_words: at most prefix_scan words, the most frequent first *)
+        (* as Sread.search_words: at most prefix_scan words, the most frequent first *)
         let l = String.length pre and out = ref [] and i = ref (lower pre) in
-        while !i < Array.length ws && List.length !out < Store.prefix_scan && String.length (fst ws.(!i)) >= l && String.sub (fst ws.(!i)) 0 l = pre do
+        while !i < Array.length ws && List.length !out < Sread.prefix_scan && String.length (fst ws.(!i)) >= l && String.sub (fst ws.(!i)) 0 l = pre do
           let w, t = ws.(!i) in
           out := ((w, t), (get (Postings.word_key w t)).n) :: !out;
           incr i
@@ -154,7 +154,7 @@ let force_scan = ref false
 
 let field ?stop (v : Store.view) (p, w) =
   match Schema.search v.schema p with
-  | Some lang -> if Store.search_ready v p lang && not !force_scan then of_entries v p lang w else of_facts ?stop v p lang w
+  | Some lang -> if Sread.search_ready v p lang && not !force_scan then of_entries v p lang w else of_facts ?stop v p lang w
   | None -> (
     match Schema.find v.schema p with
     | Some d -> bad "%s is not searchable: declare it with search (Text(search = \"fr\") in Cesia) first" d.name
@@ -526,7 +526,7 @@ let snippet ?(width = 200) lang q text =
    or linked in; a program that links the library calls [install ()], so that the module is linked ---- *)
 
 let install () =
-  Search_hook.install { analyze = Doc.analyze };
+  Search_hook.install { analyze = Doc.analyze; update = Postings.update };
   Fulltext.install
     { build =
         (fun disk ~dir ~name v src ~bottom bulk ->

@@ -1,6 +1,6 @@
 (* The search entries (Cepheus.search, run format 11) of tutorial 16, drawn from a run the engine writes: the six
    notes of the tutorial, invoice/notes searchable in English, merged into a run; the entries of a few terms read back
-   from the run's section (Store.search_list, Store.search_count), and the scores from a question with a Match, so
+   from the run's section (Sread.search_list, Sread.search_count), and the scores from a question with a Match, so
    that every term, list, count and score in search-layout.svg is the engine's. *)
 
 open Cepheus
@@ -30,12 +30,12 @@ let draw docs =
   let w = Snapshot.merge disk "/merge" "0123456789abcdef" v0 ~take:0 ~level:1 { Journal.segment = 1; offset = 40; next = v0.group + 1 } in
   let v = w.view in
   let en = Option.get (Analyze.of_name "en") in
-  if not (Store.search_ready v p en) then failwith "search-layout.svg: the run holds no search entry";
-  let n, sum = Store.search_count v p "" in
+  if not (Sread.search_ready v p en) then failwith "search-layout.svg: the run holds no search entry";
+  let n, sum = Sread.search_count v p "" in
   (* the query's terms, and their lists *)
   let query = "late payment" in
   let terms = List.map (Analyze.term en) [ "late"; "payment" ] in
-  let lists = List.map (fun t -> t, Store.search_list v p t ~positions:true, fst (Store.search_count v p t)) terms in
+  let lists = List.map (fun t -> t, Sread.search_list v p t ~positions:true, fst (Sread.search_count v p t)) terms in
   let both_things =
     match lists with
     | [ (_, a, _); (_, b, _) ] -> List.filter (fun e -> Array.mem e b.Postings.things) (Array.to_list a.Postings.things)
@@ -43,7 +43,7 @@ let draw docs =
   in
   let q = { Question.vars = 1; items = [ Question.Match (1, 0, [ (p, 1.) ], query) ]; give = [| 0; 1 |]; sort = [ { col = 1; desc = true } ]; limit = 10; after = None } in
   let scores = List.filter_map (function [| Value.Link e; Money m |] -> Some (e, float m /. 1e6) | _ -> None) (ok (ask v q)) in
-  let norm = Store.search_list v p "" ~positions:false in
+  let norm = Sread.search_list v p "" ~positions:false in
   both docs "search-layout.svg" (fun l f ->
       let rh = 22 in
       text f ~cls:"h" 16 22 (tr l "The notes, invoice/notes searchable in English" "Les notes, invoice/notes cherchable en anglais");

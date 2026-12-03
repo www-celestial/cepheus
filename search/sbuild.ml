@@ -1,4 +1,4 @@
-(* The search sections of a new run (run format 11; the layout is Store's, "the search entries of a view"), made
+(* The search sections of a new run (run format 11; the layout is Sread's, "the runs' search sections"), made
    before the run is laid out, so that each section's room is its exact size: the bytes go to a spool (a buffer, a
    file of the database's directory past 16 MiB), then into the run as the merge writes its other sections.
 
@@ -16,7 +16,7 @@
      in-memory inversion of Zobel and Moffat, "Inverted files for text search engines", ACM Computing Surveys 2006,
      section 5): memory bounded whatever the corpus.
    - none: a merge that takes a run without p's entries and is no bottom merge: the new run holds none of p either
-     (a view reads p's entries only when every run holds them: Store.search_ready); the next bottom merge rebuilds.
+     (a view reads p's entries only when every run holds them: Sread.search_ready); the next bottom merge rebuilds.
    A large group's documents (things with no value of p before it: Resolve.resolve_large leaves the others to the
    ordinary way) are analysed here on up to [Bulk.domains] domains. *)
 
@@ -128,7 +128,7 @@ let seg_raw w t ~n ~sum ~lo ~hi (l : Bytes.t) len =
     w.nterms <- w.nterms + 1;
     if lo < w.lo then w.lo <- lo;
     if hi > w.hi then w.hi <- hi;
-    if w.bc = Store.term_block then flush_block w
+    if w.bc = Sread.term_block then flush_block w
   end
 
 let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) =
@@ -143,7 +143,7 @@ let seg_term w t ~n ~sum ~lo ~hi (l : Buffer.t) =
     w.nterms <- w.nterms + 1;
     if lo < w.lo then w.lo <- lo;
     if hi > w.hi then w.hi <- hi;
-    if w.bc = Store.term_block then flush_block w
+    if w.bc = Sread.term_block then flush_block w
   end
 
 (* the segment's end: its blocks' directory *)
@@ -224,9 +224,9 @@ type src = {
 
 (* a run part's segment j of entry k *)
 let seg_src (b : Store.base) k j ~kind ~rank =
-  let body = Store.sr_body b in
-  let nb = Store.sr_seg b k j 1 and dir = body + Store.sr_seg b k j 2 in
-  let q = ref 0 and blk = ref { Store.strs = [||]; nums = [||]; lists = 0 } and i = ref (-1) and off = ref 0 in
+  let body = Sread.sr_body b in
+  let nb = Sread.sr_seg b k j 1 and dir = body + Sread.sr_seg b k j 2 in
+  let q = ref 0 and blk = ref { Sread.strs = [||]; nums = [||]; lists = 0 } and i = ref (-1) and off = ref 0 in
   let rec next () =
     if !i + 1 < Array.length !blk.strs then begin
       if !i >= 0 then off := !off + !blk.nums.((3 * !i) + 2);
@@ -234,7 +234,7 @@ let seg_src (b : Store.base) k j ~kind ~rank =
       Some !blk.strs.(!i)
     end
     else if !q < nb then begin
-      blk := Store.decode_block b (body + Store.ci64 b (dir + (8 * !q))) ~fields:true;
+      blk := Sread.decode_block b (body + Store.ci64 b (dir + (8 * !q))) ~fields:true;
       incr q;
       i := -1;
       off := !blk.lists;
@@ -244,11 +244,11 @@ let seg_src (b : Store.base) k j ~kind ~rank =
   in
   let ents () =
     let len = !blk.nums.((3 * !i) + 2) in
-    of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) (Store.read_bytes b !off len) 0 len)
+    of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) (Sread.read_bytes b !off len) 0 len)
   in
-  let raw () = let len = !blk.nums.((3 * !i) + 2) in Some (Store.read_bytes b !off len, !blk.nums.(3 * !i), !blk.nums.((3 * !i) + 1)) in
+  let raw () = let len = !blk.nums.((3 * !i) + 2) in Some (Sread.read_bytes b !off len, !blk.nums.(3 * !i), !blk.nums.((3 * !i) + 1)) in
   let count () = !blk.nums.(3 * !i) in
-  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents); raw; count; slo = Store.sr_seg b k j 3; shi = Store.sr_seg b k j 4 } in
+  let s = { kind; rank; cur = None; next; ents; runs_ents = (fun () -> no_ents); raw; count; slo = Sread.sr_seg b k j 3; shi = Sread.sr_seg b k j 4 } in
   s.cur <- next ();
   s
 
@@ -562,8 +562,24 @@ let ents_cur (x : ents) (runs : ents option) =
   c.adv ();
   c
 
+(* the reader past n ints of a column (Pack's), none decoded (each block's header read, its bits skipped); raises
+   Codec.Short on bytes that are not a column *)
+let skip_ints (r : Codec.reader) n =
+  let i = ref 0 in
+  while !i < n do
+    let len = min Pack.block (n - !i) in
+    let h = Codec.get_byte r in
+    let w = h land 0x7F in
+    if w > 63 then raise Codec.Short;
+    ignore (Codec.get_int r);
+    let nb = if h land 0x80 = 0 then Pack.bytes len w else (if len < 2 then raise Codec.Short; ignore (Codec.get_int r); Pack.bytes (len - 1) w) in
+    if nb > r.stop - r.pos then raise Codec.Short;
+    r.pos <- r.pos + nb;
+    i := !i + len
+  done
+
 (* a column read a block at a time *)
-type colr = { rr : Codec.reader; cb : int array; mutable ci : int; mutable cn : int; mutable left : int }
+type colr ={ rr : Codec.reader; cb : int array; mutable ci : int; mutable cn : int; mutable left : int }
 
 let colr rr n = { rr; cb = Array.make Pack.block 0; ci = 0; cn = 0; left = n }
 
@@ -612,11 +628,11 @@ let coded_cur ~word (src : Bytes.t) len =
       if word then None
       else begin
         let s = at () in
-        Pack.skip_ints s n;
+        skip_ints s n;
         let tfr = colr { s with pos = s.pos } n in
-        Pack.skip_ints s n;
+        skip_ints s n;
         let dlr = colr { s with pos = s.pos } n in
-        Pack.skip_ints s n;
+        skip_ints s n;
         let p = Codec.get_varint s in
         Some (tfr, dlr, colr { s with pos = s.pos } p)
       end
@@ -801,8 +817,8 @@ let tidy () =
 
 (* does a run part hold p's entries in lang, at this version: its entry's index, or -1 *)
 let holds (b : Store.base) p lang =
-  let k = Store.sr_find b p in
-  if k >= 0 && Store.sr_entry b k 1 = Analyze.code lang && Store.sr_entry b k 2 = Analyze.version then k else -1
+  let k = Sread.sr_find b p in
+  if k >= 0 && Sread.sr_entry b k 1 = Analyze.code lang && Sread.sr_entry b k 2 = Analyze.version then k else -1
 
 (* The search sections of the run a merge writes: [src] the runs it takes (newest first), [bottom] when they are all
    the view's, [bulk] a large group's facts. Returns the parts a and t (their spools under [dir]). *)
@@ -859,8 +875,8 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
             es, fun e -> Option.value (Hashtbl.find_opt tbl e) ~default:[]
           end
         in
-        let indexed = Array.for_all (fun (r : Store.run) -> holds r.a p lang >= 0 && (Store.sr_find r.t p < 0 || holds r.t p lang >= 0)) src in
-        let delta_holds = match Store.delta_search v p with Some pd -> not (Postings.SMap.is_empty pd.terms) | None -> false in
+        let indexed = Array.for_all (fun (r : Store.run) -> holds r.a p lang >= 0 && (Sread.sr_find r.t p < 0 || holds r.t p lang >= 0)) src in
+        let delta_holds = match Sread.delta_search v p with Some pd -> not (Postings.SMap.is_empty pd.terms) | None -> false in
         if indexed && Array.length bulk_es > 0 && Array.length src = 0 && not delta_holds then
           (* a large group's documents alone (no run taken, no change of p in the delta): its entries are its
              documents', added, none retracted: inverted by chunks, a segment each, as a rebuild *)
@@ -874,13 +890,13 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
             say "property %d: %d documents analysed and inverted in %.0f ms" p (Array.length bulk_es) ((clock () -. t0) *. 1000.);
             srcs := mem_src inv ~rank:0 :: !srcs
           end;
-          (match Store.delta_search v p with Some pd -> srcs := delta_src pd ~rank:1 :: !srcs | None -> ());
+          (match Sread.delta_search v p with Some pd -> srcs := delta_src pd ~rank:1 :: !srcs | None -> ());
           Array.iteri
             (fun j (r : Store.run) ->
               let ka = holds r.a p lang in
-              for s = 0 to Store.sr_segments r.a ka - 1 do srcs := seg_src r.a ka s ~kind:2 ~rank:(2 + (2 * j)) :: !srcs done;
+              for s = 0 to Sread.sr_segments r.a ka - 1 do srcs := seg_src r.a ka s ~kind:2 ~rank:(2 + (2 * j)) :: !srcs done;
               let kt = holds r.t p lang in
-              if kt >= 0 then for s = 0 to Store.sr_segments r.t kt - 1 do srcs := seg_src r.t kt s ~kind:3 ~rank:(3 + (2 * j)) :: !srcs done)
+              if kt >= 0 then for s = 0 to Sread.sr_segments r.t kt - 1 do srcs := seg_src r.t kt s ~kind:3 ~rank:(3 + (2 * j)) :: !srcs done)
             src;
           let srcs = Array.of_list (List.rev !srcs) in
           let wa = segw pa.sp and wt = segw pt.sp in

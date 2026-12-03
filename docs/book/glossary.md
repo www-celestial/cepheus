@@ -9,7 +9,7 @@ the usual one, both are given.
   fractional edge cover (Atserias, Grohe, Marx 2008): $N^{1.5}$ for the triangles of $N$ links. A worst-case optimal join
   never works much beyond it. [theory](theory.md#4-generic-join)
 - **analyzer** — what turns a text into the terms a search index keeps: its words (Unicode's boundaries), folded,
-  stop words dropped, stemmed, accents removed; `fr`, `en` or `simple`. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  stop words dropped, stemmed, accents removed; `fr`, `en` or `simple`. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **anti-dependency** (rw edge) — in a history, an edge from a transaction that read a version of an item to the
   transaction that wrote the next version: the reader saw the state before the writer. A cycle through one is Adya's
   G2 anomaly. [case](case-seats.md#real-crashes-and-a-checker-of-the-whole-history)
@@ -68,7 +68,7 @@ the usual one, both are given.
   [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
 - **BM25**, **BM25F** — the ranking of a search: a word weighs more when it is rare among the documents (its idf) and
   frequent in the thing (its tf, with less for each repeat), less in a long text; BM25F adds several fields with their
-  weights (Robertson and Zaragoza 2009). Lucene's, Tantivy's and Cepheus' `Match`. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  weights (Robertson and Zaragoza 2009). Lucene's, Tantivy's and Cepheus' `Match`. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **body** (of a rule) — its patterns and ranges: the question whose answers give the head. [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **bottom run** — a run that rests on nothing (its name starts with 20 zeros): it holds the whole state at its last
   group and no retraction.
@@ -357,7 +357,7 @@ the usual one, both are given.
   (`client/City` for the field `City` of the kind `client`); `Insert` and `Get` read and write a thing's fields of a
   kind as a map. [Cesia](cesia.md#kinds-and-the-values-they-hold)
 - **Levenshtein automaton** — an automaton that accepts exactly the words within d edits of a word (Schulz and Mihov
-  2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **link that names a kind**, **of a kind** — a link property with a kind (`cepheus/to`): its values are things of
   that kind. A thing is of a kind while it has a fact of one of the kind's properties that a write asserted.
   [API](api.md#links-that-name-a-kind-foreign-keys)
@@ -645,9 +645,9 @@ the usual one, both are given.
   of the squared distances (divided by n - 1 for a sample, by n for a whole population), the standard deviation its
   square root, in the values' unit: `Variance(x)`, `Stddev(x)`. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **stem**, **stemmer** — the common root a stemmer gives the forms of a word ("delayed", "delays": "delay"), so that a
-  search finds them all; Cepheus runs Snowball's French and English stemmers (Porter 1980). [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  search finds them all; Cepheus runs Snowball's French and English stemmers (Porter 1980). [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **stop word** — a word too common to search by ("the", "le"): not indexed, its place counted, so that a phrase keeps
-  its gaps. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  its gaps. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **strict serializability** — serializable in an order that respects real time. [guarantees](guarantees.md#g4-strict-serializability)
 - **strong component** — a largest set of things that all reach one another through a graph's edges; every member
   of one reaches the same things. Found by Tarjan's algorithm (1972). [rules](rules.md#transitive-closures-the-closure-module)
@@ -668,7 +668,7 @@ the usual one, both are given.
   forces its term and its vote before it answers. [server](server.md#elections)
 - **tf**, **df**, **idf**, **dl** — a word's count in a document (term frequency), the documents that hold it
   (document frequency), its weight from how rare it is ($\log(1 + (N - \mathit{df} + 0.5) / (\mathit{df} + 0.5))$),
-  the document's length in words. [internals](internals.md#full-text-search-analyze-postings-sbuild-search)
+  the document's length in words. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
 - **thing** — the entity of a fact: a number, from 65,536 up. [concepts](concepts.md#facts-the-entityattributevalue-model)
 - **threat to validity** — a way the proof or the measure could be wrong, to be named and ruled out.
   [case](case-seats.md#threats-to-validity)

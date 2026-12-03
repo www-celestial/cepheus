@@ -461,7 +461,6 @@ val open_on : Disk.t -> string -> (db, error) result
 module Bulk = Bulk
 module Fulltext = Fulltext
 module Lang = Lang
-module Postings = Postings
 module Search_hook = Search_hook
 module Codec = Codec
 module Crc32c = Crc32c

@@ -1,4 +1,5 @@
-(* The entries of a full-text index, the same in memory (the delta) and on disk (the runs' search sections).
+(* The entries of a full-text index, the same in memory (the delta) and on disk (the runs' search sections): the
+   plugin's code that makes, codes and decodes them (the core holds the delta's shapes alone: Search_hook).
 
    A document is a thing's field: every value of a searchable property p that the thing holds, the values in the
    order of their bytes, joined with a gap of [gap] positions (so that no phrase spans two values). Its analysis
@@ -65,7 +66,7 @@ let positions_into (s : string) (out : int array) at =
 
 (* ---- documents ---- *)
 
-type doc = {
+type doc = Search_hook.doc = {
   dl : int;  (* the indexed words *)
   terms : string array;  (* sorted by bytes, "" (the norm) first *)
   pays : string array;  (* each term's payload *)
@@ -233,19 +234,20 @@ let positions (l : plist) =
 
 (* ---- the delta's entries of a property ---- *)
 
-module SMap = Map.Make (String)
-module IMap = Map.Make (Int)
+(* the shapes are the core's (its views hold the delta: Search_hook), the code that makes them the plugin's *)
+module SMap = Search_hook.SMap
+module IMap = Search_hook.IMap
 
 (* an entry of the delta: the payload in the view and in the runs, "" when absent there; never both equal *)
-type ent = { vp : string; rp : string }
+type ent = Search_hook.ent = { vp : string; rp : string }
 
-type dterm = {
+type dterm = Search_hook.dterm = {
   na : int;  (* entries with a payload in the view *)
   nt : int;  (* entries with a payload in the runs *)
   fe : ent IMap.t;  (* by thing *)
 }
 
-type dprop = {
+type dprop = Search_hook.dprop = {
   lang : Lang.lang;
   terms : dterm SMap.t;
   docs : (doc option * doc option) IMap.t;  (* by thing whose field changed: its document in the runs, in the view *)
@@ -254,7 +256,7 @@ type dprop = {
   nsum : int;  (* the same for the sum of their dl *)
 }
 
-let dprop lang = { lang; terms = SMap.empty; docs = IMap.empty; nent = 0; ndocs = 0; nsum = 0 }
+let dprop = Search_hook.dprop
 
 (* the entry (t, e) becomes (vp, rp): one walk of the map of terms (SMap.update); the change in the entries' count *)
 let set_entry terms e t vp rp =

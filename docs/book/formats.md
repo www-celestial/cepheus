@@ -232,7 +232,7 @@ rows a client. 245,000 invoices take 1.9 MB (7.8 bytes a row: dates of 38 bits, 
 
 **The search entries** (format 11). For each text property the schema declares searchable when the merge writes the
 run (`p cepheus/search "fr"`: [`Cepheus.search`](api.md#search-an-index-of-words)), each thing's values of p are its
-**document**, which the analyzer cuts into terms (stems, folded: [internals](internals.md#full-text-search-analyze-postings-sbuild-search)).
+**document**, which the analyzer cuts into terms (stems, folded: [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
 The run holds the document's **entries**: for each term t of it, (t, thing) with the term's count in the document
 tf, the document's length dl and the term's positions; for the norm, the term "", ("", thing) with dl; for each
 word as it is written, folded but not stemmed (its prefix and fuzzy searches look for it), (word key, thing) with
