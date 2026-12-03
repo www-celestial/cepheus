@@ -183,7 +183,7 @@ merge of one, a Match, a snippet; once a process, whatever domain asks (`Plugin.
 carries it in its read-only data (`plugins/`: the file, stripped and linked so that only the symbols OCaml's loader
 asks for are exported, is written into a sealed memfd at its first use and checked against the program's interfaces
 and implementations before any of its code runs). So a program that never searches maps none of it, and its frame
-descriptors, about 4,200, are not among those every start relocates and hashes into the runtime's table (which
+descriptors, 4,280, are not among those every start relocates and hashes into the runtime's table (which
 doubles past 65,536: 0.7 ms more at every start). A program without it (neither carried nor linked) refuses what
 needs it with `Invalid`: a group of a database with a searchable property (Resolve, before anything is applied), a
 Match (Ask), a snapshot and an open whose journal needs it (Engine); its client sends its Matches to the server
@@ -191,18 +191,19 @@ Match (Ask), a snapshot and an open whose journal needs it (Engine); its client 
 (`Follower.Unsearchable`).
 
 **Cesia's engine and the plugin.** Cesia fingerprints the whole engine (`native/cepheus-TAG.cmxs`, BLAKE2 of each byte
-as it reads it) and maps it at the first call of every program that uses Cepheus; the plugin, 0.8 MB, would be paid at
-that call by every program, searching or not. So on Linux the engine holds none of it (a program's first call: 22.6
-ms, as `main`'s 22.7, 21 runs each alternated, Cesia 91b638c0; the engine 5.6 MB against 5.3, its search parts in the
-core): it carries the plugin's digest (BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the
-file beside it, `native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine
-reads that file once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes
-the bytes it checked into a sealed memfd, which the loader maps: the file beside is never mapped, so a change to it
-after its check changes nothing, and a file another build or another hand wrote is refused before anything runs. Cesia
-loads the engine with its own loader, `RTLD_LOCAL`, so the engine first makes itself global (`dladdr`, then `dlopen`
-with `RTLD_NOLOAD | RTLD_GLOBAL`: it finds the engine already there by its name, or loads nothing) and reads its own
-units' CRCs from its header, which no map of the runtime holds, to check the plugin's against them. The engine exports
-the symbols the plugin binds to and no other (`engine.map`: about 47, from the plugin's own undefined symbols;
+as it reads it) and maps it at the first call of every program that uses Cepheus; the plugin, 0.9 MB, would be paid at
+that call by every program, searching or not. So on Linux the engine holds none of it: it is 5.47 MB against `main`'s
+5.32 (search's share of the core), and a program's first call takes 21.0 ms against 20.6 (21 runs each alternated,
+Cesia 91b638c0; 21.5 ms when the index's reading was in the core, 5.61 MB). It carries the plugin's digest
+(BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the file beside it,
+`native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine reads that file
+once (a regular file, 64 MB at most, opened before it is looked at), compares its digest, and writes the bytes it
+checked into a sealed memfd, which the loader maps: the file beside is never mapped, so a change to it after its check
+changes nothing, and a file another build or another hand wrote is refused before anything runs. Cesia loads the
+engine with its own loader, `RTLD_LOCAL`, so the engine first makes itself global (`dladdr`, then `dlopen` with
+`RTLD_NOLOAD | RTLD_GLOBAL`: it finds the engine already there by its name, or loads nothing) and reads its own units'
+CRCs from its header, which no map of the runtime holds, to check the plugin's against them. The engine exports the
+symbols the plugin binds to and no other (`engine.map`: about 47, from the plugin's own undefined symbols;
 `-Bsymbolic` binds the engine's own references inside it), and its build fails if it lacks one of them. Elsewhere than
 Linux, the engine links the plugin in.
 

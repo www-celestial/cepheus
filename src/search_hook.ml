@@ -1,7 +1,7 @@
 (* Full-text search's place in the core. Its code (the library cepheus_search, in search/: the analyzer and its Unicode
    tables, the stemmers, the entries' coding, the index's reading and its build at a merge, the queries, the
    highlights) is a plugin, loaded at its first use: the first group that writes a searchable property, the first merge
-   of one, the first Match, the first snippet. A program that never searches maps none of its code (about 4,200 frame
+   of one, the first Match, the first snippet. A program that never searches maps none of its code (4,280 frame
    descriptors, which every start-up would relocate and hash: past 65,536 the runtime's table doubles). A program that
    links cepheus_search itself (its tests and benches, an OCaml program that searches) has it installed when it
    starts, and loads nothing.
