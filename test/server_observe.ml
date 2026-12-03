@@ -466,7 +466,11 @@ let () =
   C.check (num "database.main.write_us_max" >= num "database.main.write_us_p50" && num "database.main.write_samples" = 12) "writes in the window";
   C.check (num "questions.timed_out" = 1 && num "slow_ms" = 1 && num "latency_window_s" = 60) "timed_out, slow_ms, the window";
   C.check (num "database.main.journal_bytes" > 0 && num "database.main.runs_bytes" >= 0 && num "database.main.merges" >= 0) "the journal's bytes";
-  C.check (num "disk.free_bytes" > 0 && num "disk.size_bytes" >= num "disk.free_bytes" && num "cache.capacity_bytes" = 1 lsl 30) "the disk, the cache";
+  (* the cache's default room: 1 GiB, or an eighth of the memory the server may use when that is less (the server is
+     this test's child, in its control groups: a 3 GB container gives 384 MiB) *)
+  let room = Cepheus.Pages.default_capacity () * Cepheus.Pages.size in
+  C.check (num "disk.free_bytes" > 0 && num "disk.size_bytes" >= num "disk.free_bytes" && num "cache.capacity_bytes" = room)
+    "the disk, the cache (its room %d, the default %d)" (num "cache.capacity_bytes") room;
   C.check (num "cache.hits" >= 0 && num "cache.misses" >= 0 && num "cache.resident_bytes" >= 0) "the cache's counters";
   (* Prometheus: parsed back, the same numbers, every key known, no value nor token *)
   let code_p, prom = run_out [ "status"; "--format"; "prometheus"; "--config"; cfg ] env in
