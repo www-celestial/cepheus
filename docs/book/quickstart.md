@@ -92,6 +92,7 @@ package and says where the engine goes. Put the one of step 1 there, then instal
 its fingerprint in the lock:
 
 ```sh
+mkdir -p deps/www-celestial/cepheus/native
 cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$(cesia run ~/cepheus/tools/tag.ce).cmxs
 cesia pkg install
 ```

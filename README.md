@@ -130,6 +130,22 @@ the triangles in 256 ms against 1.05 s, and at a 48 MB cap the triangles in 260 
 against 174.0 s; 10.6 against 166.7 in an earlier series). Where each one wins, and why, and how Cepheus compares by design
 with Oracle, Datomic, RocksDB, Neo4j, FoundationDB and CockroachDB: [comparison](docs/book/comparison.md).
 
+## Install
+
+The release is v0.1.0. Versions below v1.0.0 are experimental: the API and the format of the files may still change
+with what real apps teach. The server, `cepheus`, and the OCaml library: clone the release and build it, as the
+[quick start](docs/book/quickstart.md) shows step by step:
+
+```bash
+git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
+cd ~/cepheus && dune build --profile release
+install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
+```
+
+A Cesia program takes the package `cesia/cepheus` with `cesia pkg add github.com/www-celestial/cepheus@v0.1.0
+cesia/cepheus`, which brings its engine from the release; it needs Cesia 1.3 or later
+([Cepheus from Cesia](docs/book/cesia.md)).
+
 ## Build and test
 
 - `dune build`; `dune test` runs the unit and property tests, the exhaustive crash enumeration, the deterministic

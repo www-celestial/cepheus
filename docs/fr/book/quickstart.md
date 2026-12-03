@@ -103,6 +103,7 @@ met le package et dit où va le moteur. Mettez-y celui de l'étape 1, puis insta
 son empreinte dans le lock file :
 
 ```sh
+mkdir -p deps/www-celestial/cepheus/native
 cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$(cesia run ~/cepheus/tools/tag.ce).cmxs
 cesia pkg install
 ```
