@@ -113,25 +113,26 @@ stay as they are, or a later version reads and speaks both the old and the new.
   takes effect at one group.
 - **An OWL 2 EL reasoner** (`Cepheus.Dl`), for the ontologies of medicine and biology that OWL 2 RL cannot classify
   (SNOMED CT, the Gene Ontology, GALEN, the anatomies): ELK's consequence-based calculus on several domains, turned on
-  by its rule (`Dl.setup`, `define db [ Dl.el d ]`). It classifies (`dl/SubClassOf`, the taxonomy
-  `dl/DirectSubClassOf`, `dl/EquivalentClass`), checks consistency and realises (`dl/Type`, `dl/DirectType`); these are
-  derived facts kept up to date at each group: a change of the axioms computed in the background, the data realised
-  in its own group (227 µs at the median for a new individual on the Gene Ontology); `why` gives a justification, a
-  minimal set of the ontology's facts. Complete for OWL 2 EL but for the universal and empty properties and the merging
-  of nominals (CR6), sound for any ontology, what is outside EL kept as atomic classes. An ontology file becomes its
-  facts through `Cepheus_rdf` (blank nodes anonymous, declarations no types, `owl:ReflexiveProperty` and `owl:hasSelf`
-  mapped when the reasoner's vocabulary is declared). Against ELK 0.6.0 and Konclude 0.7.0 on nine ontologies from
-  20,465 to 238,259 classes, each pinned to the same 4 logical CPUs, 5 rounds alternated: the fastest on all nine on 4
-  threads (2.3 to 11 times ELK, 1.6 to 3.7 times Konclude where Konclude finishes: it crashed on two and ran out of
-  memory on one; Konclude stays faster on one thread on ChEBI lite), 2 to 9 times less memory; ELK's classification on
-  all nine and on the 248 of ORE 2015's EL corpus; ELK's 71 tests (68 through the database). The reasoner's code is a
-  plugin that the `cepheus` command carries inside itself, as SPARQL's engine (the one way a plugin comes: `Plugin`,
-  `plugins/`; nothing to install beside the binary), loaded once a process by the first group that needs it
-  (0.68 ms and 508 KB of memory, once) from a file in memory sealed against any write, and checked before it runs (the
-  CRCs of this build); a program that does not carry it refuses only that group. The paths that existed before,
-  against the version before it: neither their time nor their memory differs beyond the noise. OWL 2 DL is not reasoned:
-  its plan, about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet)
-  ([the reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
+  by its rule (`Dl.setup`, `define db [ Dl.el d ]`). It classifies (`dl/SubClassOf`, the taxonomy `dl/DirectSubClassOf`,
+  `dl/EquivalentClass`), checks consistency and realises (`dl/Type`, `dl/DirectType`); these are derived facts kept up
+  to date at each group: a change of the axioms computed in the background, the data realised in its own group (227 µs
+  at the median for a new individual on the Gene Ontology); `why` gives a justification, a minimal set of the ontology's
+  facts. Complete for OWL 2 EL but for the universal and empty properties and the merging of nominals (CR6), sound for
+  any ontology, what is outside EL kept as atomic classes. An ontology file becomes its facts through `Cepheus_rdf`
+  (blank nodes anonymous, declarations no types, `owl:ReflexiveProperty` and `owl:hasSelf` mapped when the reasoner's
+  vocabulary is declared). Against ELK 0.6.0 and Konclude 0.7.0 on nine ontologies from 20,465 to 238,259 classes, each
+  pinned to the same 4 logical CPUs, 5 rounds alternated: the fastest on all nine on 4 threads (2.3 to 11 times ELK, 1.6
+  to 3.7 times Konclude where Konclude finishes: it crashed on two and ran out of memory on one; Konclude stays faster
+  on one thread on ChEBI lite), 2 to 9 times less memory; ELK's classification on all nine and on the 248 of ORE 2015's
+  EL corpus; ELK's 71 tests (68 through the database). The reasoner's code is a plugin that the `cepheus` command
+  carries inside itself, as SPARQL's engine (the one way a plugin comes: `Plugin`, `plugins/`; nothing to install beside
+  the binary), loaded once a process by the first group that needs it (0.68 ms and 508 KB of memory, once) from a file
+  in memory sealed against any write, and checked before it runs (the CRCs of this build), its relocations done at the
+  load and its table of addresses then read-only (full RELRO, `-z now` and `-z relro` on every toolchain, as the
+  program's); a program that does not carry it refuses only that group. The paths that existed before, against the
+  version before it: neither their time nor their memory differs beyond the noise. OWL 2 DL is not reasoned: its plan,
+  about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet) ([the
+  reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
 
 ### RDF and ontologies
 
