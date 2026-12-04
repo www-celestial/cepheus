@@ -8,7 +8,8 @@ name: release
 # engine with its fingerprint, which cesia pkg checks and keeps in cesia.lock. Beside each engine, full-text search's
 # plugin of the same build, cepheus_search-TAG.cmxs, which the engine reads at its first search once its bytes match the
 # digest it carries (the engine holds none of its code: Cesia fingerprints an engine's every byte at a program's first
-# call); cepheus_search-engines.txt lists them in the same form. The tests run with it beside the engine. Run again by
+# call); cepheus_search-engines.txt lists them in the same form, and cesia pkg brings it with the engine ([native]
+# plugins). The tests run with it beside the engine. Run again by
 # hand (Run workflow, with the tag), it adds to the same release the engine of a newer release of Cesia built with
 # another OCaml, and its plugin: the tag stays.
 on:

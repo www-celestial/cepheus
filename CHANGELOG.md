@@ -127,9 +127,10 @@ stay as they are, or a later version reads and speaks both the old and the new.
   15.3: Cesia reads and fingerprints the engine's every byte at each program's first call, and the engine is 5.10 MB
   against 5.32 (search's share of the core, the declarations, Match, the delta's entries and the plugin's loader, adds
   0.15 MB; the server library's own inlining, below, takes 0.37 MB away). A release publishes the plugin beside each
-  engine, built and tested with it (`cepheus_search-TAG.cmxs`, listed in `cepheus_search-engines.txt`); `cesia pkg`
-  fetches the engine alone, so the plugin is put beside it by hand, and a program without it sends its Matches to the
-  server ([Cesia](docs/book/cesia.md#match-search-ranked), [quickstart](docs/book/quickstart.md)).
+  engine, built and tested with it (`cepheus_search-TAG.cmxs`, listed in `cepheus_search-engines.txt`), and `cesia pkg
+  add` brings it with the engine and locks it, each install keeping it: `plugins = ["cepheus_search"]` in `[native]`,
+  which asks for Cesia 1.4 (`cesia` of `[project]`). A program without it sends its Matches to the server
+  ([Cesia](docs/book/cesia.md#match-search-ranked), [quickstart](docs/book/quickstart.md)).
 - **The command's start** keeps 2.4 MB less resident (10.7 MB against 13.1, 19 % less) and takes 11.7 ms against
   12.7 (8 % less; 21 runs each alternated, THP off): the units' initialisations, which every start runs, sit side by
   side at the head of its code (`-function-sections`, `bin/order.ld` where the linker takes it: GNU ld 2.43 and

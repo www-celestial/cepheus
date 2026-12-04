@@ -12,12 +12,12 @@ tourner en production : [le guide de production](production.md).
 - OCaml 5 avec dune (l'outil de compilation d'OCaml), un compilateur C, et les en-têtes d'OpenSSL 3 (le package
   `libssl-dev` sur Debian et Ubuntu, `openssl-devel` sur Fedora ; un package est du code ou un logiciel groupé sous un
   nom, qui s'installe d'un coup).
-- Pour le programme Cesia : Cesia 1.3 ou plus récent. Le **moteur** du package, la partie OCaml du client, est compilé
+- Pour le programme Cesia : Cesia 1.4 ou plus récent. Le **moteur** du package, la partie OCaml du client, est compilé
   contre l'interface native du Cesia qui le chargera (le fichier compilé qui décrit ce que Cesia offre au code OCaml
   qu'il charge) ([le package](cesia.md#le-package)) : la release de Cepheus (sa version publiée) apporte le moteur
-  compilé pour chaque release de Cesia, que `cesia pkg` va chercher avec le package. Un Cesia compilé depuis ses sources
-  (le README de Cesia, section « From the sources »), ici dans `~/cesia`, prend le moteur que l'étape 1 compile contre
-  lui, avec le même OCaml.
+  compilé pour chaque release de Cesia, et le plugin de la recherche plein texte à côté de lui, que `cesia pkg` va
+  chercher avec le package. Un Cesia compilé depuis ses sources (le README de Cesia, section « From the sources »), ici
+  dans `~/cesia`, prend le moteur que l'étape 1 compile contre lui, avec le même OCaml.
 
 ## 1. Compiler et installer
 
@@ -88,48 +88,30 @@ cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.3.0.
+std/ holds the libraries of Cesia 1.4.0.
 Created todo. Run it: cd todo && cesia do run
-deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
 ```
 
 `cesia pkg add` écrit la table `[deps.cepheus]` à la fin de `~/todo/cesia.toml`, met le package dans
-`deps/www-celestial/cepheus`, avec le moteur que la release de Cepheus a compilé pour ce Cesia, et écrit `cesia.lock`, le
-lock file : l'empreinte de chaque fichier de `deps/`, que Cesia vérifie avant d'en charger un, et celle du moteur de
-chaque système.
+`deps/www-celestial/cepheus`, avec le moteur que la release de Cepheus a compilé pour ce Cesia et, à côté de lui, le
+plugin de la [recherche plein texte](cesia.md#match--une-recherche-classée) de la même compilation, et écrit
+`cesia.lock`, le lock file : l'empreinte de chaque fichier de `deps/`, que Cesia vérifie avant d'en charger un, et celles
+du moteur et du plugin de chaque système. Le moteur ne tient rien du code de la recherche (Cesia calcule l'empreinte de
+chaque octet du moteur au premier appel de chaque programme) : il lit le plugin à sa première recherche, une fois ses
+octets conformes à l'empreinte qu'il porte. Chaque `cesia pkg install` suivant garde les deux.
 
 Un Cesia compilé depuis ses sources n'a pas de moteur dans la release, puisque son OCaml est le vôtre : `cesia pkg add`
-met le package et dit où va le moteur. Mettez-y celui de l'étape 1, puis installez de nouveau, ce qui le garde et écrit
-son empreinte dans le lock file :
+met le package et dit où vont le moteur et le plugin. Mettez-y ceux de l'étape 1, puis installez de nouveau, ce qui les
+garde et écrit leurs empreintes dans le lock file :
 
 ```sh
 mkdir -p deps/www-celestial/cepheus/native
 tag=$(cesia run ~/cepheus/tools/tag.ce)
 cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
-cesia pkg install
 cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
+cesia pkg install
 ```
-
-La dernière ligne met le code de la [recherche plein texte](cesia.md#match--une-recherche-classée) à côté du moteur, qui n'en
-tient rien (Cesia calcule l'empreinte de chaque octet du moteur au premier appel de chaque programme) : le moteur lit ce
-fichier à sa première recherche, une fois ses octets conformes à l'empreinte qu'il porte, il doit donc venir de la même
-compilation.
-
-Avec le moteur de la release, la release a aussi ce fichier, compilé avec lui : `cepheus_search-TAG.cmxs` à côté de
-chaque moteur (et leur liste avec leurs empreintes, `cepheus_search-engines.txt`). `cesia pkg` ne va chercher que le
-moteur, allez donc chercher le fichier à côté de lui après `cesia pkg add` :
-
-```sh
-cd deps/www-celestial/cepheus/native
-e=$(ls cepheus-*.cmxs) && tag=${e#cepheus-} && tag=${tag%.cmxs}
-curl -fLO https://github.com/www-celestial/cepheus/releases/download/v0.1.0/cepheus_search-$tag.cmxs
-cd ~/todo
-```
-
-Dans les deux cas, `cesia pkg install` (et `add`, `update`) réécrit `deps/www-celestial/cepheus` tel que le lock file le
-nomme, et il ne nomme pas encore ce fichier : remettez-le après chacun. Sans lui, un programme envoie ses Match au
-serveur, qui y répond, et lit une base qui a une propriété cherchable par le serveur, pas dans le programme ; `Snippet`
-et un fork d'une telle base sont refusés, en nommant le fichier.
 
 ## 4. Un premier programme
 

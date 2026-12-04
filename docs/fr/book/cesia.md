@@ -555,9 +555,9 @@ l'empreinte qu'il porte, si bien qu'un programme qui ne cherche jamais n'en paie
 base sont répondus par son serveur et une base qui a une propriété cherchable est lue au serveur plutôt qu'en local ;
 sur un fork, ce qui a besoin de la recherche (une écriture d'une propriété cherchable, un Match) et `Snippet` donnent
 `Err`, en nommant le fichier qui manque. Une release de Cepheus a ce fichier à côté de chacun de ses moteurs, compilé
-avec lui (`cepheus_search-engines.txt` les liste) ; `cesia pkg` ne va chercher que le moteur, le fichier se met donc à
-côté de lui à la main, de nouveau après chaque `cesia pkg install` ([le démarrage
-rapide](quickstart.md#3-un-projet-pour-le-programme)).
+avec lui (`cepheus_search-engines.txt` les liste), et `cesia pkg add` l'apporte avec le moteur et le verrouille, comme le
+demande `plugins` de `[native]` dans le `cesia.toml` de Cepheus (Cesia 1.4) : chaque `cesia pkg install` le garde ([le
+démarrage rapide](quickstart.md#3-un-projet-pour-le-programme)).
 
 « Late invoices » vient en premier : les deux mots sont dans son titre, qui pèse double, et « invoices » est
 « invoice » pour le stemmer ; « Holiday » ne tient ni l'un ni l'autre. Les marks sont les octets de « invoice » (20 à
