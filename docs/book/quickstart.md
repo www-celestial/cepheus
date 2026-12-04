@@ -102,9 +102,23 @@ cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cephe
 
 The last line puts [full-text search](cesia.md#match-search-ranked)'s code beside the engine, which holds none of it
 (Cesia fingerprints the engine's every byte at each program's first call): the engine reads that file at its first
-search, once its bytes match the digest the engine carries, so it must come from the same build. A release's engine
-has no such file beside it yet (`cesia pkg` fetches the engine alone): a program installed so sends its Matches to the
-server, which answers them, and reads a database with a searchable property through the server, not in the program.
+search, once its bytes match the digest the engine carries, so it must come from the same build.
+
+With the release's engine, the release has that file too, built with it: `cepheus_search-TAG.cmxs` beside each engine
+(and their list with their fingerprints, `cepheus_search-engines.txt`). `cesia pkg` fetches the engine alone, so fetch
+the file beside it after `cesia pkg add`:
+
+```sh
+cd deps/www-celestial/cepheus/native
+e=$(ls cepheus-*.cmxs) && tag=${e#cepheus-} && tag=${tag%.cmxs}
+curl -fLO https://github.com/www-celestial/cepheus/releases/download/v0.1.0/cepheus_search-$tag.cmxs
+cd ~/todo
+```
+
+Either way, `cesia pkg install` (and `add`, `update`) writes `deps/www-celestial/cepheus` again as the lock names it,
+which names no such file yet: put it back after each. Without it, a program sends its Matches to the server, which
+answers them, and reads a database with a searchable property through the server, not in the program; `Snippet` and a
+fork of such a database are refused, naming the file.
 
 ## 4. A first program
 

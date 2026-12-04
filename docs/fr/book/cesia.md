@@ -549,6 +549,16 @@ io.Print(cepheus.Snippet("The delivery of the invoice was late by a day.", "late
 Ok({Text: "The delivery of the invoice was late by a day.", Marks: [[20, 27], [32, 36]]})
 ```
 
+Le code de la recherche plein texte est le fichier `native/cepheus_search-TAG.cmxs`, à côté du moteur (sous Linux ;
+ailleurs il est dans le moteur) : le moteur le charge à la première recherche, une fois ses octets conformes à
+l'empreinte qu'il porte, si bien qu'un programme qui ne cherche jamais n'en paie rien. Sans ce fichier, les Match d'une
+base sont répondus par son serveur et une base qui a une propriété cherchable est lue au serveur plutôt qu'en local ;
+sur un fork, ce qui a besoin de la recherche (une écriture d'une propriété cherchable, un Match) et `Snippet` donnent
+`Err`, en nommant le fichier qui manque. Une release de Cepheus a ce fichier à côté de chacun de ses moteurs, compilé
+avec lui (`cepheus_search-engines.txt` les liste) ; `cesia pkg` ne va chercher que le moteur, le fichier se met donc à
+côté de lui à la main, de nouveau après chaque `cesia pkg install` ([le démarrage
+rapide](quickstart.md#3-un-projet-pour-le-programme)).
+
 « Late invoices » vient en premier : les deux mots sont dans son titre, qui pèse double, et « invoices » est
 « invoice » pour le stemmer ; « Holiday » ne tient ni l'un ni l'autre. Les marks sont les octets de « invoice » (20 à
 27) et de « late » (32 à 36).

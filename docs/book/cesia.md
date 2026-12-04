@@ -518,7 +518,10 @@ Full-text search's code is the file `native/cepheus_search-TAG.cmxs`, beside the
 in the engine): the engine loads it at the first search, once its bytes match the digest the engine carries, so a
 program that never searches pays nothing for it. Without that file, a database's Matches are answered by its server
 and a database with a searchable property is read at the server rather than locally; on a fork, what needs search
-(a write of a searchable property, a Match) and `Snippet` give `Err`, naming the file that is missing.
+(a write of a searchable property, a Match) and `Snippet` give `Err`, naming the file that is missing. A release of
+Cepheus has that file beside each of its engines, built with it (`cepheus_search-engines.txt` lists them); `cesia pkg`
+fetches the engine alone, so the file is put beside it by hand, again after each `cesia pkg install` ([the quick
+start](quickstart.md#3-a-project-for-the-program)).
 
 "Late invoices" comes first: both words are in its title, which weighs twice, and "invoices" is "invoice" to the
 stemmer; "Holiday" holds neither. The marks are the bytes of "invoice" (20 to 27) and "late" (32 to 36).

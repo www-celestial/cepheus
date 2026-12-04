@@ -113,9 +113,23 @@ cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cephe
 La dernière ligne met le code de la [recherche plein texte](cesia.md#match--une-recherche-classée) à côté du moteur, qui n'en
 tient rien (Cesia calcule l'empreinte de chaque octet du moteur au premier appel de chaque programme) : le moteur lit ce
 fichier à sa première recherche, une fois ses octets conformes à l'empreinte qu'il porte, il doit donc venir de la même
-compilation. Le moteur d'une release n'a pas encore ce fichier à côté de lui (`cesia pkg` ne va chercher que le moteur) :
-un programme installé ainsi envoie ses Match au serveur, qui y répond, et lit une base qui a une propriété cherchable par
-le serveur, pas dans le programme.
+compilation.
+
+Avec le moteur de la release, la release a aussi ce fichier, compilé avec lui : `cepheus_search-TAG.cmxs` à côté de
+chaque moteur (et leur liste avec leurs empreintes, `cepheus_search-engines.txt`). `cesia pkg` ne va chercher que le
+moteur, allez donc chercher le fichier à côté de lui après `cesia pkg add` :
+
+```sh
+cd deps/www-celestial/cepheus/native
+e=$(ls cepheus-*.cmxs) && tag=${e#cepheus-} && tag=${tag%.cmxs}
+curl -fLO https://github.com/www-celestial/cepheus/releases/download/v0.1.0/cepheus_search-$tag.cmxs
+cd ~/todo
+```
+
+Dans les deux cas, `cesia pkg install` (et `add`, `update`) réécrit `deps/www-celestial/cepheus` tel que le lock file le
+nomme, et il ne nomme pas encore ce fichier : remettez-le après chacun. Sans lui, un programme envoie ses Match au
+serveur, qui y répond, et lit une base qui a une propriété cherchable par le serveur, pas dans le programme ; `Snippet`
+et un fork d'une telle base sont refusés, en nommant le fichier.
 
 ## 4. Un premier programme
 
