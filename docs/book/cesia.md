@@ -199,7 +199,9 @@ database's reads stay at the leader, which alone holds it.
 
 ### A cluster's members: ClusterAdd, ClusterRemove, ClusterStatus
 
-A program with an admin token changes a Raft cluster's members as `cepheus cluster add|remove|status` does
+A program whose token is an admin's and reads the database it connects to (`cepheus token add ops --database
+shop=read --admin`: an admin token alone has no right on a database, so `Connect` refuses it, and a token of data alone
+is `"denied"` here) changes a Raft cluster's members as `cepheus cluster add|remove|status` does
 ([the server](server.md#members-changed-while-it-runs)), one server at a time; the leader makes each change, and the
 connection goes there:
 
@@ -1494,7 +1496,8 @@ cepheus.Expire(s, 1800, sessions)?   (* seen again: another half hour *)
 ```
 
 `cepheus.Expire(id, seconds, db)` gives an `Err` of code `"invalid"` on a database on the disk (or a fork), `"denied"`
-for a token that may not write the whole database. An admin token adds and drops databases while the server runs:
+for a token that may not write the whole database. An admin token (one that reads the database connected to, as
+for [a cluster's members](#a-clusters-members-clusteradd-clusterremove-clusterstatus)) adds and drops databases while the server runs:
 `cepheus.AddDatabase(name, db, memory = false)` and `cepheus.DropDatabase(name, db, force = false)` (`"busy"` while
 other connections have it open, unless `force`), as `cepheus db add` and `drop` do
 ([databases added and dropped](server.md#databases-added-and-dropped-while-the-server-runs)).

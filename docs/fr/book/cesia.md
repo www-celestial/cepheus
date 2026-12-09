@@ -209,7 +209,9 @@ lisent là où ils ont toujours lu. Les lectures d'une base en mémoire restent 
 
 ### Les membres d'un cluster : ClusterAdd, ClusterRemove, ClusterStatus
 
-Un programme avec un token admin change les membres d'un cluster Raft comme le fait `cepheus cluster
+Un programme dont le token est un token admin qui lit la base à laquelle il se connecte (`cepheus token add ops
+--database shop=read --admin` : un token admin seul n'a aucun droit sur une base, donc `Connect` le refuse, et un
+token de données seul est `"denied"` ici) change les membres d'un cluster Raft comme le fait `cepheus cluster
 add|remove|status` ([le serveur](server.md#des-membres-changés-pendant-quil-tourne)), un serveur à la fois ; le leader
 fait chaque changement, et la connexion y va :
 
@@ -1614,7 +1616,8 @@ cepheus.Expire(s, 1800, sessions)?   (* seen again: another half hour *)
 ```
 
 `cepheus.Expire(id, seconds, db)` donne une `Err` de code `"invalid"` sur une base sur le disque (ou un fork),
-`"denied"` pour un token qui ne peut pas écrire toute la base. Un token admin ajoute et supprime des bases pendant
+`"denied"` pour un token qui ne peut pas écrire toute la base. Un token admin (qui lit la base à laquelle il est
+connecté, comme pour [les membres d'un cluster](#les-membres-dun-cluster--clusteradd-clusterremove-clusterstatus)) ajoute et supprime des bases pendant
 que le serveur tourne : `cepheus.AddDatabase(name, db, memory = false)` et `cepheus.DropDatabase(name, db, force =
 false)` (`"busy"` tant que d'autres connexions l'ont ouverte, sauf `force`), comme le font `cepheus db add` et `drop`
 ([bases ajoutées et supprimées](server.md#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)).
