@@ -84,7 +84,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   every 10 s. Built on F1's online schema change (Rae et al., VLDB 2013), pgroll, gh-ost, Django's migrations and
   Datomic's schema alteration ([changing your data](docs/book/changes.md)). Two system properties, `cepheus/was` (13)
   and `cepheus/migration` (14): a version before them stops at the first group that uses them, and this one opens the
-  database again ([formats](docs/book/formats.md#a-group)). No protocol change: an older server refuses the changes.
+  database again ([formats](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/formats.md#a-group)). No protocol change: an older server refuses the changes.
 - **A replica copies the vault's files.** Before it applies a frame, a replica pulls from its primary the records of
   every file the frame's groups add (`KIND/Content`, the root of the file's tree) that its vault lacks, on a
   connection of its own (peer protocol 4: `Files`, `Records`, `Key`), each record checked under its domain's key and
@@ -143,10 +143,10 @@ stay as they are, or a later version reads and speaks both the old and the new.
   nothing; the run 1.9 MB larger (7.8 bytes a row), its open 7.3 to 8.6 ms, a merge about 30 ms longer (12 %). A
   database of format 9 opens and answers as before; a version before this one opens a database of format 10 by
   replaying its journal, and stops at a declared pair (it knows no property 9), nothing lost
-  ([formats](docs/book/formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun), [tutorial
+  ([formats](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun), [tutorial
   15](docs/book/tutorials.md#15-the-latest-invoices-of-each-client-read-off-an-index-of-two-fields),
-  [benchmarks](docs/book/benchmarks.md#each-over-an-index-of-two-properties-its-rows-laid-flat-2026-11-27-at-1-million-facts),
-  [the pair's costs](docs/book/benchmarks.md#an-index-of-two-properties-2026-11-26-at-1-million-facts)).
+  [benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#each-over-an-index-of-two-properties-its-rows-laid-flat-2026-11-27-at-1-million-facts),
+  [the pair's costs](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#an-index-of-two-properties-2026-11-26-at-1-million-facts)).
 - A database of **facts**, `(thing, property, value)`: the entity–attribute–value model, Datomic's datoms. A
   property is declared once with its type (`Int`, `Float`, `Bool`, `Text`, `Date`, `Money` with 0 to 18 decimal
   digits, `Link`), and whether it takes many values or a unique one ([concepts](docs/book/concepts.md)).
@@ -215,8 +215,8 @@ stay as they are, or a later version reads and speaks both the old and the new.
   container. A database of format 10 opens as before; a version before this one opens a database of format 11 by
   replaying its journal and stops at the declaration (it knows no property 10), nothing lost ([tutorial
   16](docs/book/tutorials.md#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets),
-  [Match](docs/book/cesia.md#match-search-ranked), [formats](docs/book/formats.md),
-  [benchmarks](docs/book/benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)).
+  [Match](docs/book/cesia.md#match-search-ranked), [formats](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/formats.md),
+  [benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)).
 - **The cache's default room** is 1 GiB or an eighth of the memory the process may use when that is less (its control
   groups' `memory.max`, the machine's memory), decided when the first page needs room: a process in a small container
   keeps its cache and the collector's room on it under its limit. `set_cache` and `[storage] cache` set it as before.
@@ -235,7 +235,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   links `cepheus_plugins` to carry it, or `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has
   it neither way refuses those with `Invalid`, saying why, and its client sends its Matches to the server. Its load:
   1.1 ms and 0.95 MB of resident memory, once a process (11 runs) ([the API](docs/book/api.md),
-  [internals](docs/book/internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
+  [internals](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
   Cesia's engine holds none of it on Linux (Cesia reads and fingerprints the whole engine at each program's first
   call): it carries the plugin's digest, and the plugin is the file `native/cepheus_search-TAG.cmxs` beside it, read
   at the first search, checked against that digest, loaded from memory. A program's first call takes 21.0 ms against
@@ -262,7 +262,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   inliner without flambda, inlines a module's small helpers where `-inline` says, which no `[@inline]` reaches).
 - On the disk: a journal (a write-ahead log: every group is written and forced there before it is confirmed), and
   runs, the sorted files of a log-structured merge tree in levels, each page checked by its CRC-32C at every read
-  ([how it works](docs/book/architecture.md), [file formats](docs/book/formats.md)).
+  ([how it works](docs/book/architecture.md), [file formats](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/formats.md)).
 
 ### What it promises
 
@@ -313,7 +313,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   program's); a program that does not carry it refuses only that group. The paths that existed before, against the
   version before it: neither their time nor their memory differs beyond the noise. OWL 2 DL is not reasoned: its plan,
   about 14,500 lines in five steps, in [the reasoner](docs/book/reasoner.md#what-is-not-here-yet) ([the
-  reasoner](docs/book/reasoner.md), [benchmarks](docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
+  reasoner](docs/book/reasoner.md), [benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#the-el-reasoner-2026-12-02)).
 
 ### RDF and ontologies
 
@@ -360,7 +360,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
 - Measured beside Oxigraph 0.5.13 and Apache Jena TDB2 6.3.0: LUBM(10) in 5.4 s (6.0 s with OWL 2 RL), 7.0 s and 19.2
   s, in 216 MB of memory against 1,107 and 2,002; the Gene Ontology in 10.1 s against 11.6 and 22.7; Oxigraph ahead
   at LUBM(100)'s median and on Wikidata's many predicates, which also bound what Cepheus loads in memory today
-  ([RDF and ontologies](docs/book/rdf.md#against-the-giants)).
+  ([RDF and ontologies](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/rdf.md#against-the-giants)).
 
 ### The server
 
@@ -474,7 +474,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   next is asked costs the server 215 instructions more (+0.85 %), the clock read as often as before (the idle limit's
   read is its start, its end the idle limit's last request, now on the monotonic clock); with 32 in flight, +4.1 % of
   the server's cycles (a clock read at each question's end); a write's fsync hides it
-  ([what timing costs](docs/book/production.md#what-timing-costs)). `Cepheus.Histogram.create` takes `?bits`.
+  ([what timing costs](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/production.md#what-timing-costs)). `Cepheus.Histogram.create` takes `?bits`.
 - **Domains**: the databases' writers and syncers share the writers' domains (as many as the cores), not a domain each,
   so a server of 200 databases holds 21 domains, where before about 120 databases took every domain OCaml allows (128
   a process) and the next failed; large questions take their helping domains from one pool of the process (the cores
@@ -509,10 +509,10 @@ stay as they are, or a later version reads and speaks both the old and the new.
 
 Measured on one laptop (Intel i7-4720HQ, 4 cores, 11 GB, a SATA SSD), every side under a lock that keeps the
 machine's other heavy jobs away, the same data and the same answers on each side
-([benchmarks](docs/book/benchmarks.md)).
+([benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md)).
 
 The invoices app's questions (2026-11-19), one client, µs, the median of 101 rounds alternated with its 95 % interval
-(order statistics), the ratio paired by round ([a real app](docs/book/app.md#14-what-it-costs)):
+(order statistics), the ratio paired by round ([a real app](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/app.md#14-what-it-costs)):
 
 | question | Cepheus | PostgreSQL 18.6 | Cepheus / PostgreSQL |
 |---|---:|---:|---:|
@@ -527,18 +527,18 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
 
 - Since this table, a page of invoices is one question (2026-11-20): in the app's own memory 62 µs against the 113 of
   the page of keys then rows, 0.550 [0.535, 0.564] paired by round, and the prefix 1.053 [1.041, 1.063]; the table is
-  measured again for the release ([a real app](docs/book/app.md#14-what-it-costs)).
+  measured again for the release ([a real app](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/app.md#14-what-it-costs)).
 - Where PostgreSQL still wins: a sorted page 2.7 times, a page deep in the list 2.6 times, a prefix the order does not
   follow 3.4 times, a sort on a text 2.4 times. Its B-tree gives a row's fields in one read, where Cepheus keeps a fact
-  a property and reads each field from its index ([why](docs/book/app.md#14-what-it-costs)).
+  a property and reads each field from its index ([why](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/app.md#14-what-it-costs)).
 - Server against server, 1 M facts (2026-11-19, 101 rounds; PostgreSQL's time over Cepheus', paired by round): a point
   read through the Unix socket 9.68 µs against 24.91 (2.62 times), with TLS 1.3 41.3 against 52.3 (1.27), 16 reads in
   flight on one connection 1.30 µs a read against PostgreSQL's pipeline of 16 at 9.05 (6.95), 8 clients at once 3.71 µs
-  a read against 6.27 (1.71) ([the server](docs/book/server.md#speed-beside-postgresql)).
+  a read against 6.27 (1.71) ([the server](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/server.md#speed-beside-postgresql)).
 - 10 million facts in the process (2026-11-11, 21 runs): every fact of an invoice by its id 0.39 µs (PostgreSQL 4.73
   in its server, 26 through its socket), the triangles of a follow graph on 3 cores 100 ms against 602, the load of
   the 10 M facts 5.13 s against `COPY`'s 30.87; durable writes on par with PostgreSQL, both bound by the disk's fsync
-  ([comparison](docs/book/comparison.md)).
+  ([comparison](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/comparison.md)).
 
 - **A question splits across the cores past a narrow first level, and reports keep their groups in flat tables**
   (2026-11-26, 1 M facts, 8 domains on 4 cores, 5 rounds alternated with main's binaries): a level of 20,000
@@ -552,7 +552,7 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   against 46.5, PostgreSQL 57.8), by client 3 to 4 times (the mean invoice 36.5 ms against 151, PostgreSQL 65.5), Cepheus
   now ahead of PostgreSQL at every number of groups; the questions of before as fast as they were (Q1 to Q5 0.97 to
   1.04, small questions in loops 0.96 to 1.03)
-  ([benchmarks](docs/book/benchmarks.md#questions-split-past-a-narrow-first-level-and-lighter-groups-2026-11-26-at-1-million-facts)).
+  ([benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#questions-split-past-a-narrow-first-level-and-lighter-groups-2026-11-26-at-1-million-facts)).
 - **A page sorted by a thing reads its page** (2026-11-26, 5 rounds alternated with main's binaries): a list of a kind
   by its things' ids (`Sort` on the thing, `After` its last row), or the things of one value of a field (a tenant's),
   reads the next things of the pattern's property from the cursor, in the order of their ids that each run's column
@@ -562,7 +562,7 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   admin lists its 100,005 clients, every page of 50 in turn, in 40.6 s where it took 94.4. A range of a thing reads its
   things from its first, and `Above`, `Below` and `Between` take a thing's id, where they refused a link
   ([pages](docs/book/cesia.md#sort-limit-and-after-pages),
-  [benchmarks](docs/book/benchmarks.md#pages-of-a-kind-by-its-things-ids-2026-11-26-at-10000-to-1000000-things)).
+  [benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#pages-of-a-kind-by-its-things-ids-2026-11-26-at-10000-to-1000000-things)).
 - **The cases PostgreSQL still won, caught up** (2026-11-26, 1 M facts, 5 rounds alternated with main's binaries and
   PostgreSQL 18.6): a whole sort of 4,096 rows or more whose first keys are inline words is a radix sort of 11 bits a
   pass on one 62-bit key of those words (Knuth's 5.2.5, Herf 2001), ties sorted again by the comparisons when the key
@@ -575,7 +575,7 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   faster, its B-tree on `(client, date)` reading 3 rows a client, Cepheus every invoice); `Less` 10.8 to 8.50 and 31.4
   to 21.9 ms, `Optional` 16.8 to 15.1 with every value made (PostgreSQL 3.64, 20.0 and 12.1; as the server answers them
   3.70, 10.5 and 10.0); a cascade of 10,000 lines 30.0 to 21.8 ms (PostgreSQL still 4.2 times faster: it marks a row
-  deleted and touches its indexes at `VACUUM`) ([benchmarks](docs/book/benchmarks.md#the-cases-postgresql-still-won-2026-11-26-at-1-million-facts)).
+  deleted and touches its indexes at `VACUUM`) ([benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#the-cases-postgresql-still-won-2026-11-26-at-1-million-facts)).
 - **Rows with every value made, and cascades** (2026-11-26, 1 M facts, rounds alternated with main's binaries and
   PostgreSQL 18.6, each side in the same scope): `Optional`'s rows written into the fold's shared buffer,
   `Cepheus.ask`'s rows gathered in chunks and listed once (a row of up to 4 columns made in place), the server's
@@ -589,7 +589,7 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   `VACUUM`), a `clear` of 10,000 notes 9.50 to 6.21 ms; Cepheus on 8 domains, PostgreSQL in one process (on one core
   PostgreSQL's sequential scan still answers the `Less` check 1.3 times faster). The same answers, of the same types, in
   the same order; the same bytes on the disk
-  ([benchmarks](docs/book/benchmarks.md#rows-with-every-value-made-and-cascades-2026-11-26-at-1-million-facts)).
+  ([benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#rows-with-every-value-made-and-cascades-2026-11-26-at-1-million-facts)).
 
 ### Fixes
 
@@ -601,8 +601,8 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   of the rows and the number of cores: a total that passes the largest Int and comes back is given; a watch of it ends
   with that error at the write that takes it past, the other watches go on. PostgreSQL gives such a total as a `numeric`;
   SQLite 3.54.1 refuses a sum as soon as a partial sum overflows, even when its total fits
-  ([comparison](docs/book/comparison.md#sums-past-63-bits), [limits](docs/book/limits.md#questions)). The cost,
-  measured ([benchmarks](docs/book/benchmarks.md#sums-checked-past-63-bits-2026-11-26-at-1-million-facts)): about 7
+  ([comparison](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/comparison.md#sums-past-63-bits), [limits](docs/book/limits.md#questions)). The cost,
+  measured ([benchmarks](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/benchmarks.md#sums-checked-past-63-bits-2026-11-26-at-1-million-facts)): about 7
   instructions a row, no slowdown beyond the noise of the rounds (a `Sum` of 245,000 rows moved by 1 to 5 %, as the
   aggregates it does not touch did).
 - `Trunc` of a date of the least ones (146 million years before 1970) to a year, a decade, a century or a millennium
@@ -625,7 +625,7 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
   to the new base read the old one back for good: under TechEmpower's updates (20 local reads and a write of 20 facts
   a request, merges every few seconds), a Cesia program that only followed the database grew from 76 to 322 MB in 20
   minutes, one that read and wrote to 119 MB with the first half of the fix; now 51 and 64 MB, level from the 13th
-  minute (measured side by side, 2026-11-25; [Cesia](docs/book/cesia.md#what-it-costs)).
+  minute (measured side by side, 2026-11-25; [Cesia](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/cesia.md#what-it-costs)).
 - `cepheus verify` (and the check of a backup) named as damage a run whose journal position is the end of a segment
   that the next one follows (the frame after the run's groups began a new segment): a whole database was taken for a
   damaged one. Such a position is now the start of the next segment's first frame, as the engine reads it.
