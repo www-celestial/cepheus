@@ -89,6 +89,7 @@ environnement ; écrite en entier, elle est :
 ```text
 cepheus://srv1:7400/shop                     the database shop of the server srv1, port 7400 (the default)
 cepheus://localhost:7400/shop?socket=DIR     the Unix socket in DIR instead of /run/cepheus
+cepheus://srv1:7400,srv2:7400/shop           a primary and its replica: the one that takes writes, followed
 ```
 
 Ce que fait `Connect`, dans l'ordre :
@@ -121,6 +122,68 @@ Une seule connexion sert toutes les fibers du programme (une **fiber** est l'un 
 tournent sur un seul cœur, chacune attendant sans retenir les autres) : voir
 [beaucoup de fibers, une seule connexion](#beaucoup-de-fibers-une-seule-connexion).
 `cepheus.Close(db)` la termine ; tout appel sur elle ensuite donne un `Err` de Code `"closed"`.
+
+### Plusieurs serveurs : le failover
+
+Un cluster garde ses bases sur plusieurs serveurs : un primary et sa replica, ou un cluster Raft de trois
+([serveur](server.md#une-replica)). Donnez à `Connect` l'adresse de chaque serveur, séparées par des virgules (16 au
+plus), comme la libpq de PostgreSQL prend plusieurs hôtes :
+
+```text
+cepheus://srv1:7400,srv2:7400/shop               a primary and its replica
+cepheus://srv1:7400,srv2:7400,srv3:7400/shop     a Raft cluster of three
+```
+
+`Connect` les essaie dans l'ordre et garde le serveur qui **prend les écritures** : le primary, ou le leader
+(`target_session_attrs=read-write` de la libpq). Chaque serveur dit dans son handshake s'il prend les écritures, où
+elles vont sinon, et où sont les autres serveurs du cluster : le package va où on le lui dit. Chaque adresse est jointe
+comme une adresse seule : en TLS avec `ca`, ou par le socket Unix du serveur quand le serveur est sur cette machine.
+
+Quand ce serveur disparaît (tué, sa machine perdue), ou répond qu'il ne prend plus les écritures, le package trouve
+celui qui les prend, par les mêmes tours (après 10 ms, puis un délai deux fois plus long à chaque fois, jusqu'à 1 s ;
+50 ms dans un cluster Raft), et y envoie chaque requête sans réponse. Le programme voit des appels qui prennent plus de
+temps, puis répondent comme d'habitude :
+
+- **Une écriture est appliquée une fois.** Renvoyée avec sa session et son serial, elle reçoit sa première réponse si
+  l'ancien serveur l'avait confirmée (G14).
+- **Une lecture voit chaque écriture confirmée avant elle** (G15) : les lectures vont au serveur qui prend les
+  écritures. Un `Watch` est redemandé à partir du groupe de son dernier message.
+- **Dans un cluster Raft**, un nouveau leader prend la suite environ une seconde après la mort de l'ancien. **Avec une
+  paire**, la replica prend les écritures une fois promue, à la main (`cepheus promote` :
+  [pourquoi](server.md#une-replica)) ; les appels attendent jusque-là. La copie d'une paire est asynchrone : lors d'une
+  promotion forcée, les écritures que le primary a confirmées après le groupe le plus récent de la replica sont
+  perdues ; un cluster Raft n'en perd aucune.
+- Après 30 s sans serveur qui prend les écritures, chaque appel en cours reçoit `unreachable` : une écriture parmi eux a
+  été appliquée une fois ou pas du tout.
+
+Avec une seule adresse, `Connect` se connecte là, quel que soit le serveur : sur une replica, les lectures y sont
+servies et les écritures reçoivent `read_only`, comme avant.
+
+Le même programme tourne sur un serveur ou sur plusieurs ; seule l'adresse change (avec les `use` du premier exemple) :
+
+```cesia norun
+use std/value
+
+Ticket = cepheus.Kind("ticket", {Seat: cepheus.Int(unique = true)})
+
+(* cepheus://srv1:7400,srv2:7400,srv3:7400/shop with ca, or a single server *)
+shop = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Ticket], token = sys.Env("CEPHEUS_TOKEN"), ca = sys.Env("CEPHEUS_CA")))
+sold = 0
+for k in 1..50
+  if result.IsOk(cepheus.Insert(Ticket, {Seat: k}, shop))
+    sold += 1
+  end
+end
+seats = result.Unwrap(cepheus.Find(1, (t) -> {Where: [[t, Ticket.Seat, 7]], Give: {T: t}}, shop))
+io.Print(sold, "tickets sold, seat 7 sold once:", value.Len(seats) == 1)
+```
+
+```text
+50 tickets sold, seat 7 sold once: true
+```
+
+`test/cesia.sh` fait tourner un tel programme à travers un leader tué (kill -9) et à travers un primary tué et sa
+replica promue : chaque écriture répondue `Ok` est dans la base une fois, chaque fichier mis se relit en entier.
 
 ## Les kinds, et les valeurs qu'ils tiennent
 
@@ -1561,7 +1624,7 @@ attendu.
 | `io`, `busy` | le disque du serveur a lâché, ou un autre processus tient la base | l'exploitation du serveur |
 | `closed` | la base a été fermée par `Close` | se reconnecter |
 | `auth`, `denied` | le token est inconnu, ou n'a pas le droit sur cette base ou sur un kind que l'appel lit ou auquel il ajoute (G16) | les droits du token : `cepheus token add` |
-| `unreachable` | aucun serveur n'a répondu (à `Connect`), ou aucun pendant 30 s (à un appel ensuite) | démarrer le serveur ; une écriture a été appliquée une fois ou pas du tout |
+| `unreachable` | aucun serveur n'a répondu (à `Connect`), ou aucun pendant 30 s (à un appel ensuite), ou, avec plusieurs serveurs, aucun n'a pris les écritures pendant 30 s | démarrer le serveur, promouvoir la replica ; une écriture a été appliquée une fois ou pas du tout |
 | `unknown_database` | le serveur n'a pas de base de ce nom | l'ajouter à `cluster.toml` |
 | `too_large`, `stopping`, `too_many_connections`, `version` | les limites et l'état du serveur ([erreurs](errors.md)) | comme le dit le message |
 

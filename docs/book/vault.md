@@ -220,8 +220,20 @@ differ, as the anti-entropy of Dynamo (DeCandia et al., SOSP 2007): for d record
 digests a difference and the names of at most d leaves cross, rather than n names. Records are copied as they are
 (sealed: the copy checks them by their CRCs, and needs no key to store them); the domains' keys go sealed by the master
 key, which the copies of one cluster share, and an erasure goes with them. Built and tested between two vaults of one
-process; the protocol between servers is not built: a replica does not copy the vault's files yet ([the
-server](server.md#a-replica)).
+process.
+
+### Copies: what a replica pulls, by a file's tree
+
+Between servers the copy follows the facts. A replica ([the server](server.md#the-vaults-files-on-a-replica)), before
+it applies a group that adds a file (a `KIND/Content` fact, the root of the file's tree), pulls what its vault lacks of
+that tree from its primary: `Vault.copy_file` walks the tree from the root, asks the names it lacks in batches (at
+most 4,096 at a time), and checks each record as the vault checks its own: its CRC, then opened under its domain's key
+(asked once, sealed by the master key the two servers share) and its name recomputed from the bytes, so that a record
+changed on the way, or another one sent under the name, is refused and nothing of it kept. The records are written
+and forced before the group is applied: a fact never names a file the replica lacks (G22). A tree held already asks
+nothing; one held in part asks only the rest, as a chunk shared with an earlier file is held once. An erased domain is
+refused, and its erasure taken: the primary sends its erasures on the stream too. In a Raft cluster the records go
+through the log instead ([the server](server.md#the-vaults-files-in-a-cluster)).
 
 ## Formats
 
@@ -383,8 +395,8 @@ even (ratios 0.96 to 1.05, every interval holding 1). Cesia programs do not link
 
 - **Cleaning**: chunks no fact cites (a put interrupted, the files of an erased owner) stay in the packs until a
   cleaning marks what the facts and the history cite and writes the packs again (as `restic prune`).
-- **Replication between servers**: the comparison and the copy are built; the protocol, its TLA+ model (every chunk
-  cited present on the replica), and the repair of a damaged chunk from a replica are not: a
-  replica ([the server](server.md#a-replica)) does not copy the vault's files yet.
+- **Repair from a copy**: a replica pulls every file its groups name and a Raft cluster's servers apply them from the
+  log, but a chunk damaged on one server is not repaired from another yet; nor does a replica compare whole trees
+  (above) to find what it lacks outside the files of its groups.
 - **A new master key** (every domain's key sealed again), and the journal's erasure of personal facts.
 - **An index of the names on disk** rather than in memory, for vaults of many terabytes.

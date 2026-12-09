@@ -264,9 +264,21 @@ remet les copies d'accord ; DeCandia et al., SOSP 2007) : pour d records qui man
 digests par différence et les noms d'au plus d feuilles passent d'une copie à l'autre, au lieu de n noms. Les records
 sont copiés tels quels (scellés : la copie les vérifie par leurs CRC, et n'a besoin d'aucune clé pour les stocker) ; les
 clés des domains partent scellées par la master key, que partagent les copies d'un même cluster (les serveurs qui
-tiennent les mêmes bases), et un effacement part avec elles. Construit et testé entre deux vaults d'un même processus ;
-le protocole entre serveurs n'est pas construit : une replica ne copie pas encore les fichiers du vault ([le
-serveur](server.md#une-replica)).
+tiennent les mêmes bases), et un effacement part avec elles. Construit et testé entre deux vaults d'un même processus.
+
+### Les copies : ce que tire une replica, par l'arbre d'un fichier
+
+Entre serveurs, la copie suit les faits. Une replica ([le serveur](server.md#les-fichiers-du-vault-sur-une-replica)),
+avant d'appliquer un groupe qui ajoute un fichier (un fait `KIND/Content`, la racine de l'arbre du fichier), tire de son
+primary ce qui manque à son vault de cet arbre : `Vault.copy_file` parcourt l'arbre depuis la racine, demande les noms
+qui lui manquent par lots (au plus 4 096 à la fois), et vérifie chaque record comme le vault vérifie les siens : son
+CRC, puis ouvert sous la clé de son domain (demandée une fois, scellée par la master key que partagent les deux
+serveurs) et son nom recalculé à partir des octets, si bien qu'un record changé en route, ou un autre envoyé sous ce
+nom, est refusé et que rien n'en est gardé. Les records sont écrits et forcés avant que le groupe soit appliqué : un
+fait ne nomme jamais un fichier qui manque à la replica (G22). Un arbre déjà tenu ne demande rien ; un arbre tenu en
+partie ne demande que le reste, comme un chunk partagé avec un fichier plus ancien est tenu une seule fois. Un domain
+effacé est refusé, et son effacement pris : le primary envoie aussi ses effacements par le flux. Dans un cluster Raft,
+les records passent plutôt par le log ([le serveur](server.md#les-fichiers-du-vault-dans-un-cluster)).
 
 ## Formats
 
@@ -444,10 +456,10 @@ sont égaux (rapports 0,96 à 1,05, chaque intervalle contenant 1). Les programm
 - **Le nettoyage** : les chunks qu'aucun fait ne cite (un put interrompu, les fichiers d'un propriétaire effacé)
   restent dans les packs jusqu'à ce qu'un nettoyage marque ce que les faits et l'historique citent et réécrive les
   packs (comme `restic prune`).
-- **La réplication entre serveurs** : la comparaison et la copie sont construites ; le protocole, son modèle TLA+ (un
-  langage pour décrire un système et en vérifier tous les états ; ici : chaque chunk cité présent sur la replica), et la
-  réparation d'un chunk endommagé depuis une replica ne le sont pas : une replica ([le serveur](server.md#une-replica))
-  ne copie pas encore les fichiers du vault.
+- **La réparation depuis une copie** : une replica tire chaque fichier que nomment ses groupes et les serveurs d'un
+  cluster Raft les appliquent depuis le log, mais un chunk endommagé sur un serveur n'est pas encore réparé depuis un
+  autre ; et une replica ne compare pas des arbres entiers (plus haut) pour trouver ce qui lui manque en dehors des
+  fichiers de ses groupes.
 - **Une nouvelle master key** (la clé de chaque domain scellée de nouveau), et l'effacement des faits personnels par le
   journal.
 - **Un index des noms sur le disque** plutôt qu'en mémoire, pour des vaults de nombreux téraoctets.

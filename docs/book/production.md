@@ -145,9 +145,9 @@ the server's user's own: a folder that other users may write is refused.
 A copy holds every group confirmed before the copy of its journal started, the commit buffer's included (they are in
 the journal's page cache), and never a torn one. It leaves out `lock`, `shared` and `sessions`, and opens as a
 database of its own. Taken on a [replica](server.md#backups-from-the-replica), it costs the primary nothing and holds
-the groups the replica held: with a primary and a replica, back up the replica. A replica does not copy the files
-of [the vault](vault.md) yet: its backup holds the facts that cite them, not their bytes. So back up the vault from the
-primary too, or back up the primary alone.
+the groups the replica held: with a primary and a replica, back up the replica. Its vault holds every file its groups
+name (it pulls them before it applies them: [the server](server.md#the-vaults-files-on-a-replica)), so its backup holds
+the files' bytes with the facts that cite them; keep `vault.key` (the primary's, copied to the replica) apart.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus
@@ -406,6 +406,7 @@ database.shop.write_samples: 571
 | `domains`, `domains.cap` | the domains the server holds now (its own, its databases' writers', its connections', the questions' helpers), and the runtime's cap (`OCAMLRUNPARAM=d=N`, 128 by default) | `domains` near the cap: merges and questions then run on fewer domains ([limits](limits.md#files-and-the-platform)) |
 | `commit_buffer.rounds`, `.frames`, `.alone` | the buffer's fsyncs, the frames they made durable, the frames forced in their own journal (a database written alone) | `.frames` / `.rounds`: frames shared by one fsync ([commit buffer](server.md#many-databases-one-fsync-the-commit-buffer)) |
 | `role` | `primary`; `replica of PEER` on a replica, with each database's `replica.*` lines; `primary (promoted from PEER)` after a `cepheus promote` ([what a replica serves](server.md#what-a-replica-serves)) | a change you did not make (a `cepheus promote`) |
+| `database.NAME.replica.files_copied`, `.files_skipped`, `.files` | on a replica: the vault's records pulled from the primary, the files it could not give (missing or damaged there, or erased), and, while the files wait, why ([the vault's files on a replica](server.md#the-vaults-files-on-a-replica)) | `.files` there: copy the primary's `vault.key` beside the replica's `cluster.toml` (0600); `.files_skipped` rising: `cepheus verify` the primary |
 | `database.NAME.group` | its newest durable group | flat while programs write: their writes fail; read their errors and the log |
 | `database.NAME.facts` | facts in its newest state | growth, for the disk and the memory |
 | `database.NAME.resent` | writes answered again from the session table: sent again after a broken connection, applied once ([G14](server.md#writes-applied-once-sessions-g14)) | a steady rise: connections break (the network, `idle_timeout`, restarts) |
