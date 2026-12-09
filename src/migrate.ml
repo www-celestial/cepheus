@@ -49,6 +49,9 @@ type change =
 
 type failure = { code : string; message : string }
 
+(* a source that could not read (a server's question refused, a broken connection): the change's error *)
+exception Failed of failure
+
 let refused code fmt = Printf.ksprintf (fun message -> Error { code; message }) fmt
 
 (* the seconds a fill's holder keeps it without a group, and the things a batch converts at most: refs for the tests *)
@@ -343,6 +346,57 @@ let mirror (facts : (int * int * Value.t) list) =
   | Ok (v, _, _) -> Ok v
   | Error (Resolve.Invalid m | Resolve.Conflict m | Resolve.Not_unique m) -> Error { code = "damaged"; message = "the schema read from the server: " ^ m }
 
+(* A source read through questions, for a program that holds no view of the database (a server's, reached over the
+   network): [find query extra order] answers as a server does (Wire.Find), each row its variables' values
+   (Value.missing for an Optional without one), or raises [Failed]. The schema is a mirror read at each step. *)
+let read_schema ~find =
+  let facts =
+    List.concat_map
+      (fun sp ->
+        List.filter_map
+          (function [| Value.Link e; x |] -> Some (e, sp, x) | _ -> None)
+          (find { Query.vars = 2; where = [ { e = Var 0; p = sp; v = Var 1 } ]; ranges = [] } [] Top.none))
+      schema_props
+  in
+  mirror facts
+
+let remote ~find ~write =
+  let view () = match read_schema ~find with Ok v -> v | Error f -> raise (Failed f) in
+  (* the things that hold p above [after], their values and stamps: rows by thing, a page of [limit] rows at a time
+     (a thing of many values holds several); a page that ends inside a thing leaves it to the next, unless it is the
+     page's only thing (then a page twice as long) *)
+  let rows ~p ~s ~after ~limit ~(held : int) =
+    let rec page limit =
+      let q = { Query.vars = 3; where = [ { e = Var 0; p = held; v = Var 1 } ]; ranges = [ (0, Value.Link (after + 1), Value.Link max_int) ] } in
+      let extra = (if held = p then [ Question.Optional { e = Var 0; p = s; v = Var 2 } ] else [ Question.Optional { e = Var 0; p; v = Var 2 } ]) in
+      let order = { Top.keys = [ { col = 0; desc = false } ]; limit; after = None } in
+      let got = find q extra order in
+      let by = Hashtbl.create 64 and order_ = ref [] in
+      List.iter
+        (fun (r : Value.t array) ->
+          match r.(0) with
+          | Value.Link e ->
+            if not (Hashtbl.mem by e) then (Hashtbl.replace by e (ref [], ref None); order_ := e :: !order_);
+            let vs, st = Hashtbl.find by e in
+            let value, stamp = if held = p then r.(1), r.(2) else r.(2), r.(1) in
+            if not (Value.is_missing value) && not (List.mem value !vs) then vs := value :: !vs;
+            (match stamp with Value.Int n -> st := Some n | _ -> ())
+          | _ -> ())
+        got;
+      let things = List.rev !order_ in
+      let full = List.length got >= limit in
+      match things with
+      | [ _ ] when full -> page (2 * limit)
+      | _ ->
+        let things = if full then List.filteri (fun i _ -> i < List.length things - 1) things else things in
+        List.map (fun e -> let vs, st = Hashtbl.find by e in { thing = e; values = List.rev !vs; stamp = !st }) things
+    in
+    page limit
+  in
+  let walk ~p ~s ~after ~limit = rows ~p ~s ~after ~limit ~held:p in
+  let stamped ~p ~s ~limit = rows ~p ~s ~after:0 ~limit ~held:s in
+  { view; walk; stamped; write }
+
 (* ---- a change under way ---- *)
 
 (* a program's holder of the fills it runs: its own for its life, so that it goes on at once with a fill it left (a
@@ -350,15 +404,23 @@ let mirror (facts : (int * int * Value.t) list) =
 let holder =
   lazy (let r = Random.State.make_self_init () in Printf.sprintf "%d-%08x%08x" (Unix.getpid ()) (Random.State.bits r) (Random.State.bits r))
 
-type pending = { rows : row list; walking : bool; fill : fill }
+type pending = { rows : row list; walking : bool; fill : fill; typ : Value.typ (* the old property's *) }
 
 type t = { src : source; change : change; holder : string; mutable pending : pending option }
 
-type step = Convert of (int * Value.t list) list | Finished
+type step =
+  | Convert of (int * Value.t list) list
+  | Wait of float  (** another program converts: these seconds, then {!step} again *)
+  | Finished
 
 let start ?holder:h src change = { src; change; holder = (match h with Some h -> h | None -> Lazy.force holder); pending = None }
 
 let conflict = function { code = "conflict"; _ } -> true | _ -> false
+
+let old_typ (v : Store.view) (f : fill) = match Schema.find v.schema f.p with Some d -> d.typ | None -> Value.Ttext
+
+(* the type of the values {!step} gave to convert *)
+let converting t = Option.map (fun pd -> pd.typ, pd.fill.target) t.pending
 
 (* the switch: the fill's end, refused by the writer while a thing has a stamp *)
 let switch (v : Store.view) (f : fill) =
@@ -371,10 +433,10 @@ let switch (v : Store.view) (f : fill) =
 
 (* What the change does next: its groups, until it needs values converted (Convert: the things and their old
    values, in order; {!give} takes their new ones) or it is finished. A lease another program holds is waited for. *)
-let rec step t =
+let rec step_ t =
   t.pending <- None;
   let v = t.src.view () in
-  let write why ops = match t.src.write ~why ops with Ok () -> step t | Error e when conflict e -> step t | Error e -> Error e in
+  let write why ops = match t.src.write ~why ops with Ok () -> step_ t | Error e when conflict e -> step_ t | Error e -> Error e in
   match plan v ~holder:t.holder t.change with
   | Refused f -> Error f
   | Done -> Ok Finished
@@ -384,8 +446,7 @@ let rec step t =
     let why = "cepheus: migrate " ^ f.target.name in
     if f.holder <> t.holder && f.until > now then begin
       (* another program converts: wait for it, or for its lease to lapse *)
-      Unix.sleepf (Float.min 0.25 (float_of_int (f.until - now) /. 1000.));
-      step t
+      Ok (Wait (Float.min 0.25 (float_of_int (f.until - now) /. 1000.)))
     end
     else if f.holder <> t.holder || f.until - now < ms / 2 then
       (* take the lease, or renew it *)
@@ -397,14 +458,16 @@ let rec step t =
         let g = with_record f ~holder:f.holder ~until:f.until ~cursor:(-1) in
         write why [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Add (f.q, Schema.p_migration, Text g.text) ]
       | rows ->
-        t.pending <- Some { rows; walking = true; fill = f };
+        t.pending <- Some { rows; walking = true; fill = f; typ = old_typ v f };
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))
     else
       match t.src.stamped ~p:f.p ~s:f.s ~limit:!batch with
       | [] -> write why (switch v f)
       | rows ->
-        t.pending <- Some { rows; walking = false; fill = f };
+        t.pending <- Some { rows; walking = false; fill = f; typ = old_typ v f };
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))
+
+let step t = try step_ t with Failed f -> Error f
 
 (* The new values of the things {!step} gave, in its order: each old value's new one, or None (no value). One group:
    it expects each thing's stamp as read (a write since refuses it, and the things are read again), retracts it, adds
@@ -459,6 +522,7 @@ let run ?holder src (changes : (change * (Value.t -> Value.t option)) list) =
     match step t with
     | Error e -> Error e
     | Ok Finished -> Ok ()
+    | Ok (Wait s) -> Unix.sleepf s; one t convert
     | Ok (Convert rows) -> (
       match List.map (fun (_, vs) -> List.map convert vs) rows with
       | outs -> (match give t outs with Ok () -> one t convert | Error e -> Error e)

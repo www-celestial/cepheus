@@ -722,6 +722,23 @@ let write c db ?(by = 0) ?(why = "") ops =
         Error { code = "unreachable"; message = "the server did not answer in time: the write was applied once or not at all" })
   end
 
+(* Changes of the schema (Migrate) made by a program at a server, as Cepheus.migrate makes them in a database it
+   opened: read through questions (Migrate.remote), written as its writes. The server sweeps the retired properties'
+   facts on its own. *)
+let migrate c name (changes : (Migrate.change * (Value.t -> Value.t option)) list) =
+  match open_db ~local:false c name with
+  | Error e -> Error e
+  | Ok db -> (
+    let find query extra order =
+      match find c db ~extra ~order query with
+      | Ok (_, rows) -> rows
+      | Error e -> raise (Migrate.Failed { code = e.code; message = e.message })
+    in
+    let write ~why ops = match write c db ~why ops with Ok _ -> Ok () | Error e -> Error { Migrate.code = e.code; message = e.message } in
+    match Migrate.run (Migrate.remote ~find ~write) changes with
+    | Ok () -> Ok ()
+    | Error f -> Error { code = f.code; message = f.message })
+
 (* A file: its bytes and its facts (kind/Name, Size, Type, Owner, Content), a Put of the session: sent again with the
    same serial after a broken connection (its bytes then found stored), applied once; its receipt's thing [-1] is
    the file. [owner]: the thing whose key seals the bytes (0: the database's own); [cold]: Zstandard, for files read
@@ -807,23 +824,19 @@ let keep_of c db p =
    made a view that holds them (Migrate.mirror). [Ok None] when no property ever changed (no cepheus/was) and [only]
    asks for that case alone, or the server knows no change of the schema (an older one). *)
 let schema_mirror ?(only = false) c db =
-  let read sp =
-    match find c db { Query.vars = 2; where = [ { e = Var 0; p = sp; v = Var 1 } ]; ranges = [] } with
-    | Ok (_, rows) -> Ok (List.filter_map (fun r -> match r with [| Value.Link e; x |] -> Some (e, sp, x) | _ -> None) rows)
-    | Error e -> Error e
+  let find query extra order =
+    match find c db ~extra ~order query with
+    | Ok (_, rows) -> rows
+    | Error e -> raise (Migrate.Failed { code = e.code; message = e.message })
   in
-  match read Schema.p_was with
-  | Error _ -> Ok None
-  | Ok [] when only -> Ok None
-  | Ok was -> (
-    let rec all acc = function
-      | [] -> Ok acc
-      | sp :: rest when sp = Schema.p_was -> all acc rest
-      | sp :: rest -> (match read sp with Ok l -> all (l @ acc) rest | Error e -> Error e)
-    in
-    match all was Migrate.schema_props with
-    | Error e -> Error e
-    | Ok facts -> (match Migrate.mirror facts with Ok v -> Ok (Some v) | Error f -> Error { code = f.code; message = f.message }))
+  match find { Query.vars = 2; where = [ { e = Var 0; p = Schema.p_was; v = Var 1 } ]; ranges = [] } [] Top.none with
+  | exception Migrate.Failed _ -> Ok None
+  | [] when only -> Ok None
+  | _ -> (
+    match Migrate.read_schema ~find with
+    | Ok v -> Ok (Some v)
+    | Error f -> Error { code = f.code; message = f.message }
+    | exception Migrate.Failed f -> Error { code = f.code; message = f.message })
 
 (* the properties' ids for these names, declaring the missing ones in one write (as Cepheus.declare): the schema is
    read with Open again, and a declaration that lost a race for an id is made again without the ids it tried. Open

@@ -1319,7 +1319,10 @@ let was_message (v : Store.view) n =
     | None -> None
     | Some x -> (
       match Schema.state v.schema x with
-      | Schema.Retired _ -> Some (retired_message v x)
+      | Schema.Retired _ ->
+        (* renamed, then retired under its new name: both said *)
+        let cur = Schema.retired_name (prop_name v x) in
+        Some (if cur = n then retired_message v x else Printf.sprintf "%s was renamed %s, and %s" n cur (retired_message v x))
       | _ -> Some (Printf.sprintf "%s was renamed %s (a change of the schema): %s" n (prop_name v x) older)))
 
 (* A name declared with another type than the property's: what a program is told, the change that made it when one did *)

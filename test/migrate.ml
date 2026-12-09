@@ -14,6 +14,7 @@
    - a database written before (CEPHEUS_OLD_DB, a copy of it) opens, and changes. *)
 
 open Cepheus
+open Cepheus_server
 module C = Check
 
 let ( // ) = Filename.concat
@@ -142,6 +143,42 @@ let test_alter () =
   C.check (Option.get (describe (view db) cname)).unique "client/name unique";
   ignore lyon;
   ignore ada
+
+(* ---- the source read through questions (a server reached over the network: Client.migrate, the Cesia package) ----
+   its questions answered here as a server answers them *)
+
+let test_remote () =
+  let db = fork empty in
+  let[@warning "-8"] [ tags; fax ] = ok "declare" (declare db [ prop ~many:true "client/tags" Ttext; prop "client/fax" Ttext ]) in
+  let r = ok "w" (write db (List.concat (List.init 20 (fun i -> Add (-i - 1, fax, Text "f") :: List.init (1 + (i mod 4)) (fun j -> Add (-i - 1, tags, Text (string_of_int ((10 * i) + j)))))))) in
+  let things = List.init 20 (fun i -> thing r (-i - 1)) in
+  let find query extra order =
+    let v = view db in
+    let a = Answer.answer ~order ~extra v query (Wire.Give [||]) in
+    List.init a.n (fun i -> Array.init a.cols (fun j -> Answer.value v a i j))
+  in
+  let write ~why ops = match write db ~why ops with Ok _ -> Ok () | Error e -> Error (Engine.to_failure e) in
+  Migrate.batch := 3;
+  (match
+     Migrate.run (Migrate.remote ~find ~write)
+       [ Migrate.Rename ("client/tags", "client/codes"), (fun _ -> None); Migrate.Retype (prop ~many:true "client/codes" Tint), to_int; Migrate.Drop "client/fax", (fun _ -> None) ]
+   with
+   | Ok () -> ()
+   | Error e -> C.fail "remote: %s" e.message);
+  Migrate.batch := 500;
+  let codes = id db "client/codes" in
+  C.check (codes <> tags) "remote: a new property for the new type";
+  List.iteri
+    (fun i e ->
+      let want = List.init (1 + (i mod 4)) (fun j -> Int ((10 * i) + j)) in
+      let got = List.sort compare (values (view db) e codes) in
+      C.check (got = want) "remote: #%d's values converted, pages split inside no thing (%d of %d)" e (List.length got) (List.length want))
+    things;
+  C.check (property (view db) "client/fax" = None) "remote: dropped";
+  (* the declaration of the old name, refused from the mirror of the schema (as Client.declare) *)
+  (match Migrate.read_schema ~find with
+   | Ok m -> refused "remote: the old name declared" "client/tags was renamed client/codes" (Result.map_error (fun m -> Invalid m) (Resolve.declare m [ prop ~many:true "client/tags" Ttext ]))
+   | Error e -> C.fail "the mirror: %s" e.message)
 
 (* ---- rename, migrate and drop while another thread writes ---- *)
 
@@ -314,6 +351,7 @@ let () =
     test_retype ();
     test_drop ();
     test_alter ();
+    test_remote ();
     test_concurrent ();
     test_two_holders ();
     test_kill ();

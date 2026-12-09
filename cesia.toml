@@ -5,7 +5,7 @@ src = ["cesia"]
 
 [native]
 package = "cesia/cepheus"
-natives = ["kind", "connect", "get", "insert", "update", "write", "variables", "find", "fork", "close", "watch", "next", "define", "put", "read", "delete", "erase", "same", "snippet", "sparql", "sparqlUpdate"]
+natives = ["kind", "connect", "get", "insert", "update", "write", "variables", "find", "fork", "close", "watch", "next", "define", "put", "read", "delete", "erase", "same", "snippet", "sparql", "sparqlUpdate", "changeStart", "changeStep", "changeGive"]
 # Where each release keeps the engines of the package, one for each release of Cesia's OCaml and system, and their list
 # of fingerprints, cepheus-engines.txt: cesia pkg fetches the one of the Cesia that runs it (.github/workflows/release.yml).
 engines = "https://github.com/www-celestial/cepheus/releases/download/{version}/"

@@ -47,6 +47,7 @@ let usage () =
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
     \       cepheus erase DIR THING KIND [--why TEXT] | cepheus compact DIR (cepheus erase --help)\n\
+    \       cepheus migrate DIR rename|retype|drop|alter ... (cepheus migrate --help)\n\
     \       cepheus verify DIR\n\
     \       cepheus backup --config FILE DEST\n\
     \       cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]\n\
@@ -358,9 +359,156 @@ let local cmd rest =
     Printf.printf "%s compacted\n" dir
   | _ -> prerr_string erase_help; exit 2
 
+(* ---- cepheus migrate: a change of the schema, on a database no server holds (Cepheus.migrate) ---- *)
+
+let migrate_help =
+  "usage: cepheus migrate DIR rename OLD NEW\n\
+  \       cepheus migrate DIR retype NAME TYPE [--many] [--unique]\n\
+  \       cepheus migrate DIR drop NAME\n\
+  \       cepheus migrate DIR alter NAME [--unique] [--link KIND[:refuse|cascade|clear]] [--within NAME] [--search LANG]\n\n\
+   rename: the property keeps its id and its facts, the old name stays its own (no property takes it again).\n\
+   retype: a new property of TYPE (int, float, bool, text, date, money(N), link) filled in groups from the old\n\
+   one's values, then given the name; a value that does not convert has none (counted). text to int, float, bool\n\
+   (true, false), date (ISO 8601, as 2026-12-09 or 2026-12-09T10:30:00Z) or money (a decimal); int to float,\n\
+   money, date (ms) and text; float to int (whole ones), money and text; bool, date, money and link to text.\n\
+   drop: the property retired at once, its facts retracted then, in groups (they stay in the history).\n\
+   alter: the property becomes unique or not, a link to KIND's things (on_delete refuse by default) or to any\n\
+   thing, ordered within NAME or none, searched in LANG or not: what is not given is taken away.\n\
+   Each change does nothing once done. A server makes them for its programs (Cepheus.migrate, cepheus.Change).\n"
+
+let typ_of_name s =
+  match s with
+  | "int" -> Some Cepheus.Value.Tint
+  | "float" -> Some Cepheus.Value.Tfloat
+  | "bool" -> Some Cepheus.Value.Tbool
+  | "text" -> Some Cepheus.Value.Ttext
+  | "date" -> Some Cepheus.Value.Tdate
+  | "link" -> Some Cepheus.Value.Tlink
+  | _ -> Scanf.sscanf_opt s "money(%d)%!" (fun n -> if n >= 0 && n <= 18 then Some (Cepheus.Value.Tmoney n) else None) |> Option.join
+
+let pow10 n = let r = ref 1 in for _ = 1 to n do r := !r * 10 done; !r
+
+(* a decimal of [scale] digits as minor units: "12.5" with 2 is 1250 *)
+let money_of_text scale s =
+  match String.split_on_char '.' (String.trim s) with
+  | [ w ] -> Option.map (fun w -> w * pow10 scale) (int_of_string_opt w)
+  | [ w; f ] when String.length f <= scale && f <> "" && String.for_all (fun c -> c >= '0' && c <= '9') f -> (
+    let neg = String.length w > 0 && w.[0] = '-' in
+    match int_of_string_opt (if w = "" || w = "-" then "0" else w) with
+    | Some n ->
+      let frac = int_of_string f * pow10 (scale - String.length f) in
+      Some ((n * pow10 scale) + if neg then -frac else frac)
+    | None -> None)
+  | _ -> None
+
+(* an instant of ISO 8601 in UTC (a date alone: its midnight), as milliseconds since 1970 *)
+let date_of_text s =
+  let days y m d =
+    (* days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's days_from_civil) *)
+    let y = if m <= 2 then y - 1 else y in
+    let era = (if y >= 0 then y else y - 399) / 400 in
+    let yoe = y - (era * 400) in
+    let doy = (((153 * (if m > 2 then m - 3 else m + 9)) + 2) / 5) + d - 1 in
+    let doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy in
+    (era * 146097) + doe - 719468
+  in
+  let ok y m d = m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 0 in
+  match Scanf.sscanf_opt (String.trim s) "%4d-%2d-%2dT%2d:%2d:%2dZ%!" (fun y m d h mi se -> y, m, d, h, mi, se) with
+  | Some (y, m, d, h, mi, se) when ok y m d && h < 24 && mi < 60 && se < 61 -> Some ((((days y m d * 86400) + (h * 3600) + (mi * 60) + se)) * 1000)
+  | _ -> (
+    match Scanf.sscanf_opt (String.trim s) "%4d-%2d-%2d%!" (fun y m d -> y, m, d) with
+    | Some (y, m, d) when ok y m d -> Some (days y m d * 86400 * 1000)
+    | _ -> None)
+
+(* the conversions of cepheus migrate retype: None, no value *)
+let convert (from : Cepheus.Value.typ) (to_ : Cepheus.Value.typ) (x : Cepheus.Value.t) : Cepheus.Value.t option =
+  let open Cepheus.Value in
+  let text = function
+    | Cepheus.Value.Text s -> Some s
+    | Int n -> Some (string_of_int n)
+    | Float f -> Some (Printf.sprintf "%.17g" f)
+    | Bool b -> Some (string_of_bool b)
+    | Date ms -> Some (string_of_int ms)
+    | Money u -> (match from with Tmoney sc when sc > 0 -> Some (Printf.sprintf "%s%d.%0*d" (if u < 0 then "-" else "") (abs u / pow10 sc) sc (abs u mod pow10 sc)) | _ -> Some (string_of_int u))
+    | Link e -> Some (string_of_int e)
+  in
+  if from = to_ then Some x
+  else
+    match to_, x with
+    | Ttext, x -> Option.map (fun s -> Cepheus.Value.Text s) (text x)
+    | Tint, Text s -> Option.map (fun n -> Cepheus.Value.Int n) (int_of_string_opt (String.trim s))
+    | Tint, Float f when Float.is_integer f && Float.abs f < 4.6e18 -> Some (Int (int_of_float f))
+    | Tint, Bool b -> Some (Int (if b then 1 else 0))
+    | Tfloat, Text s -> Option.map (fun f -> Cepheus.Value.Float f) (float_of_string_opt (String.trim s))
+    | Tfloat, Int n -> Some (Float (float_of_int n))
+    | Tbool, Text s -> (match String.lowercase_ascii (String.trim s) with "true" -> Some (Bool true) | "false" -> Some (Bool false) | _ -> None)
+    | Tbool, Int n -> Some (Bool (n <> 0))
+    | Tdate, Text s -> Option.map (fun ms -> Cepheus.Value.Date ms) (date_of_text s)
+    | Tdate, Int n -> Some (Date n)
+    | Tmoney sc, Text s -> Option.map (fun u -> Cepheus.Value.Money u) (money_of_text sc s)
+    | Tmoney sc, Int n when abs n < max_int / pow10 sc -> Some (Money (n * pow10 sc))
+    | Tmoney sc, Float f -> let u = Float.round (f *. float_of_int (pow10 sc)) in if Float.abs u < 4.6e18 then Some (Money (int_of_float u)) else None
+    | Tmoney sc, Money u -> (match from with Tmoney s0 when s0 <= sc -> Some (Money (u * pow10 (sc - s0))) | _ -> None)
+    | Tlink, Int n when n > 0 -> Some (Link n)
+    | _ -> None
+
+let migrate_cmd rest =
+  let many = ref false and unique = ref false and link = ref None and within = ref None and search = ref None and pos = ref [] in
+  let rec go = function
+    | "--many" :: r -> many := true; go r
+    | "--unique" :: r -> unique := true; go r
+    | "--link" :: k :: r -> link := Some k; go r
+    | "--within" :: w :: r -> within := Some w; go r
+    | "--search" :: l :: r -> search := Some l; go r
+    | ("--help" | "-h") :: _ -> print_string migrate_help; exit 0
+    | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s" x
+    | x :: r -> pos := x :: !pos; go r
+    | [] -> ()
+  in
+  go rest;
+  let open_db dir = match Cepheus.open_ dir with Ok db -> db | Error e -> die "%s: %s" dir (Cepheus.message e) in
+  (* what the database holds once the change is made: the change, done now or before, or nothing to do *)
+  let run dir change what =
+    let db = open_db dir in
+    match Cepheus.migrate db [ change ] with
+    | Ok () -> let m = what (Cepheus.view db) in Cepheus.close db; print_endline m
+    | Error e -> Cepheus.close db; die "%s" (Cepheus.message e)
+  in
+  let has v n = Cepheus.property v n <> None in
+  match List.rev !pos with
+  | [ dir; "rename"; a; b ] ->
+    run dir (Cepheus.Rename (a, b)) (fun v -> if has v b then Printf.sprintf "%s is named %s" a b else Printf.sprintf "nothing to do: no property is named %s" a)
+  | [ dir; "drop"; n ] -> run dir (Cepheus.Drop n) (fun _ -> Printf.sprintf "%s is dropped" n)
+  | [ dir; "retype"; n; t ] -> (
+    let typ = match typ_of_name t with Some t -> t | None -> die "TYPE is int, float, bool, text, date, money(N) or link, not %s" t in
+    let db = open_db dir in
+    let from = match Cepheus.property (Cepheus.view db) n with Some p -> Option.map (fun (d : Cepheus.prop) -> d.typ) (Cepheus.describe (Cepheus.view db) p) | None -> None in
+    let lost = ref 0 in
+    let f x = match convert (Option.value from ~default:typ) typ x with Some y -> Some y | None -> incr lost; None in
+    match Cepheus.migrate db [ Cepheus.Migrate ({ name = n; typ; many = !many; unique = !unique }, f) ] with
+    | Ok () when from = None -> Cepheus.close db; Printf.printf "nothing to do: no property is named %s\n" n
+    | Ok () ->
+      Cepheus.close db;
+      Printf.printf "%s is %s%s\n" n (Cepheus.Schema.a_typ !many typ) (if !lost > 0 then Printf.sprintf " (%d values did not convert: those things have none)" !lost else "")
+    | Error e -> Cepheus.close db; die "%s" (Cepheus.message e))
+  | [ dir; "alter"; n ] ->
+    let link =
+      Option.map
+        (fun k ->
+          match String.split_on_char ':' k with
+          | [ k ] -> k, Cepheus.Refuse
+          | [ k; o ] -> (k, match Cepheus.Schema.on_delete_of o with Some o -> o | None -> die "on_delete is refuse, cascade or clear, not %s" o)
+          | _ -> die "--link KIND or KIND:ON_DELETE, not %s" k)
+        !link
+    in
+    run dir (Cepheus.Alter { name = n; unique = !unique; link; within = !within; search = !search }) (fun v ->
+        if has v n then Printf.sprintf "%s is altered" n else Printf.sprintf "nothing to do: no property is named %s" n)
+  | _ -> prerr_string migrate_help; exit 2
+
 let () =
   match Array.to_list Sys.argv with
   | _ :: (("erase" | "compact") as cmd) :: rest -> local cmd rest
+  | _ :: "migrate" :: rest -> migrate_cmd rest
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
   | _ :: "sparql" :: rest -> (

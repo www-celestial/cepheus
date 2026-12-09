@@ -1,0 +1,69 @@
+(* Changes of the schema from Cesia, on forks: Rename, Migrate, Drop and Alter given to Fork (migrations), a second
+   start that finds them done, the old declaration refused with what became of it, and a function's Err. *)
+use cesia/cepheus
+use std/list
+use std/result
+use std/text
+use std/value
+
+Town = cepheus.Kind("town", {Name: cepheus.Text()})
+V1 = cepheus.Kind("client", {Name: cepheus.Text(), Age: cepheus.Text(), Fax: cepheus.Text(), Home: cepheus.Link()})
+V2 = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town", onDelete = "clear")})
+
+Steps = [
+  cepheus.Rename("Name", V2.FullName),
+  cepheus.Migrate(V2.Age, (x) -> text.Number(x)),
+  cepheus.Drop(V2, "Fax"),
+  cepheus.Alter(V2.Home),
+]
+
+defn before()
+  (** A fork of the first version: two clients and a town. *)
+  t = cepheus.Fork(cepheus.Empty, [Town, V1])?
+  lyon = cepheus.Insert(Town, {Name: "Lyon"}, t)?
+  ada = cepheus.Insert(V1, {Name: "Ada", Age: "36", Fax: "01", Home: lyon}, t)?
+  bo = cepheus.Insert(V1, {Name: "Bo", Age: "n/a"}, t)?
+  result.Ok({Db: t, Ada: ada, Bo: bo, Lyon: lyon})
+end
+
+defn isChangedAtTheStart()
+  s = before()?
+  t = cepheus.Fork(s.Db, [Town, V2], migrations = Steps)?
+  ada = cepheus.Get(V2, s.Ada, t)?
+  bo = cepheus.Get(V2, s.Bo, t)?
+  ada.FullName == "Ada" and ada.Age == 36 and ada.Home == s.Lyon and bo.FullName == "Bo" and bo.Age == missing
+end
+
+defn isDoneOnce()
+  s = before()?
+  t = cepheus.Fork(s.Db, [Town, V2], migrations = Steps)?
+  again = cepheus.Fork(t, [Town, V2], migrations = Steps)?
+  cepheus.Get(V2, s.Ada, again)?.Age == 36
+end
+
+defn isTheOldSchemaRefused()
+  s = before()?
+  t = cepheus.Fork(s.Db, [Town, V2], migrations = Steps)?
+  e = cepheus.Fork(t, [Town, V1]).Error
+  e.Code == "invalid" and text.Contains("client/Name was renamed client/FullName", e.Message)
+end
+
+defn isTheLinkChecked()
+  s = before()?
+  t = cepheus.Fork(s.Db, [Town, V2], migrations = Steps)?
+  e = cepheus.Insert(V2, {FullName: "Cy", Home: s.Ada}, t).Error
+  e.Code == "invalid"
+end
+
+defn isChangeOnADatabase()
+  s = before()?
+  cepheus.Change([cepheus.Rename("Name", V2.FullName)], s.Db)?
+  e = cepheus.Fork(s.Db, [V1]).Error
+  e.Code == "invalid"
+end
+
+defn isAFunctionsErrStops()
+  s = before()?
+  r = cepheus.Fork(s.Db, [Town, V2], migrations = [cepheus.Migrate(V2.Age, (x) -> result.Err("not a number"))])
+  r.Error == "not a number"
+end

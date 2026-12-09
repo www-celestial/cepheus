@@ -5,7 +5,10 @@
     {Kind: "cepheus", Code, Message}. As everywhere in Cesia, the database comes last: db then cepheus.Get(Client, id). *)
 use std/bug
 use std/fiber
+use std/list
 use std/result
+use std/sys
+use std/value
 
 (** A text property: a field of a kind. unique: no two things share a value; many: a list of values. search, a
     language ("fr", "en", or "simple": no stop word, no stemming): the database keeps an index of its words, so that
@@ -66,7 +69,24 @@ Kind(name, fields, keep = missing) = kind(name, fields, keep)
     Several servers of one cluster, separated by commas (cepheus://srv1:7400,srv2:7400,srv3:7400/shop): the
     connection goes to the one that takes writes (a primary, a Raft cluster's leader) and follows it when another
     takes over, each request not answered sent again (a write applied once). *)
-Connect(url, kinds, token = missing, ca = missing) = connect(url, kinds, token, ca)
+defn Connect(url, kinds, token = missing, ca = missing, migrations = [])
+  (** migrations: the changes of the schema that come before these kinds (Rename, Migrate, Drop, Alter), made by
+      Change before the kinds are declared, so that a renamed field is not declared anew, empty. Give them at every
+      start: each one done does nothing, and the program that starts first makes them while the others wait. *)
+  if value.Len(migrations) == 0
+    return connect(url, kinds, token, ca)
+  end
+  first = connect(url, [], token, ca)
+  if result.IsErr(first)
+    return first
+  end
+  made = Change(migrations, first.Value)
+  Close(first.Value)
+  if result.IsErr(made)
+    return made
+  end
+  connect(url, kinds, token, ca)
+end
 
 (** The map of a thing's fields of a kind: an Ok of it, missing for a field it has no value of, a list for a field of
     many values (empty when it has none); an Ok of missing when the thing has none of the kind's facts. *)
@@ -395,7 +415,105 @@ SparqlUpdate(update, db, why = "sparql update") = sparqlUpdate(db, update, why)
 (** A database in this program's memory that starts as another (Empty, a fork, or a database read on the server's
     machine), with these kinds declared: an Ok of it. It reads and writes as a database, with the same checks, and
     nothing it writes goes anywhere: the database it started from doesn't change. *)
-Fork(from, kinds = []) = fork(from, kinds)
+defn Fork(from, kinds = [], migrations = [])
+  (** migrations: as Connect's, made on the fork before its kinds are declared. *)
+  if value.Len(migrations) == 0
+    return fork(from, kinds)
+  end
+  first = fork(from, [])
+  if result.IsErr(first)
+    return first
+  end
+  made = Change(migrations, first.Value)
+  if result.IsErr(made)
+    Close(first.Value)
+    return made
+  end
+  t = fork(first.Value, kinds)
+  Close(first.Value)
+  t
+end
+
+(** A change of the schema: the field to (as Client.FullName) is the field that was named from (its former name in
+    the kind, "Name", or a property's whole name, "person/Name"): its id and its values are kept, the old name stays
+    its own (no field ever takes it again), and a program that declares the old name gets an Err that says what
+    became of it. One group: the program that resolved the field before reads and writes it still. Built on Django's
+    RenameField and Datomic's renames (an attribute keeps its facts).
+
+      cepheus.Rename("Name", Client.FullName) *)
+Rename(from, to) = {Change: "rename", From: from, To: to, Field: missing, Kind: missing}
+
+(** A change of the schema: the field becomes what the kind declares now (another type, many values or one, unique
+    or not), each of its values made by fn (missing: no value; an Err stops the change, which goes on from where it
+    stopped at the next start). A new property is filled in groups while the writes go on (a thing written meanwhile
+    is converted again), the old one and the new both readable meanwhile, then the new one takes the name in one
+    group; the old one is retired, its facts retracted later (kept in the history). A second program that starts the
+    same change waits for the first, or takes it over once the first stopped (30 s without a group). Built on F1's
+    online schema change (Rae et al., VLDB 2013), gh-ost's copy and cut-over, and pgroll's expand and contract.
+
+      Client = cepheus.Kind("client", {Name: cepheus.Text(), Age: cepheus.Int()})
+      cepheus.Migrate(Client.Age, (x) -> text.ToInt(x)) *)
+Migrate(field, fn) = {Change: "migrate", From: missing, To: missing, Field: field, Kind: missing, Fn: fn}
+
+(** A change of the schema: the field named name, which the kind no longer declares, retired at once (no write gives
+    it a value, no question names it, Get leaves it out), its facts retracted then (they stay in the history).
+
+      cepheus.Drop(Client, "Fax") *)
+Drop(kind, name) = {Change: "drop", From: missing, To: missing, Field: name, Kind: kind}
+
+(** A change of the schema: the field becomes, in one group, what the kind declares now of the rest: unique or not,
+    a Link's to and onDelete, within, search. The database checks every value against it (a link to the things of a
+    kind, a value unique). *)
+Alter(field) = {Change: "alter", From: missing, To: missing, Field: field, Kind: missing}
+
+defn converted(fn, values)
+  (** The new values of a thing's, by fn: an Ok of their list (missing: no value), or the Err fn gave. *)
+  outs = []
+  for x in values
+    y = fn(x)
+    if result.IsErr(y)
+      return y
+    end
+    outs = list.Append(y, outs)
+  end
+  result.Ok(outs)
+end
+
+defn Change(changes, db)
+  (** The changes of the schema (Rename, Migrate, Drop, Alter), each to its end, in order: an Ok of missing, or the
+      Err of the first that failed. Each does only what the state it finds needs, nothing once done: a program gives
+      them at every start. Usually given to Connect or Fork (migrations), which declare the kinds after them. *)
+  for c in changes
+    t = changeStart(db, c)
+    if result.IsErr(t)
+      return t
+    end
+    s = changeStep(t.Value)
+    while result.IsOk(s) and s.Value != missing
+      if s.Value.Wait != missing
+        sys.Sleep(s.Value.Wait)
+      else
+        outs = []
+        for values in s.Value.Values
+          y = converted(c.Fn, values)
+          if result.IsErr(y)
+            return y
+          end
+          outs = list.Append(y.Value, outs)
+        end
+        given = changeGive(t.Value, outs)
+        if result.IsErr(given)
+          return given
+        end
+      end
+      s = changeStep(t.Value)
+    end
+    if result.IsErr(s)
+      return s
+    end
+  end
+  result.Ok(missing)
+end
 
 defn feed(w, changes)
   (** Each message of a watch into its channel, until the watch ends. *)

@@ -1482,6 +1482,101 @@ let fork ctx a =
     C.ok ctx (new_handle (Fork { fv = v; fhub = None }))
   with Refused (code, m) -> failure ctx code m
 
+(* ---- Change: the schema's changes (Migrate, src/migrate.ml), a step a call: the program's function converts the
+   values between them (cepheus.ce's Change), since a native calls no function of the program ---- *)
+
+type change_run = { run : Migrate.t; cur : C.ctx ref; cd : db }
+
+let changes : change_run table = table ()
+let change_keys = C.keys [| "Change"; "From"; "To"; "Field"; "Kind" |]
+let step_keys = C.keys [| "Wait"; "Values" |]
+
+(* where a change reads and writes: a fork's state; a server's, through questions (as Client.migrate) *)
+let change_source d (cur : C.ctx ref) =
+  let write ~why ops = match commit !cur d ~by:0 ~why ops with _ -> Ok () | exception Refused (code, message) -> Error { Migrate.code; message } in
+  match d.src with
+  | Fork f -> Migrate.local ~view:(fun () -> f.fv) ~write
+  | Server s ->
+    let find query extra order =
+      match Conn.read (park !cur) s.conn (Wire.Find { db = s.cdb.handle; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
+      | Wire.Rows rw -> rw.rows
+      | Wire.Err e -> raise (Migrate.Failed { code = e.code; message = e.message })
+      | _ -> raise (Migrate.Failed { code = "protocol"; message = "an unexpected reply to Find" })
+    in
+    Migrate.remote ~find ~write
+
+let change_start ctx a =
+  let name = "cepheus.Change" in
+  try
+    let d = db_of ctx name a.(0) in
+    let field v = let k, i = property_of ctx name v in k, k.fields.(i) in
+    let change =
+      match C.fields change_keys (map_of ctx name a.(1)) with
+      | [| Text "rename"; from; to_; _; _ |] -> (
+        let k, f = field to_ in
+        match from with
+        | C.Text s when String.contains s '/' -> Migrate.Rename (s, f.pname)
+        | C.Text s -> Migrate.Rename (k.kname ^ "/" ^ s, f.pname)
+        | v -> C.need ctx name "the field's former name, as Rename(\"Name\", Client.FullName)" v)
+      | [| Text "migrate"; _; _; v; _ |] -> let _, f = field v in Migrate.Retype { name = f.pname; typ = f.typ; many = f.many; unique = f.unique }
+      | [| Text "drop"; _; _; fname; k |] -> let k = kind_of ctx name k in Migrate.Drop (k.kname ^ "/" ^ text ctx name fname)
+      | [| Text "alter"; _; _; v; _ |] ->
+        let _, f = field v in
+        Migrate.Alter (f.pname, { unique = f.unique; link = f.link; within = f.within; search = f.search })
+      | _ -> C.need ctx name "a change, as cepheus.Rename, Migrate, Drop or Alter gives it" a.(1)
+    in
+    let cur = ref ctx in
+    C.ok ctx (C.Handle ("cepheus.change", add changes { run = Migrate.start (change_source d cur) change; cur; cd = d }))
+  with Refused (code, m) -> failure ctx code m
+
+let change_of ctx name = function
+  | C.Handle ("cepheus.change", i) as v -> (match entry changes i with Some c -> i, c | None -> C.need ctx name "a change under way" v)
+  | v -> C.need ctx name "a change under way" v
+
+(* its next step: Ok missing once done (a fork's retired facts then swept), {Wait} seconds, or {Values}: a list of
+   each thing's values to convert *)
+let change_step ctx a =
+  let name = "cepheus.Change" in
+  let i, c = change_of ctx name a.(0) in
+  c.cur := ctx;
+  let finish () = changes.items.(i) <- None in
+  try
+    match Migrate.step c.run with
+    | Ok Migrate.Finished -> (
+      finish ();
+      c.cd.resolved <- [||];
+      match c.cd.src with
+      | Fork f -> (
+        let write ~why ops = match commit ctx c.cd ~by:0 ~why ops with _ -> Ok () | exception Refused (code, message) -> Error { Migrate.code; message } in
+        match Migrate.sweep ~view:(fun () -> f.fv) ~write with Ok _ -> C.ok ctx C.Missing | Error e -> failure ctx e.code e.message)
+      | Server _ -> C.ok ctx C.Missing)
+    | Ok (Migrate.Wait s) -> C.ok ctx (C.record ctx step_keys [| Float s; Missing |])
+    | Ok (Migrate.Convert rows) ->
+      let typ = match Migrate.converting c.run with Some (t, _) -> t | None -> Value.Ttext in
+      C.pay ctx (List.length rows);
+      let rows = Array.of_list (List.map (fun (_, vs) -> C.list ctx (Array.of_list (List.map (to_cesia typ) vs))) rows) in
+      C.ok ctx (C.record ctx step_keys [| Missing; C.list ctx rows |])
+    | Error e -> finish (); failure ctx e.code e.message
+  with Refused (code, m) -> finish (); failure ctx code m
+
+(* the new values of the things the last step gave, each thing's in its order: missing, no value *)
+let change_give ctx a =
+  let name = "cepheus.Change" in
+  let i, c = change_of ctx name a.(0) in
+  c.cur := ctx;
+  try
+    let outs =
+      match Migrate.converting c.run with
+      | None -> refuse "invalid" "no values were asked for"
+      | Some (_, (d : Schema.prop)) ->
+        Array.to_list
+          (Array.map
+             (fun vs -> Array.to_list (Array.map (function C.Missing -> None | x -> Some (of_cesia d.name d.typ x)) (list_of ctx name vs)))
+             (list_of ctx name a.(1)))
+    in
+    match Migrate.give c.run outs with Ok () -> C.ok ctx C.Missing | Error e -> changes.items.(i) <- None; failure ctx e.code e.message
+  with Refused (code, m) -> changes.items.(i) <- None; failure ctx code m
+
 (* ---- Define: rules, written as Cepheus.define writes them (a rule is a schema thing: its name and its text) ---- *)
 
 let rule_keys = C.keys [| "Rule"; "Vars"; "Body" |]
@@ -1868,4 +1963,5 @@ let () =
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
-      "sparqlUpdate", 3, 3, sparql_update ]
+      "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
+      "changeGive", 2, 2, change_give ]
