@@ -736,6 +736,28 @@ defn isDeleteOfATreeAndOfNothing()
   list.All([cepheus.Get(Folder, aa, b.Db)? == missing, cepheus.Get(Folder, other, b.Db)?.Name == "other", nothing == g + 1])
 end
 
+defn isEraseOfAThingAndItsCascade()
+  b = books()?
+  g = cepheus.Erase(b.Order, b.Db, kind = Order, why = "a request to be forgotten")?
+  list.All([g > 0, cepheus.Get(Order, b.Order, b.Db)? == missing, cepheus.Get(OrderLine, b.R1, b.Db)? == missing,
+            cepheus.Get(OrderLine, b.R2, b.Db)? == missing, value.Equal(cepheus.Get(Memo, b.Memo, b.Db)?, {Text: "call", About: missing})])
+end
+
+defn isEraseRefusedWhileLinked()
+  b = books()?
+  refused = cepheus.Erase(b.Ada, b.Db, kind = Customer)
+  refused.Error.Code == "invalid" and cepheus.Get(Customer, b.Ada, b.Db)?.Name == "Ada"
+end
+
+Visit = cepheus.Kind("visit", {Page: cepheus.Text()}, keep = 30)
+
+defn isAKindKept()
+  t = cepheus.Fork(cepheus.Empty, [Visit])?
+  v = cepheus.Insert(Visit, {Page: "/home"}, t)?
+  g = cepheus.Erase(v, t, kind = Visit)?
+  g > 0 and cepheus.Get(Visit, v, t)? == missing
+end
+
 defn isWatchSeesACascade()
   b = books()?
   w = cepheus.Watch(2, (r, p) -> {Where: [[r, OrderLine.Order, b.Order], [r, OrderLine.Price, p]], Give: {Line: r, Price: p}}, b.Db)?

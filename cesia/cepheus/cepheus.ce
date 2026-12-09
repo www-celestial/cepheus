@@ -50,8 +50,13 @@ Money(scale, unique = false, many = false, within = missing) = {Type: "money", S
     each a property to name in a question (Client.City), and the field kind, which the package keeps for itself. The
     property of a field is the kind's name, a slash and the field's: client/City.
 
-      Client = Kind("client", {Name: Text(), City: Text()}) *)
-Kind(name, fields) = kind(name, fields)
+      Client = Kind("client", {Name: Text(), City: Text()})
+
+    keep, a number of days, is the kind's retention: a thing of the kind made more than keep days ago is erased (as
+    Erase with the kind), by the server every hour, its facts gone from the disk at the compaction that follows.
+
+      Visit = Kind("visit", {Page: Text(), At: Date()}, keep = 30) *)
+Kind(name, fields, keep = missing) = kind(name, fields, keep)
 
 (** A database at a Cepheus server, with these kinds declared in it (those it lacks are added, in one group): an Ok of
     the database, to give to every other function, or an Err. The address is cepheus://host:port/database; on the
@@ -338,12 +343,21 @@ List(kind, db) = Find(4, (f, n, s, t) -> {Where: [[f, kind.Name, n], [f, kind.Si
       cepheus.Delete(Client, ada, db, why = "closed")? *)
 Delete(kind, id, db, by = 0, why = "") = delete(db, kind, id, by, why)
 
-(** The key of an owner destroyed: every file sealed with it can no longer be read, on this server's disk and in
-    every copy of its bytes (replicas, backups), and no new file may name it as its owner. It cannot be undone. Needs a
-    token that writes the whole database. An Ok of missing.
+(** Without a kind: the key of an owner destroyed: every file sealed with it can no longer be read, on this server's
+    disk and in every copy of its bytes (replicas, backups), and no new file may name it as its owner. It cannot be
+    undone. Needs a token that writes the whole database. An Ok of missing.
 
-      cepheus.Erase(ada, db)? *)
-Erase(owner, db) = erase(db, owner)
+      cepheus.Erase(ada, db)?
+
+    With a kind: the thing erased, the right to be forgotten. What Delete does (its fields of the kind retracted, the
+    links that name the kind following their onDelete: refuse refuses, cascade deletes and erases the linking things,
+    clear retracts their links), and more: at the next compaction (the next merge, within an hour, or at the server's
+    next start) its facts of the kind leave the history on the disk, in every group up to this one: the journal, the
+    runs, a replica's copy, a Raft cluster's log. The group keeps who, why and when. The server destroys the vault key
+    of each erased thing that owns files. An Ok of the group's number. A backup taken before still holds them.
+
+      cepheus.Erase(ada, db, kind = Client, why = "a request to be forgotten")? *)
+Erase(owner, db, kind = missing, by = 0, why = "") = erase(db, owner, kind, by, why)
 
 (** The empty database, to fork for a test. *)
 Empty = "cepheus.Empty"

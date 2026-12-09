@@ -704,12 +704,18 @@ let search_of c db p =
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Text l when q = Schema.p_search -> Some l | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
+(* the days a property of the database is kept, from the facts of the property thing (a Get) *)
+let keep_of c db p =
+  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+  | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Int d when q = Schema.p_keep -> Some d | _ -> None) f.facts)
+  | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
+
 (* the properties' ids for these names, declaring the missing ones in one write (as Cepheus.declare): the schema is
    read with Open again, and a declaration that lost a race for an id is made again without the ids it tried. Open
    lists the properties only: an id held by a rule (a schema thing too) is found by that conflict, and skipped.
    [links]: (name, link) of link properties that name a kind, declared in the same write (Resolve.link_ops); the kind
    an existing one names is read from its facts. *)
-let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) c name (props : Schema.prop list) =
+let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) c name (props : Schema.prop list) =
   match open_db ~local:false c name with
   | Error e -> Error e
   | Ok db ->
@@ -806,7 +812,31 @@ let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) c n
           | Ok l -> Ok l
           | Error m -> Error { code = "invalid"; message = m }))
     in
-    let lops = match lops, wops, sops with Ok l, Ok w, Ok s -> Ok (l @ w @ s) | (Error e, _, _) | (_, Error e, _) | (_, _, Error e) -> Error e in
+    (* the retentions (by name, in days: cepheus/keep, Cepheus.keep), likewise: a property kept other days changes to
+       these (one-valued); a server older than protocol 12 knows no cepheus/keep *)
+    let kops =
+      match sops with
+      | Error e -> Error e
+      | Ok _ when keeps <> [] && c.spoken < 12 -> Error { code = "invalid"; message = no_erase c.spoken }
+      | Ok _ ->
+        List.fold_left
+          (fun acc (n, d) ->
+            match acc with
+            | Error _ -> acc
+            | Ok l when d < 1 -> ignore l; Error { code = "invalid"; message = Printf.sprintf "%s: a retention is 1 day or more, not %d" n d }
+            | Ok l -> (
+              let p = id_of n in
+              match if fresh p then Ok None else keep_of c db p with
+              | Error e -> Error e
+              | Ok (Some d') when d' = d -> Ok l
+              | Ok old -> Ok (Resolve.Add (p, Schema.p_keep, Int d) :: Resolve.Expect (p, Schema.p_keep, Option.map (fun x -> Value.Int x) old) :: l)))
+          (Ok []) keeps
+    in
+    let lops =
+      match lops, wops, sops, kops with
+      | Ok l, Ok w, Ok s, Ok k -> Ok (l @ w @ s @ List.rev k)
+      | (Error e, _, _, _) | (_, Error e, _, _) | (_, _, Error e, _) | (_, _, _, Error e) -> Error e
+    in
     match lops with
     | Error e -> Error e
     | Ok lops -> (
@@ -817,7 +847,7 @@ let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) c n
         | Ok _ -> ( match open_db c name with Ok db -> Ok (db, List.rev !ids) | Error e -> Error e)
         | Error { code = "conflict"; _ } ->
           let tried = List.filter_map (function Resolve.Expect (p, q, None) when q = Schema.p_name -> Some p | _ -> None) !ops in
-          declare ~avoid:(tried @ avoid) ~links ~withins ~searches c name props
+          declare ~avoid:(tried @ avoid) ~links ~withins ~searches ~keeps c name props
         | Error e -> Error e)
 
 (* ---- live questions ----

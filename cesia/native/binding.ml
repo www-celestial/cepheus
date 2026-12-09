@@ -69,6 +69,7 @@ type kind = {
   fkeys : C.keys;  (* the fields: a thing's map *)
   fields : field array;
   has_many : bool;
+  keep : int option;  (* Kind(name, fields, keep = 30): its things erased past these days (cepheus/keep) *)
 }
 
 (* the kinds, and every field of every kind as a property (the handles "cepheus.property" of patterns) *)
@@ -154,9 +155,15 @@ let kind ctx a =
         | _ -> C.need ctx name "a type of property, as cepheus.Text()" descs.(i))
       names
   in
+  let keep =
+    match if Array.length a > 2 then a.(2) else C.Missing with
+    | C.Missing -> None
+    | C.Int d when d >= 1 -> Some d
+    | v -> C.need ctx name "a number of days, 1 or more, for keep, as Kind(\"visit\", fields, keep = 30)" v
+  in
   let index = kinds.count in
   let k = { kname; index; keys = C.keys (Array.append [| "kind" |] names); fkeys = C.keys names; fields;
-            has_many = Array.exists (fun f -> f.many) fields } in
+            has_many = Array.exists (fun f -> f.many) fields; keep } in
   ignore (add kinds k);
   let base = properties.count in
   Array.iteri (fun i _ -> ignore (add properties (k, i))) fields;
@@ -180,6 +187,9 @@ let withins_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -
 
 (* the searchable fields of a kind: (property's name, language) *)
 let searches_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun l -> f.pname, l) f.search) (Array.to_seq k.fields)))
+
+(* the retention of a kind, on each of its properties: (property's name, days) *)
+let keeps_of (k : kind) = match k.keep with Some d -> Array.to_list (Array.map (fun f -> f.pname, d) k.fields) | None -> []
 
 (* the links of a kind that name a kind: (property's name, link) *)
 let links_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun l -> f.pname, l) f.link) (Array.to_seq k.fields)))
@@ -454,6 +464,7 @@ let connect ctx a =
   let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
   let withins = List.concat_map withins_of (Array.to_list ks) in
   let searches = List.concat_map searches_of (Array.to_list ks) in
+  let keeps = List.concat_map keeps_of (Array.to_list ks) in
   (* the handshake, the declarations (a write: an fsync) and the Opens wait at the server: in a domain of their own,
      the calling fiber parked meanwhile, so that the program's other fibers run (a silent peer holds only this call,
      for the handshake's time) *)
@@ -474,7 +485,7 @@ let connect ctx a =
     let fail code m = Client.close cl; refuse code "%s" m in
     (* declare reads the schema at the server, and opens the database to read it here once it wrote *)
     let cdb =
-      match Client.declare ~links ~withins ~searches cl dbname props with
+      match Client.declare ~links ~withins ~searches ~keeps cl dbname props with
       | Ok (db, _) when db.wants_local -> db
       | Ok _ -> (match Client.open_db cl dbname with Ok d -> d | Error e -> fail e.code e.message)
       | Error e -> fail e.code e.message
@@ -734,16 +745,28 @@ let delete ctx a =
     | rep -> server_error rep "Delete"
   with Refused (code, m) -> failure ctx code m
 
+(* Erase(owner, db): the owner's vault key destroyed. Erase(thing, db, kind): the operation Erase, at the writer (a
+   Delete whose things are erased: their facts of the kind leave the history at the next compaction, and the server
+   destroys the vault key of each that owns files) *)
 let erase ctx a =
   let name = "cepheus.Erase" in
   try
     let d = db_of ctx name a.(0) in
     let owner = int ctx name a.(1) in
-    if owner <= 0 then refuse "invalid" "Erase needs an owner, the id of a thing, not %d: the database's own key is never erased" owner;
-    let conn, cdb = server_of name d in
-    match Conn.call (park ctx) conn (Wire.Erase { db = cdb.handle; owner }) with
-    | Wire.Erased -> C.ok ctx C.Missing
-    | rep -> server_error rep "Erase"
+    match if Array.length a > 2 then a.(2) else C.Missing with
+    | C.Missing -> (
+      if owner <= 0 then refuse "invalid" "Erase needs an owner, the id of a thing, not %d: the database's own key is never erased" owner;
+      let conn, cdb = server_of name d in
+      match Conn.call (park ctx) conn (Wire.Erase { db = cdb.handle; owner }) with
+      | Wire.Erased -> C.ok ctx C.Missing
+      | rep -> server_error rep "Erase")
+    | kv ->
+      let k = kind_of ctx name kv in
+      if owner <= 0 then refuse "invalid" "Erase needs the id of a thing, not %d" owner;
+      ignore (resolve_kind d k);
+      let by = if Array.length a > 3 then int ctx name a.(3) else 0 and why = if Array.length a > 4 then text ctx name a.(4) else "" in
+      let group, _ = commit ctx d ~by ~why [ Resolve.Erase (owner, k.kname) ] in
+      C.ok ctx (Int group)
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Find: a question as data, its variables the handles "cepheus.variable" ---- *)
@@ -1425,7 +1448,18 @@ let fork ctx a =
                 (List.map (fun (n, l) -> id_of n, n, typ_of n, l) searches)
             with
             | Error m -> refuse "invalid" "%s" m
-            | Ok sops -> ops @ lops @ wops @ sops)))
+            | Ok sops ->
+              (* the retentions: kept on a fork as in a database (a fork has no files to expire) *)
+              let kops =
+                List.concat_map
+                  (fun (n, d) ->
+                    let p = id_of n in
+                    let cur = ref None in
+                    Store.iter_values from p Schema.p_keep (fun w -> cur := Some (Store.value from Value.Tint w));
+                    if !cur = Some (Value.Int d) then [] else [ Resolve.Add (p, Schema.p_keep, Int d) ])
+                  (List.concat_map keeps_of (Array.to_list ks))
+              in
+              ops @ lops @ wops @ sops @ kops)))
     in
     let v =
       match declared with
@@ -1820,8 +1854,8 @@ let close ctx a =
 
 let () =
   C.register
-    [ "kind", 2, 2, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 5, insert; "update", 6, 6, update;
+    [ "kind", 2, 3, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 5, insert; "update", 6, 6, update;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
-      "delete", 5, 5, delete; "erase", 2, 2, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
+      "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update ]
