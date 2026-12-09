@@ -1552,6 +1552,28 @@ de `unique`, `to`, `onDelete`, `within` et `search`. `cepheus.Change(changes, db
 connectée. Un programme qui déclare encore l'ancien schéma reçoit un `Err` de code `"invalid"` qui dit ce qu'est devenu
 le nom. [Changer ses données](changes.md) raconte comment se déroule un changement de type, et ses limites.
 
+## Les bases en mémoire et Expire
+
+Une base tenue en mémoire seulement (`memory = true` dans `cluster.toml`, ou `cepheus db add NOM --memory`) se
+connecte et s'écrit comme une autre ; un redémarrage de son serveur la démarre vide ([les bases en
+mémoire](server.md#les-bases-en-mémoire-et-expire)). Ses choses peuvent avoir une durée de vie, en secondes, comme
+l'`EXPIRE` de Redis : donnée à l'insertion, ou plus tard ; une fois passée, la chose disparaît tout de suite de chaque
+réponse (un `Get`, un `Find`, un `Watch`), supprimée comme `Delete` la supprime. Un nombre négatif de secondes
+l'enlève (le `PERSIST` de Redis).
+
+```text
+Session = cepheus.Kind("session", {User: cepheus.Link(to = "user"), Token: cepheus.Text(unique = true)})
+sessions = cepheus.Connect("cepheus://srv1:7400/sessions", [Session], token = sys.Env("CEPHEUS_TOKEN"))?
+s = cepheus.Insert(Session, {User: ada, Token: t}, sessions, expire = 1800)?
+cepheus.Expire(s, 1800, sessions)?   (* vue de nouveau : une autre demi-heure *)
+```
+
+`cepheus.Expire(id, seconds, db)` donne une `Err` de code `"invalid"` sur une base sur le disque (ou un fork),
+`"denied"` pour un token qui ne peut pas écrire toute la base. Un token admin ajoute et supprime des bases pendant
+que le serveur tourne : `cepheus.AddDatabase(name, db, memory = false)` et `cepheus.DropDatabase(name, db, force =
+false)` (`"busy"` tant que d'autres connexions l'ont ouverte, sauf `force`), comme le font `cepheus db add` et `drop`
+([bases ajoutées et supprimées](server.md#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)).
+
 ## Les forks
 
 Un **fork** est une base dans la mémoire du programme qui part d'une autre : il lit et écrit comme une base, avec chaque

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Databases added and dropped while the server runs.** `cepheus db add NAME [--memory]`, `cepheus db drop NAME
+  [--force]`, `cepheus db list` (an admin token; the Admin requests `db add|drop|list`; `Client.add_database`,
+  `Client.drop_database`, `Client.databases`; Cesia's `cepheus.AddDatabase` and `cepheus.DropDatabase`), as
+  PostgreSQL's `CREATE DATABASE` and `DROP DATABASE [WITH (FORCE)]`. `cluster.toml` stays the source at a start; the
+  changes since are kept in the server's catalog `DATA/databases.toml` (0600, forced before the reply). A drop is
+  refused (`busy`) while other connections have the database open, unless forced (they get `unknown_database`); its
+  files are removed. A replica follows its primary's catalog (peer protocol 5, `Catalog`); in a Raft cluster a change
+  is an entry of the log (kind 5) applied by every server in order, as etcd and CockroachDB change their ranges, and
+  a copy of the databases carries the catalog; a follower sends the request on to the leader
+  ([the server](docs/book/server.md#databases-added-and-dropped-while-the-server-runs)).
+- **Memory databases and `Expire`.** `memory = true` in a `[[database]]`, or `cepheus db add NAME --memory`: the
+  same engine on a disk held in memory, the same writes and questions, no file, no backup, no local reader, empty at
+  each start (in a Raft cluster, the leader's alone, empty at a new leader). A thing's time to live (wire protocol 13,
+  a Write's `expire` after its operations): `Client.expire`, `Client.write ~expire`, Cesia's `cepheus.Expire(id,
+  seconds, db)` and `Insert(..., expire = seconds)`; a negative time takes it away. Gone from every answer at once
+  (deleted before a request on the database: Redis's lazy expiry), swept ten times a second (Redis's active expiry);
+  `invalid` on a database on the disk. `cepheus status`: `database.NAME.memory`, `.memory_bytes`, `.expiring`
+  ([memory databases](docs/book/server.md#memory-databases-and-expire)). A program of protocol 13 speaks 12 to an
+  older server and refuses a write with a time to live before it is sent.
+
 - **Changing your data while the database serves**: `Rename` (one group: the property keeps its id and its facts),
   `Migrate` (another type, cardinality or unique flag: a new property filled in groups while the writes go on, a
   thing written meanwhile converted again, both readable until the switch, one group), `Drop` (retired at once, its

@@ -195,6 +195,14 @@ cepheus replicate PEER --config FILE     this server, stopped, becomes a replica
                                          (DATA/cepheus.role; [a replica](#a-replica))
 cepheus promote [--force] --config FILE  the running replica becomes a primary; an admin token in CEPHEUS_TOKEN;
                                          --force without its primary's handover
+cepheus db add NAME [--memory] --config FILE
+                                         a database added to the running server, on the disk or held in memory only;
+                                         an admin token in CEPHEUS_TOKEN ([databases added and dropped while the
+                                         server runs](#databases-added-and-dropped-while-the-server-runs))
+cepheus db drop NAME [--force] --config FILE
+                                         a database dropped from the running server, its files removed; refused while
+                                         other connections have it open, unless --force
+cepheus db list --config FILE            the databases the running server holds
 cepheus import DB FILE --kind KIND [--map COL=FIELD]... [--link FIELD=KIND/KEY|id]... [--skip-bad] [--upsert] --config FILE
                                          the things of FILE (CSV or JSON lines), checked whole, then written; a token
                                          that writes DB in CEPHEUS_TOKEN ([import and export](operations.md#import-and-export))
@@ -320,6 +328,43 @@ keep = 30)`, `Cepheus.keep`) and made before are erased, in groups of a thousand
 KIND"`), and the log says how many. A replica, and a Raft follower, leave it to the primary or the leader, whose groups
 they apply. `cepheus compact DIR` does both at once on a database no server holds; `cepheus erase DIR THING KIND`
 erases a thing there ([commands](#commands)).
+
+### Databases added and dropped while the server runs
+
+`cepheus db add NAME` makes a database while the server serves, `cepheus db drop NAME` removes one, `cepheus db list`
+names them: an admin token in `CEPHEUS_TOKEN`; over the protocol, the Admin requests `db add NAME [memory]`, `db drop
+NAME [force]` and `db list`; `Client.add_database`, `Client.drop_database` and `Client.databases` in OCaml,
+`cepheus.AddDatabase` and `cepheus.DropDatabase` in Cesia. They are PostgreSQL's `CREATE DATABASE` and `DROP DATABASE
+[WITH (FORCE)]`:
+
+- **Where it is kept.** `cluster.toml` stays the source at a start; what was added or dropped since is in the server's
+  catalog, `DATA/databases.toml` (mode 0600; written beside, forced, renamed and its folder forced before the change
+  is answered; as PostgreSQL keeps its databases in the catalog `pg_database`, beside its configuration files): a
+  `[[database]]` for each database added (its name, `memory`, its id), a `[[dropped]]` for each name dropped. At a
+  start the server holds the databases of `cluster.toml` less those dropped, then those added. A database of
+  `cluster.toml` that was dropped stays dropped until it is added again (a new, empty database); a name declared in
+  `cluster.toml` with another `memory` than the catalog's stops the start, saying so.
+- **An add.** The name is of lower-case letters, digits, `_` and `-`, 64 at most (`invalid` otherwise); a name the
+  server holds is `exists`, and so is a folder of that name in the data folder that no database of the server owns
+  (move it away first). The database is made and opened as at a start, and the tokens' rights are read again: a token
+  that names it reaches it at its next Open, without a restart (a token may name a database before it exists: `cepheus
+  token add app --database tenant42=write`). The reply: `database`, `index`, `memory`, and in a Raft cluster
+  `raft.index`.
+- **A drop.** Refused (`busy`, saying how many) while another connection has the database open; with `--force`
+  (`force`) it is dropped all the same, and those connections get `unknown_database` ("database N was dropped") at
+  their next request on it, a write in flight there answered `closed`. Its watches end, its writer stops, its folder
+  `DATA/NAME` is removed, its frames in the commit buffer let go. The server's last database is not dropped.
+- **A replica** follows its primary's catalog: it asks for it every second (peer protocol 5, `Catalog`), opens what the
+  primary added (copied and followed as any database) and drops what it dropped, its folder removed. `cepheus db add`
+  on a replica is `read_only`, with the primary's address.
+- **A Raft cluster.** The change is an entry of the log (kind 5: add or drop, memory or not, the name), applied by
+  every server in the log's order, as etcd and CockroachDB add and remove their ranges through their Raft logs; a
+  member that does not lead sends the request on to the leader (`moved`, which `cepheus db` and the clients follow).
+  The database's id is made from the cluster's id, the name and the entry's index, the same on every server: a name
+  dropped and added again is another database, and the frames of the log that name a dropped one are skipped. A
+  server that starts applies the entries of its log that its catalog does not hold yet; a copy of the databases
+  ([below](#a-server-behind-the-logs-start-a-copy-of-the-databases)) carries the catalog.
+- `cepheus db list`: a line a database, `db.NAME: disk|memory, index I, group G, open on N connections`.
 
 ## Many databases, one fsync: the commit buffer
 
@@ -464,13 +509,13 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | request body | reply body |
 |---|---|---|
-| 1 Hello | version varint (1 to 12), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; then the server's place ([failover](#failover-what-a-program-sees)): the members of a Raft cluster (a count, then each address for programs; 0 elsewhere), its role (0 it takes writes, 1 a replica, 2 a Raft member that does not lead now), where writes go (an address for programs, or empty), the addresses of the cluster's other servers. An older client skips these bytes. A second Hello on a connection is `invalid` (its token stays the first's) |
+| 1 Hello | version varint (1 to 13), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; then the server's place ([failover](#failover-what-a-program-sees)): the members of a Raft cluster (a count, then each address for programs; 0 elsewhere), its role (0 it takes writes, 1 a replica, 2 a Raft member that does not lead now), where writes go (an address for programs, or empty), the addresses of the cluster's other servers. An older client skips these bytes. A second Hello on a connection is `invalid` (its token stays the first's) |
 | 2 Open | database name | Opened: handle, newest group, the properties (id, name, type code, many, unique); past the frame limit, in frames of about 1 MiB of properties, all but the last with `more`, each with its handle, group and count |
 | 3 Get | handle, thing | Facts: the view's group, count, (property, value)...; past the frame limit, in frames of about 1 MiB of facts, all but the last with `more`, each with its group and count |
 | 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9; 10 Match: its score's variable (zigzag, -1 for none), its thing's variable, a count of fields, each a property and its weight (the float's 8 bytes), the query (a text), from version 11), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
-| 5 Write | handle, serial, floor, by (zigzag), why, count, operations | Receipt: the group, count, (new thing's temporary id, its id)... |
+| 5 Write | handle, serial, floor, by (zigzag), why, count, operations; from version 13, only when it has some, the times to live: a count, then each thing and seconds (zigzag; [Expire](#memory-databases-and-expire)) | Receipt: the group, count, (new thing's temporary id, its id)... |
 | 6 Ping | any bytes | Pong: the same bytes |
-| 7 Admin | "status" | Status: count, (key, value)... |
+| 7 Admin | "status"; "db add NAME", "db add NAME memory", "db drop NAME", "db drop NAME force", "db list" (an admin token; [databases added and dropped](#databases-added-and-dropped-while-the-server-runs)) | Status: count, (key, value)... |
 | 8 Follow | handle (over the Unix socket only) | Start: the database's id, the visibility number, count, (lo, hi) of each run, newest first; the descriptors of `visible` and of each run ride on its first byte. The connection is then the database's follow stream ([local reads](#local-reads-g15)) |
 | 11 Watch | handle, question, select, from (the group of the answer the program holds; 0: none), then its operators, Sort and Limit as Find codes them, when it has some (no After; Sort and Limit from version 5), and the time of its first answer as Find's (version 6) | pushes on the Watch's id until Unwatch or an error ([live questions](#live-questions-watch)) |
 | 12 Unwatch | the Watch's id | Unwatched |
@@ -505,7 +550,9 @@ On a follow stream the server pushes (request id 0):
   group's first row; 1 `Rank`, the keys of Sort it ranks by and a byte 1 for dense; 2 `Prev`, a column and `back`); each
   window's column comes after its rows' own, in that order ([windows](cesia.md#windows-running-rank-prev-each)). At
   most 64 windows and 64 columns of Each; an `Over` of an `Over` is refused when it is read.
-- **Versions.** Version 12 adds the operation Erase (tag 6, below) and the retention of a kind (the fact
+- **Versions.** Version 13 adds the times to live of a Write (`Expire`, after its operations) and nothing else: a
+  program of version 13 connects to a server of 12 in 12, and a write with a time to live is refused in the program
+  (`invalid`: it needs a server of protocol 13) before it is sent. Version 12 adds the operation Erase (tag 6, below) and the retention of a kind (the fact
   `cepheus/keep`, property 12, a write as any) and nothing else: a program of version 12 connects to a server of 11 in
   11, and a group with an Erase or a fact of property 12 (a `Connect` with a kind kept so many days) is refused in the
   program (`invalid`: "this server speaks protocol 11: Erase and the retention of a kind (keep) need a server of
@@ -674,7 +721,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 |---|---|---|
 | `auth` | Hello with an unknown token; a request before Hello; a token removed since | check the token; the connection closes |
 | `denied` | the token lacks the right for this database or operation; a session of another token | a token with the right |
-| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 12) | a library connects again in the version before; else a server and a library of the same release |
+| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 13) | a library connects again in the version before; else a server and a library of the same release |
 | `too_large` | a frame over 16 MiB (the connection closes); a question past the server's work budget, or an answer it would hold past its cells (a Find with Sort or aggregates, a watch's first answer); a Watch past the watches of a connection or of the server ([limits](limits.md#questions)) | write in smaller groups; ask a narrower question, or pages; unwatch first |
 | `unknown_database` | a name or handle the server does not hold | declare it in cluster.toml |
 | `stopping` | the server is stopping | connect again: the library does |
@@ -1502,11 +1549,12 @@ elects a leader again as soon as one sound server knows their marks committed, w
 the others too. It stays without a leader only when no sound server does (entries a damaged majority alone held): the
 operator then restores the damaged servers ([backups](production.md#backups)).
 
-### The peer protocol, version 4
+### The peer protocol, version 5
 
-On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 4; a peer of version 2 or 3 is
+On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 5; a peer of version 2 to 4 is
 taken (a rolling upgrade: a server refused with `version` tries again saying one less, and is never sent what a later
-version adds; version 4 adds the vault's files of a replica ([above](#the-vaults-files-on-a-replica)), which a Raft
+version adds; version 5 adds `Catalog` (kind 34: a replica asks for its primary's `DATA/databases.toml`, [databases
+added and dropped](#databases-added-and-dropped-while-the-server-runs)); version 4 adds the vault's files of a replica ([above](#the-vaults-files-on-a-replica)), which a Raft
 cluster does not use: its files go through its log; a follower of version 2 behind the leader's start stays behind, as before), one of version 1 is refused with
 `version`. `Raft` (kind 27) turns a connection into a stream of Raft's messages, one way, from the
 certificate's peer, each a frame of kind 28 (id 0): `Pre_vote` and `Vote` (a term, the asker's last index and term),
@@ -1516,7 +1564,8 @@ the newest index held forced, or refused and where to try again). Version 3 adds
 log start, its term, the commit index, the floor), `Ask` and `State` (a fresh server's question and a peer's term,
 last index and freshness), `Timeout_now` (a term) and `Vote_now` (as `Vote`), `Fetch_entries` (an index) and `Entries`
 (as an Append's entries, all committed), and `Copy` (kind 29: a copy of the databases, its frames `Begin` with the
-index, its term, the bytes and the databases, `File` with a database, a path and a size, `Bytes`, `End`). Each server keeps one connection to each other
+index, its term, the bytes and the databases, then the source's catalog when it has one, `File` with a database, a
+path and a size, `Bytes`, `End`). Each server keeps one connection to each other
 server for what it sends; replies come back on the other's. A message older than an election timeout in a sender's
 queue is dropped (Raft sends again what matters).
 
@@ -2039,6 +2088,40 @@ Raw numbers and scripts: the job's measurement files (not in the repository) wer
 `pgbench` commands above; `sbench.exe` prints one number a run (`ping`, `get ADDR FACTS DEPTH N`, `clients`, `write`,
 `q`, `hs`).
 
+## Memory databases and Expire
+
+A database held in memory only: `memory = true` in its `[[database]]` of `cluster.toml`, or `cepheus db add NAME
+--memory`. It is for what a restart may lose: sessions, counters, idempotency keys.
+
+```toml norun
+[[database]]
+name = "sessions"
+memory = true
+```
+
+- **The same database.** The same engine, on a disk held in memory (`Mem_disk`): the same writes, questions, watches,
+  rules and checks, the same groups and receipts; its journal keeps nothing once its groups are merged, its runs are
+  merged as on a disk. Nothing of it reaches the disk: no folder, no commit buffer, no backup (`cepheus backup` leaves
+  it out), no local reader (`Follow` is `denied`), no vault file (`Put` and `Load` are `invalid`).
+- **Empty at each start.** A restart starts it empty, its declarations too (a program declares its kinds at each
+  Connect, so the first program declares them again). In a Raft cluster it is the leader's alone: its writes do not go
+  through the log, and a server that becomes the leader holds it empty, as after a restart. A replica sends its
+  programs to its primary for it (`not_leader` with the primary's address, which a client given every server's
+  address follows).
+- **Expire.** A thing's time to live, in seconds from its write's commit: `Client.expire c db thing seconds`, or
+  `Client.write ~expire:[ thing, seconds ]` for the things of a write (a new one by its negative number); in Cesia
+  `cepheus.Expire(id, seconds, db)` and `cepheus.Insert(kind, fields, db, expire = seconds)`. A new time replaces the
+  old; a negative number of seconds takes it away (Redis's `PERSIST`). Once past, the thing is deleted as by `Delete`
+  of each of its kinds (the links that name the kind followed), in a group whose `why` is `cepheus: expire`. It is gone
+  at once from every answer: before a request on the database, the server deletes the things that are due (Redis's
+  lazy expiry); and they are swept in the background ten times a second, 1,000 a group, when nothing asks (Redis's
+  active expiry, at its default `hz` of 10). `invalid` on a database on the disk, or past a hundred years; a token that
+  writes the database.
+- `cepheus status`: `database.NAME.memory` (true), `.memory_bytes` (the bytes its runs and journal hold),
+  `.expiring` (its things with a time to live), its merges.
+- Wire protocol 13: a Write's times to live come after its operations, a count, then each thing and its seconds
+  (zigzag), only when it has some ([requests and replies](#requests-and-replies)).
+
 ## What it does not do yet
 
 - Find gathers its answer's index words before it sends them (above); forks are not on the wire yet.
@@ -2057,7 +2140,8 @@ buffer](#many-databases-one-fsync-the-commit-buffer)); a replica that follows it
 servers that elect a leader and confirm writes on a majority, with a copy of the databases for a server behind the
 log's start, groups in pieces, the vault's files, the handover at a clean stop and repair by any peer
 ([above](#a-cluster-of-three-raft)); `Incr`, a counter
-raised in its group ([groups](concepts.md#groups-a-write-is-a-transaction)). Not built: what the list above names,
-and databases held in memory only, with `Expire`. The OCaml library still opens a database directory in its own
+raised in its group ([groups](concepts.md#groups-a-write-is-a-transaction)); databases added and dropped while the
+server runs ([above](#databases-added-and-dropped-while-the-server-runs)); databases held in memory only, with
+`Expire` ([above](#memory-databases-and-expire)). Not built: what the list above names. The OCaml library still opens a database directory in its own
 process (`Cepheus.open_`): it is the engine the server runs, and what its tests and benchmarks drive; programs, in
 Cesia, go through the server.

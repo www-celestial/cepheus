@@ -35,7 +35,8 @@ sudo cepheus cluster init prod --dir /etc/cepheus --host db1.example.com --host 
 ```
 
 `cluster init` écrit un `cluster.toml` pour un portable ; sur un serveur, changez `[clients]` et `[storage]`, et nommez
-vos bases de données (une base déclarée ici est créée au démarrage suivant) :
+vos bases de données (une base déclarée ici est créée au démarrage suivant ; une base ajoutée pendant que le serveur
+tourne, avec `cepheus db add`, est gardée dans le catalogue du serveur `DATA/databases.toml`, plus bas) :
 
 ```toml norun
 [clients]
@@ -73,6 +74,24 @@ sudo -u cepheus sh -c 'umask 077; cepheus token add ops --admin --config /etc/ce
 cepheus: token shop-web added to /etc/cepheus/tokens.toml; it is shown only now
 cepheus: token ops added to /etc/cepheus/tokens.toml; it is shown only now
 ```
+
+Une base par client, créée pendant que le serveur sert, et supprimée avec ses fichiers (un token admin ; `CREATE
+DATABASE` et `DROP DATABASE` de PostgreSQL) ; une base tenue en mémoire seulement, pour les sessions, qu'un redémarrage
+vide ([les bases en mémoire](server.md#les-bases-en-mémoire-et-expire)) :
+
+```sh
+export CEPHEUS_TOKEN=$(sudo cat /etc/cepheus/ops.token)
+cepheus db add tenant42 --config /etc/cepheus/cluster.toml
+cepheus db add sessions --memory --config /etc/cepheus/cluster.toml
+cepheus db list --config /etc/cepheus/cluster.toml
+cepheus db drop tenant42 --config /etc/cepheus/cluster.toml
+```
+
+Les bases ajoutées sont gardées dans `/var/lib/cepheus/databases.toml` (le catalogue, 0600) : sauvegardez-le avec le
+dossier des données, et gardez dans `cluster.toml` celles que chaque démarrage doit avoir. Une suppression est
+refusée tant qu'un programme a la base ouverte (`busy`) ; `--force` en coupe ces programmes. Une replica et les
+serveurs d'un cluster Raft prennent le changement de leur primary ou de leur log ([bases ajoutées et
+supprimées](server.md#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)).
 
 Un programme de cette machine n'atteint le socket que si son utilisateur est dans le groupe `cepheus` (`sudo usermod -aG cepheus
 USER`) ; son token reste nécessaire ([qui peut atteindre le socket](server.md#qui-peut-atteindre-le-socket)). Les programmes
@@ -123,7 +142,8 @@ WantedBy=multi-user.target
   processus désigne un fichier ou un socket ouvert), et les fichiers des bases aussi ([cluster.toml](server.md#clustertoml)) ;
   montez les deux ensemble.
 - `MemoryMax` au-dessus du `cache` de `cluster.toml` et des changements depuis le dernier merge
-  ([mémoire](operations.md#la-mémoire)).
+  ([mémoire](operations.md#la-mémoire)), et au-dessus de ce que tiennent les bases en mémoire
+  (`database.NAME.memory_bytes`).
 
 ```sh
 sudo systemctl daemon-reload
@@ -164,7 +184,10 @@ copie de la base tenue à jour sur une autre machine), elle ne coûte rien au pr
 écritures) et tient les groupes que tenait la replica : avec un primary et une replica, sauvegardez la replica.
 Son vault tient chaque fichier que nomment ses groupes (elle les tire avant de les appliquer : [le
 serveur](server.md#les-fichiers-du-vault-sur-une-replica)), si bien que sa sauvegarde tient les octets des fichiers avec
-les faits qui les citent ; gardez `vault.key` (celui du primary, copié sur la replica) à part.
+les faits qui les citent ; gardez `vault.key` (celui du primary, copié sur la replica) à part. Les bases sont celles
+que nomment `cluster.toml` et le catalogue `DATA/databases.toml` (ajoutées pendant que le serveur tournait, moins
+celles supprimées) ; une base en mémoire n'a rien à copier et est laissée de côté ; copiez `databases.toml` avec les
+sauvegardes.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus
@@ -439,6 +462,7 @@ database.shop.write_samples: 571
 | `database.NAME.replica.files_copied`, `.files_skipped`, `.files` | sur une replica : les records du vault tirés du primary, les fichiers qu'il n'a pas pu donner (manquants ou abîmés chez lui, ou effacés), et, tant que les fichiers attendent, pourquoi ([les fichiers du vault sur une replica](server.md#les-fichiers-du-vault-sur-une-replica)) | `.files` présent : copiez le `vault.key` du primary à côté du `cluster.toml` de la replica (0600) ; `.files_skipped` qui monte : `cepheus verify` sur le primary |
 | `database.NAME.group` | son groupe durable le plus récent | immobile alors que des programmes écrivent : leurs écritures échouent ; lisez leurs erreurs et le log |
 | `database.NAME.facts` | les faits de son état le plus récent | la croissance, pour le disque et la mémoire |
+| `database.NAME.memory`, `.memory_bytes`, `.expiring` | une base en mémoire ([les bases en mémoire](server.md#les-bases-en-mémoire-et-expire)) : les octets que tiennent ses runs et son journal en mémoire, et ses choses qui ont une durée de vie | `.memory_bytes` à côté de la mémoire de la machine ; `.expiring` qui ne fait que monter : le balayage ne suit pas, ou les durées sont trop longues |
 | `database.NAME.resent` | les écritures répondues de nouveau depuis la table des sessions : envoyées de nouveau après une connexion coupée, appliquées une seule fois ([G14](server.md#écritures-appliquées-une-seule-fois-les-sessions-g14)) | une hausse régulière : des connexions se coupent (le réseau, `idle_timeout`, des redémarrages) |
 | `database.NAME.followers` | les programmes de cette machine qui lisent dans leur propre mémoire ([lectures locales](server.md#lectures-locales-g15)) | moins que les programmes qui devraient le faire |
 | `database.NAME.frames`, `.follow_ns_a_frame` | les frames publiées, et le temps moyen du serveur par frame pour les publier aux lecteurs locaux, en nanosecondes | un temps qui grandit avec `followers` |

@@ -219,6 +219,13 @@ cepheus replicate PEER --config FILE     this server, stopped, becomes a replica
                                          (DATA/cepheus.role; [a replica](#a-replica))
 cepheus promote [--force] --config FILE  the running replica becomes a primary; an admin token in CEPHEUS_TOKEN;
                                          --force without its primary's handover
+cepheus db add NAME [--memory] --config FILE
+                                         a database added to the running server, on the disk or held in memory only;
+                                         an admin token in CEPHEUS_TOKEN
+cepheus db drop NAME [--force] --config FILE
+                                         a database dropped from the running server, its files removed; refused while
+                                         other connections have it open, unless --force
+cepheus db list --config FILE            the databases the running server holds
 cepheus import DB FILE --kind KIND [--map COL=FIELD]... [--link FIELD=KIND/KEY|id]... [--skip-bad] [--upsert] --config FILE
                                          the things of FILE (CSV or JSON lines), checked whole, then written; a token
                                          that writes DB in CEPHEUS_TOKEN ([import and export](operations.md#import-and-export))
@@ -354,6 +361,44 @@ fields, keep = 30)`, `Cepheus.keep`) et faites avant sont effacées, par groupes
 KIND"`), et le log dit combien. Un replica, et un follower Raft, le laissent au primary ou au leader, dont ils
 appliquent les groupes. `cepheus compact DIR` fait les deux d'un coup sur une base qu'aucun serveur ne tient ;
 `cepheus erase DIR THING KIND` y efface une chose ([les commandes](#les-commandes)).
+
+### Des bases ajoutées et supprimées pendant que le serveur tourne
+
+`cepheus db add NOM` crée une base pendant que le serveur sert, `cepheus db drop NOM` en supprime une, `cepheus db
+list` les nomme : un token admin dans `CEPHEUS_TOKEN` ; par le protocole, les requêtes Admin `db add NOM [memory]`,
+`db drop NOM [force]` et `db list` ; `Client.add_database`, `Client.drop_database` et `Client.databases` en OCaml,
+`cepheus.AddDatabase` et `cepheus.DropDatabase` en Cesia. Ce sont `CREATE DATABASE` et `DROP DATABASE [WITH (FORCE)]`
+de PostgreSQL :
+
+- **Où c'est gardé.** `cluster.toml` reste la source au démarrage ; ce qui a été ajouté ou supprimé depuis est dans
+  le catalogue du serveur, `DATA/databases.toml` (mode 0600 ; écrit à côté, forcé, renommé et son dossier forcé avant
+  la réponse ; comme PostgreSQL garde ses bases dans le catalogue `pg_database`, à côté de ses fichiers de
+  configuration) : un `[[database]]` par base ajoutée (son nom, `memory`, son id), un `[[dropped]]` par nom supprimé.
+  Au démarrage, le serveur tient les bases de `cluster.toml` moins celles supprimées, puis celles ajoutées. Une base de
+  `cluster.toml` supprimée le reste jusqu'à ce qu'on l'ajoute de nouveau (une base nouvelle, vide) ; un nom déclaré
+  dans `cluster.toml` avec un autre `memory` que celui du catalogue arrête le démarrage, en le disant.
+- **Un ajout.** Le nom est fait de minuscules, de chiffres, de `_` et de `-`, 64 au plus (`invalid` sinon) ; un nom
+  que le serveur tient est `exists`, de même qu'un dossier de ce nom dans le dossier des données qu'aucune base du
+  serveur ne possède (déplacez-le d'abord). La base est créée et ouverte comme au démarrage, et les droits des tokens
+  sont relus : un token qui la nomme l'atteint à son prochain Open, sans redémarrage (un token peut nommer une base
+  avant qu'elle existe : `cepheus token add app --database tenant42=write`). La réponse : `database`, `index`,
+  `memory`, et dans un cluster Raft `raft.index`.
+- **Une suppression.** Refusée (`busy`, en disant combien) tant qu'une autre connexion a la base ouverte ; avec
+  `--force` (`force`) elle est supprimée quand même, et ces connexions reçoivent `unknown_database` ("database N was
+  dropped") à leur prochaine requête sur elle, une écriture en cours y reçoit `closed`. Ses watches finissent, son
+  writer s'arrête, son dossier `DATA/NOM` est supprimé, ses frames dans le commit buffer sont lâchées. La dernière base
+  du serveur n'est pas supprimée.
+- **Une replica** suit le catalogue de son primary : elle le demande chaque seconde (protocole des peers 5,
+  `Catalog`), ouvre ce que le primary a ajouté (copié et suivi comme toute base) et supprime ce qu'il a supprimé, son
+  dossier avec. `cepheus db add` sur une replica est `read_only`, avec l'adresse du primary.
+- **Un cluster Raft.** Le changement est une entrée du log (kind 5 : ajout ou suppression, en mémoire ou non, le nom),
+  appliquée par chaque serveur dans l'ordre du log, comme etcd et CockroachDB ajoutent et retirent leurs ranges par
+  leurs logs Raft ; un membre qui ne dirige pas renvoie la requête au leader (`moved`, que suivent `cepheus db` et les
+  clients). L'id de la base est fait de l'id du cluster, du nom et de l'index de l'entrée, le même sur chaque serveur :
+  un nom supprimé puis ajouté de nouveau est une autre base, et les frames du log qui nomment une base supprimée sont
+  sautées. Un serveur qui démarre applique les entrées de son log que son catalogue ne tient pas encore ; une copie des
+  bases ([plus bas](#un-serveur-en-retard-sur-le-début-du-log--une-copie-des-bases)) emporte le catalogue.
+- `cepheus db list` : une ligne par base, `db.NOM: disk|memory, index I, group G, open on N connections`.
 
 ## Plusieurs bases, un seul fsync : le commit buffer
 
@@ -514,13 +559,13 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | corps de la requête | corps de la réponse |
 |---|---|---|
-| 1 Hello | la version en varint (1 à 12), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
+| 1 Hello | la version en varint (1 à 13), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
 | 2 Open | le nom de la base | Opened : le handle (le numéro de la base ouverte sur cette connexion), le groupe le plus récent, les propriétés (id, nom, code du type, many, unique) ; au-delà de la limite des frames, en frames d'environ 1 MiB de propriétés, toutes sauf la dernière avec `more`, chacune avec son handle, son groupe et son nombre |
 | 3 Get | handle, chose | Facts : le groupe de la vue, le nombre, (propriété, valeur)... ; au-delà de la limite des frames, en frames d'environ 1 MiB de faits, toutes sauf la dernière avec `more`, chacune avec son groupe et son nombre |
 | 4 Find | handle, question, select, puis, seulement quand la question en a, ses opérateurs et son ordre : un octet 1, ses opérateurs (un nombre, puis chacun : 0 un pattern, 1 un range, 2 In : variable, nombre, valeurs, 3 Not : nombre, éléments, 4 Or : nombre d'alternatives, chacune un nombre et ses éléments, 5 Prefix : variable, texte, 6 Less : deux variables, 7 LessOrEqual : deux variables, 8 Optional : un pattern, depuis la version 7 ; 9 Trunc : sa variable, la variable de la date, l'unité et le fuseau (deux textes), depuis la version 9 ; 10 Match : la variable de son score (en zigzag, -1 pour aucune), la variable de sa chose, un nombre de champs, chacun une propriété et son poids (les 8 octets du float), la requête (un texte), depuis la version 11), Sort (un nombre, puis la colonne de chaque clé et un octet 1 quand elle est décroissante), Limit (0 : aucune), After (un octet 0, ou 1, un nombre et les valeurs) ; puis, depuis la version 6 et seulement quand le programme en donne un, le temps de la question en millisecondes (de 1 à une semaine ; l'ordre est alors envoyé, vide s'il le faut) | Rows (en frames d'environ 1 MiB, toutes sauf la dernière avec `more` ; un Give sans Sort qui dépasse les cellules que le serveur tient, lignes fois colonnes, est envoyé à mesure que ses lignes sont trouvées, aucune n'est tenue) : le groupe de la vue, les colonnes, le nombre, les valeurs ligne par ligne ; une cellule qu'un Optional a laissée sans valeur est le link $-2^{62}$, qu'aucune chose n'a (une valeur des lignes seulement) |
-| 5 Write | handle, serial, floor, by (zigzag), why, nombre, opérations | Receipt : le groupe, le nombre, (id temporaire de la nouvelle chose, son id)... |
+| 5 Write | handle, serial, floor, by (zigzag), why, nombre, opérations ; depuis la version 13, seulement quand il en a, les durées de vie : un nombre, puis chaque chose et ses secondes (zigzag ; [Expire](#les-bases-en-mémoire-et-expire)) | Receipt : le groupe, le nombre, (id temporaire de la nouvelle chose, son id)... |
 | 6 Ping | des octets quelconques | Pong : les mêmes octets |
-| 7 Admin | "status" | Status : le nombre, (clé, valeur)... |
+| 7 Admin | "status" ; "db add NOM", "db add NOM memory", "db drop NOM", "db drop NOM force", "db list" (un token admin ; [bases ajoutées et supprimées](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) | Status : le nombre, (clé, valeur)... |
 | 8 Follow | handle (sur le Unix socket seulement) | Start : l'id de la base, le numéro de visibilité, le nombre, (lo, hi) de chaque run, du plus récent au plus ancien ; les descriptors de `visible` et de chaque run voyagent avec son premier octet. La connexion est alors le follow stream de la base ([lectures locales](#lectures-locales-g15)) |
 | 11 Watch | handle, question, select, from (le groupe de la réponse que tient le programme ; 0 : aucune), puis ses opérateurs, Sort et Limit tels que Find les code, quand il en a (pas d'After ; Sort et Limit depuis la version 5), et le temps de sa première réponse comme celui de Find (version 6) | des pushes (des messages que le serveur envoie sans qu'on les lui demande) sur l'id du Watch, jusqu'à Unwatch ou une erreur ([questions vivantes](#les-questions-vivantes-watch)) |
 | 12 Unwatch | l'id du Watch | Unwatched |
@@ -558,7 +603,9 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   et un octet 1 pour dense ; 2 `Prev`, une colonne et `back`) ; la colonne de chaque fenêtre vient après celles de ses
   lignes, dans cet ordre ([les fenêtres](cesia.md#les-fenêtres--running-rank-prev-each)). Au plus 64 fenêtres et 64
   colonnes d'Each ; un `Over` d'un `Over` est refusé à la lecture.
-- **Les versions.** La version 12 ajoute l'opération Erase (le tag 6, plus bas) et la rétention d'un kind (le fait
+- **Les versions.** La version 13 ajoute les durées de vie d'un Write (`Expire`, après ses opérations) et rien
+  d'autre : un programme de version 13 se connecte à un serveur de 12 en 12, et une écriture avec une durée de vie est
+  refusée dans le programme (`invalid` : elle demande un serveur du protocole 13) avant d'être envoyée. La version 12 ajoute l'opération Erase (le tag 6, plus bas) et la rétention d'un kind (le fait
   `cepheus/keep`, la propriété 12, une écriture comme une autre) et rien d'autre : un programme de version 12 se
   connecte à un serveur de 11 en 11, et un groupe avec un Erase ou un fait de la propriété 12 (un `Connect` avec un
   kind gardé tant de jours) est refusé dans le programme (`invalid` : "this server speaks protocol 11: Erase and the
@@ -747,7 +794,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 |---|---|---|
 | `auth` | Hello avec un token inconnu ; une requête avant Hello ; un token retiré depuis | vérifier le token ; la connexion se ferme |
 | `denied` | il manque au token le droit pour cette base ou cette opération ; une session d'un autre token | un token qui a ce droit |
-| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 12) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
+| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 13) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
 | `too_large` | une frame de plus de 16 MiB (la connexion se ferme) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
@@ -1680,11 +1727,13 @@ interrogeant aussi les autres. Il reste sans leader seulement quand aucun serveu
 seule une majorité abîmée tenait) : l'opérateur restaure alors les serveurs abîmés
 ([sauvegardes](production.md#les-sauvegardes)).
 
-### Le protocole des peers, version 4
+### Le protocole des peers, version 5
 
-Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 4 ; un peer de version 2 ou 3
+Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 5 ; un peer de version 2 à 4
 est accepté (une mise à jour serveur par serveur : un serveur refusé avec `version` réessaie en disant un de moins, et
-on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 4 ajoute les fichiers du vault d'une replica
+on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 5 ajoute `Catalog` (kind 34 : une replica
+demande le `DATA/databases.toml` de son primary, [bases ajoutées et
+supprimées](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) ; la version 4 ajoute les fichiers du vault d'une replica
 ([plus haut](#les-fichiers-du-vault-sur-une-replica)), dont un cluster Raft ne se sert pas : ses fichiers passent par
 son log ; un follower de version 2 en retard sur le début du leader reste en retard,
 comme avant), un peer de version 1 est refusé avec `version`. `Raft` (kind 27) fait d'une connexion un flux de messages de Raft, dans un seul sens, venant du
@@ -1696,7 +1745,7 @@ La version 3 ajoute `Snap` (l'index qui précède le début du log du leader, so
 `Ask` et `State` (la question d'un serveur frais et le term, le dernier index et la fraîcheur d'un peer),
 `Timeout_now` (un term) et `Vote_now` (comme `Vote`), `Fetch_entries` (un index) et `Entries` (comme les entrées d'un
 Append, toutes committed), et `Copy` (kind 29 : une copie des bases, ses frames `Begin` avec l'index, son term, les
-octets et les bases, `File` avec une base, un chemin et une taille, `Bytes`, `End`).
+octets et les bases, puis le catalogue de la source quand elle en a un, `File` avec une base, un chemin et une taille, `Bytes`, `End`).
 Chaque serveur garde une connexion vers chaque autre serveur pour ce qu'il envoie ; les réponses reviennent sur celle
 de l'autre. Un message plus vieux qu'un election timeout dans la file d'un expéditeur est abandonné (Raft renvoie ce
 qui compte).
@@ -2287,6 +2336,42 @@ Les nombres bruts et les scripts : les fichiers de mesure de ce travail (pas dan
 `sbench.exe` et les commandes `pgbench` ci-dessus ; `sbench.exe` affiche un nombre par mesure (`ping`,
 `get ADDR FACTS DEPTH N`, `clients`, `write`, `q`, `hs`).
 
+## Les bases en mémoire et Expire
+
+Une base tenue en mémoire seulement : `memory = true` dans son `[[database]]` de `cluster.toml`, ou `cepheus db add
+NOM --memory`. Elle est faite pour ce qu'un redémarrage peut perdre : les sessions, les compteurs, les clés
+d'idempotence.
+
+```toml norun
+[[database]]
+name = "sessions"
+memory = true
+```
+
+- **La même base.** Le même moteur, sur un disque tenu en mémoire (`Mem_disk`) : les mêmes écritures, questions,
+  watches, règles et vérifications, les mêmes groupes et reçus ; son journal ne garde rien une fois ses groupes
+  fusionnés, ses runs sont fusionnés comme sur un disque. Rien d'elle n'atteint le disque : pas de dossier, pas de
+  commit buffer, pas de sauvegarde (`cepheus backup` la laisse de côté), pas de lecteur local (`Follow` est `denied`),
+  pas de fichier du vault (`Put` et `Load` sont `invalid`).
+- **Vide à chaque démarrage.** Un redémarrage la démarre vide, ses déclarations aussi (un programme déclare ses kinds
+  à chaque Connect, donc le premier programme les déclare de nouveau). Dans un cluster Raft elle est au leader seul :
+  ses écritures ne passent pas par le log, et un serveur qui devient leader la tient vide, comme après un redémarrage.
+  Une replica envoie ses programmes à son primary pour elle (`not_leader` avec l'adresse du primary, que suit un
+  client à qui on a donné l'adresse de chaque serveur).
+- **Expire.** La durée de vie d'une chose, en secondes depuis le commit de son écriture : `Client.expire c db thing
+  seconds`, ou `Client.write ~expire:[ thing, seconds ]` pour les choses d'une écriture (une nouvelle par son numéro
+  négatif) ; en Cesia `cepheus.Expire(id, seconds, db)` et `cepheus.Insert(kind, fields, db, expire = seconds)`. Une
+  nouvelle durée remplace l'ancienne ; un nombre négatif de secondes l'enlève (le `PERSIST` de Redis). Une fois
+  passée, la chose est supprimée comme par `Delete` de chacun de ses kinds (les liens qui nomment le kind suivis), dans
+  un groupe dont le `why` est `cepheus: expire`. Elle disparaît tout de suite de chaque réponse : avant une requête sur
+  la base, le serveur supprime les choses échues (l'expiration paresseuse de Redis) ; et elles sont balayées en
+  arrière-plan dix fois par seconde, 1 000 par groupe, quand personne ne demande (l'expiration active de Redis, à son
+  `hz` de 10 par défaut). `invalid` sur une base sur le disque, ou au-delà de cent ans ; un token qui écrit la base.
+- `cepheus status` : `database.NOM.memory` (true), `.memory_bytes` (les octets que tiennent ses runs et son journal),
+  `.expiring` (ses choses qui ont une durée de vie), ses fusions.
+- Le protocole 13 : les durées de vie d'un Write viennent après ses opérations, un nombre, puis chaque chose et ses
+  secondes (zigzag), seulement quand il en a ([requêtes et réponses](#requêtes-et-réponses)).
+
 ## Ce qu'il ne fait pas encore
 
 - Find rassemble les index words de sa réponse avant de les envoyer (plus haut) ; les forks ne passent pas encore par
@@ -2309,7 +2394,9 @@ vivantes sur le protocole ([plus haut](#les-questions-vivantes-watch)) ; plusieu
 haut](#une-replica)) ; trois serveurs qui élisent un leader et confirment les écritures sur une majorité, avec une
 copie des bases pour un serveur en retard sur le début du log, les groupes en morceaux, les fichiers du vault, la
 direction passée à un arrêt propre et la réparation par n'importe quel peer ([plus haut](#un-cluster-de-trois-raft)) ; `Incr`, un compteur augmenté dans son groupe
-([groupes](concepts.md#les-groupes--une-écriture-est-une-transaction)). Pas construit : ce que nomme la liste plus haut,
-et des bases tenues en mémoire seulement, avec `Expire`. La bibliothèque OCaml ouvre encore un répertoire de base dans
+([groupes](concepts.md#les-groupes--une-écriture-est-une-transaction)) ; des bases ajoutées et supprimées
+pendant que le serveur tourne ([plus haut](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) ; des
+bases tenues en mémoire seulement, avec `Expire` ([plus haut](#les-bases-en-mémoire-et-expire)). Pas construit : ce
+que nomme la liste plus haut. La bibliothèque OCaml ouvre encore un répertoire de base dans
 son propre processus (`Cepheus.open_`) : c'est le moteur que fait tourner le serveur, et ce que pilotent ses tests et
 ses benchmarks ; les programmes, en Cesia, passent par le serveur.

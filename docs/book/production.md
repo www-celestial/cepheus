@@ -32,7 +32,8 @@ sudo cepheus cluster init prod --dir /etc/cepheus --host db1.example.com --host 
 ```
 
 `cluster init` writes a `cluster.toml` for a laptop; on a server, change `[clients]` and `[storage]`, and name your
-databases (a database declared here is made at the next start):
+databases (a database declared here is made at the next start; one added while the server runs, with `cepheus db
+add`, is kept in the server's catalog `DATA/databases.toml`, below):
 
 ```toml norun
 [clients]
@@ -68,6 +69,23 @@ sudo -u cepheus sh -c 'umask 077; cepheus token add ops --admin --config /etc/ce
 cepheus: token shop-web added to /etc/cepheus/tokens.toml; it is shown only now
 cepheus: token ops added to /etc/cepheus/tokens.toml; it is shown only now
 ```
+
+A database for each tenant, made while the server serves, and dropped with its files (an admin token; PostgreSQL's
+`CREATE DATABASE` and `DROP DATABASE`); a database held in memory only, for sessions, which a restart empties
+([memory databases](server.md#memory-databases-and-expire)):
+
+```sh
+export CEPHEUS_TOKEN=$(sudo cat /etc/cepheus/ops.token)
+cepheus db add tenant42 --config /etc/cepheus/cluster.toml
+cepheus db add sessions --memory --config /etc/cepheus/cluster.toml
+cepheus db list --config /etc/cepheus/cluster.toml
+cepheus db drop tenant42 --config /etc/cepheus/cluster.toml
+```
+
+The added databases are kept in `/var/lib/cepheus/databases.toml` (the catalog, 0600): back it up with the data
+folder, and keep `cluster.toml` for those every start must have. A drop is refused while a program has the database
+open (`busy`); `--force` cuts those programs off it. A replica and a Raft cluster's servers take the change from their
+primary or their log ([databases added and dropped](server.md#databases-added-and-dropped-while-the-server-runs)).
 
 A program on this machine reaches the socket only if its user is in the group `cepheus` (`sudo usermod -aG cepheus
 USER`); its token is still needed ([who may reach the socket](server.md#who-may-reach-the-socket)). Programs on other
@@ -114,7 +132,8 @@ WantedBy=multi-user.target
   it time rather than let systemd kill it (a kill is safe, but the next start then recovers).
 - `LimitNOFILE` beside `max_connections` (512 by default): a connection holds a descriptor, and so do the databases'
   files ([cluster.toml](server.md#clustertoml)); raise both together.
-- `MemoryMax` above the `cache` of `cluster.toml` and the changes since the last merge ([memory](operations.md#memory)).
+- `MemoryMax` above the `cache` of `cluster.toml` and the changes since the last merge ([memory](operations.md#memory)),
+  and above what the memory databases hold (`database.NAME.memory_bytes`).
 
 ```sh
 sudo systemctl daemon-reload
@@ -147,7 +166,9 @@ the journal's page cache), and never a torn one. It leaves out `lock`, `shared` 
 database of its own. Taken on a [replica](server.md#backups-from-the-replica), it costs the primary nothing and holds
 the groups the replica held: with a primary and a replica, back up the replica. Its vault holds every file its groups
 name (it pulls them before it applies them: [the server](server.md#the-vaults-files-on-a-replica)), so its backup holds
-the files' bytes with the facts that cite them; keep `vault.key` (the primary's, copied to the replica) apart.
+the files' bytes with the facts that cite them; keep `vault.key` (the primary's, copied to the replica) apart. The
+databases are those `cluster.toml` and the catalog `DATA/databases.toml` name (added while the server ran, less those
+dropped); a memory database has nothing to copy and is left out; copy `databases.toml` with the backups.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus
@@ -409,6 +430,7 @@ database.shop.write_samples: 571
 | `database.NAME.replica.files_copied`, `.files_skipped`, `.files` | on a replica: the vault's records pulled from the primary, the files it could not give (missing or damaged there, or erased), and, while the files wait, why ([the vault's files on a replica](server.md#the-vaults-files-on-a-replica)) | `.files` there: copy the primary's `vault.key` beside the replica's `cluster.toml` (0600); `.files_skipped` rising: `cepheus verify` the primary |
 | `database.NAME.group` | its newest durable group | flat while programs write: their writes fail; read their errors and the log |
 | `database.NAME.facts` | facts in its newest state | growth, for the disk and the memory |
+| `database.NAME.memory`, `.memory_bytes`, `.expiring` | a memory database ([memory databases](server.md#memory-databases-and-expire)): the bytes its runs and journal hold in memory, and its things with a time to live | `.memory_bytes` beside the machine's memory; `.expiring` that only grows: the sweeper cannot keep up, or the times are too long |
 | `database.NAME.resent` | writes answered again from the session table: sent again after a broken connection, applied once ([G14](server.md#writes-applied-once-sessions-g14)) | a steady rise: connections break (the network, `idle_timeout`, restarts) |
 | `database.NAME.followers` | programs of this machine that read in their own memory ([local reads](server.md#local-reads-g15)) | fewer than the programs that should |
 | `database.NAME.frames`, `.follow_ns_a_frame` | frames published, and the server's mean time a frame to publish them to the local readers, in nanoseconds | a time that grows with `followers` |

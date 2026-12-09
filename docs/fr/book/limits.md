@@ -169,6 +169,10 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | le page cache | `[storage] cache`, 1 GiB par défaut, ou un huitième de la limite de mémoire quand c'est moins | `Config.of_toml` |
 | le socket Unix | `.s.cepheus.PORT`, PORT étant le port de `listen` ou 7400 ; son chemin entier au plus 107 octets (le `sun_path` de Linux en tient 108 avec son zéro final : unix(7)), sinon le serveur ne démarre pas, et la connexion d'un programme est refusée, chacun nommant le chemin et sa longueur | `Config.socket_name`, `Net.unix_listener`, `Client.open_socket` |
 | bases d'un serveur | pas de borne à elles : 200 testées (chacune un thread writer et un thread syncer dans les domains des writers, son journal et ses runs ouverts) ; les descripteurs du processus (`ulimit -n`) et ses threads les bornent | `Writers.run`, `test/server_limits.ml` |
+| le nom d'une base | minuscules, chiffres, `_` et `-`, 64 au plus | `Config.valid_name` |
+| bases ajoutées ou supprimées pendant que le serveur tourne | un changement à la fois (le verrou du catalogue) ; chacun écrit dans `DATA/databases.toml` et forcé avant sa réponse ; une replica demande le catalogue de son primary chaque seconde ; l'index d'une base dans le serveur n'est jamais redonné pendant une même exécution (une base supprimée laisse un trou d'un pointeur) | `Net.add_database`, `Replica.catalog_s`, `Core.add` |
+| une base en mémoire | pas de borne à elle : ses runs et son journal prennent la mémoire de la machine (`database.NAME.memory_bytes`), fusionnés comme sur un disque ; vide à chaque démarrage | `Mem_disk`, `Net.open_memory` |
+| une durée de vie (`Expire`) | de 0 seconde à cent ans (3 162 240 000 s), depuis le commit de l'écriture ; les choses d'une base en mémoire seulement ; le balayage regarde dix fois par seconde et supprime 1 000 choses par groupe, de nouveau jusqu'à ce qu'aucune ne soit échue ; une requête sur la base supprime d'abord celles qui sont échues ; environ 100 octets de mémoire par chose qui a une durée de vie | `Core.max_expire_s`, `Net.sweep_batch`, `Expiry` |
 | peers | 1 : un serveur seul ; 2 : un primary et sa replica ; 3 ou plus : un cluster Raft ([plus bas](#un-cluster-raft)) | `Config.of_toml`, `Cluster.is_raft` |
 | TLS | 1.3 seulement ; certificats : ECDSA P-256, la CA valable 3 650 jours, les autres 825 | `server/tls_stubs.c`, `bin/main.ml` |
 | les threads des connexions | un par connexion (et un de plus tant qu'elle a des écritures en cours) | `Net.connection` |
@@ -198,7 +202,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | la direction passée à un arrêt propre (handover) | au plus deux election timeouts (1 s), puis l'arrêt continue | `Raft.hand_over` |
 | la réparation d'un serveur abîmé | il interroge chaque peer une fois par election timeout (0,5 à 1 s) ; des `Entries` d'1 MiB au plus | `Raft.tick`, `Raft.give` |
 | un serveur frais (sans état Raft) | il interroge à chaque heartbeat (50 ms) jusqu'à ce que ⌊n/2⌋ + 1 autres serveurs non frais aient répondu, ou une majorité de serveurs frais | `Raft.end_fresh` |
-| le protocole des peers | version 3 ; un peer de version 2 est accepté, on ne lui envoie jamais ce qu'ajoute la 3 | `Replica.version`, `Replica.oldest` |
+| le protocole des peers | version 5 ; un peer de version 2 à 4 est accepté, on ne lui envoie jamais ce qu'ajoute une version plus récente (5 : le catalogue des bases ajoutées et supprimées) | `Replica.version`, `Replica.oldest` |
 
 ## Le vault de fichiers
 

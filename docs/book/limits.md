@@ -169,6 +169,10 @@ defaults, and the cache's size (`set_cache`).
 | the page cache | `[storage] cache`, default 1 GiB or an eighth of the memory limit when less | `Config.of_toml` |
 | the Unix socket | `.s.cepheus.PORT`, PORT the port of `listen` or 7400; its whole path at most 107 bytes (Linux's `sun_path` holds 108 with its final zero: unix(7)), else the server does not start, and a program's connection is refused, each naming the path and its length | `Config.socket_name`, `Net.unix_listener`, `Client.open_socket` |
 | databases a server | no bound of their own: 200 tested (each a writer and a syncer thread in the writers' domains, its journal and runs open); the process's descriptors (`ulimit -n`) and threads bound them | `Writers.run`, `test/server_limits.ml` |
+| a database's name | lower-case letters, digits, `_` and `-`, 64 at most | `Config.valid_name` |
+| databases added or dropped while the server runs | one change at a time (the catalog's lock); each written to `DATA/databases.toml` and forced before its reply; a replica asks for its primary's catalog every second; a database's index in the server is never given again within a run (a dropped one leaves a hole of a pointer) | `Net.add_database`, `Replica.catalog_s`, `Core.add` |
+| a memory database | no bound of its own: its runs and journal take the machine's memory (`database.NAME.memory_bytes`), merged as on a disk; empty at each start | `Mem_disk`, `Net.open_memory` |
+| a time to live (`Expire`) | 0 seconds to a hundred years (3,162,240,000 s), from the write's commit; a memory database's things only; the sweeper looks ten times a second and deletes 1,000 things a group, again until none is due; a request on the database deletes those due first; about 100 bytes of memory a thing with a time to live | `Core.max_expire_s`, `Net.sweep_batch`, `Expiry` |
 | peers | 1: a single server; 2: a primary and its replica; 3 or more: a Raft cluster ([below](#a-raft-cluster)) | `Config.of_toml`, `Cluster.is_raft` |
 | TLS | 1.3 only; certificates: ECDSA P-256, the CA valid 3,650 days, the others 825 | `server/tls_stubs.c`, `bin/main.ml` |
 | the connections' threads | one a connection (and one more while it has writes in flight) | `Net.connection` |
@@ -198,7 +202,7 @@ defaults, and the cache's size (`set_cache`).
 | a handover at a clean stop | at most two election timeouts (1 s), then the stop goes on | `Raft.hand_over` |
 | a damaged server's repair | it asks every peer once an election timeout (0.5 to 1 s); `Entries` of 1 MiB at most | `Raft.tick`, `Raft.give` |
 | a fresh server (no Raft state) | asks every heartbeat (50 ms) until ⌊n/2⌋ + 1 other servers that are not fresh answered, or a majority of fresh ones | `Raft.end_fresh` |
-| the peer protocol | version 3; a peer of version 2 is taken, never sent what 3 adds | `Replica.version`, `Replica.oldest` |
+| the peer protocol | version 5; a peer of version 2 to 4 is taken, never sent what a later version adds (5: the catalog of the databases added and dropped) | `Replica.version`, `Replica.oldest` |
 
 ## The file vault
 

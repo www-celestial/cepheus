@@ -535,7 +535,7 @@ les mesures : [RDF et ontologies](rdf.md).
 | `dune build`, `dune test` | compile ; lance les tests unitaires et les tests de propriétés, l'énumération exhaustive, 200 seeds de la simulation, et chaque exemple de la documentation | [tester](testing.md) |
 | `tools/test.sh` | chaque test dans la build de release, les lents aussi : `CEPHEUS_TMP` (le répertoire de travail), `SEEDS` (300), `KILLS` (20), `BANK_SECONDS` (2), `SEAT_KILLS` (20), `SERVER_SEEDS` (200), `SERVER_KILLS` (20) | [tester](testing.md) |
 | `tools/tlc.sh` | vérifie par model checking `spec/Journal.tla`, `spec/Merge.tla` et `spec/Seats.tla` avec TLC, et vérifie que la vente naïve brise un invariant ; `TLA2TOOLS` nomme `tla2tools.jar` | [tester](testing.md#model-checking) |
-| `cepheus` (`bin/main.exe`) | le serveur et ses commandes : `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert` | [serveur](server.md#les-commandes) |
+| `cepheus` (`bin/main.exe`) | le serveur et ses commandes : `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert`, `db add/drop/list` | [serveur](server.md#les-commandes) |
 | `sbench.exe` | les benchmarks du serveur : `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | [serveur](server.md#la-vitesse-à-côté-de-postgresql) |
 | `bench.exe` | les benchmarks : `load`, `read`, `write`, `merge`, `fsync`, `trace`, `cachesim`, `stats`, `cpu` | [benchmarks](benchmarks.md#commandes) |
 | `bench/pg/pg.sh` | le côté de PostgreSQL : `init`, `start`, `load`, `read`, `write`, `stop` | [benchmarks](benchmarks.md#commandes) |

@@ -1436,6 +1436,27 @@ history); `Alter(field)` gives the field what the kind declares of `unique`, `to
 schema gets an `Err` of code `"invalid"` that says what became of the name. [Changing your data](changes.md) tells
 how a change of type runs, and its limits.
 
+## Memory databases and Expire
+
+A database held in memory only (`memory = true` in `cluster.toml`, or `cepheus db add NAME --memory`) is connected
+to and written as any; a restart of its server starts it empty ([memory databases](server.md#memory-databases-and-expire)).
+Its things may have a time to live, in seconds, as Redis's `EXPIRE`: set at the insert, or later; once past, the
+thing is gone from every answer at once (a `Get`, a `Find`, a `Watch`), deleted as `Delete` deletes it. A negative
+number of seconds takes it away (Redis's `PERSIST`).
+
+```text
+Session = cepheus.Kind("session", {User: cepheus.Link(to = "user"), Token: cepheus.Text(unique = true)})
+sessions = cepheus.Connect("cepheus://srv1:7400/sessions", [Session], token = sys.Env("CEPHEUS_TOKEN"))?
+s = cepheus.Insert(Session, {User: ada, Token: t}, sessions, expire = 1800)?
+cepheus.Expire(s, 1800, sessions)?   (* seen again: another half hour *)
+```
+
+`cepheus.Expire(id, seconds, db)` gives an `Err` of code `"invalid"` on a database on the disk (or a fork), `"denied"`
+for a token that may not write the whole database. An admin token adds and drops databases while the server runs:
+`cepheus.AddDatabase(name, db, memory = false)` and `cepheus.DropDatabase(name, db, force = false)` (`"busy"` while
+other connections have it open, unless `force`), as `cepheus db add` and `drop` do
+([databases added and dropped](server.md#databases-added-and-dropped-while-the-server-runs)).
+
 ## Forks
 
 A **fork** is a database in the program's memory that starts as another one: it reads and writes as a database, with
