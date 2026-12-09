@@ -78,6 +78,8 @@ Le writer (le seul thread qui applique les écritures d'une base, un groupe à l
 sont des propriétés : une propriété a besoin d'un nom et d'un type ; son type et sa cardinalité ne changent jamais
 (déclarez plutôt une autre propriété) ; elle ne peut devenir unique que si aucune valeur n'est partagée par deux
 choses ; elle ne peut être supprimée (son nom et son type retirés) qu'une fois que plus rien n'a de valeur pour elle.
+Pour renommer une propriété, lui donner un autre type, ou l'abandonner pendant que la base sert, voir
+[changer ses données](changes.md) : un changement de type remplit une nouvelle propriété, puis lui donne le nom.
 
 ## Les groupes : une écriture est une transaction
 

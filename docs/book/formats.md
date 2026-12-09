@@ -134,6 +134,17 @@ writes for the same group; so is the frame of a change of the rules whose derive
 those facts read from the run's columns ([rules](rules.md#changes-of-the-rules-in-the-background)). At 10 M facts
 the load's first group (9.4 M changes) takes 21.6 MB in format 2, against 94.1 MB in format 1 ([benchmarks](benchmarks.md)).
 
+A **change of the schema** ([changing your data](changes.md)) is groups as any, with no new format: its state is
+facts of the property things, `cepheus/was` (property 13, a text, many: the former names) and `cepheus/migration`
+(property 14, a text, one): `fill P S HOLDER UNTIL CURSOR` on the new property of a change of type while it fills
+(the old property P, the stamp S, the lease's holder and end in milliseconds, the last thing converted, -1 once the
+walk is done), `migrated Q` on an old property retired by it (Q the new one), `dropped` on a dropped one; a suffix
+` left` once the sweep left facts that a link with `refuse` keeps. A retired property's name is `N~P` (P its id),
+its old name N in `cepheus/was`; the property of a fill is `N~new`, its stamp `N~stamp`. A version before them reads
+such a journal up to the first group that uses property 13 or 14, and stops there ("damaged: group N uses property
+14, which does not exist"), as with `cepheus/search` below: nothing is lost, and this version opens it again (checked
+with main's binary, 4576475, on a copy of a database renamed, retyped and dropped by `cepheus migrate`).
+
 **Format 1** coded the changes one after the other (`kind byte | thing varint | property varint | value`, the value
 as a tag byte then its varint or string). A journal of format 1 is **converted once at open**, before anything reads
 it: each such segment is rewritten in format 2, its frames as they were (the same first group and count each, their

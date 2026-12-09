@@ -1416,6 +1416,26 @@ A kind may be **kept** a number of days, as `Visit` above: `Connect` declares it
 its properties), and every hour the server erases the things of the kind made more than 30 days ago, as `Erase` does:
 their fields leave the disk at the compaction that follows, not only the answers. Needs a server of protocol 12.
 
+## Changing your data: Rename, Migrate, Drop, Alter
+
+A new version of a program gives its changes of the schema to `Connect` (or `Fork`), which makes them before it
+declares the kinds: each does nothing once done, and the program that starts first makes them while the others wait.
+
+```text
+Client = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town")})
+Changes = [cepheus.Rename("Name", Client.FullName), cepheus.Migrate(Client.Age, (x) -> text.Number(x)),
+           cepheus.Drop(Client, "Fax"), cepheus.Alter(Client.Home)]
+db = cepheus.Connect("cepheus://srv1:7400/shop", [Town, Client], token = sys.Env("CEPHEUS_TOKEN"), migrations = Changes)?
+```
+
+`Rename(from, to)` keeps the field's id and values; `Migrate(field, fn)` fills a new property of the kind's type for
+the field, `fn` giving each value (`missing`: none; an `Err` stops the change, which goes on at the next start), while
+the writes go on; `Drop(kind, name)` hides a field at once and retracts its values afterwards (they stay in the
+history); `Alter(field)` gives the field what the kind declares of `unique`, `to`, `onDelete`, `within` and `search`.
+`cepheus.Change(changes, db)` makes them on a database already connected. A program that still declares the old
+schema gets an `Err` of code `"invalid"` that says what became of the name. [Changing your data](changes.md) tells
+how a change of type runs, and its limits.
+
 ## Forks
 
 A **fork** is a database in the program's memory that starts as another one: it reads and writes as a database, with

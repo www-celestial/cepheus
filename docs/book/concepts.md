@@ -70,7 +70,9 @@ read the schema of a view.
 
 The writer enforces these rules on property things: a property needs both a name and a type; its type and its
 cardinality never change (declare another property instead); it can become unique only if no two things share a
-value; it can be removed (its name and type retracted) only once nothing has a value for it.
+value; it can be removed (its name and type retracted) only once nothing has a value for it. To rename a property,
+give it another type, or drop it while the database serves, see [changing your data](changes.md): a change of type
+fills a new property, then gives it the name.
 
 ## Groups: a write is a transaction
 

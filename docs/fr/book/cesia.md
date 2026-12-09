@@ -1531,6 +1531,27 @@ Un kind peut être **gardé** un nombre de jours, comme `Visit` plus haut : `Con
 plus de 30 jours, comme le fait `Erase` : leurs champs quittent le disque au compactage qui suit, pas seulement les
 réponses. Il faut un serveur de protocole 12.
 
+## Changer ses données : Rename, Migrate, Drop, Alter
+
+Une nouvelle version d'un programme donne ses changements du schéma à `Connect` (ou `Fork`), qui les fait avant de
+déclarer les kinds : chacun ne fait rien une fois fait, et le programme qui démarre le premier les fait pendant que les
+autres attendent.
+
+```text
+Client = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town")})
+Changes = [cepheus.Rename("Name", Client.FullName), cepheus.Migrate(Client.Age, (x) -> text.Number(x)),
+           cepheus.Drop(Client, "Fax"), cepheus.Alter(Client.Home)]
+db = cepheus.Connect("cepheus://srv1:7400/shop", [Town, Client], token = sys.Env("CEPHEUS_TOKEN"), migrations = Changes)?
+```
+
+`Rename(from, to)` garde l'id et les valeurs du champ ; `Migrate(field, fn)` remplit une nouvelle propriété du type
+que le kind déclare pour le champ, `fn` donnant chaque valeur (`missing` : aucune ; un `Err` arrête le changement, qui
+reprend au démarrage suivant), pendant que les écritures continuent ; `Drop(kind, name)` cache un champ tout de suite
+et retire ses valeurs ensuite (elles restent dans l'historique) ; `Alter(field)` donne au champ ce que le kind déclare
+de `unique`, `to`, `onDelete`, `within` et `search`. `cepheus.Change(changes, db)` les fait sur une base déjà
+connectée. Un programme qui déclare encore l'ancien schéma reçoit un `Err` de code `"invalid"` qui dit ce qu'est devenu
+le nom. [Changer ses données](changes.md) raconte comment se déroule un changement de type, et ses limites.
+
 ## Les forks
 
 Un **fork** est une base dans la mémoire du programme qui part d'une autre : il lit et écrit comme une base, avec chaque

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Changing your data while the database serves**: `Rename` (one group: the property keeps its id and its facts),
+  `Migrate` (another type, cardinality or unique flag: a new property filled in groups while the writes go on, a
+  thing written meanwhile converted again, both readable until the switch, one group), `Drop` (retired at once, its
+  facts retracted by a sweep, kept in the history) and `Alter` (unique, a link's kind and `on_delete`, `within`,
+  `search`), from OCaml (`Cepheus.migrate`, `Client.migrate`), Cesia (`migrations` of `Connect` and `Fork`,
+  `cepheus.Change`) and the command line (`cepheus migrate DIR rename|retype|drop|alter`). Each change does nothing
+  once done, so a program gives its changes at every start; the first program makes them, the others wait for its
+  lease, or take a fill over once a killed one's lapsed; a fill killed resumes from its cursor. A former name is never
+  given to another property, and a program with the old schema gets `Invalid` saying what became of the name, at its
+  declaration, its writes and its questions; `get` leaves a retired property out. A server sweeps retired properties
+  every 10 s. Built on F1's online schema change (Rae et al., VLDB 2013), pgroll, gh-ost, Django's migrations and
+  Datomic's schema alteration ([changing your data](docs/book/changes.md)). Two system properties, `cepheus/was` (13)
+  and `cepheus/migration` (14): a version before them stops at the first group that uses them, and this one opens the
+  database again ([formats](docs/book/formats.md#a-group)). No protocol change: an older server refuses the changes.
 - **A replica copies the vault's files.** Before it applies a frame, a replica pulls from its primary the records of
   every file the frame's groups add (`KIND/Content`, the root of the file's tree) that its vault lacks, on a
   connection of its own (peer protocol 4: `Files`, `Records`, `Key`), each record checked under its domain's key and

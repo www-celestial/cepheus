@@ -325,6 +325,30 @@ visit kept 30 days
 erased now: 0
 ```
 
+## Changer le schéma : renommer, migrer, abandonner, modifier
+
+```ocaml signature
+type change =
+  | Rename of string * string                 (* ancien nom, nouveau nom : un groupe, l'id et les faits gardés *)
+  | Migrate of prop * (value -> value option) (* la propriété devient cette déclaration, chaque valeur par la fonction *)
+  | Drop of string                            (* retirée tout de suite, ses faits retirés par le balayage *)
+  | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
+val migrate : db -> change list -> (unit, error) result
+val sweep : db -> (int, error) result
+val source : db -> Migrate.source
+```
+
+`migrate db changes` fait chaque changement jusqu'au bout, dans l'ordre, puis balaie : chacun fait ce que demande
+l'état qu'il trouve et rien une fois fait, donc un programme donne ses changements à chaque démarrage, avant `declare`.
+Un changement de type remplit une nouvelle propriété par groupes pendant que les écritures continuent (une chose
+écrite entre-temps est convertie de nouveau), puis lui donne le nom en un groupe ; un second programme qui le démarre
+attend tant que le premier tient son bail (`Migrate.lease`, 30 s), et le reprend une fois le bail échu. Un ancien nom
+n'est jamais donné à une autre propriété, et un programme à l'ancien schéma reçoit `Invalid`, qui dit ce qu'est devenu
+le nom. `Client.migrate c "shop" changes` les fait depuis un programme connecté à un serveur. Erreurs : `Invalid` (un
+changement refusé, une fonction qui a levé une exception ou donné une valeur d'un autre type), `Not_unique` (un
+drapeau unique que refusent les valeurs de deux choses) ; le changement reste où il s'est arrêté et reprend au
+`migrate` suivant. Toute l'histoire, avec un exemple : [changer ses données](changes.md).
+
 ## Le schéma
 
 ```ocaml signature

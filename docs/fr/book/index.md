@@ -13,6 +13,9 @@ exacte.
   production : des listes par pages, une recherche pendant la frappe, un tableau de bord en direct, des utilisateurs
   dont un comptable avec un token qui ne lit que les factures, une règle et une contrainte, l'export CSV, des tests
   dans Firefox, et la vitesse de chaque page.
+- [Changer ses données](changes.md) : renommer un champ, changer son type, l'abandonner, ou modifier un lien,
+  pendant que la base sert, depuis OCaml, Cesia et la ligne de commande ; ce que voit un programme qui a encore
+  l'ancien schéma.
 - [Tutoriels](tutorials.md) : des problèmes d'entreprise résolus pas à pas, PostgreSQL à côté : des numéros de
   facture sans trou, une file de jobs où chaque job est pris une seule fois, des données de test qui ne laissent rien,
   des pages qui ne sautent jamais une ligne, les clients sans facture cette année, `In` et `Or`, un stock qui ne

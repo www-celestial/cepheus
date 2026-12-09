@@ -43,6 +43,7 @@ loop of optimistic concurrency).
 |---|---|
 | `#E has a value for N (property P)` | `Expect (E, P, None)`, and E has a value for P, whose name is N |
 | `#E does not have V for N (property P)` | `Expect (E, P, Some V)`, and the fact (E, P, V) does not hold; N is P's name |
+| `the fill of N is not done: K things changed since their conversion`; `Q: another change of N is under way` | the groups of a change of type ([changing your data](changes.md#how-a-change-of-type-runs)): `migrate` reads again and goes on by itself |
 
 
 A change of the rules or the ontology computed in the background ([rules](rules.md#changes-of-the-rules-in-the-background))
@@ -101,6 +102,9 @@ From `write`, links that name a kind and `Delete` ([api](api.md#links-that-name-
 | `the K #X cannot be deleted while the L #Y links to it (NAME: refuse)` | the group leaves X with no fact of K (a `Delete`, or the retraction of its last fact of K) while Y, of the kind L, still links to it by NAME, whose links refuse it; delete or relink Y first, in this group or before |
 | `deleting the K #X (NAME: cascade): the links followed passed N facts, the work budget of a group of M operations: delete the things that link to it first, in groups of their own` | a `Delete` and the links it follows read or retract more than $N = 10 \times (\mathit{base} + \mathit{per} \times M)$ facts (`work_budget`, `rule_budget`); nothing is done |
 | `Delete of a new thing`; `Delete: no thing #E`; `Delete: the kind K has no property in this database` | a `Delete` of a negative (new) thing, of a thing never made, or of a kind no property of the view has |
+| `N was renamed M (a change of the schema): this program's schema is older than the database's: start it with the new one` | `declare` of a property's former name ([changing your data](changes.md#programs-with-the-old-schema)); also `N was dropped (...)`, `N is T since a change of the schema (it was T') (...)`, and `N was renamed M, and M ...` when both happened. The same, without the declaration, for a write of a retired property and a question that names it |
+| `rename A B: ...`, `migrate N: ...`, `drop N: ...`, `alter N: ...` | a change of the schema refused, before any group: `B was the name of P; a name is never given to another property`, `both are properties`, `the rule R names it; undefine it first`, `P is ordered within it; alter it first (within none)`, `a change of N into T is under way: it ends before another starts`, `a name with ~ is the database's, for its changes`; or stopped: `the function raised E`, `the function gave V for #E (its value W), which is not T`, `#E would have K values (...) of a property of one value` (the fill stays, and the next `migrate` goes on from there) |
+| `a sweep retracts the facts of retired properties only, not of N`; `a sweep's group holds retractions only` | a group whose why starts with `cepheus: sweep` (the sweep's own) that does something else |
 | `Erase of a new thing`; `Erase: no thing #E`; `Erase: the kind K has no property in this database` | the same for an `Erase` ([erasing](api.md#erasing-the-right-to-be-forgotten)); a link with `refuse` refuses an `Erase` with the message of a `Delete` |
 | `NAME: cepheus/keep is a number of days, 1 or more, not D`; `property P keeps cepheus/keep without a name and a type` | a retention written by hand below a day, or left on a property thing with no name and type (`keep` writes it right) |
 | `NAME is a T: cepheus/to is for a link` | `cepheus/to` on a property that is not a link |

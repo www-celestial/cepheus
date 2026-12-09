@@ -307,6 +307,29 @@ visit kept 30 days
 erased now: 0
 ```
 
+## Changing the schema: rename, migrate, drop, alter
+
+```ocaml signature
+type change =
+  | Rename of string * string                 (* old name, new name: one group, the id and the facts kept *)
+  | Migrate of prop * (value -> value option) (* the property becomes this declaration, each value by the function *)
+  | Drop of string                            (* retired at once, its facts retracted by the sweep *)
+  | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
+val migrate : db -> change list -> (unit, error) result
+val sweep : db -> (int, error) result
+val source : db -> Migrate.source
+```
+
+`migrate db changes` makes each change to its end, in order, then sweeps: each does what the state it finds needs and
+nothing once done, so a program gives its changes at every start, before `declare`. A change of type fills a new
+property in groups while the writes go on (a thing written meanwhile is converted again), then gives it the name in
+one group; a second program that starts it waits while the first holds its lease (`Migrate.lease`, 30 s), and takes
+it over once it lapsed. A former name is never given to another property, and a program with the old schema gets
+`Invalid` saying what became of the name. `Client.migrate c "shop" changes` makes them from a program connected to a
+server. Errors: `Invalid` (a refused change, a function that raised or gave a value of another type),
+`Not_unique` (a unique flag two things' values refuse); the change stays where it stopped and goes on at the next
+`migrate`. The whole story, with an example: [changing your data](changes.md).
+
 ## The schema
 
 ```ocaml signature

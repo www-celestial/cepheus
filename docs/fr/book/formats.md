@@ -151,6 +151,19 @@ sont dans un run à eux, ces faits lus dans les colonnes du run
 ([règles](rules.md#les-changements-des-règles-en-arrière-plan)). À 10 M de faits, le premier groupe du chargement (9,4 M
 de changements) prend 21,6 MB au format 2, contre 94,1 MB au format 1 ([benchmarks](benchmarks.md)).
 
+Un **changement du schéma** ([changer ses données](changes.md)) est fait de groupes comme les autres, sans nouveau
+format : son état est fait de faits des choses de propriété, `cepheus/was` (propriété 13, un texte, plusieurs : les
+anciens noms) et `cepheus/migration` (propriété 14, un texte, un seul) : `fill P S HOLDER UNTIL CURSOR` sur la
+nouvelle propriété d'un changement de type pendant qu'elle se remplit (l'ancienne propriété P, le tampon S, le
+détenteur du bail et sa fin en millisecondes, la dernière chose convertie, -1 une fois le parcours fait),
+`migrated Q` sur une ancienne propriété qu'il a retirée (Q la nouvelle), `dropped` sur une propriété abandonnée ; un
+suffixe ` left` une fois que le balayage a laissé des faits qu'un lien en `refuse` garde. Le nom d'une propriété
+retirée est `N~P` (P son id), son ancien nom N en `cepheus/was` ; la propriété d'un remplissage est `N~new`, son
+tampon `N~stamp`. Une version d'avant elles lit un tel journal jusqu'au premier groupe qui utilise la propriété 13 ou
+14, et s'arrête là (« damaged: group N uses property 14, which does not exist »), comme avec `cepheus/search` plus
+bas : rien n'est perdu, et cette version l'ouvre de nouveau (vérifié avec le binaire de main, 4576475, sur une copie
+d'une base renommée, retypée et abandonnée par `cepheus migrate`).
+
 Le **format 1** codait les changements l'un après l'autre (`kind byte | thing varint | property varint | value`, la
 valeur comme un octet de tag puis son varint ou sa chaîne). Un journal au format 1 est **converti une seule fois à
 l'ouverture**, avant que quoi que ce soit le lise : chaque segment de ce format est réécrit au format 2, ses frames
