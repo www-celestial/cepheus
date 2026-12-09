@@ -556,7 +556,7 @@ base sont répondus par son serveur et une base qui a une propriété cherchable
 sur un fork, ce qui a besoin de la recherche (une écriture d'une propriété cherchable, un Match) et `Snippet` donnent
 `Err`, en nommant le fichier qui manque. Une release de Cepheus a ce fichier à côté de chacun de ses moteurs, compilé
 avec lui (`cepheus_search-engines.txt` les liste), et `cesia pkg add` l'apporte avec le moteur et le verrouille, comme le
-demande `plugins` de `[native]` dans le `cesia.toml` de Cepheus (Cesia 1.4) : chaque `cesia pkg install` le garde ([le
+demande `plugins` de `[native]` dans le `cesia.toml` de Cepheus (Cesia 1.3) : chaque `cesia pkg install` le garde ([le
 démarrage rapide](quickstart.md#3-un-projet-pour-le-programme)).
 
 « Late invoices » vient en premier : les deux mots sont dans son titre, qui pèse double, et « invoices » est

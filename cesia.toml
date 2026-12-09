@@ -1,6 +1,6 @@
 [project]
 name = "cepheus"
-cesia = "1.4"
+cesia = "1.3"
 src = ["cesia"]
 
 [native]
@@ -10,7 +10,7 @@ natives = ["kind", "connect", "get", "insert", "update", "write", "variables", "
 # of fingerprints, cepheus-engines.txt: cesia pkg fetches the one of the Cesia that runs it (.github/workflows/release.yml).
 engines = "https://github.com/www-celestial/cepheus/releases/download/{version}/"
 # The plugin the engine loads beside it, full-text search, kept there in the same way (cepheus_search-TAG.cmxs and
-# cepheus_search-engines.txt): cesia pkg brings it with the engine and locks it, which Cesia 1.4 does.
+# cepheus_search-engines.txt): cesia pkg brings it with the engine and locks it, which Cesia 1.3 does.
 plugins = ["cepheus_search"]
 
 [test]

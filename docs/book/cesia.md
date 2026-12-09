@@ -520,7 +520,7 @@ program that never searches pays nothing for it. Without that file, a database's
 and a database with a searchable property is read at the server rather than locally; on a fork, what needs search
 (a write of a searchable property, a Match) and `Snippet` give `Err`, naming the file that is missing. A release of
 Cepheus has that file beside each of its engines, built with it (`cepheus_search-engines.txt` lists them), and `cesia
-pkg add` brings it with the engine and locks it, as `plugins` of `[native]` in Cepheus's `cesia.toml` asks (Cesia 1.4):
+pkg add` brings it with the engine and locks it, as `plugins` of `[native]` in Cepheus's `cesia.toml` asks (Cesia 1.3):
 each `cesia pkg install` keeps it ([the quick start](quickstart.md#3-a-project-for-the-program)).
 
 "Late invoices" comes first: both words are in its title, which weighs twice, and "invoices" is "invoice" to the

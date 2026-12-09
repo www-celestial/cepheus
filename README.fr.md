@@ -162,7 +162,7 @@ install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
 
 Un programme Cesia prend le package `cesia/cepheus` avec `cesia pkg add github.com/www-celestial/cepheus@v0.1.0
 cesia/cepheus`, qui apporte son moteur depuis la release, et le plugin de la recherche plein texte à côté de lui ; il
-demande Cesia 1.4 ou plus récent ([Cepheus depuis Cesia](docs/fr/book/cesia.md)).
+demande Cesia 1.3 ou plus récent ([Cepheus depuis Cesia](docs/fr/book/cesia.md)).
 
 ## Compiler et tester
 
