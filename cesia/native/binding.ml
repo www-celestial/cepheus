@@ -381,7 +381,8 @@ let server_error (r : Wire.reply) what =
 
 (* cepheus://HOST:PORT/DATABASE, or ?socket=DIR for a Unix socket in another directory than /run/cepheus; several
    servers of one cluster separated by commas, cepheus://HOST1:PORT1,HOST2:PORT2/DATABASE, as libpq's multi-host
-   strings: the connection goes to the one that takes writes and follows it (Client.seek) *)
+   strings: the connection goes to the one that takes writes and follows it (Client.seek); ?read=follower (with
+   &socket=DIR if need be): its reads at any member of a Raft cluster, the first server that answers (Client.Follower) *)
 let parse_url ctx url =
   let name = "cepheus.Connect" in
   let bad why =
@@ -405,13 +406,19 @@ let parse_url ctx url =
   in
   let hosts = List.map one (String.split_on_char ',' hostport) in
   if List.length hosts > 16 then bad "16 servers at most";
-  let socket =
-    match query with
-    | None -> None
-    | Some q when String.length q > 7 && String.sub q 0 7 = "socket=" -> Some (String.sub q 7 (String.length q - 7))
-    | Some _ -> bad "the only parameter is socket=DIR"
-  in
-  hosts, db, socket
+  let socket = ref None and read = ref None in
+  List.iter
+    (fun q ->
+      match String.index_opt q '=' with
+      | Some i when String.sub q 0 i = "socket" && i + 1 < String.length q && !socket = None -> socket := Some (String.sub q (i + 1) (String.length q - i - 1))
+      | Some i when String.sub q 0 i = "read" && !read = None -> (
+        match String.sub q (i + 1) (String.length q - i - 1) with
+        | "follower" -> read := Some Client.Follower
+        | "leader" -> read := Some Client.Leader
+        | _ -> bad "read=leader or read=follower")
+      | _ -> bad "the parameters are socket=DIR and read=leader|follower")
+    (match query with None | Some "" -> [] | Some q -> String.split_on_char '&' q);
+  hosts, db, !socket, !read
 
 (* is this host one of this machine's addresses? a UDP socket binds only to a local one *)
 let is_local host =
@@ -458,7 +465,15 @@ let connect ctx a =
   let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
   let token = Option.value (opt_text ctx name a.(2)) ~default:"" in
   let ca = opt_text ctx name a.(3) in
-  let hosts, dbname, socket = parse_url ctx url in
+  let hosts, dbname, socket, url_read = parse_url ctx url in
+  (* where the reads go: Connect's read, else the address's ?read=, else the leader *)
+  let read =
+    match if Array.length a > 4 then opt_text ctx name a.(4) else None with
+    | Some "follower" -> Client.Follower
+    | Some "leader" -> Client.Leader
+    | Some x -> refuse "invalid" "%s: read is \"leader\" or \"follower\", not %S" name x
+    | None -> Option.value url_read ~default:Client.Leader
+  in
   let sock dir port = Filename.concat dir (Config.socket_name port) in
   (* each server through its Unix socket when it is on this machine (socket=DIR: there), else TLS *)
   let address (host, port) =
@@ -483,7 +498,7 @@ let connect ctx a =
       match tcp, ca with
       | Some host, None -> refuse "invalid" "%s is reached over the network: give the cluster's certificate authority, ca = \"/etc/cepheus/ca.pem\"" host
       | _ -> (
-        match Client.connect ~program:"cesia" ?ca ~also:(List.tl addresses) address token with
+        match Client.connect ~program:"cesia" ?ca ~also:(List.tl addresses) ~read address token with
         | Ok cl -> cl
         | Error m -> (
           match split_reason m with
@@ -670,6 +685,38 @@ let drop_database ctx a =
     if not (Config.valid_name n) then refuse "invalid" "a database's name is of lower-case letters, digits, '_' and '-', 64 at most";
     admin_db ctx name ("db drop " ^ n ^ if bool ctx name a.(2) then " force" else "") d
   with Refused (code, m) -> failure ctx code m
+
+(* ClusterAdd(db, address), ClusterRemove(db, name): a Raft cluster's member added (as a learner, a voter once it
+   caught up) or removed (cepheus cluster add, remove; an admin token; the leader does it, the connection moves there);
+   an Ok of a map of what the server says. ClusterStatus(db): the members as the connected server sees them, an Ok of
+   a map ("member.NAME": "voter, leader, peer HOST:PORT, ...") *)
+let admin_lines ctx name what d =
+  let conn = match d.src with Server s -> s.conn | Fork _ -> refuse "invalid" "%s: a fork is no server" name in
+  match Conn.call (park ctx) conn (Wire.Admin what) with
+  | Wire.Status l -> C.ok ctx (C.record ctx (C.keys (Array.of_list (List.map fst l))) (Array.of_list (List.map (fun (_, v) -> C.Text v) l)))
+  | rep -> server_error rep name
+
+let cluster_add ctx a =
+  let name = "cepheus.ClusterAdd" in
+  try
+    let d = db_of ctx name a.(0) in
+    let address = text ctx name a.(1) in
+    (match Config.host_port "the address" address with _ -> () | exception Config.Bad m -> refuse "invalid" "%s: %s" name m);
+    admin_lines ctx name ("cluster add " ^ address) d
+  with Refused (code, m) -> failure ctx code m
+
+let cluster_remove ctx a =
+  let name = "cepheus.ClusterRemove" in
+  try
+    let d = db_of ctx name a.(0) in
+    let member = text ctx name a.(1) in
+    if not (Config.valid_name member) then refuse "invalid" "%s: %S is not a member's name" name member;
+    admin_lines ctx name ("cluster remove " ^ member) d
+  with Refused (code, m) -> failure ctx code m
+
+let cluster_status ctx a =
+  let name = "cepheus.ClusterStatus" in
+  try admin_lines ctx name "cluster status" (db_of ctx name a.(0)) with Refused (code, m) -> failure ctx code m
 
 let update ctx a =
   let name = "cepheus.Update" in
@@ -2008,8 +2055,9 @@ let close ctx a =
 
 let () =
   C.register
-    [ "kind", 2, 3, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
+    [ "kind", 2, 3, kind; "connect", 4, 5, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
       "expire", 3, 3, expire; "addDatabase", 3, 3, add_database; "dropDatabase", 3, 3, drop_database;
+      "clusterAdd", 2, 2, cluster_add; "clusterRemove", 2, 2, cluster_remove; "clusterStatus", 1, 1, cluster_status;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;

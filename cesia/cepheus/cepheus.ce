@@ -67,7 +67,10 @@ Kind(name, fields, keep = missing) = kind(name, fields, keep)
     ?socket=DIR names another folder of the Unix socket. token is the program's secret, made by cepheus token add.
     Several servers of one cluster, separated by commas (cepheus://srv1:7400,srv2:7400,srv3:7400/shop): the
     connection goes to the one that takes writes (a primary, a Raft cluster's leader) and follows it when another
-    takes over, each request not answered sent again (a write applied once). *)
+    takes over, each request not answered sent again (a write applied once). read = "follower" (or ?read=follower in
+    the address): in a Raft cluster, the connection goes to the first server that answers and its reads are served
+    there, each one waiting until that server holds every write committed before it began (ReadIndex); a write goes
+    to the leader, and the connection's reads with it from then on: keep such a connection for reads. *)
 defn isNone(xs)
   (** Has the list no element? *)
   for x in xs
@@ -76,14 +79,14 @@ defn isNone(xs)
   true
 end
 
-defn Connect(url, kinds, token = missing, ca = missing, migrations = [])
+defn Connect(url, kinds, token = missing, ca = missing, migrations = [], read = missing)
   (** migrations: the changes of the schema that come before these kinds (Rename, Migrate, Drop, Alter), made by
       Change before the kinds are declared, so that a renamed field is not declared anew, empty. Give them at every
       start: each one done does nothing, and the program that starts first makes them while the others wait. *)
   if isNone(migrations)
-    return connect(url, kinds, token, ca)
+    return connect(url, kinds, token, ca, read)
   end
-  first = connect(url, [], token, ca)
+  first = connect(url, [], token, ca, read)
   if result.IsErr(first)
     return first
   end
@@ -92,7 +95,7 @@ defn Connect(url, kinds, token = missing, ca = missing, migrations = [])
   if result.IsErr(made)
     return made
   end
-  connect(url, kinds, token, ca)
+  connect(url, kinds, token, ca, read)
 end
 
 (** The map of a thing's fields of a kind: an Ok of it, missing for a field it has no value of, a list for a field of
@@ -125,6 +128,21 @@ AddDatabase(name, db, memory = false) = addDatabase(db, name, memory)
     admin token. Refused, Code "busy", while other connections have it open, unless force = true (they are refused
     from then on, Code "unknown_database"). An Ok of missing. *)
 DropDatabase(name, db, force = false) = dropDatabase(db, name, force)
+
+(** A server added to db's Raft cluster while it runs (cepheus cluster add): address is its peer port, host:port, on a
+    server made ready by cepheus cluster join. It joins as a learner, takes a copy of the databases and the log, and
+    becomes a voter by itself once it caught up. An admin token; the leader does it. An Ok of a map (member, role,
+    raft.index), or an Err: Code "exists", "busy" (another change is not committed yet), "unreachable", "version". *)
+ClusterAdd(address, db) = clusterAdd(db, address)
+
+(** A member removed from db's Raft cluster (cepheus cluster remove), the leader too (it hands its leadership over
+    first). An admin token. An Ok of a map once the change is committed, or an Err: Code "unknown", "busy", "invalid"
+    (the last voter). *)
+ClusterRemove(name, db) = clusterRemove(db, name)
+
+(** The members of db's Raft cluster as the connected server sees them: an Ok of a map, "member.NAME" giving
+    "voter" or "learner", the leader, its peer and client addresses (cepheus cluster status). An admin token. *)
+ClusterStatus(db) = clusterStatus(db)
 
 (** New values for these fields of a thing, in one group, each replacing the field's value: an Ok of the group's
     number. A field of many values changes with Write. *)
