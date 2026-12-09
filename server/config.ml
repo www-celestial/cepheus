@@ -28,6 +28,7 @@ type t = {
   tls : tls option;
   data : string;
   cache : int option;  (* bytes of run pages kept in memory; None: Pages' default (1 GiB, or an eighth of the memory limit) *)
+  erase_within : int;  (* seconds an erasure waits at most for a merge before its compaction (Engine.erase_within) *)
   domains : int;  (* I/O domains *)
   max_connections : int;  (* connections open at once, the local readers' included *)
   idle_timeout : int;  (* seconds a connection may go without a whole request (from its accept); 0: no limit *)
@@ -41,6 +42,7 @@ let default_port = 7400
 let default_max_connections = 512
 let default_idle_timeout = 600
 let default_question_timeout = 30
+let default_erase_within = 3600
 let default_slow_ms = 200
 let max_slow_ms = 3_600_000
 
@@ -226,12 +228,18 @@ let of_toml file (doc : (string * Toml.value) list) =
   if List.length peers > 1 && tls = None then
     bad "%d peers need [tls]: servers reach one another over TCP with mutual TLS only (a replica and its primary)" (List.length peers);
   let st = match table "storage" with Some t -> t | None -> bad "[storage] is missing" in
-  known "storage" st [ "data"; "cache" ];
+  known "storage" st [ "data"; "cache"; "erase_within" ];
   let data = path (need "storage" st "data") in
   let cache =
     match str "storage" st "cache" with
     | None -> None
     | Some s -> ( match size s with Some n -> Some n | None -> bad "[storage] cache %S: a size such as 4G, 256M was expected" s)
+  in
+  let erase_within =
+    match List.assoc_opt "erase_within" st with
+    | Some (Toml.Int n) when n >= 0 && n <= 2_592_000 -> n
+    | Some _ -> bad "[storage] erase_within must be a number of seconds from 0 (at the next second) to 2592000 (30 days)"
+    | None -> default_erase_within
   in
   let lg = Option.value (table "log") ~default:[] in
   known "log" lg [ "slow_ms" ];
@@ -276,8 +284,8 @@ let of_toml file (doc : (string * Toml.value) list) =
         { listen; public; service; max_rows = int "max_rows" 1 1_000_000_000 1_000_000; max_body = int "max_body" 1024 (1 lsl 30) (16 lsl 20);
           rate = int "rate" 0 1_000_000 0; max_connections = int "max_connections" 1 65536 256 }
   in
-  { file; name; id; me; peers; listen; socket; port; tls; data; cache; domains; max_connections; idle_timeout; question_timeout; slow_ms;
-    databases; sparql }
+  { file; name; id; me; peers; listen; socket; port; tls; data; cache; erase_within; domains; max_connections; idle_timeout;
+    question_timeout; slow_ms; databases; sparql }
 
 let load file =
   match Toml.parse_file file with

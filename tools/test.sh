@@ -151,6 +151,12 @@ rm -rf "$tmp/cepheus-drill"
 step 2 $b/server_backup.exe "$tmp/cepheus-drill"
 rm -rf "$tmp/cepheus-drill"
 step 1 $b/server_observe.exe "$tmp/cepheus-observe"
+# erasure: a person erased, compacted, no byte of them in any file (a kill -9 at each step of the compaction, the next
+# open finishing it); retention by kind; then on a primary and its replica, and in a backup taken after
+step 1 env CEPHEUS_TMP="$tmp" $b/erase.exe
+rm -rf "$tmp/cepheus-erase"
+step 1 $b/erase_server.exe "$tmp/cepheus-erase-server"
+rm -rf "$tmp/cepheus-erase-server"
 if [ -n "$CESIA_NATIVE" ]; then
   mkdir -p native
   tag=$(cesia run tools/tag.ce)
