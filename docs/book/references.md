@@ -670,6 +670,25 @@ cited on the [comparison](comparison.md) page.
   305–319. https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro
   — Raft, the algorithm of a Cepheus cluster ([the server](server.md#a-cluster-of-three-raft)), with its public TLA+
   specification.
+- **[Ongaro 2014b, ch. 4 and 6]** D. Ongaro. Consensus: Bridging Theory and Practice. PhD dissertation, Stanford
+  University, 2014 (below, under the server).
+  — Chapter 4, cluster membership changes: one server at a time (4.1: a majority of the old configuration and one
+  of the new always share a server), a configuration in force once in the log, committed or not; new servers caught up in
+  rounds before they vote (4.2.1); a leader removed steps down once the change is committed (4.2.2); joint
+  consensus (4.3), left out. Chapter 6: ReadIndex (6.4), the leader's commit index confirmed by a round of heartbeats,
+  for reads at the leader and at followers, and the lease that spares the round (6.4.1). [The
+  server](server.md#members-changed-while-it-runs).
+- **[etcd raft]** The etcd authors. etcd-io/raft, Go, Apache-2.0. https://github.com/etcd-io/raft
+  — Learners (non-voting members sent every entry, promoted later), single-step configuration changes without joint
+  consensus, and ReadIndex (`ReadOnlySafe`, and `ReadOnlyLeaseBased` under a lease): the design followed; no code
+  copied.
+- **[hashicorp/raft]** HashiCorp. hashicorp/raft, Go, MPL-2.0. https://github.com/hashicorp/raft
+  — Its membership changes (`AddNonvoter`, then `AddVoter`; `RemoveServer`, a leader that removes itself steps
+  down): read for the design only (MPL), no code taken.
+- **[CockroachDB leases]** Cockroach Labs. Replication layer: leases, and `--max-offset`, the clock offset a node
+  tolerates before it stops. https://www.cockroachlabs.com/docs/stable/architecture/replication-layer
+  — A lease's safety rests on a bounded clock drift between machines: why `[cluster] lease` is an option a cluster
+  of untrusted clocks turns off (design only).
 - **[Verbitski 2017]** A. Verbitski, A. Gupta, D. Saha, M. Brahmadesam, K. Gupta, R. Mittal, S. Krishnamurthy,
   S. Maurice, T. Kharatishvili, X. Bao. Amazon Aurora: Design Considerations for High Throughput Cloud-Native
   Relational Databases. *SIGMOD* 2017, 1041–1052. https://doi.org/10.1145/3035918.3056101

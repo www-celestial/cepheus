@@ -174,7 +174,7 @@ defaults, and the cache's size (`set_cache`).
 | databases added or dropped while the server runs | one change at a time (the catalog's lock); each written to `DATA/databases.toml` and forced before its reply; a replica asks for its primary's catalog every second; a database's index in the server is never given again within a run (a dropped one leaves a hole of a pointer) | `Net.add_database`, `Replica.catalog_s`, `Core.add` |
 | a memory database | no bound of its own: its runs and journal take the machine's memory (`database.NAME.memory_bytes`), merged as on a disk; empty at each start | `Mem_disk`, `Net.open_memory` |
 | a time to live (`Expire`) | 0 seconds to a hundred years (3,162,240,000 s), from the write's commit; a memory database's things only; the sweeper looks ten times a second and deletes 1,000 things a group, again until none is due; a request on the database deletes those due first; about 100 bytes of memory a thing with a time to live | `Core.max_expire_s`, `Net.sweep_batch`, `Expiry` |
-| peers | 1: a single server; 2: a primary and its replica; 3 or more: a Raft cluster ([below](#a-raft-cluster)) | `Config.of_toml`, `Cluster.is_raft` |
+| peers | 1: a single server; 2: a primary and its replica; 3 or more: a Raft cluster ([below](#a-raft-cluster)); a server whose `DATA/raft/members` exists is a Raft cluster's member (grown by `cepheus cluster init`, or waiting to join) | `Config.of_toml`, `Cluster.is_raft` |
 | TLS | 1.3 only; certificates: ECDSA P-256, the CA valid 3,650 days, the others 825 | `server/tls_stubs.c`, `bin/main.ml` |
 | the connections' threads | one a connection (and one more while it has writes in flight) | `Net.connection` |
 | a local reader's queue | 64 MiB of frames not yet sent; past it the reader is cut off and follows again | `Follow.max_behind` |
@@ -203,7 +203,10 @@ defaults, and the cache's size (`set_cache`).
 | a handover at a clean stop | at most two election timeouts (1 s), then the stop goes on | `Raft.hand_over` |
 | a damaged server's repair | it asks every peer once an election timeout (0.5 to 1 s); `Entries` of 1 MiB at most | `Raft.tick`, `Raft.give` |
 | a fresh server (no Raft state) | asks every heartbeat (50 ms) until ⌊n/2⌋ + 1 other servers that are not fresh answered, or a majority of fresh ones | `Raft.end_fresh` |
-| the peer protocol | version 5; a peer of version 2 to 4 is taken, never sent what a later version adds (5: the catalog of the databases added and dropped) | `Replica.version`, `Replica.oldest` |
+| members | 64 at most in a list; one change at a time (a second one `busy` until the first is committed); a server added is a learner until it caught up: a round of the log to its end that ends within an election timeout (0.5 s); the leader looks for learners to promote every 50 ms; `cepheus cluster add` waits 3,600 s for it by default (`--wait`); `cepheus cluster init` waits 120 s for the server back as a leader | `Cluster.max_members`, `Raft.caught_up`, `Cluster.promote_loop` |
+| a read at any member (ReadIndex) | the leader's index confirmed (from its lease, or by a round of heartbeats with `lease = false`; reads that come together share a round) and applied within two election timeouts (1 s), else `no_leader` | `Raft.read_index`, `Cluster.read_barrier` |
+| the leader's lease | 9/10 of the minimum election timeout (450 ms) from the newest heartbeat a majority of the voters answered; clocks within 10 % of each other; `[cluster] lease = false`: none | `Raft.lease_ms`, `Config.lease` |
+| the peer protocol | version 7; a peer of version 2 to 6 is taken, never sent what a later version adds (5: the catalog of the databases added and dropped; 6: a wide database's frames; 7: the members and the reads by index); a change of the members is refused while a member it keeps speaks 6 or older | `Replica.version`, `Replica.oldest` |
 
 ## The file vault
 

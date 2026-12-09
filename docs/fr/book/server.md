@@ -215,6 +215,19 @@ cepheus token add NAME --database DB=read|write|read:KIND,...;add:KIND,... ... [
                                          to tokens.toml
 cepheus token list --config FILE         names and rights (never the tokens)
 cepheus token remove NAME --config FILE  removed: its connections are refused at their next request
+cepheus cluster init --config FILE       the running single server grows into a Raft cluster of one: it stops
+                                         cleanly and starts again as its leader; an admin token in CEPHEUS_TOKEN
+                                         ([members changed while it runs](#des-membres-changés-pendant-quil-tourne))
+cepheus cluster join --config FILE       this server, stopped, with no database of its own, waits to join a Raft
+                                         cluster from its next start
+cepheus cluster add HOST:PORT [--wait S] --config FILE
+                                         the server at that peer address (made ready by cluster join) joins as a
+                                         learner, then becomes a voter once it caught up; waits for it S seconds at
+                                         most (3600 by default, 0: not); an admin token
+cepheus cluster remove NAME --config FILE
+                                         member NAME leaves the cluster, the leader too (it hands its leadership
+                                         over); an admin token
+cepheus cluster status --config FILE     the members, their roles and addresses, the change under way; an admin token
 cepheus replicate PEER --config FILE     this server, stopped, becomes a replica of PEER at its next start
                                          (DATA/cepheus.role; [a replica](#a-replica))
 cepheus promote [--force] --config FILE  the running replica becomes a primary; an admin token in CEPHEUS_TOKEN;
@@ -562,13 +575,13 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | corps de la requête | corps de la réponse |
 |---|---|---|
-| 1 Hello | la version en varint (1 à 13), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
+| 1 Hello | la version en varint (1 à 14), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
 | 2 Open | le nom de la base | Opened : le handle (le numéro de la base ouverte sur cette connexion), le groupe le plus récent, les propriétés (id, nom, code du type, many, unique) ; au-delà de la limite des frames, en frames d'environ 1 MiB de propriétés, toutes sauf la dernière avec `more`, chacune avec son handle, son groupe et son nombre |
 | 3 Get | handle, chose | Facts : le groupe de la vue, le nombre, (propriété, valeur)... ; au-delà de la limite des frames, en frames d'environ 1 MiB de faits, toutes sauf la dernière avec `more`, chacune avec son groupe et son nombre |
 | 4 Find | handle, question, select, puis, seulement quand la question en a, ses opérateurs et son ordre : un octet 1, ses opérateurs (un nombre, puis chacun : 0 un pattern, 1 un range, 2 In : variable, nombre, valeurs, 3 Not : nombre, éléments, 4 Or : nombre d'alternatives, chacune un nombre et ses éléments, 5 Prefix : variable, texte, 6 Less : deux variables, 7 LessOrEqual : deux variables, 8 Optional : un pattern, depuis la version 7 ; 9 Trunc : sa variable, la variable de la date, l'unité et le fuseau (deux textes), depuis la version 9 ; 10 Match : la variable de son score (en zigzag, -1 pour aucune), la variable de sa chose, un nombre de champs, chacun une propriété et son poids (les 8 octets du float), la requête (un texte), depuis la version 11), Sort (un nombre, puis la colonne de chaque clé et un octet 1 quand elle est décroissante), Limit (0 : aucune), After (un octet 0, ou 1, un nombre et les valeurs) ; puis, depuis la version 6 et seulement quand le programme en donne un, le temps de la question en millisecondes (de 1 à une semaine ; l'ordre est alors envoyé, vide s'il le faut) | Rows (en frames d'environ 1 MiB, toutes sauf la dernière avec `more` ; un Give sans Sort qui dépasse les cellules que le serveur tient, lignes fois colonnes, est envoyé à mesure que ses lignes sont trouvées, aucune n'est tenue) : le groupe de la vue, les colonnes, le nombre, les valeurs ligne par ligne ; une cellule qu'un Optional a laissée sans valeur est le link $-2^{62}$, qu'aucune chose n'a (une valeur des lignes seulement) |
 | 5 Write | handle, serial, floor, by (zigzag), why, nombre, opérations ; depuis la version 13, seulement quand il en a, les durées de vie : un nombre, puis chaque chose et ses secondes (zigzag ; [Expire](#les-bases-en-mémoire-et-expire)) | Receipt : le groupe, le nombre, (id temporaire de la nouvelle chose, son id)... |
 | 6 Ping | des octets quelconques | Pong : les mêmes octets |
-| 7 Admin | "status" ; "db add NOM", "db add NOM memory", "db drop NOM", "db drop NOM force", "db list" (un token admin ; [bases ajoutées et supprimées](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) | Status : le nombre, (clé, valeur)... |
+| 7 Admin | "status" ; "db add NOM", "db add NOM memory", "db drop NOM", "db drop NOM force", "db list" (un token admin ; [bases ajoutées et supprimées](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) ; "cluster init", "cluster add HOST:PORT", "cluster remove NOM", "cluster status" ([des membres changés pendant qu'il tourne](#des-membres-changés-pendant-quil-tourne)) | Status : le nombre, (clé, valeur)... |
 | 8 Follow | handle (sur le Unix socket seulement) | Start : l'id de la base, le numéro de visibilité, le nombre, (lo, hi) de chaque run, du plus récent au plus ancien ; les descriptors de `visible` et de chaque run voyagent avec son premier octet. La connexion est alors le follow stream de la base ([lectures locales](#lectures-locales-g15)) |
 | 11 Watch | handle, question, select, from (le groupe de la réponse que tient le programme ; 0 : aucune), puis ses opérateurs, Sort et Limit tels que Find les code, quand il en a (pas d'After ; Sort et Limit depuis la version 5), et le temps de sa première réponse comme celui de Find (version 6) | des pushes (des messages que le serveur envoie sans qu'on les lui demande) sur l'id du Watch, jusqu'à Unwatch ou une erreur ([questions vivantes](#les-questions-vivantes-watch)) |
 | 12 Unwatch | l'id du Watch | Unwatched |
@@ -576,6 +589,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 | 15 Piece | d'autres octets du Put de cet id ; `more` sauf sur le dernier | (la réponse du Put) |
 | 16 Load | handle, chose, la propriété Content du kind, from, length (zigzag ; -1 : jusqu'à la fin) | les octets, en frames de 1 MiB, toutes sauf la dernière avec `more` |
 | 17 Erase | handle, owner (une chose, > 0 ; réservé à un token qui écrit toute la base) | Erased |
+| 18 Reads | un octet : 1, les lectures de cette connexion sur n'importe quel membre d'un cluster Raft (version 14 ; [les lectures sur n'importe quel membre](#les-lectures-et-ce-que-voit-un-programme)), 0 sur le leader | Status : "reads", "follower" ou "leader" (ce que fait le serveur : un serveur seul et une replica lisent chez eux) |
 
 Sur un follow stream, le serveur pousse (id de requête 0) :
 
@@ -606,8 +620,10 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   et un octet 1 pour dense ; 2 `Prev`, une colonne et `back`) ; la colonne de chaque fenêtre vient après celles de ses
   lignes, dans cet ordre ([les fenêtres](cesia.md#les-fenêtres--running-rank-prev-each)). Au plus 64 fenêtres et 64
   colonnes d'Each ; un `Over` d'un `Over` est refusé à la lecture.
-- **Les versions.** La version 13 ajoute les durées de vie d'un Write (`Expire`, après ses opérations) et rien
-  d'autre : un programme de version 13 se connecte à un serveur de 12 en 12, et une écriture avec une durée de vie est
+- **Les versions.** La version 14 ajoute `Reads` (kind 18) et rien d'autre : un programme de version 14 ne
+  l'envoie après la poignée de main qu'à un serveur de 14, et face à un plus ancien lit sur le leader, comme avant. La
+  version 13 ajoute les durées de vie d'un Write (`Expire`, après ses opérations) et rien d'autre : un programme de
+  version 13 se connecte à un serveur de 12 en 12, et une écriture avec une durée de vie est
   refusée dans le programme (`invalid` : elle demande un serveur du protocole 13) avant d'être envoyée. La version 12 ajoute l'opération Erase (le tag 6, plus bas) et la rétention d'un kind (le fait
   `cepheus/keep`, la propriété 12, une écriture comme une autre) et rien d'autre : un programme de version 12 se
   connecte à un serveur de 11 en 11, et un groupe avec un Erase ou un fait de la propriété 12 (un `Connect` avec un
@@ -652,7 +668,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   fichiers (Put, Piece, Load, Erase) et rien d'autre : un programme de version 3 se connecte à un serveur de 2 en 2
   (comme plus bas), et un fichier est refusé dans le programme (`invalid` : « this server speaks protocol 2 or older:
   files need a server of protocol 3 »). La version 2 ajoute les opérateurs et l'ordre de la question (plus bas) et rien
-  d'autre ; un serveur parle les versions 1 à 12, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
+  d'autre ; un serveur parle les versions 1 à 14, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
   dans Hello ; un serveur de version 1 se contente de la refuser (`version`) et ferme, et la bibliothèque se reconnecte
   en 1 : ses questions de patterns et de ranges reçoivent leur réponse comme avant, et une question avec `Not`, `Or`,
   `In`, `Prefix`, Sort, Limit ou After est refusée dans le programme (`invalid` : « this server speaks protocol 1: ...
@@ -797,7 +813,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 |---|---|---|
 | `auth` | Hello avec un token inconnu ; une requête avant Hello ; un token retiré depuis | vérifier le token ; la connexion se ferme |
 | `denied` | il manque au token le droit pour cette base ou cette opération ; une session d'un autre token | un token qui a ce droit |
-| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 13) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
+| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 14) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
 | `too_large` | une frame de plus de 16 MiB (la connexion se ferme) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
@@ -1117,7 +1133,8 @@ Avec `remote_apply`, le commit du primary de PostgreSQL attend le standby ; les 
 aucune écriture. Les peers de Datomic lisent dans leur propre mémoire mais ne voient les écritures les plus récentes
 qu'après `sync` ; les lecteurs de Cepheus les voient toujours. Ce que Cepheus n'a pas ici : des lecteurs locaux sur
 d'autres machines (une replica, c'est-à-dire une copie tenue à jour sur une autre machine, sert ses lectures par son
-socket, le leader d'un cluster Raft sert chaque lecture ; les quorum leases ne sont pas construits), et le SQL de
+socket ; un membre d'un cluster Raft les sert ainsi aussi, chacune confirmée par l'index de lecture du leader ; les
+quorum leases ne sont pas construits), et le SQL de
 PostgreSQL.
 
 ## Une replica
@@ -1500,17 +1517,130 @@ key = "/etc/cepheus/srv1.key"
 Les trois démarrent sur des **répertoires de données vides** : chaque base reçoit le même id sur chaque serveur
 (calculé à partir de l'id du cluster et du nom de la base) et le même premier groupe, et chaque groupe suivant arrive
 par le log du cluster (plus bas). Un répertoire de données écrit par un serveur seul est refusé (`was not made by this
-Raft cluster`) : faire grandir un serveur seul en cluster n'est pas construit. Les fichiers
+Raft cluster`) : un serveur seul qui tourne devient un cluster par `cepheus cluster init`, et les autres le
+rejoignent un à la fois ([plus bas](#des-membres-changés-pendant-quil-tourne)). Les fichiers
 ([plus bas](#les-fichiers-du-vault-dans-un-cluster)) demandent un seul `vault.key` partagé par tous les serveurs : le
 premier fichier mis sur le leader le crée à côté du `cluster.toml` du leader s'il manque, comme sur un serveur seul ;
 copiez-le (mode 0600) à côté du `cluster.toml` des autres serveurs, comme on copie les certificats. Un serveur dont le
 répertoire de données a été perdu redémarre vide et prend une copie des bases au leader
 ([plus bas](#un-serveur-en-retard-sur-le-début-du-log--une-copie-des-bases)). Avec 1 `[[peer]]`, un serveur est
 seul, avec 2 c'est un primary et sa replica ([plus haut](#une-replica)), avec 3 ou plus un cluster Raft : une seule
-façon de basculer (fail over : passer à un autre serveur quand l'un tombe) pour un cluster de chaque taille. Dans un
-cluster Raft, `cepheus replicate` et `cepheus promote` sont refusés, et `DATA/cepheus.role` ne doit pas exister. Un
+façon de basculer (fail over : passer à un autre serveur quand l'un tombe) pour un cluster de chaque taille. Un
+serveur dont le `DATA/raft/members` existe est membre d'un cluster Raft, quels que soient ses `[[peer]]` : une fois
+les membres changés pendant que le cluster tourne, c'est ce fichier qui les nomme
+([plus bas](#des-membres-changés-pendant-quil-tourne)). Dans un cluster Raft, `cepheus replicate` et `cepheus promote` sont refusés, et `DATA/cepheus.role` ne doit pas exister. Un
 nombre pair de serveurs fonctionne, mais ajoute une machine qui peut tomber en panne sans ajouter une panne à laquelle
 le cluster survit (une majorité de 4, c'est 3).
+
+### Des membres changés pendant qu'il tourne
+
+Les membres d'un cluster changent pendant qu'il sert, **un serveur à la fois** (la thèse d'Ongaro, section 4.1) :
+quand un seul serveur est ajouté ou retiré, toute majorité des anciens membres et toute majorité des nouveaux ont un
+serveur en commun, si bien que deux leaders ne sont jamais élus dans un même terme, quelle que soit la liste que
+chaque serveur tient. Le consensus joint de la thèse (section 4.3), qui change plusieurs serveurs d'un coup par une
+configuration des deux listes, est laissé de côté, comme la bibliothèque raft d'etcd le laisse hors de ses
+changements en une étape : une machine remplacée, c'est un serveur ajouté, puis un serveur retiré.
+
+```sh
+# sur la machine de la CA : le certificat de srv4 (son nom est le nom du membre)
+cepheus cluster cert srv4 --dir /etc/cepheus --host 10.0.4.11
+# sur la machine de srv4 : un cluster.toml avec l'id du cluster, [tls], [clients], et un seul [[peer]], srv4 lui-même
+# (address = "10.0.4.11:7401") ; son dossier de données vide ; puis
+cepheus cluster join --config /etc/cepheus/cluster.toml
+systemctl start cepheus
+# sur n'importe quel membre, un token admin dans CEPHEUS_TOKEN
+cepheus cluster add 10.0.4.11:7401 --config /etc/cepheus/cluster.toml
+cepheus cluster status --config /etc/cepheus/cluster.toml
+```
+
+```text
+member: srv4
+address: 10.0.4.11:7401
+clients: 10.0.4.11:7400
+role: learner (a voter once it caught up)
+raft.index: 48211
+srv4: voter
+cluster.id: cph-c-6f1e9a2b7d40c381
+cluster.me: srv1
+cluster.leader: srv1
+cluster.term: 7
+cluster.commit: 48236
+cluster.voters: 4
+cluster.learners: 0
+cluster.change: none
+member.srv1: voter, leader, peer 10.0.1.11:7401, clients 10.0.1.11:7400
+member.srv2: voter, peer 10.0.2.11:7401, clients 10.0.2.11:7400, match 48236 of 48236
+member.srv3: voter, peer 10.0.3.11:7401, clients 10.0.3.11:7400, match 48236 of 48236
+member.srv4: voter, peer 10.0.4.11:7401, clients 10.0.4.11:7400, match 48236 of 48236
+```
+
+La même chose depuis un programme, avec un token admin : les requêtes Admin `cluster add HOST:PORT`, `cluster remove
+NOM`, `cluster status` et `cluster init` ([le protocole](#requêtes-et-réponses)) ; `Client.cluster_add`,
+`Client.cluster_remove`, `Client.cluster_status` et `Client.cluster_init` en OCaml ; `cepheus.ClusterAdd`,
+`ClusterRemove` et `ClusterStatus` en Cesia ([Cepheus depuis Cesia](cesia.md#les-membres-dun-cluster--clusteradd-clusterremove-clusterstatus)).
+
+**Un changement est une entrée du log** (de sorte 6) qui tient toute la nouvelle liste des membres, chacun avec un
+nom, son adresse peer, l'adresse où les programmes l'atteignent, et s'il vote. Chaque serveur utilise la liste la
+plus récente de son log, commitée ou non (la règle de la thèse : un serveur n'attend pas le commit), et revient à la
+précédente quand cette entrée est coupée. Le leader prend un changement à la fois : un deuxième, tant que le premier
+n'est pas commité, est refusé (`busy`, « try again once it is »). Un changement demandé à un follower est envoyé au
+leader, comme une écriture.
+
+**Un nouveau serveur entre comme learner** (les learners du raft d'etcd ; la thèse, section 4.2.1). `cepheus cluster
+join`, sur le nouveau serveur arrêté, vérifie qu'il a `[tls]`, aucune base à lui et aucun log Raft, et écrit un
+`DATA/raft/members` qui ne nomme personne : démarré, le serveur attend, répond `no_leader` aux programmes, et son
+port peer prend un flux de n'importe quel certificat de la CA du cluster. `cepheus cluster add HOST:PORT` fait
+joindre au leader cette adresse peer par le TLS mutuel du port peer : le serveur qui est là doit parler le protocole
+peer 7 (sinon `version`) et attendre d'entrer (`invalid` pour un serveur qui tourne seul, un primary ou une
+replica) ; le nom de son certificat devient le nom du membre (`exists` si un membre l'a). Le leader propose alors la
+liste avec lui comme **learner** : il reçoit chaque entrée, comme un follower, mais ne compte dans aucune majorité
+(aucun commit, aucune élection, aucun bail ne l'attend) et ne se présente jamais à une élection. En retard sur le
+début du log, il prend d'abord une copie des bases ([plus bas](#un-serveur-en-retard-sur-le-début-du-log--une-copie-des-bases)),
+qui porte la liste des membres à l'index de la copie, puis les entrées d'après. Le leader **le promeut de lui-même**
+une fois qu'il a rattrapé : il lui envoie le log par tours, chacun jusqu'à la fin du log telle qu'elle était au début
+du tour, et un tour qui finit en moins d'un timeout d'élection (0,5 s) le rend prêt (les tours de la thèse) ; la
+liste avec lui comme votant est le changement suivant. Un serveur qui met une heure à copier une grosse base ne fait
+donc jamais attendre le cluster : une écriture n'a toujours besoin que d'une majorité des votants. `cepheus cluster
+add` attend qu'il soit votant (`--wait S` : S secondes au plus, 3600 par défaut ; 0 rend la main dès qu'il est
+learner).
+
+**Un membre s'en va** avec `cepheus cluster remove NOM`. Une fois le changement commité, le leader envoie le commit
+au serveur retiré, pour qu'il le sache ; ce serveur écrit `DATA/raft/removed`, ne sert plus rien (ses programmes sont
+envoyés à un membre : `not_leader` avec l'adresse de ce membre), et le dit dans `cepheus status` (`raft.removed`) et
+`cepheus cluster status` (`cluster.removed`) : arrêtez-le. Un serveur retiré ne reprend plus part : pour le faire
+revenir, videz son dossier de données, `cepheus cluster join` là-bas, et ajoutez-le de nouveau. **Le leader
+lui-même** peut être retiré : dès que la nouvelle liste est dans son log, il ne compte plus dans ses majorités (la
+thèse, section 4.2.2), commite le changement avec les autres, puis se retire, en passant la direction comme à un
+arrêt propre ([plus bas](#larrêt-propre-du-leader--la-direction-passée)) : `Timeout_now` à un votant qui tient tout
+son log, élu aussitôt. Le dernier votant n'est jamais retiré (`invalid` : ajoutez-en un autre d'abord).
+
+**Où sont gardés les membres.** Les `[[peer]]` du `cluster.toml` sont la source au premier démarrage d'un cluster,
+chacun votant. Chaque changement commité et appliqué est écrit dans `DATA/raft/members` (0600 : écrit à côté, forcé,
+renommé par-dessus, avant que le serveur applique quoi que ce soit après lui), qui dès lors **l'emporte sur** les
+`[[peer]]` du `cluster.toml` ; à chaque démarrage, les changements du log d'après sont relus. Aucun `cluster.toml`
+n'a donc à être modifié quand un membre arrive ou s'en va (celui d'un nouveau serveur ne nomme que lui) : une fois ce
+fichier là, c'est lui seul qui dit qui sont les membres et où on les atteint (un `[[peer]]` qu'il ne nomme pas n'est
+pas membre). Un `DATA/raft/members` qui ne se vérifie pas (son CRC-32C) refuse le démarrage : le serveur ne peut pas
+connaître les membres de son cluster (restaurez-le depuis une sauvegarde du dossier, ou faites entrer le serveur de
+nouveau). `cepheus status` donne `raft.members` (le nom de chaque membre, `(learner)` après celui d'un learner).
+
+**Un crash pendant un changement** le laisse fait ou pas fait : c'est une entrée, commitée avec une majorité des
+votants de la liste qu'elle porte, ou coupée. `test/server_members.ml` tue le leader (`kill -9`) pendant qu'un
+quatrième serveur est ajouté, puis le redémarre : chaque membre finit avec la même liste, aucun terme n'a deux
+leaders, et le quatrième serveur est votant à la fin (ajouté de nouveau si le changement a été perdu).
+
+**Un serveur seul devenu cluster**, sans arrêt de ses programmes : `cepheus cluster init --config FILE` sur un serveur
+seul qui tourne, dont le `cluster.toml` a `[tls]` et son propre `[[peer]]` (un seul, `me`, son adresse peer libre).
+Le serveur s'arrête proprement (son commit buffer vidé dans les journaux), garde ses bases avec leurs propres ids dans
+`DATA/databases.toml` (les ids que vérifient les serveurs d'un cluster), commence un log Raft à l'index 2 (l'entrée 1,
+avant lui, ce sont les bases telles qu'elles sont : un serveur ajouté plus tard en prend une copie), et écrit
+`DATA/raft/members` qui le nomme seul, votant : cette écriture est le point de commit (un crash avant elle laisse un
+serveur seul). Il redémarre dans le même processus comme leader d'un cluster d'un seul ; pendant ce temps ses
+programmes reçoivent `no_leader` et renvoient leurs requêtes, si bien qu'aucune n'échoue. La commande attend qu'il
+réponde comme leader (120 s au plus). Ajoutez ensuite les autres comme plus haut : avec deux votants, une écriture
+a besoin des deux, ajoutez donc le troisième aussitôt. Le test fait grandir un serveur sous les écritures d'un
+programme, ajoute deux serveurs, lit sur un follower, tue le leader pendant un troisième ajout, retire le leader,
+puis un follower, et vérifie que chaque écriture dont le programme a eu la réponse est sur chaque membre restant.
 
 ### Un seul log pour le cluster
 
@@ -1654,14 +1784,38 @@ leader, l'arrêt continue quand même. L'arrêt d'un follower est comme avant.
 
 ### Les lectures, et ce que voit un programme
 
-Seul le leader sert les lectures et les écritures. Une lecture sur le leader est **linearizable** (elle voit chaque
-écriture confirmée avant son début) sous le **lease** du leader (un bail : une promesse valable un temps donné, thèse
-6.4.1) : les followers qui ont répondu à un heartbeat ont promis de ne voter pour personne pendant 500 ms à partir de
-sa réception ; le leader sert à partir de l'instant où ce heartbeat a été envoyé, pendant 450 ms, pour que des
-horloges qui divergent jusqu'à 10 % gardent le lease à l'intérieur des promesses. Un leader dont le lease a expiré
-(une majorité n'a pas répondu récemment) ne sert rien jusqu'à ce qu'il soit renouvelé.
+Le leader sert chaque écriture, et chaque lecture sauf si le programme demande ses lectures à n'importe quel membre
+(plus bas). Une lecture sur le leader est **linearizable** (elle voit chaque écriture confirmée avant son début) sous
+le **lease** du leader (un bail : une promesse valable un temps donné, thèse 6.4.1) : les votants qui ont répondu à un
+heartbeat ont promis de ne voter pour personne pendant 500 ms à partir de sa réception ; le leader sert à partir de
+l'instant où ce heartbeat a été envoyé, pendant 450 ms, pour que des horloges qui divergent jusqu'à 10 % gardent le
+lease à l'intérieur des promesses. Un leader dont le lease a expiré (une majorité n'a pas répondu récemment) ne sert
+rien jusqu'à ce qu'il soit renouvelé. Le lease est le défaut (`[cluster] lease = true`) : il fait confiance à
+l'horloge monotone de chaque serveur (un saut de l'heure du jour ne change rien) pour avancer à 10 % près de celle des
+autres, et au leader pour ne pas être figé entre la vérification du lease et la lecture (une machine virtuelle mise en
+pause, un processus stoppé) plus longtemps qu'une élection : au-delà de ces bornes, un nouveau leader peut commiter des
+écritures qu'une lecture sur l'ancien ne voit pas. Les leases de CockroachDB reposent sur la même dérive d'horloge
+bornée (son `--max-offset`). Avec `lease = false` dans `[cluster]`, aucune lecture ne se fie à une horloge : le leader
+prend son index de commit comme index de la lecture, confirme par un tour de heartbeats qu'une majorité des votants
+le suit encore, et sert la lecture une fois cet index appliqué (**ReadIndex**, thèse 6.4) ; des lectures qui arrivent
+ensemble partagent un tour. Cela coûte un aller-retour vers une majorité par lecture (ou par groupe de lectures) ; un
+cluster sur des machines dont les horloges ou les pauses ne sont pas fiables (certaines machines virtuelles) devrait
+le prendre.
 
-Un follower répond à chaque lecture et à chaque écriture par `Err not_leader`, dont le message nomme le leader et dont
+**Des lectures sur n'importe quel membre.** Un programme peut demander ses lectures au membre auquel il est connecté :
+`Client.connect ~read:Client.Follower` en OCaml, `read = "follower"` dans le `Connect` de Cesia ou `?read=follower`
+dans l'URL ([Cepheus depuis Cesia](cesia.md#des-lectures-sur-nimporte-quel-membre-dun-cluster-raft)). La bibliothèque
+se connecte à la première adresse qui répond, quel que soit son rôle, et le dit après la poignée de main (`Reads`,
+protocole wire 14). Chaque lecture là-bas (une question, un `Get`, un `Open`, un `Watch`, le `Load` d'un fichier)
+demande d'abord au leader un index de lecture (`Read_index`, sur le port peer : le leader y répond depuis son lease,
+ou après son tour de heartbeats avec `lease = false`), puis attend que le membre l'ait appliqué : la lecture est
+**linearizable** comme sur le leader, et les lectures se répartissent sur les membres. Une écriture est envoyée au
+leader comme d'habitude, et la connexion avec elle : gardez une connexion pour les lectures. Quand aucun leader ne
+confirme un index en deux timeouts d'élection (une élection est en cours), la lecture reçoit `no_leader` et la
+bibliothèque réessaie. Un learner sert aussi ces lectures ; un membre retiré, ou un serveur qui attend d'entrer, non.
+Les lectures d'une base en mémoire restent sur le leader, le seul serveur qui la tient.
+
+Un follower répond à chaque lecture (sauf si sa connexion y a demandé ses lectures) et à chaque écriture par `Err not_leader`, dont le message nomme le leader et dont
 le corps porte, après le message, l'adresse du leader pour les programmes (le décodeur de chaque client, jusqu'au
 protocole 1, saute les octets qui suivent le message d'une erreur : pas de nouvelle version du protocole ; de même, le
 `Welcome` d'un serveur Raft porte, après ses champs, l'adresse de chaque membre pour les programmes). La bibliothèque
@@ -1676,8 +1830,8 @@ une fois ou pas du tout, le nouveau leader répondant à son renvoi à partir de
 committed.
 
 Ce qui n'est pas encore là : les lectures locales (`Follow`) sur les serveurs d'un cluster (`denied` : la bibliothèque
-lit par le socket) ; des lectures sur les followers sous des leases à eux (conception 8.4) ; les watches ne passent au
-leader que quand le programme les rouvre.
+lit par le socket) ; des lectures sur les followers sous des leases à eux, sans aller-retour vers le leader
+(conception 8.4) ; les watches ne passent au leader que quand le programme les rouvre.
 
 ### Les fichiers du vault dans un cluster
 
@@ -1730,11 +1884,19 @@ interrogeant aussi les autres. Il reste sans leader seulement quand aucun serveu
 seule une majorité abîmée tenait) : l'opérateur restaure alors les serveurs abîmés
 ([sauvegardes](production.md#les-sauvegardes)).
 
-### Le protocole des peers, version 6
+### Le protocole des peers, version 7
 
-Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 6 ; un peer de version 2 à 5
+Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 7 ; un peer de version 2 à 6
 est accepté (une mise à jour serveur par serveur : un serveur refusé avec `version` réessaie en disant un de moins, et
-on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 6 lit les frames d'une base large (des
+on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 7 ajoute les membres changés pendant que
+le cluster tourne ([plus haut](#des-membres-changés-pendant-quil-tourne)) : la réponse au Hello dit où les
+programmes atteignent le serveur et s'il fait tourner Raft (un membre, ou un serveur qui attend d'entrer), un flux
+`Raft` commence par la liste des membres de son expéditeur, une copie des bases porte la liste à son index (`Members`,
+tag 6, après `Begin`), et `Read_index` (un numéro que donne le demandeur) et `Read_index_reply` (ce numéro, l'index,
+confirmé ou refusé) portent les lectures sur n'importe quel membre ; un membre de 6 ou plus ancien ne reçoit ni l'un
+ni l'autre, un changement des membres est refusé (`version`) tant qu'un membre que le changement garde parle 6 ou plus
+ancien (il s'arrêterait à l'entrée du changement, d'une sorte qu'il ne connaît pas), et une lecture sur un follower
+dont le leader parle 6 ou plus ancien va au leader (`not_leader`) ; la version 6 lit les frames d'une base large (des
 numéros de chose au-delà de $2^{31} - 1$, [les numéros de choses larges](production.md#les-numéros-de-choses-larges)) :
 un primary refuse le flux d'une telle base à une replica d'une version plus ancienne (`version` : « database NAME has
 thing numbers past 2^31 - 1 (wide): PEER speaks peer protocol N, which cannot hold them; upgrade it »), dès le début
@@ -1763,14 +1925,28 @@ qui compte).
 qu'il tient), `raft.forced`, et sur le leader, pour chaque autre serveur, `raft.peer.srv2: match M, next N` ;
 `raft.repair` tant que la règle de 2018 retient un serveur, `raft.copy` pendant qu'on prend une copie des bases et ce
 qu'a fait la dernière, `raft.files` tant que les entrées d'un fichier attendent le `vault.key` du cluster,
-`raft.failed` si son disque a échoué (le serveur s'arrête alors, comme sur tout disque en panne).
+`raft.failed` si son disque a échoué (le serveur s'arrête alors, comme sur tout disque en panne), `raft.members` (les
+membres en vigueur, `(learner)` après le nom d'un learner), `raft.removed` sur un serveur retiré. `cepheus cluster
+status` donne la vue du cluster : `cluster.leader`, `.term`, `.commit`, `.voters`, `.learners`, `.change` (un
+changement pas encore commité, ou `none`), `cluster.joining` sur un serveur qui attend d'être ajouté,
+`cluster.removed` sur un serveur retiré, et une ligne `member.NOM` par membre (son rôle, `leader`, ses adresses peer
+et clients, et sur le leader jusqu'où il tient le log : `match M of N`).
 
 ### La sécurité d'un cluster
 
 - **Qui peut parler Raft.** Le TLS mutuel du port peer ([celui d'une replica](#sécurité)) : un certificat de la CA du
-  cluster qui nomme un autre `[[peer]]`, puis l'id du cluster ; un peer du protocole 1 reçoit `version`. Un flux Raft
-  n'est accepté que d'un peer de la liste, et chaque message qu'il porte est celui de ce peer (son expéditeur est le
-  nom du certificat, jamais un champ).
+  cluster qui nomme un autre membre (la liste en vigueur, ou les `[[peer]]` du `cluster.toml` avant tout changement),
+  puis l'id du cluster ; un peer du protocole 1 reçoit `version`. Un flux Raft n'est accepté que d'un membre, et chaque
+  message qu'il porte est celui de ce peer (son expéditeur est le nom du certificat, jamais un champ). Un serveur qui
+  attend d'entrer accepte un flux de n'importe quel certificat de la CA du cluster : il ne connaît encore aucun
+  membre ; il ne se présente à rien, et aucun candidat ne compte son vote, jusqu'à ce qu'une liste le nomme votant.
+- **Qui peut changer les membres.** Un token admin (`cepheus cluster add|remove|init`, les requêtes Admin
+  `cluster ...`), et seul le leader fait le changement. Un serveur ajouté doit tenir un certificat de la CA du cluster
+  (son nom devient celui du membre) et avoir été préparé sur sa propre machine (`cepheus cluster join`) : un serveur
+  qui tourne seul, ou comme primary ou replica, est refusé. Une liste de membres qu'envoie un peer est vérifiée comme
+  les `[[peer]]` du `cluster.toml` le sont (des noms, des adresses `host:port`, aucun nom deux fois, 64 membres au
+  plus) avant d'être utilisée ; `DATA/raft/members` (0600) est vérifié par son CRC-32C à chaque démarrage. Un serveur
+  retiré ne sert aucune lecture ni écriture, même à un programme qui y a demandé ses lectures.
 - **Ce qu'envoie un peer est vérifié avant d'être utilisé.** La longueur d'une frame avant qu'elle soit lue (16 MiB),
   les nombres de chaque message contre les octets qui restent (un message qui ne se décode pas ferme le flux), le CRC
   de l'en-tête, le CRC du corps et le trailer de chaque frame committed avant qu'elle soit appliquée, et l'id de sa
@@ -1799,8 +1975,8 @@ qu'a fait la dernière, `raft.files` tant que les entrées d'un fichier attenden
 - **Un serveur qui a perdu ses données ne participe pas** tant qu'une majorité des autres ne lui a pas dit leurs terms
   et leurs logs (la règle des serveurs frais plus haut) : il ne vote pas deux fois dans un term et n'élit pas un leader
   à qui manque ce qu'il avait acquitté.
-- **Les fichiers.** `DATA/raft/` 0700, son état, ses segments et ses copies 0600 ; le `vault.key` du cluster 0600,
-  jamais créé par un follower.
+- **Les fichiers.** `DATA/raft/` 0700, son état, ses segments, ses copies, `members` et `removed` 0600 ; le
+  `vault.key` du cluster 0600, jamais créé par un follower.
 - **Ce que cela n'arrête pas.** Un peer dont la clé est volée peut perturber les élections (un term élevé) ou, élu,
   écrire des entrées : gardez les clés des peers comme celle de la CA, lisibles par le seul utilisateur du serveur.
 
@@ -1957,6 +2133,18 @@ standby synchrone à mesure qu'il est écrit : non mesuré ici.
   follower supprimé : il prend une copie et suit, de même tué pendant sa copie et avec sa source tuée pendant elle ;
   un groupe de 32 MiB en morceaux, avec un follower tué pendant lui, puis le leader tué pendant lui : tout ou rien sur
   chaque serveur.
+- **Les membres et les lectures sur les followers** (`server_members`, 35 vérifications) : un serveur seul devenu
+  cluster (`cepheus cluster init`) pendant qu'un programme écrit, deux serveurs préparés par `cepheus cluster join` et
+  ajoutés sous les écritures (chacun learner, puis votant) ; 50 lectures sur un follower, chacune voyant l'écriture
+  commitée sur le leader juste avant elle ; le leader tué (kill -9) pendant qu'un quatrième serveur est ajouté, puis
+  redémarré : chaque membre avec la même liste, aucun terme avec deux leaders, le quatrième votant à la fin ; le
+  leader retiré (il passe la direction), puis un follower : les membres restants élisent et le programme continue
+  d'écrire, chaque écriture dont il a eu la réponse est sur chacun d'eux, relue là, et aucune de ses écritures n'a
+  échoué ; les retirés le disent. Puis la retenue d'une base large envers un membre du protocole peer 5 (joué par le
+  test), avec `lease = false` : des entrées envoyées avant l'élargissement, aucune après pendant que les écritures
+  sont commitées, le log du leader disant pourquoi, et un changement des membres refusé pendant ce temps (`version`).
+  Les changements de membres et ReadIndex ne sont encore ni dans le modèle TLA+ ni dans la simulation : leur argument
+  est celui de la thèse (chapitres 4 et 6), et ce test.
 - **Un programme Cesia** (`test/cesia.sh`, failover) : avec les adresses des trois serveurs, il écrit et met des
   fichiers pendant que le leader est tué (kill -9) : chaque écriture répondue Ok est là une fois, chaque fichier se
   relit en entier depuis le nouveau leader, et une écriture l'a attendu.
@@ -2384,16 +2572,15 @@ memory = true
 
 - Find rassemble les index words de sa réponse avant de les envoyer (plus haut) ; les forks ne passent pas encore par
   le protocole.
-- Des lecteurs locaux sur d'autres machines (une replica sert ses lectures par son socket ; dans un cluster Raft, le
-  leader sert chaque lecture, les followers aucune : les lectures sur les followers sous des leases ne sont pas
-  construites), et une seule copie partagée des pages pour beaucoup de lecteurs d'une même machine (chaque lecteur garde
+- Des lecteurs locaux sur d'autres machines (une replica sert ses lectures par son socket ; un membre d'un cluster
+  Raft les sert ainsi aussi, chacune confirmée par l'index de lecture du leader ; des lectures sur les followers sous
+  des leases à eux, sans aller-retour, ne sont pas construites), et une seule copie partagée des pages pour beaucoup de lecteurs d'une même machine (chaque lecteur garde
   son propre cache : [ce que cela coûte](#ce-que-cela-coûte)).
 - La promotion d'une replica se fait à la main ([pourquoi](#une-replica)) ; pour un failover sans opérateur, un
   cluster Raft.
-- Dans un cluster Raft ([plus haut](#un-cluster-de-trois-raft)) : ajouter ou retirer un serveur (une commande,
-  `cepheus cluster add` et `remove`, un à la fois, des learners d'abord, des serveurs qui reçoivent le log sans voter,
-  avec la copie des bases plus haut en dessous), faire grandir en cluster le répertoire de données d'un serveur seul,
-  et les lectures locales.
+- Dans un cluster Raft ([plus haut](#un-cluster-de-trois-raft)) : les lectures locales ; plusieurs membres changés
+  en une étape (le consensus joint : un serveur à la fois à la place) ; un learner gardé learner pour de bon (une
+  copie sans vote ailleurs : chacun de ceux qu'on ajoute est promu une fois qu'il a rattrapé).
 
 Ce qui est construit : le client Cesia ([Cepheus depuis Cesia](cesia.md)), par lequel un programme Cesia atteint une
 base par un serveur seulement, par `cepheus.Connect`, et lit localement sur la machine du serveur ; les questions
@@ -2401,7 +2588,10 @@ vivantes sur le protocole ([plus haut](#les-questions-vivantes-watch)) ; plusieu
 ([le commit buffer](#plusieurs-bases-un-seul-fsync--le-commit-buffer)) ; une replica qui suit son primary ([plus
 haut](#une-replica)) ; trois serveurs qui élisent un leader et confirment les écritures sur une majorité, avec une
 copie des bases pour un serveur en retard sur le début du log, les groupes en morceaux, les fichiers du vault, la
-direction passée à un arrêt propre et la réparation par n'importe quel peer ([plus haut](#un-cluster-de-trois-raft)) ; `Incr`, un compteur augmenté dans son groupe
+direction passée à un arrêt propre et la réparation par n'importe quel peer ([plus haut](#un-cluster-de-trois-raft)),
+ses membres changés pendant qu'il tourne et un serveur seul devenu cluster
+([plus haut](#des-membres-changés-pendant-quil-tourne)), des lectures linearizable sur n'importe quel membre
+(ReadIndex) ; `Incr`, un compteur augmenté dans son groupe
 ([groupes](concepts.md#les-groupes--une-écriture-est-une-transaction)) ; des bases ajoutées et supprimées
 pendant que le serveur tourne ([plus haut](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) ; des
 bases tenues en mémoire seulement, avec `Expire` ([plus haut](#les-bases-en-mémoire-et-expire)). Pas construit : ce

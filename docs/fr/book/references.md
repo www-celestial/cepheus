@@ -743,6 +743,25 @@ Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparis
   305–319. https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro
   — Raft, l'algorithme d'un cluster Cepheus ([le serveur](server.md#un-cluster-de-trois-raft)), avec sa spécification
   TLA+ publique.
+- **[Ongaro 2014b, ch. 4 et 6]** D. Ongaro. Consensus: Bridging Theory and Practice. Thèse de doctorat, Stanford
+  University, 2014 (plus bas, sous le serveur).
+  — Chapitre 4, les changements de membres d'un cluster : un serveur à la fois (4.1 : une majorité de l'ancienne
+  configuration et une de la nouvelle ont toujours un serveur en commun), une configuration en vigueur dès qu'elle est
+  dans le log, commitée ou non ; les nouveaux serveurs rattrapés par tours avant de voter (4.2.1) ; un leader retiré
+  se retire une fois le changement commité (4.2.2) ; le consensus joint (4.3), laissé de côté. Chapitre 6 : ReadIndex
+  (6.4), l'index de commit du leader confirmé par un tour de heartbeats, pour les lectures sur le leader et sur les
+  followers, et le lease qui épargne le tour (6.4.1). [Le serveur](server.md#des-membres-changés-pendant-quil-tourne).
+- **[etcd raft]** Les auteurs d'etcd. etcd-io/raft, Go, Apache-2.0. https://github.com/etcd-io/raft
+  — Les learners (des membres sans vote qui reçoivent chaque entrée, promus plus tard), les changements de
+  configuration en une étape sans consensus joint, et ReadIndex (`ReadOnlySafe`, et `ReadOnlyLeaseBased` sous un
+  lease) : la conception suivie ; aucun code copié.
+- **[hashicorp/raft]** HashiCorp. hashicorp/raft, Go, MPL-2.0. https://github.com/hashicorp/raft
+  — Ses changements de membres (`AddNonvoter`, puis `AddVoter` ; `RemoveServer`, un leader qui se retire lui-même
+  quitte la direction) : lus pour la conception seulement (MPL), aucun code pris.
+- **[CockroachDB leases]** Cockroach Labs. Replication layer : les leases, et `--max-offset`, le décalage d'horloge
+  qu'un nœud tolère avant de s'arrêter. https://www.cockroachlabs.com/docs/stable/architecture/replication-layer
+  — La sûreté d'un lease repose sur une dérive d'horloge bornée entre les machines : pourquoi `[cluster] lease` est
+  une option qu'un cluster aux horloges peu fiables désactive (conception seulement).
 - **[Verbitski 2017]** A. Verbitski, A. Gupta, D. Saha, M. Brahmadesam, K. Gupta, R. Mittal, S. Krishnamurthy,
   S. Maurice, T. Kharatishvili, X. Bao. Amazon Aurora: Design Considerations for High Throughput Cloud-Native
   Relational Databases. *SIGMOD* 2017, 1041–1052. https://doi.org/10.1145/3035918.3056101

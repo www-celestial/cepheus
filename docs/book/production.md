@@ -613,6 +613,11 @@ What goes one way only, so that going back to an earlier version needs a backup 
   clean stop, opened the database at its group, and this version again after it.
 - **Wide thing numbers.** A database that passes $2^{31} - 1$ (or `cepheus widen`) is wide from then on ([below](#wide-thing-numbers));
   a version from before them refuses it.
+- **A Raft cluster's members changed while it runs** (`cepheus cluster init|add|remove`,
+  [below](#replace-a-machine-without-a-stop)): its log holds the change, an entry a version from before peer
+  protocol 7 does not know (it stops there, saying `committed entry N is of an unknown kind`). Upgrade every member
+  first, one at a time (a clean stop of the leader hands its leadership over): a change is refused (`version`) while a
+  member it keeps speaks an older peer protocol.
 
 ### Wide thing numbers
 
@@ -643,6 +648,56 @@ binary of main on a database pushed past $2^{31} - 1$, `test/wide.sh`, every fil
 A version that meets a newer format than its own, a meta file above format 2 or a run above format 12, refuses the
 open, `DIR is a Cepheus database of format N, newer than this binary` or `DIR holds a run of format N, newer than
 this binary`, and changes no file (`test/wide.ml`).
+
+## Replace a machine without a stop
+
+A Raft cluster's machine (a disk to change, a move, a larger machine) is replaced while the cluster serves: the new
+server is added, then the old one removed, one change at a time
+([members changed while it runs](server.md#members-changed-while-it-runs)). The programs see no error: at most an
+election's pause when the old machine was the leader, which hands its leadership over first.
+
+1. **A certificate for the new server**, on the CA's machine: `cepheus cluster cert srv4 --dir /etc/cepheus --host
+   10.0.4.11`. Copy `ca.pem`, `srv4.pem` and `srv4.key` to the new machine, and the cluster's `vault.key` beside its
+   `cluster.toml` if the cluster holds files (mode 0600 for the keys).
+2. **The new server, made ready.** Install the same version as the members. Its `cluster.toml` is a member's with
+   `me = "srv4"`, one `[[peer]]`, itself (`address = "10.0.4.11:7401"`, `clients = "10.0.4.11:7400"`), its own
+   `[tls]` files, and the same `[[database]]` as the members'; its data folder empty. Then:
+
+   ```sh
+   cepheus cluster join --config /etc/cepheus/cluster.toml
+   sudo systemctl start cepheus
+   ```
+
+   It waits: `cepheus cluster status` there says `cluster.joining`.
+3. **Add it**, from any member, an admin token in `CEPHEUS_TOKEN`:
+
+   ```sh
+   cepheus cluster add 10.0.4.11:7401 --config /etc/cepheus/cluster.toml
+   ```
+
+   It joins as a learner, takes a copy of the databases and the log after it (`raft.copy` in its `cepheus status`
+   while it copies), and becomes a voter by itself once it caught up; the command returns then (`srv4: voter`). A
+   learner counts in no majority: a slow copy never holds a write back.
+4. **Remove the old one**: `cepheus cluster remove srv1 --config /etc/cepheus/cluster.toml`. If it leads, it hands
+   its leadership over once the change is committed. Its `cepheus status` says `raft.removed`: stop it
+   (`sudo systemctl disable --now cepheus` there), and keep its data folder until the next backup of the cluster.
+5. **Check**: `cepheus cluster status` on a member lists `srv2`, `srv3`, `srv4`, every one a voter, `cluster.change:
+   none`. No `cluster.toml` needs editing: the members are kept in each server's `DATA/raft/members`, which wins over
+   its `[[peer]]`; update the members' `[[peer]]` lists when convenient, as a record for the next reader.
+
+The cluster keeps its size at each step but one: with 3 voters, it has 4 while the new server is a voter and the old
+not yet removed (a majority of 4 is 3), so remove the old one soon after. A machine already lost is replaced the same
+way: its successor added (a learner changes no majority until it caught up), then the lost one removed, the others
+answering.
+
+**A single server grown into a cluster.** A server that ran alone becomes the first member of a cluster without
+stopping its programs. Its `cluster.toml` needs `[tls]` and its own `[[peer]]` with a peer address the other
+machines reach, and its certificate their name for it (`cepheus cluster init NAME --dir` writes both for 127.0.0.1;
+`cepheus cluster cert srv1 --dir DIR --host 10.0.1.11` makes another): a server started without them is restarted
+once with them. Then `cepheus cluster init --config FILE`: it stops cleanly and starts again as the leader of a cluster
+of one, its databases kept, its programs answered `no_leader` meanwhile, so that their libraries send their requests
+again. Then add two servers as above (with two voters, a write needs both: add the third at once). Going back to a
+single server needs a backup taken before.
 
 ## After a crash or a power loss
 

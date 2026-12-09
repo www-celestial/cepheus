@@ -82,8 +82,10 @@ io.Print(cepheus.Get(Client, 1, db))
 Ok(missing)
 ```
 
-`cepheus.Connect(url, kinds, token = missing, ca = missing)` donne un `Ok` de la base, à passer à chaque autre appel, ou
-un `Err`. Ici le programme lit l'adresse dans `CEPHEUS_URL`, comme le fait un programme configuré par son
+`cepheus.Connect(url, kinds, token = missing, ca = missing, migrations = [], read = missing)` donne un `Ok` de la
+base, à passer à chaque autre appel, ou un `Err` (`migrations` : [changer ses
+données](#changer-ses-données--rename-migrate-drop-alter) ; `read` : [des lectures sur n'importe quel
+membre](#des-lectures-sur-nimporte-quel-membre-dun-cluster-raft)). Ici le programme lit l'adresse dans `CEPHEUS_URL`, comme le fait un programme configuré par son
 environnement ; écrite en entier, elle est :
 
 ```text
@@ -184,6 +186,52 @@ io.Print(sold, "tickets sold, seat 7 sold once:", value.Len(seats) == 1)
 
 `test/cesia.sh` fait tourner un tel programme à travers un leader tué (kill -9) et à travers un primary tué et sa
 replica promue : chaque écriture répondue `Ok` est dans la base une fois, chaque fichier mis se relit en entier.
+
+### Des lectures sur n'importe quel membre d'un cluster Raft
+
+Par défaut, une connexion lit là où elle écrit, sur le leader. `read = "follower"` dans `Connect` (ou `?read=follower`
+dans l'URL, `&` entre lui et `socket=`) répartit les lectures sur les membres d'un cluster Raft : la connexion va à la
+première adresse qui répond, quel que soit son rôle, et chaque lecture là-bas attend que ce membre tienne chaque
+écriture commitée avant le début de la lecture (il demande au leader son index de commit, ReadIndex : [le
+serveur](server.md#les-lectures-et-ce-que-voit-un-programme)). Une lecture est donc **linearizable** sur un follower
+comme sur le leader : elle voit chaque écriture confirmée avant elle, par ce programme ou un autre. Elle coûte un
+message vers le leader et retour par lecture, au lieu du travail du leader.
+
+```text
+cepheus://srv1:7400,srv2:7400,srv3:7400/shop?read=follower     lectures sur srv1 (le premier qui répond), écritures sur le leader
+cepheus.Connect(url, [Ticket], token = t, ca = c, read = "follower")      la même chose, l'URL sans ?read
+```
+
+Une écriture sur une telle connexion va au leader, et la connexion avec elle, lectures comprises : gardez une
+connexion pour les lectures et une pour les écritures quand les lectures sont nombreuses. `read = "leader"` (ou rien)
+lit sur le leader ; toute autre valeur est un `Err` de Code `"invalid"`. Un serveur seul, ou un primary et sa replica,
+lisent là où ils ont toujours lu. Les lectures d'une base en mémoire restent sur le leader, qui seul la tient.
+
+### Les membres d'un cluster : ClusterAdd, ClusterRemove, ClusterStatus
+
+Un programme avec un token admin change les membres d'un cluster Raft comme le fait `cepheus cluster
+add|remove|status` ([le serveur](server.md#des-membres-changés-pendant-quil-tourne)), un serveur à la fois ; le leader
+fait chaque changement, et la connexion y va :
+
+- `cepheus.ClusterAdd(address, db)` : le serveur à `address` (son port peer, `host:port`), préparé par `cepheus
+  cluster join`, entre comme learner, prend une copie des bases et le log, et devient votant de lui-même une fois qu'il
+  a rattrapé. Un `Ok` d'une map (`member`, `address`, `clients`, `role`, `raft.index`) une fois le changement
+  commité, ou un `Err` : Code `"exists"`, `"busy"` (un autre changement n'est pas encore commité), `"unreachable"`,
+  `"version"` (un serveur ou un membre d'un protocole peer plus ancien), `"invalid"` (un serveur qui n'attend pas
+  d'entrer), `"denied"` (pas de token admin).
+- `cepheus.ClusterRemove(name, db)` : le membre `name` s'en va, le leader aussi (il passe la direction). Un `Ok` d'une
+  map une fois commité, ou un `Err` : `"unknown"`, `"busy"`, `"invalid"` (le dernier votant).
+- `cepheus.ClusterStatus(db)` : les membres tels que les voit le serveur connecté, un `Ok` d'une map :
+  `cluster.leader`, `cluster.voters`, `cluster.learners`, `cluster.change`, et une clé `member.NOM` par membre
+  (`"voter, leader, peer 10.0.1.11:7401, clients 10.0.1.11:7400"`).
+
+```text
+cepheus.ClusterAdd("10.0.4.11:7401", db)    un Ok de member srv4, role "learner (a voter once it caught up)", raft.index
+cepheus.ClusterStatus(db)                   un Ok de cluster.leader srv1, ..., member.srv4 "voter, peer 10.0.4.11:7401, ..."
+cepheus.ClusterRemove("srv1", db)           un Ok de member srv1, removed "true", raft.index
+```
+
+Sur un serveur qui n'est membre d'aucun cluster Raft, chacun donne un `Err` de Code `"invalid"`.
 
 ## Les kinds, et les valeurs qu'ils tiennent
 

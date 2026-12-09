@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **A Raft cluster's members changed while it runs, and reads at any member.** `cepheus cluster add HOST:PORT
+  [--wait S]`, `cepheus cluster remove NAME`, `cepheus cluster status` (an admin token; the Admin requests `cluster
+  ...`; `Client.cluster_add`, `cluster_remove`, `cluster_status`, `cluster_init`; Cesia's `cepheus.ClusterAdd`,
+  `ClusterRemove`, `ClusterStatus`): one server at a time (Ongaro's thesis, 4.1; joint consensus left out, as etcd's
+  single-step changes), each change an entry of the log (kind 6) in force once in a server's log. A new server, made
+  ready by `cepheus cluster join` (no database of its own), joins as a learner (etcd raft's learners): sent every
+  entry, a copy of the databases first, counted in no majority, and promoted by the leader once a round of the log
+  ends within an election timeout (thesis 4.2.1). A member removed serves nothing and says so (`raft.removed`); a
+  leader removed steps down once the change is committed, handing its leadership over (thesis 4.2.2). `cluster.toml`
+  stays the source at a cluster's first start; the committed members are kept in `DATA/raft/members` (forced, CRC),
+  which wins over its `[[peer]]` from then on. `cepheus cluster init --config FILE` grows a running single server into
+  a cluster of one (a clean stop, its databases kept with their ids, a start again as the leader; its programs
+  answered `no_leader` meanwhile, so that they send again), and the others are added to it. Reads at any member:
+  `Client.connect ~read:Client.Follower`, Cesia's `Connect(..., read = "follower")` or `?read=follower` (wire
+  protocol 14, `Reads`, kind 18): each read waits until that member applied the leader's commit index, confirmed
+  (ReadIndex, thesis 6.4), so it is linearizable. `[cluster] lease = false` confirms every read by a round of
+  heartbeats instead of the leader's lease, whose safety rests on clocks within 10 % of each other (as CockroachDB's
+  leases rest on a bounded offset). The peer protocol goes to 7: a member of 6 or older is taken, never sent the
+  reads by index; a change of the members is refused (`version`) while a member it keeps speaks 6 or older (it would
+  stop at the change's entry), and a read at a follower whose leader speaks 6 goes to the leader: upgrade every
+  member first ([members changed while it runs](docs/book/server.md#members-changed-while-it-runs), [replace a
+  machine without a stop](docs/book/production.md#replace-a-machine-without-a-stop)). A Raft leader's hold-back of a
+  wide database from an older member is tested (`test/server_members.ml`, which also grows a server under writes,
+  adds two, reads at a follower, kills the leader during an addition, and removes the leader and a follower).
+
 - **Thing numbers past $2^{31} - 1$.** A database that makes a thing number past 2,147,483,647 becomes **wide**, once
   and for good, up to $2^{46} - 1$ (the reasoner keys a fact by thing `lsl 16` lor property in one 63-bit `int`); so
   does `cepheus widen DIR` on a database no server holds. Its meta file `DIR/cepheus` goes to format 2 (F1's two
