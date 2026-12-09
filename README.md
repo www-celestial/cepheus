@@ -14,7 +14,8 @@ In a Cesia project, made with `cesia new`:
 cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
-It needs Cesia 1.3 or later, and brings the package's engine from the release. The server, `cepheus`, is built from a
+It needs Cesia 1.3 or later, and brings the package's engine from the release, with full-text search's plugin beside
+it (`native/cepheus_search-TAG.cmxs`), both checked and locked in `cesia.lock`. The server, `cepheus`, is built from a
 clone with OCaml 5 and dune: the [quick start](docs/book/quickstart.md) shows it step by step, from the build to a
 first program on a running server, in about ten minutes. Versions below 1.0 are young: the API and the files may still
 change with what real apps teach.

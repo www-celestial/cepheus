@@ -14,10 +14,12 @@ Dans un projet Cesia, fait avec `cesia new` :
 cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
-Il faut Cesia 1.3 ou plus, et la commande apporte le moteur du package depuis la release. Le serveur, `cepheus`, se
-construit à partir d'un clone avec OCaml 5 et dune : le [démarrage rapide](docs/fr/book/quickstart.md) le montre pas à
-pas, de la construction jusqu'à un premier programme sur un serveur qui tourne, en une dizaine de minutes. Les versions
-avant 1.0 sont jeunes : l'API et les fichiers peuvent encore changer selon ce qu'apprennent de vraies applications.
+Il faut Cesia 1.3 ou plus, et la commande apporte le moteur du package depuis la release, avec à côté le plugin de la
+recherche plein texte (`native/cepheus_search-TAG.cmxs`), tous deux vérifiés et verrouillés dans `cesia.lock`. Le
+serveur, `cepheus`, se construit à partir d'un clone avec OCaml 5 et dune :
+le [démarrage rapide](docs/fr/book/quickstart.md) le montre pas à pas, de la construction jusqu'à un premier programme
+sur un serveur qui tourne, en une dizaine de minutes. Les versions avant 1.0 sont jeunes : l'API et les fichiers
+peuvent encore changer selon ce qu'apprennent de vraies applications.
 
 ## Un premier programme
 
