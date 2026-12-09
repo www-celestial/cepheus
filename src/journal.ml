@@ -1231,3 +1231,180 @@ let frames ?(limit = max_int) c ~upto f =
         else damaged "journal: group %d is durable and no frame holds it" c.cnext
   in
   go ()
+
+(* ---- Erasure: the groups of sealed segments written again without the changes of erased facts ----
+   An erasure (an Erase's marker, Group.Erased) drops from the history every change of the facts it names (Engine's
+   compaction decides which: [drop]), as Datomic's excision drops the datoms from the log at the next indexing job,
+   and XTDB 1.x's evict replaces the documents of the history. The journal is only ever appended to, so a segment
+   holding such changes is written again whole, beside the old one (NAME.seg.tmp), forced, renamed over it, the
+   directory forced, as [convert] does: a crash leaves either segment whole (an open removes a .seg.tmp: [convert]).
+   Only sealed segments: the journal starts a new one first ([rotate]), so that nothing appends to them, and a run
+   named after the rotation resumes in the new segment, whose offsets no rewrite moves. Every group stays, with its
+   number, its time, who and why and its new things, in the frame it was in: the groups are a prefix 1..k of the
+   history as before (G3); only their changes shrink. *)
+
+(* the next frame in a segment of its own, its header forced now; nothing if the current segment holds no frame. Never
+   while a frame is being written (the writer calls it with nothing in flight) *)
+let rotate j =
+  Mutex.protect j.lock (fun () ->
+      if j.failed then raise (Disk.Io "journal: an earlier write failed; reopen the database");
+      if j.size > seg_header then begin
+        force_unforced j;
+        match write_segment_header j.disk j.dir j.id j.next with
+        | fd ->
+          j.disk.close j.fd;
+          j.fd <- fd;
+          j.seg <- j.next;
+          j.size <- seg_header
+        | exception (Disk.Io _ as e) -> j.failed <- true; raise e
+      end)
+
+let current_segment j = j.seg
+
+(* every frame of a sealed segment, in order: [f first count groups]; a frame that does not check is damage (a
+   sealed segment was forced whole). Returns the segment's header. *)
+let sealed_frames disk dir id s f =
+  let name = segment_name s in
+  let fd = disk.Disk.openf (path dir s) false in
+  Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) @@ fun () ->
+  let r = reader disk fd in
+  let hb = Bytes.create seg_header in
+  if r.size < seg_header then damaged "%s: shorter than its header" name;
+  disk.pread fd 0 hb 0 seg_header;
+  if read_header hb id name <> Some s then damaged "%s: its header does not check" name;
+  let rec loop p =
+    if p < r.size then
+      match header_at r p with
+      | None -> damaged "%s: the frame at %d does not check" name p
+      | Some (len, f0, count, bc, _) -> (
+        match frame_body r p len bc with
+        | None -> damaged "%s: the frame at %d does not check" name p
+        | Some (b, o) ->
+          let rd = Codec.reader b o len in
+          let gs = (try List.init count (fun _ -> Group.decode rd) with Codec.Short -> damaged "%s: the frame at %d does not decode" name p) in
+          f f0 count gs;
+          loop (p + fh + len + ft))
+  in
+  loop seg_header;
+  hb
+
+(* The sealed segments (first group below the current segment's [before]) that hold groups up to [upto], read in
+   order: [drop g c] on every change of every group (in order: it may follow the schema's names), and the segments
+   where it said true for some change, with the values of the changes it would drop. Changes nothing. *)
+let erasable disk dir id ~before ~upto ~drop =
+  let segs = List.filter (fun s -> s < before && s <= upto) (List.sort compare (segments disk dir)) in
+  let hit = ref [] and values = ref [] in
+  List.iter
+    (fun s ->
+      let any = ref false in
+      ignore
+        (sealed_frames disk dir id s (fun _ _ gs ->
+             List.iter
+               (fun (g : Group.t) -> Array.iter (fun c -> if drop g c then (any := true; values := c.Group.v :: !values)) g.changes)
+               gs));
+      if !any then hit := s :: !hit)
+    segs;
+  List.rev !hit, !values
+
+(* Segments [segs] written again without the changes [drop] says (called on every change, in order, as [erasable]
+   calls it); a segment where it drops nothing is left as it is. Returns the segments written. *)
+let erase_segments disk dir id segs ~drop =
+  let written = ref 0 in
+  List.iter
+    (fun s ->
+      let frames = ref [] and changed = ref false in
+      let hb =
+        sealed_frames disk dir id s (fun f0 count gs ->
+            let gs =
+              List.map
+                (fun (g : Group.t) ->
+                  let kept = List.filter (fun c -> not (drop g c)) (Array.to_list g.changes) in
+                  if List.compare_length_with kept (Array.length g.changes) <> 0 then begin
+                    changed := true;
+                    { g with changes = Array.of_list kept }
+                  end
+                  else g)
+                gs
+            in
+            let body = Buffer.create 4096 in
+            List.iter (Group.encode body) gs;
+            frames := frame_bytes body f0 count :: !frames)
+      in
+      if !changed then begin
+        let file = path dir s in
+        let tmp = file ^ ".tmp" in
+        let fd = disk.Disk.openf tmp true in
+        (match
+           disk.truncate fd 0;
+           disk.pwrite fd 0 hb 0 seg_header;
+           ignore
+             (List.fold_left (fun p (b : Bytes.t) -> disk.pwrite fd p b 0 (Bytes.length b); p + Bytes.length b) seg_header (List.rev !frames));
+           disk.fsync fd
+         with
+         | () -> disk.close fd
+         | exception (Disk.Io _ as e) -> (try disk.close fd with Disk.Io _ -> ()); raise e);
+        disk.rename tmp file;
+        disk.sync_dir dir;
+        incr written
+      end)
+    segs;
+  !written
+
+(* ---- Retention: the things made before a time ----
+   Thing ids are given in the order of the groups (Group.first_new, count_new), so the things a group made at or before
+   a time are those below the next id after the last such group: found from the first group of each segment (one frame
+   read a segment), then the groups from the last segment that began at or before the time. A group's time is the
+   database's clock; the read stops at the first group after [time]. [Schema.first_thing] when no group is that old. *)
+let made_before disk dir id time =
+  let segs = List.sort compare (segments disk dir) in
+  (* the time of a segment's first group, if it holds a frame that checks *)
+  let first_time s =
+    let fd = disk.Disk.openf (path dir s) false in
+    Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) @@ fun () ->
+    let r = reader disk fd in
+    let hb = Bytes.create seg_header in
+    let ok = r.size >= seg_header && (disk.pread fd 0 hb 0 seg_header; read_header hb id (segment_name s) = Some s) in
+    match if ok then header_at r seg_header else None with
+    | None -> None
+    | Some (len, _, _, bc, _) ->
+      if not (body_checks r seg_header len bc) then None
+      else begin
+        let n = min len 64 in
+        let h = Bytes.create n in
+        disk.pread fd (seg_header + fh) h 0 n;
+        let rd = Codec.reader h 0 n in
+        match ignore (Codec.get_varint rd); Codec.get_int rd with t -> Some t | exception Codec.Short -> None
+      end
+  in
+  let start = List.fold_left (fun acc s -> match first_time s with Some t when t <= time -> Some s | _ -> acc) None segs in
+  match start with
+  | None -> Schema.first_thing
+  | Some s0 ->
+    let bound = ref Schema.first_thing and go = ref true in
+    List.iter
+      (fun s ->
+        if !go && s >= s0 then begin
+          let fd = disk.Disk.openf (path dir s) false in
+          Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) @@ fun () ->
+          let r = reader disk fd in
+          let rec loop p =
+            if !go then
+              match header_at r p with
+              | None -> ()
+              | Some (len, _, count, bc, _) -> (
+                match frame_body r p len bc with
+                | None -> ()
+                | Some (b, o) ->
+                  let rd = Codec.reader b o len in
+                  let k = ref 0 in
+                  while !go && !k < count do
+                    let g = Group.decode rd in
+                    if g.time > time then go := false else bound := max !bound (g.first_new + g.count_new);
+                    incr k
+                  done;
+                  loop (p + fh + len + ft))
+          in
+          loop seg_header
+        end)
+      segs;
+    !bound

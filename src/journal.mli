@@ -202,6 +202,31 @@ val convert : Disk.t -> string -> string -> int
     forced; a frame that does not check is a torn tail in the newest segment (cut) and damage elsewhere ({!Damaged}).
     Run once at open, before anything reads the journal; returns the number of segments converted. *)
 
+(** {2 Erasure and retention (Engine's compaction)} *)
+
+val rotate : t -> unit
+(** The next frame goes into a segment of its own, made now (its header forced), unless the current segment holds no
+    frame: every segment before it is sealed (nothing appends to it again). Called with no frame being written. Raises
+    [Disk.Io], after which the journal refuses every append. *)
+
+val current_segment : t -> int
+(** The first group of the segment the journal appends to. *)
+
+val erasable :
+  Disk.t -> string -> string -> before:int -> upto:int -> drop:(Group.t -> Group.change -> bool) -> int list * Value.t list
+(** [erasable disk dir id ~before ~upto ~drop]: the sealed segments (first group below [before]) that hold groups up to
+    [upto], read in order, [drop g c] called on every change of every group in order; the segments where it said true
+    and the values of those changes. Changes no file; raises {!Damaged} on a frame that does not check. *)
+
+val erase_segments : Disk.t -> string -> string -> int list -> drop:(Group.t -> Group.change -> bool) -> int
+(** Each segment written again without the changes [drop] says (called as {!erasable} calls it): beside, forced, renamed
+    over the old one, the directory forced; a segment where nothing is dropped is left. Every group stays (its number,
+    time, by, why, new things), in its frame. The number of segments written. Raises {!Damaged}, [Disk.Io]. *)
+
+val made_before : Disk.t -> string -> string -> int -> int
+(** [made_before disk dir id time]: the next thing id after the groups written at or before [time] (the database's
+    clock, ms): the things below it were made then. [Schema.first_thing] when no group is that old. *)
+
 type cursor
 (** Where a reader of the frames as they are stands (a replica's sender): before the frame that holds a group. *)
 
