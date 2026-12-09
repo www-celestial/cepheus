@@ -96,7 +96,7 @@ let wrap f x = try f x with T.Bad m -> T.bad "%s" m
 
 let id_of s =
   let n = T.int_of_text s in
-  if n < Schema.first_thing || n > Schema.last_thing then T.bad "%s is not the id of a thing (%d to %d)" s Schema.first_thing Schema.last_thing;
+  if n < Schema.first_thing || n > Schema.last_wide then T.bad "%s is not the id of a thing (%d to %d)" s Schema.first_thing Schema.last_wide;
   Value.Link n
 
 (* a value of a field of type [typ] from its text in a CSV field *)
@@ -723,8 +723,9 @@ let export (v : Store.view) (o : export) (out : string -> unit) =
   let fields = fields_of props o.ekind o.elinks in
   (* the things of the kind: those with a fact of one of its fields *)
   let n = Store.max_thing v + 1 in
-  let bits = Bytes.make ((n lsr 3) + 1) '\000' in
-  Array.iter (fun f -> Store.iter_prop v f.prop (fun e _ -> if e >= 0 && e < n then Bytes.unsafe_set bits (e lsr 3) (Char.unsafe_chr (Char.code (Bytes.unsafe_get bits (e lsr 3)) lor (1 lsl (e land 7)))))) fields;
+  (* a bit a thing (pages past 2^31: a wide database's numbers are far apart), read from one to the next *)
+  let held = Store.tbits () in
+  Array.iter (fun f -> Store.iter_prop v f.prop (fun e _ -> if e >= 0 && e < n then Store.tbits_add held e)) fields;
   let asserted e p typ =
     let l = ref [] in
     Store.iter_values_st v e p (fun w st -> if st = 1 then l := Store.value v typ w :: !l);
@@ -816,9 +817,8 @@ let export (v : Store.view) (o : export) (out : string -> unit) =
        while !np < k && !next < n do
          let ids = ref [] and c = ref 0 in
          while !c < part && !next < n do
-           let e = !next in
-           if Char.code (Bytes.unsafe_get bits (e lsr 3)) land (1 lsl (e land 7)) <> 0 then (ids := e :: !ids; incr c);
-           incr next
+           let e = Store.tbits_next held !next in
+           if e < n then (ids := e :: !ids; incr c; next := e + 1) else next := n
          done;
          if !ids <> [] then (parts.(!np) <- Array.of_list (List.rev !ids); incr np)
        done;

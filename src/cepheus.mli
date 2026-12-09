@@ -546,6 +546,10 @@ val notes : db -> string list
 val open_on : Disk.t -> string -> (db, error) result
 (** [open_] on another disk (the simulated one). *)
 
+val jump_next : db -> int -> unit
+(** [jump_next db n]: the database's next thing number pushed to [n] (when larger), as if that many things had been
+    made: a test of numbers near 2^31 without two billion things. While no write is under way; a fork's is unchanged. *)
+
 module Bulk = Bulk
 module Fulltext = Fulltext
 module Lang = Lang

@@ -197,8 +197,13 @@ let apply_promoted role ~dir_of =
    later version adds (a connector refused with version tries again announcing one less: an older peer, during a
    rolling upgrade). *)
 
-(* 5: Catalog, the databases added and dropped while the primary ran (its DATA/databases.toml) *)
-let version = 5
+(* 5: Catalog, the databases added and dropped while the primary ran (its DATA/databases.toml); 6: thing numbers past
+   2^31 - 1, a wide database (Engine.meta_wide), whose frames go only to a peer of 6: an older one would wrap them *)
+let version = 6
+
+(* a wide database's stream refused to a peer of an older protocol *)
+let too_old_for_wide name peer pv =
+  Printf.sprintf "database %s has thing numbers past 2^31 - 1 (wide): %s speaks peer protocol %d, which cannot hold them; upgrade it" name peer pv
 let oldest = 2
 
 (* the version a connection announces (the tests: an older peer) *)
@@ -585,7 +590,14 @@ let stream t (d : db) l ~peer ~next =
              Queue.push (upto, Unix.gettimeofday ()) s.times);
          seen := upto
        end;
-       if Journal.cursor_next c <= upto then begin
+       if Journal.cursor_next c <= upto && l.pv < 6 && e.meta_wide then begin
+         (* the database became wide: its meta file was written before the frame that made it so *)
+         let m = too_old_for_wide d.name peer l.pv in
+         log "database %s: the stream to %s ends: %s" d.name peer m;
+         send_err l "version" m;
+         go := false
+       end
+       else if Journal.cursor_next c <= upto then begin
          Journal.frames c ~upto (fun ~first ~count ~crc body len -> frame_msg ~first ~count ~crc body len emit);
          last_sent := Unix.gettimeofday ()
        end;
@@ -631,6 +643,10 @@ let replicate t l ~peer r =
   | Some d -> (
     match t.role with
     | Replica_of p -> send_err l "not_primary" (Printf.sprintf "this server is a replica of %s" p)
+    | Primary | Promoted _ when l.pv < 6 && d.live.e.meta_wide ->
+      let m = too_old_for_wide d.name peer l.pv in
+      log "database %s: %s refused as a replica: %s" d.name peer m;
+      send_err l "version" m
     | Primary | Promoted _ -> (
       let g = (Atomic.get d.live.e.published).group in
       match follows ~primary:d.epochs ~group:g ~replica:theirs ~last:(next - 1) with

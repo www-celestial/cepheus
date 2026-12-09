@@ -89,9 +89,9 @@ let never = Atomic.make false
    hide the run below it), when they are at least [min]; else none. They are neither in the view nor in the changes
    [run] returns: [an] facts, things, properties, value words, in the order the reasoner found them ([sorted]: that
    order is by (thing, property, value)). *)
-type apart = { amin : int; mutable an : int; mutable ae : Bulk.i32; mutable ap : Bulk.u16; mutable aw : Bulk.ints; mutable sorted : bool }
+type apart = { amin : int; mutable an : int; mutable ae : Bulk.ints; mutable ap : Bulk.u16; mutable aw : Bulk.ints; mutable sorted : bool }
 
-let apart ~min = { amin = max 1 min; an = 0; ae = Bulk.i32 0; ap = Bulk.u16 0; aw = Bulk.ints 0; sorted = true }
+let apart ~min = { amin = max 1 min; an = 0; ae = Bulk.ints 0; ap = Bulk.u16 0; aw = Bulk.ints 0; sorted = true }
 
 (* the view's delta holds no entry for the fact (e p w) *)
 let no_entry (v : Store.view) e p w =
@@ -657,7 +657,7 @@ and ctx = {
   mutable stop : bool Atomic.t;  (* set: a change cancelled (its database closes) *)
   mutable vp : Bytes.t;  (* by property: 1 when the view may hold facts of it (a load: the view lacks most); empty: all *)
   per_rule : int array;
-  mutable side_e : Bulk.i32;  (* the modules' facts that go to the output directly: things, properties, values *)
+  mutable side_e : Bulk.ints;  (* the modules' facts that go to the output directly: things, properties, values *)
   mutable side_p : Bulk.u16;
   mutable side_w : ints;
   mutable ns : int;
@@ -700,7 +700,11 @@ let[@inline] bit (b : Bytes.t) x =
   let i = x - Schema.first_thing in
   i >= 0 && i lsr 3 < Bytes.length b && Char.code (Bytes.unsafe_get b (i lsr 3)) land (1 lsl (i land 7)) <> 0
 
+(* the bits cover the narrow numbers alone: a wide database's thing past 2^31 - 1 has none (its bitmap would be as
+   large as its number), and is read from the tables ([rep_of]) *)
 let[@inline never] set_bit (b : Bytes.t) x on =
+  if x > Schema.last_thing then b
+  else
   let i = x - Schema.first_thing in
   let k = i lsr 3 in
   let b = if k < Bytes.length b then b else (let b' = Bytes.make (max (k + 1) (2 * Bytes.length b)) '\000' in Bytes.blit b 0 b' 0 (Bytes.length b); b') in
@@ -715,7 +719,7 @@ let [@inline never] nonreps (v : Store.view) =
   | _ ->
     let t = Hashtbl.create 64 and b = ref Bytes.empty in
     if Store.count_prop v Schema.p_same > 0 then begin
-      b := Bytes.make (((v.next_e - Schema.first_thing) lsr 3) + 1) '\000';
+      b := Bytes.make (((min v.next_e (Schema.last_thing + 1) - Schema.first_thing) lsr 3) + 1) '\000';
       Store.iter_prop v Schema.p_same (fun e w -> Hashtbl.replace t e w; b := set_bit !b e true)
     end;
     Atomic.set reps_slot (Some (v.runs, st, t, !b));
@@ -723,7 +727,9 @@ let [@inline never] nonreps (v : Store.view) =
 
 (* a thing's representative now: one bit read for a thing of no class (the usual case) *)
 let[@inline] rep_of c x =
-  if bit c.eqbits x then Hashtbl.find c.eqt x
+  if x > Schema.last_thing then
+    (match Hashtbl.find_opt c.eqt x with Some r -> r | None -> match Hashtbl.find_opt c.nr x with Some r -> r | None -> x)
+  else if bit c.eqbits x then Hashtbl.find c.eqt x
   else if bit c.nrbits x then Hashtbl.find c.nr x
   else x
 
@@ -2266,7 +2272,7 @@ let [@inline never] new_ctx ?facts ?keys prog v =
     ins = None; lost = None; lost_walk = None; cons = None; pf = [||]; bwd = [||]; bfq; next = ints 64 0;
     spare = ints 64 0; nn = 0; derived = 0; limit = max_int; walk = 0; wlimit = max_int; wnext = 65536; whole = false;
     stop = never; vp = Bytes.empty;
-    per_rule = Array.make (Array.length prog.rules) 0; side_e = Bulk.i32 0; side_p = Bulk.u16 0; side_w = ints_raw 0; ns = 0; mbatch = Array.make nm (-1);
+    per_rule = Array.make (Array.length prog.rules) 0; side_e = Bulk.ints 0; side_p = Bulk.u16 0; side_w = ints_raw 0; ns = 0; mbatch = Array.make nm (-1);
     mfresh = Array.make nm false; buf_a = buf_create 64; buf_b = buf_create 64; seen = iset_create ();
     seen2 = iset_create (); walked = Bytes.empty; xk = ignore; plain_derive = false; heads_none = Hashtbl.create 8;
     eqon = false; nr = Hashtbl.create 1; nrbits = Bytes.empty; eqt = Hashtbl.create 8; eqbits = Bytes.empty; eqset = [];
@@ -3070,7 +3076,7 @@ let [@inline never] derive_new c ri e p w =
 let [@inline never] side_room c k =
   if c.ns + k > A.dim c.side_w then begin
     let cap = max (c.ns + k) (max 1024 (2 * A.dim c.side_w)) in
-    let e = Bulk.i32 cap and p = Bulk.u16 cap and w = ints_raw cap in
+    let e = Bulk.ints cap and p = Bulk.u16 cap and w = ints_raw cap in
     if c.ns > 0 then begin
       Bigarray.Array1.blit (Bigarray.Array1.sub c.side_e 0 c.ns) (Bigarray.Array1.sub e 0 c.ns);
       Bigarray.Array1.blit (Bigarray.Array1.sub c.side_p 0 c.ns) (Bigarray.Array1.sub p 0 c.ns);
@@ -3084,7 +3090,7 @@ let [@inline never] side_room c k =
 let [@inline never] derive_side c ri e p w =
   check_frozen c p w;
   side_room c 1;
-  Bigarray.Array1.unsafe_set c.side_e c.ns (Int32.of_int e);
+  Bigarray.Array1.unsafe_set c.side_e c.ns e;
   Bigarray.Array1.unsafe_set c.side_p c.ns p;
   A.unsafe_set c.side_w c.ns w;
   c.ns <- c.ns + 1;
@@ -3287,7 +3293,7 @@ let [@inline never] batch c mi =
         let se = c.side_e and sp = c.side_p and sw = c.side_w and t = m.m_t in
         let ns = ref c.ns in
         for u = 0 to n - 1 do
-          let e32 = Int32.of_int (base + u) in
+          let e32 = base + u in
           let z = ref (A.unsafe_get up u) and k = ref 0 in
           while !z >= 0 do
             if !k >= skip then begin
@@ -3425,7 +3431,7 @@ let [@inline never] batch c mi =
         if m.m_side && not frozen_t then begin
           (* straight into the group's output, its room made above *)
           let se = c.side_e and sp = c.side_p and sw = c.side_w and ns0 = c.ns in
-          let ns = ref ns0 and e32 = Int32.of_int e in
+          let ns = ref ns0 and e32 = e in
           for j = t0 to t1 - 1 do
             let z = A.unsafe_get tt j in
             if A.unsafe_get inp z <> s then begin
@@ -4457,7 +4463,7 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
               if base ws x = 0 && now ws x = 2 && (not (has ws x 16)) && fits (fe ws x) (fp ws x) (fw ws x) then (Bytes.unsafe_set marks x '\001'; incr k)
             done;
             for j = 0 to c.ns - 1 do
-              if fits (Int32.to_int (Bigarray.Array1.unsafe_get c.side_e j)) (Bigarray.Array1.unsafe_get c.side_p j) (A.unsafe_get c.side_w j) then
+              if fits (Bigarray.Array1.unsafe_get c.side_e j) (Bigarray.Array1.unsafe_get c.side_p j) (A.unsafe_get c.side_w j) then
                 (Bytes.unsafe_set marks (ws.n + j) '\001'; incr k)
             done;
             (* the sinks' facts: plain, in thing order *)
@@ -4473,16 +4479,16 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
         let todo e p w n b = let i = !m in es.(i) <- e; ps.(i) <- p; wv.(i) <- w; ss.(i) <- n; bs.(i) <- b; m := i + 1 in
         let put = match apart with
           | Some a when nmarked > 0 ->
-            if Bigarray.Array1.dim a.ae < nmarked then (a.ae <- Bulk.i32 nmarked; a.ap <- Bulk.u16 nmarked; a.aw <- Bulk.ints nmarked);
+            if Bigarray.Array1.dim a.ae < nmarked then (a.ae <- Bulk.ints nmarked; a.ap <- Bulk.u16 nmarked; a.aw <- Bulk.ints nmarked);
             a.sorted <- true;
             fun e p w ->
               let i = a.an in
               (* still in (thing, property, value) order *)
               if i > 0 && a.sorted then begin
-                let e' = Int32.to_int (Bigarray.Array1.unsafe_get a.ae (i - 1)) and p' = Bigarray.Array1.unsafe_get a.ap (i - 1) in
+                let e' = Bigarray.Array1.unsafe_get a.ae (i - 1) and p' = Bigarray.Array1.unsafe_get a.ap (i - 1) in
                 if e' > e || (e' = e && (p' > p || (p' = p && Bigarray.Array1.unsafe_get a.aw (i - 1) > w))) then a.sorted <- false
               end;
-              Bigarray.Array1.unsafe_set a.ae i (Int32.of_int e);
+              Bigarray.Array1.unsafe_set a.ae i e;
               Bigarray.Array1.unsafe_set a.ap i p;
               Bigarray.Array1.unsafe_set a.aw i w;
               a.an <- i + 1
@@ -4510,7 +4516,7 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
         done;
         let in_ws = List.length !out in
         for k = 0 to c.ns - 1 do
-          let e = Int32.to_int (Bigarray.Array1.unsafe_get c.side_e k) and p = Bigarray.Array1.unsafe_get c.side_p k and w = A.unsafe_get c.side_w k in
+          let e = Bigarray.Array1.unsafe_get c.side_e k and p = Bigarray.Array1.unsafe_get c.side_p k and w = A.unsafe_get c.side_w k in
           if set_apart (ws.n + k) then put e p w
           else begin
             out := { Group.kind = Derived; e; p; v = value_of c.v p w } :: !out;
@@ -4708,7 +4714,7 @@ and[@inline never] bulk_checks c ~nb =
     (try
        for x = 0 to ws.n - 1 do if now ws x > 0 then run_all cons (fe ws x) (fp ws x) (fw ws x) done;
        for k = 0 to c.ns - 1 do
-         run_all cons (Int32.to_int (Bigarray.Array1.unsafe_get c.side_e k)) (Bigarray.Array1.unsafe_get c.side_p k) (A.unsafe_get c.side_w k)
+         run_all cons (Bigarray.Array1.unsafe_get c.side_e k) (Bigarray.Array1.unsafe_get c.side_p k) (A.unsafe_get c.side_w k)
        done
      with Exit -> ok := false)
   end;
@@ -4788,10 +4794,10 @@ and bulk_with ~own ~first_new prog (v : Store.view) (b : Bulk.t) =
         if not (bulk_checks c ~nb) then None
         else begin
           let total = nd + c.ns in
-          let de = Bulk.i32 total and dp = Bulk.u16 total and dw = Bulk.ints total in
+          let de = Bulk.ints total and dp = Bulk.u16 total and dw = Bulk.ints total in
           for k = 0 to nd - 1 do
             let x = nb + k in
-            Bigarray.Array1.unsafe_set de k (Int32.of_int (fe ws x));
+            Bigarray.Array1.unsafe_set de k (fe ws x);
             Bigarray.Array1.unsafe_set dp k (fp ws x);
             Bigarray.Array1.unsafe_set dw k (fw ws x)
           done;

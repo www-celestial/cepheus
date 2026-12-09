@@ -23,6 +23,11 @@ let first_prop = 16
 let first_thing = 65536
 let last_thing = (1 lsl 31) - 1
 
+(* a wide database's (Store.view.wide): 2^46 - 1, the widest the reasoner holds (Reason keys a fact by its thing and
+   property in one int: thing lsl 16 + property, 46 bits and 16 below the sign); the runs (format 12), the journal
+   (Pack, varints), the wire (zigzag varints) and Bulk hold OCaml's 63-bit int *)
+let last_wide = (1 lsl 46) - 1
+
 let system =
   [| None;
      Some { name = "cepheus/name"; typ = Value.Ttext; many = false; unique = true };

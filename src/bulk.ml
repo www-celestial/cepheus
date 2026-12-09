@@ -1,9 +1,11 @@
 (* The facts of one large group, all of them additions, in the two orders of a run: by (thing, property, value) and by
    (property, value, thing), so that a merge reads them as it reads a run (Snapshot.merge), with no persistent map in
-   between. They live in Bigarrays, outside the OCaml heap, which never scans or copies them: 14 bytes a fact in the
-   group's order (thing 4, property 2, value 8) and 12 by property (value 8, thing 4), where OCaml arrays take 8 bytes
-   a field. Sorting is linear: when the group does not come in thing order, a stable radix sort of its indexes by
-   thing (LSD, 11-bit digits: Knuth, TAOCP vol. 3, 5.2.5) and an insertion sort by (property, value) inside each thing;
+   between. They live in Bigarrays, outside the OCaml heap, which never scans or copies them: 18 bytes a fact in the
+   group's order (thing 8, property 2, value 8) and 16 by property (value 8, thing 8), where OCaml arrays take 8 bytes
+   a field. A thing takes 8 bytes, as OCaml's int: thing numbers go past 2^31 (a wide database, Engine), as SQLite's
+   rowid and Datomic's entity ids are 64-bit. Sorting is linear: when the group does not come in thing order, a stable
+   radix sort of its indexes by thing (LSD, 11-bit digits: Knuth, TAOCP vol. 3, 5.2.5) and an insertion sort by
+   (property, value) inside each thing;
    then a counting sort by property and a stable radix sort by value inside each property, the two buffers of each
    pass used in turn (no copy back). The work is cut into chunks taken in turn by a few domains. *)
 
@@ -60,34 +62,34 @@ let parallel ?(d = !domains) k f =
 
 type t = {
   n : int;  (* facts *)
-  e : i32;  (* fact i: its thing, property and value word, in the group's order *)
+  e : ints;  (* fact i: its thing, property and value word, in the group's order *)
   p : u16;
   w : ints;
   sorted : bool;  (* the group's order is by (thing, property, value) *)
   order : i32;  (* else: the fact indexes in that order *)
   poff : int array;  (* the rows of property p in pw, pe: poff.(p) .. poff.(p + 1) - 1 *)
   pw : ints;  (* by (p, w, e): the values *)
-  pe : i32;  (* the things; bit 31 set: a fact only derived *)
+  pe : ints;  (* the things; the sign bit (min_int) set: a fact only derived *)
   d0 : int;  (* facts d0 .. n-1 are only derived (a rule's, appended after the group's own) *)
 }
 
 (* fact index of row r in the order by thing *)
 let[@inline] row b r = if b.sorted then r else Int32.to_int (Array1.unsafe_get b.order r)
-let[@inline] thing b i = Int32.to_int (Array1.unsafe_get b.e i)
+let[@inline] thing b i = Array1.unsafe_get b.e i
 let[@inline] prop b i = Array1.unsafe_get b.p i
 let[@inline] word b i = Array1.unsafe_get b.w i
-let[@inline] pthing b r = Int32.to_int (Array1.unsafe_get b.pe r) land 0x7FFFFFFF
+let[@inline] pthing b r = Array1.unsafe_get b.pe r land max_int
 let[@inline] pword b r = Array1.unsafe_get b.pw r
 let[@inline] derived b i = i >= b.d0
-let[@inline] pderived b r = Int32.compare (Array1.unsafe_get b.pe r) 0l < 0
+let[@inline] pderived b r = Array1.unsafe_get b.pe r < 0
 
 let empty =
-  { n = 0; e = i32 0; p = u16 0; w = ints 0; sorted = true; order = i32 0; poff = [||]; pw = ints 0; pe = i32 0; d0 = 0 }
+  { n = 0; e = ints 0; p = u16 0; w = ints 0; sorted = true; order = i32 0; poff = [||]; pw = ints 0; pe = ints 0; d0 = 0 }
 
 (* ---- by thing ---- *)
 
-let[@inline] before (e : i32) (p : u16) (w : ints) j i =
-  let a = Int32.to_int (Array1.unsafe_get e j) and b = Int32.to_int (Array1.unsafe_get e i) in
+let[@inline] before (e : ints) (p : u16) (w : ints) j i =
+  let a = Array1.unsafe_get e j and b = Array1.unsafe_get e i in
   a < b
   || a = b
      && (let x = Array1.unsafe_get p j and y = Array1.unsafe_get p i in
@@ -109,7 +111,7 @@ let digit = 11
    (a handful of rows). Each pass of the radix sort on several domains: every chunk counts its digits, the counts give
    each (digit, chunk) its first place in digit-then-chunk order, and every chunk scatters its rows from there: the
    same stable order as one domain's pass. *)
-let by_thing (e : i32) (p : u16) (w : ints) n =
+let by_thing (e : ints) (p : u16) (w : ints) n =
   let ord = i32 n and tmp = i32 n in
   if n > 0 then begin
     let nch = chunks n and ch = !chunk in
@@ -118,7 +120,7 @@ let by_thing (e : i32) (p : u16) (w : ints) n =
         let mn = ref max_int and mx = ref min_int in
         for i = c * ch to min n ((c + 1) * ch) - 1 do
           Array1.unsafe_set ord i (Int32.of_int i);
-          let x = Int32.to_int (Array1.unsafe_get e i) in
+          let x = Array1.unsafe_get e i in
           if x < !mn then mn := x;
           if x > !mx then mx := x
         done;
@@ -134,7 +136,7 @@ let by_thing (e : i32) (p : u16) (w : ints) n =
           let k = cnt.(c) in
           Array.fill k 0 (Array.length k) 0;
           for r = c * ch to min n ((c + 1) * ch) - 1 do
-            let x = ((Int32.to_int (Array1.unsafe_get e (Int32.to_int (Array1.unsafe_get s r))) - mn) lsr sh) land m in
+            let x = ((Array1.unsafe_get e (Int32.to_int (Array1.unsafe_get s r)) - mn) lsr sh) land m in
             k.(x) <- k.(x) + 1
           done);
       (* digit by digit, chunk by chunk: each one's first place *)
@@ -150,7 +152,7 @@ let by_thing (e : i32) (p : u16) (w : ints) n =
           let k = cnt.(c) in
           for r = c * ch to min n ((c + 1) * ch) - 1 do
             let i = Array1.unsafe_get s r in
-            let x = ((Int32.to_int (Array1.unsafe_get e (Int32.to_int i)) - mn) lsr sh) land m in
+            let x = ((Array1.unsafe_get e (Int32.to_int i) - mn) lsr sh) land m in
             Array1.unsafe_set d k.(x) i;
             k.(x) <- k.(x) + 1
           done);
@@ -159,7 +161,7 @@ let by_thing (e : i32) (p : u16) (w : ints) n =
       shift := !shift + digit
     done;
     let ord = !src in
-    let th r = Int32.to_int (Array1.unsafe_get e (Int32.to_int (Array1.unsafe_get ord r))) in
+    let th r = Array1.unsafe_get e (Int32.to_int (Array1.unsafe_get ord r)) in
     (* inside each thing, by (property, value): chunks of rows from the start of a thing to the start of another *)
     parallel nch (fun c ->
         let lo = c * ch and hi = min n ((c + 1) * ch) in
@@ -188,7 +190,7 @@ let by_thing (e : i32) (p : u16) (w : ints) n =
 
 (* a stable sort by value of the rows lo .. hi-1 of (pw, pe), with [tw], [te] (at least hi - lo rows) as room: LSD
    radix on the value minus the slice's smallest, each pass from one pair of buffers to the other *)
-let radix (pw : ints) (pe : i32) lo hi (tw : ints) (te : i32) =
+let radix (pw : ints) (pe : ints) lo hi (tw : ints) (te : ints) =
   let n = hi - lo in
   if n > 1 then begin
     let mn = ref max_int and mx = ref min_int in
@@ -249,7 +251,7 @@ let radix (pw : ints) (pe : i32) lo hi (tw : ints) (te : i32) =
    [sorted] and [order], from [by_thing]); properties below np; facts [d0] .. n-1 only derived (none by default) *)
 let make ?d0 ~sorted ~order e p w n ~np =
   let d0 = match d0 with Some d -> d | None -> n in
-  let b0 = { n; e; p; w; sorted; order; poff = [||]; pw = ints 0; pe = i32 0; d0 } in
+  let b0 = { n; e; p; w; sorted; order; poff = [||]; pw = ints 0; pe = ints 0; d0 } in
   (* the rows of each property in each chunk of the order by thing, so that the chunks are spread at once, each from
      its own place: a property's rows come in thing order *)
   let nch = max 1 (min (chunks n) (max 1 (n / (np + 1)))) in
@@ -276,7 +278,7 @@ let make ?d0 ~sorted ~order e p w n ~np =
       s := !s + cnt.(c).(q)
     done
   done;
-  let pw = ints n and pe = i32 n in
+  let pw = ints n and pe = ints n in
   parallel nch (fun c ->
       let a = at.(c) in
       for r = c * size to min n ((c + 1) * size) - 1 do
@@ -284,7 +286,7 @@ let make ?d0 ~sorted ~order e p w n ~np =
         let q = prop b0 i in
         let x = a.(q) in
         Array1.unsafe_set pw x (word b0 i);
-        Array1.unsafe_set pe x (if i >= d0 then Int32.logor (Array1.unsafe_get e i) Int32.min_int else Array1.unsafe_get e i);
+        Array1.unsafe_set pe x (if i >= d0 then Array1.unsafe_get e i lor min_int else Array1.unsafe_get e i);
         a.(q) <- x + 1
       done);
   (* each property by value: the largest first, taken in turn; a domain's room is made for its first, the largest it
@@ -302,7 +304,7 @@ let make ?d0 ~sorted ~order e p w n ~np =
         if len > 1 then begin
           let tw, te = match !room with
             | Some (tw, te) when Array1.dim tw >= len -> tw, te
-            | _ -> let r = (ints len, i32 len) in room := Some r; r
+            | _ -> let r = (ints len, ints len) in room := Some r; r
           in
           radix pw pe poff.(q) poff.(q + 1) tw te
         end
@@ -321,11 +323,11 @@ let make ?d0 ~sorted ~order e p w n ~np =
    group's order then the derived ones (the frame's order), and both orders made by merging the derived facts, sorted
    alone, into [b]'s, never by sorting all again. A derived fact is never one of [b]'s (the reasoner keeps only facts
    that are not there). *)
-let add_derived (b : t) (de : i32) (dp : u16) (dw : ints) nd ~np =
+let add_derived (b : t) (de : ints) (dp : u16) (dw : ints) nd ~np =
   if nd = 0 then b
   else begin
     let n = b.n + nd in
-    let e = i32 n and p = u16 n and w = ints n in
+    let e = ints n and p = u16 n and w = ints n in
     let put a x = Array1.blit a (Array1.sub x 0 b.n) in
     put (Array1.sub b.e 0 b.n) e; put (Array1.sub b.p 0 b.n) p; put (Array1.sub b.w 0 b.n) w;
     Array1.blit de (Array1.sub e b.n nd);
@@ -339,7 +341,7 @@ let add_derived (b : t) (de : i32) (dp : u16) (dw : ints) nd ~np =
        rows found by binary search), merged at once by several domains *)
     let order = i32 n in
     let ra r = row b r and rd r = b.n + (if dsorted then r else Int32.to_int (Array1.unsafe_get dorder r)) in
-    let th i = Int32.to_int (Array1.unsafe_get e i) in
+    let th i = Array1.unsafe_get e i in
     (* the first row of each order whose thing is t or after *)
     let first_a t = let l = ref 0 and h = ref b.n in while !l < !h do let m = (!l + !h) lsr 1 in if th (ra m) < t then l := m + 1 else h := m done; !l in
     let first_d t = let l = ref 0 and h = ref nd in while !l < !h do let m = (!l + !h) lsr 1 in if th (rd m) < t then l := m + 1 else h := m done; !l in
@@ -368,7 +370,7 @@ let add_derived (b : t) (de : i32) (dp : u16) (dw : ints) nd ~np =
     let np = max np (max npb npd) in
     let off (x : t) q = if q < Array.length x.poff then x.poff.(q) else x.n in
     let poff = Array.init (np + 1) (fun q -> off b q + off d q) in
-    let pw = ints n and pe = i32 n in
+    let pw = ints n and pe = ints n in
     parallel np (fun q ->
         let a0 = off b q and a1 = off b (q + 1) and d0 = off d q and d1 = off d (q + 1) in
         let i = ref a0 and j = ref d0 in

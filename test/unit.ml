@@ -698,8 +698,8 @@ let () =
     let facts = Array.init n (fun _ -> 65536 + Rng.int r (1 + Rng.int r 300), Rng.int r np,
                                     match Rng.int r 12 with 0 -> max_int - Rng.int r 3 | 1 -> min_int + Rng.int r 3 | 2 -> -Rng.int r (1 lsl 40) | _ -> Rng.int r 50) in
     if sorted_in then Array.sort compare facts;
-    let e = Bulk.i32 n and p = Bulk.u16 n and w = Bulk.ints n in
-    Array.iteri (fun i (a, b, c) -> e.{i} <- Int32.of_int a; p.{i} <- b; w.{i} <- c) facts;
+    let e = Bulk.ints n and p = Bulk.u16 n and w = Bulk.ints n in
+    Array.iteri (fun i (a, b, c) -> e.{i} <- a; p.{i} <- b; w.{i} <- c) facts;
     let by_thing = List.stable_sort (fun i j -> compare facts.(i) facts.(j)) (List.init n Fun.id) in
     let sorted = Bulk.in_order e p w n in
     C.check (sorted = (List.init n Fun.id = by_thing)) "seed %d: in order is %b" seed sorted;
@@ -729,15 +729,15 @@ let () =
     let n = Array.length all in
     let na = if n = 0 then 0 else Rng.int r (n + 1) in
     let nd = n - na in
-    let arrays lo k = let e = Bulk.i32 k and p = Bulk.u16 k and w = Bulk.ints k in
-      for i = 0 to k - 1 do let a, b, c = all.(lo + i) in e.{i} <- Int32.of_int a; p.{i} <- b; w.{i} <- c done; e, p, w in
+    let arrays lo k = let e = Bulk.ints k and p = Bulk.u16 k and w = Bulk.ints k in
+      for i = 0 to k - 1 do let a, b, c = all.(lo + i) in e.{i} <- a; p.{i} <- b; w.{i} <- c done; e, p, w in
     let e, p, w = arrays 0 na in
     if Rng.bool r then begin
       (* the group in thing order now and then *)
       let s = Array.sub all 0 na in
       Array.sort compare s;
       Array.blit s 0 all 0 na;
-      Array.iteri (fun i (a, b, c) -> e.{i} <- Int32.of_int a; p.{i} <- b; w.{i} <- c) s
+      Array.iteri (fun i (a, b, c) -> e.{i} <- a; p.{i} <- b; w.{i} <- c) s
     end;
     let sorted = Bulk.in_order e p w na in
     let order = if sorted then Bulk.i32 0 else Bulk.by_thing e p w na in
@@ -1326,9 +1326,9 @@ let () =
   C.rmrf dir
 
 let () =
-  section "thing numbers stop at 2^31 - 1, the largest the run format holds";
+  section "thing numbers stop at 2^46 - 1, the largest a wide database makes; past 2^31 - 1 a view becomes wide";
   guarded "thing numbers" @@ fun () ->
-  let last = (1 lsl 31) - 1 in
+  let last = Schema.last_wide in
   let f = fork empty in
   let[@warning "-8"] (Ok [ n; l ]) = declare f [ prop "c/n" Tint; prop "c/l" Tlink ] in
   let v = view f in
@@ -1348,6 +1348,14 @@ let () =
    | Ok (v', _, [ (-1, e) ]) -> C.check (e = last && v'.next_e = last + 1) "the last number is given"
    | Ok _ -> C.fail "the last number: an unexpected result"
    | Error e -> C.fail "the last number refused: %s" (Resolve.error_message e));
+  (* past 2^31 - 1: given, the view wide; up to it, narrow *)
+  let narrow = Schema.last_thing in
+  (match resolve (at narrow) [ Add (-1, n, Int 1); Add (-2, n, Int 2) ] with
+   | Ok (v', _, _) -> C.check (v'.wide && v'.next_e = narrow + 2) "two new things from 2^31 - 1: given, the view wide"
+   | Error e -> C.fail "two new things from 2^31 - 1: %s" (Resolve.error_message e));
+  (match resolve (at (narrow - 1)) [ Add (-1, n, Int 1); Add (-2, n, Int 2) ] with
+   | Ok (v', _, _) -> C.check ((not v'.wide) && v'.next_e = narrow + 1) "two new things up to 2^31 - 1: given, the view narrow"
+   | Error e -> C.fail "two new things up to 2^31 - 1: %s" (Resolve.error_message e));
   (* the faster path of a large group never decides it: it leaves the group to Resolve, which refuses *)
   let large = !Resolve.large_min in
   Resolve.large_min := 1;

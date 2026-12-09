@@ -265,8 +265,9 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         | Delete (e, _) -> if e < 0 then invalid "Delete of a new thing"
         | Erase (e, _) -> if e < 0 then invalid "Erase of a new thing")
       ops;
-    if !next - 1 > Schema.last_thing then
-      invalid "thing numbers end at %d: this group would make #%d" Schema.last_thing (!next - 1);
+    (* past 2^31 - 1, a narrow database becomes wide (Store.widened, Engine); 2^46 - 1 is the end *)
+    if !next - 1 > Schema.last_wide || !next < v0.next_e then
+      invalid "thing numbers end at %d: this group would make #%d" Schema.last_wide (!next - 1);
     let id x = if x < 0 then Hashtbl.find temps x else x in
     let first_new = v0.next_e and count_new = !next - v0.next_e in
     (* the sweep's group (Migrate.sweep): retractions of retired properties' facts, nothing else *)
@@ -285,7 +286,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
           if not ok then fail (Conflict (Printf.sprintf "#%d does not have %s for %s (property %d)" e (Value.to_string x) d.name p))
         | _ -> ())
       ops;
-    let v = ref { v0 with next_e = !next } and out = Out.create () in
+    let v = ref (Store.widened { v0 with next_e = !next }) and out = Out.create () in
     (* an asserted change, with the state the fact had (one lookup does both): an addition of a fact a rule derives
        makes it asserted too; a retraction of a fact only derived is refused, naming the rule (choice 10.4 of the
        reasoner design) *)
@@ -697,7 +698,7 @@ let erase_asserted (v : Store.view) x k =
 
 (* Replay: the resolved changes of a group, from the journal; its erasures' markers first *)
 let replay (v : Store.view) (g : Group.t) =
-  let v = ref { v with next_e = max v.next_e (g.first_new + g.count_new) } in
+  let v = ref (Store.widened { v with next_e = max v.next_e (g.first_new + g.count_new) }) in
   Array.iter
     (fun (c : Group.change) ->
       if c.kind = Erased then (match c.v with Value.Text k -> v := { (erase_asserted !v c.e k) with erased = true } | _ -> ()))
@@ -722,7 +723,7 @@ let replay (v : Store.view) (g : Group.t) =
 let catch_up ?limit ?stop (v : Store.view) (d : Store.view) (gs : Group.t list) =
   try
     let next = List.fold_left (fun n (g : Group.t) -> max n (g.first_new + g.count_new)) v.next_e gs in
-    let v0 = { v with dict = d.dict; next_e = next } in
+    let v0 = Store.widened { v with dict = d.dict; next_e = next } in
     (* each fact's asserted state before the first change and after the last, in the order first met *)
     let net = Hashtbl.create 256 and order = ref [] in
     List.iter
@@ -843,7 +844,7 @@ type large = {
   view : Store.view;
   facts : Bulk.t;  (* the effective changes, all additions, in the group's order: what the journal keeps *)
   count : int;
-  dense : Bulk.i32;  (* the number of temporary id -t, for 1 <= t <= deep, or -1: what [receipt] reads *)
+  dense : Bulk.ints;  (* the number of temporary id -t, for 1 <= t <= deep, or -1: what [receipt] reads *)
   farmap : (int, int) Hashtbl.t;  (* the numbers of the temporary ids below -nops *)
   n : int;
   time : int;
@@ -873,7 +874,7 @@ let kinds (v : Store.view) =
       | _ -> 0)
 
 (* in [Bulk.t.e]: a new thing whose temporary id is below -n (n operations), found in its chunk's list *)
-let far = Int32.to_int Int32.min_int
+let far = min_int
 
 let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
   try
@@ -890,7 +891,7 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
     let np = Array.length kinds in
     (* the properties some rule reads or gives: the group's facts reasoned in bulk, below *)
     let ruled = Reason.reads v0 in
-    let fe = Bulk.i32 nops and fp = Bulk.u16 nops and fw = Bulk.ints nops in
+    let fe = Bulk.ints nops and fp = Bulk.u16 nops and fw = Bulk.ints nops in
     (* each chunk: the texts it adds in its order (the word of the j-th is -j-1 until renumbered), its temporary ids
        below -nops in its order, the largest of its others *)
     let fresh = Array.make nch [||] and fars = Array.make nch [||] and deeps = Array.make nch 0 in
@@ -929,7 +930,7 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
               | 7, Float f -> text (Store.float_key f)
               | _ -> raise Slow
             in
-            Bigarray.Array1.unsafe_set fe i (Int32.of_int e);
+            Bigarray.Array1.unsafe_set fe i e;
             Bigarray.Array1.unsafe_set fp i p;
             Bigarray.Array1.unsafe_set fw i w
           | _ -> raise Slow
@@ -939,27 +940,27 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
         deeps.(c) <- !deep);
     (* new things: numbered in order of first use, the thing of an operation before its link's target *)
     let deep = Array.fold_left max 0 deeps in
-    let dense = Bulk.i32 (deep + 1) in
-    Bigarray.Array1.fill dense (-1l);
+    let dense = Bulk.ints (deep + 1) in
+    Bigarray.Array1.fill dense (-1);
     let farmap = Hashtbl.create 16 and next = ref v0.next_e in
     let see t =
       if t >= -deep then begin
-        if Bigarray.Array1.unsafe_get dense (-t) < 0l then (Bigarray.Array1.unsafe_set dense (-t) (Int32.of_int !next); incr next)
+        if Bigarray.Array1.unsafe_get dense (-t) < 0 then (Bigarray.Array1.unsafe_set dense (-t) !next; incr next)
       end
       else if not (Hashtbl.mem farmap t) then (Hashtbl.add farmap t !next; incr next)
     in
     for c = 0 to nch - 1 do
       let fl = fars.(c) and fi = ref 0 in
       for i = c * ch to min nops ((c + 1) * ch) - 1 do
-        let x = Int32.to_int (Bigarray.Array1.unsafe_get fe i) in
+        let x = Bigarray.Array1.unsafe_get fe i in
         if x < 0 then if x = far then (see fl.(!fi); incr fi) else see x;
         if kinds.(Bigarray.Array1.unsafe_get fp i) land 7 = 5 then
           let t = Bigarray.Array1.unsafe_get fw i in
           if t < 0 then see t
       done
     done;
-    (* past the last thing number: Resolve refuses it *)
-    if !next - 1 > Schema.last_thing then raise Slow;
+    (* past the view's last thing number: the ordinary way, which makes a narrow database wide or refuses *)
+    if !next - 1 > Store.last_thing v0 then raise Slow;
     (* new texts: numbered in order of first use, as [intern] would: their places k in that order, then their ids
        first + k *)
     (* the strings hashed by the chunks' domains at once, then placed in order in a table of open addressing (a
@@ -1004,11 +1005,11 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
     Array.iter (fun map -> Array.iteri (fun j k -> map.(j) <- first_text + k) map) maps;
     Bulk.parallel nch (fun c ->
         let fl = fars.(c) and fi = ref 0 and map = maps.(c) in
-        let id t = if t >= -deep then Int32.to_int (Bigarray.Array1.unsafe_get dense (-t)) else Hashtbl.find farmap t in
+        let id t = if t >= -deep then Bigarray.Array1.unsafe_get dense (-t) else Hashtbl.find farmap t in
         for i = c * ch to min nops ((c + 1) * ch) - 1 do
-          let x = Int32.to_int (Bigarray.Array1.unsafe_get fe i) in
+          let x = Bigarray.Array1.unsafe_get fe i in
           if x < 0 then
-            Bigarray.Array1.unsafe_set fe i (Int32.of_int (if x = far then (let t = fl.(!fi) in incr fi; Hashtbl.find farmap t) else id x));
+            Bigarray.Array1.unsafe_set fe i (if x = far then (let t = fl.(!fi) in incr fi; Hashtbl.find farmap t) else id x);
           let k = kinds.(Bigarray.Array1.unsafe_get fp i) land 7 in
           if k >= 5 then
             let t = Bigarray.Array1.unsafe_get fw i in
@@ -1020,7 +1021,7 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
     let sorted = Bulk.in_order fe fp fw nops in
     let order = if sorted then Bulk.i32 0 else Bulk.by_thing fe fp fw nops in
     let row r = if sorted then r else Int32.to_int (Bigarray.Array1.unsafe_get order r) in
-    let thing i = Int32.to_int (Bigarray.Array1.unsafe_get fe i) in
+    let thing i = Bigarray.Array1.unsafe_get fe i in
     let drops = Array.make nch [] and nows = Array.make nch [] in
     Bulk.parallel nch (fun c ->
         let d = ref [] and nw = ref [] in
@@ -1154,7 +1155,7 @@ let resolve_large (v0 : Store.view) ~n ~time ~by ~why ops =
 let receipt (l : large) =
   let tmp_of = Bulk.ints l.count_new in
   for t = 1 to Bigarray.Array1.dim l.dense - 1 do
-    let x = Int32.to_int (Bigarray.Array1.unsafe_get l.dense t) in
+    let x = Bigarray.Array1.unsafe_get l.dense t in
     if x >= 0 then Bigarray.Array1.unsafe_set tmp_of (x - l.first_new) (-t)
   done;
   Hashtbl.iter (fun t x -> Bigarray.Array1.unsafe_set tmp_of (x - l.first_new) t) l.farmap;
@@ -1252,7 +1253,7 @@ let replay_large (v0 : Store.view) (g : Group.t) =
     let g = { g with changes = Array.sub g.changes k0 (Array.length g.changes - k0) } in
     let d0 = d0 - k0 in
     let n = Array.length g.changes in
-    let fe = Bulk.i32 n and fp = Bulk.u16 n and fw = Bulk.ints n in
+    let fe = Bulk.ints n and fp = Bulk.u16 n and fw = Bulk.ints n in
     (* the texts the view has, by their ids; those it lacks by -(k + 1), k their place in order of first use, until
        they are added *)
     let texts = Hashtbl.create 4096 and order = ref [] and m = ref 0 in
@@ -1266,7 +1267,7 @@ let replay_large (v0 : Store.view) (g : Group.t) =
     in
     Array.iteri
       (fun i (c : Group.change) ->
-        Bigarray.Array1.unsafe_set fe i (Int32.of_int c.e);
+        Bigarray.Array1.unsafe_set fe i c.e;
         Bigarray.Array1.unsafe_set fp i c.p;
         Bigarray.Array1.unsafe_set fw i (match c.v with
             | Int n | Date n | Money n | Link n -> n
@@ -1284,7 +1285,7 @@ let replay_large (v0 : Store.view) (g : Group.t) =
     let sorted = Bulk.in_order fe fp fw n in
     let order = if sorted then Bulk.i32 0 else Bulk.by_thing fe fp fw n in
     let facts = Bulk.make ~d0 ~sorted ~order fe fp fw n ~np:(Schema.count v0.schema) in
-    Some ({ v with next_e = max v0.next_e (g.first_new + g.count_new); group = g.n }, facts)
+    Some (Store.widened { v with next_e = max v0.next_e (g.first_new + g.count_new); group = g.n }, facts)
   end
 
 (* ---- a new database, and a schema's declarations: one coding for the engine, its forks and the clients ---- *)

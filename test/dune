@@ -58,8 +58,8 @@
  (action (run %{exe:examples.exe})))
 
 (executables
- (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more)
- (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more)
+ (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more server_wide)
+ (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more server_wide)
  (libraries cepheus cepheus_server cepheus_vault cepheus_search check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
@@ -164,4 +164,12 @@
  (modules sparql_suite sparql_unit)
  (libraries cepheus cepheus_rdf cepheus_sparql unix threads.posix)
  (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; thing numbers past 2^31 - 1 (a wide database): its switch, its runs of format 12, a newer format refused; with
+; --push DIR, a database another binary made pushed past 2^31 - 1 (test/wide.sh)
+(executable
+ (name wide)
+ (modules wide)
+ (libraries cepheus cepheus_server check unix threads.posix)
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

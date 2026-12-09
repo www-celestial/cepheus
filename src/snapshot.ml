@@ -37,6 +37,12 @@ let magic = 0x53485043 (* "CPHS" *)
 let format = 11
 let header = 4096
 
+(* format 12: format 11 for a wide database (Store.view.wide: thing numbers past 2^31 - 1): each rank table in chunks
+   of 512 numbers, those that hold a thing (Store, "rank tables of format 12"), a column's entry holding its chunks'
+   count where format 11's holds its words; a row block's header of 16 bytes, its least thing in 8. Written only by a
+   wide database, whose meta file a binary from before the wide numbers refuses (Engine): it never meets one *)
+let format_wide = 12
+
 (* for the tests: merges write runs of format 9 (no pairs, 24 offsets a part), as the version before did *)
 let format9 = ref false
 
@@ -244,6 +250,51 @@ type scratch = { mutable sb : Bytes.t }
 
 let room (sc : scratch) n = if Bytes.length sc.sb < n + 16 then sc.sb <- Bytes.create (max (n + 16) (2 * Bytes.length sc.sb))
 
+(* a rank table of format 12 under way (Store, "rank tables of format 12"): its chunks' keys, their bits (16 words
+   a chunk, the counts added as it is written); things come in increasing order *)
+type chunks = { mutable keys : int array; mutable bits : int array; mutable nk : int }
+
+let chunks () = { keys = [||]; bits = [||]; nk = 0 }
+
+let ck_add t e =
+  let c = e lsr Store.ck_bits and n = t.nk in
+  if n = 0 || Array.unsafe_get t.keys (n - 1) <> c then begin
+    if n = Array.length t.keys then begin
+      let m = max 16 (2 * n) in
+      let k = Array.make m 0 and b = Array.make (16 * m) 0 in
+      Array.blit t.keys 0 k 0 n;
+      Array.blit t.bits 0 b 0 (16 * n);
+      t.keys <- k;
+      t.bits <- b
+    end;
+    t.keys.(n) <- c;
+    t.nk <- n + 1
+  end;
+  let x = (16 * (t.nk - 1)) + ((e lsr 5) land 15) in
+  Array.unsafe_set t.bits x (Array.unsafe_get t.bits x lor (1 lsl (e land 31)))
+
+(* the table written: its count of chunks, their keys, their words with their counts, the count of its things; its
+   things *)
+let ck_write put t =
+  put t.nk;
+  for i = 0 to t.nk - 1 do put t.keys.(i) done;
+  let count = ref 0 in
+  for x = 0 to (16 * t.nk) - 1 do
+    let b = t.bits.(x) in
+    put (b lor (!count lsl 32));
+    count := !count + Store.popcount b
+  done;
+  put (!count lsl 32);
+  !count
+
+let ck_same a b =
+  a.nk = b.nk
+  && (let ok = ref true and i = ref 0 in
+      while !ok && !i < a.nk do ok := a.keys.(!i) = b.keys.(!i); incr i done;
+      let x = ref 0 in
+      while !ok && !x < 16 * a.nk do ok := a.bits.(!x) = b.bits.(!x); incr x done;
+      !ok)
+
 (* A monotone sequence (Store.mono) written as it comes: 128 values a block, the block's header (its first value, the
    offset of its bits and its width) to [mh], its bits to [mb]. [cut] ends a block early: a value index starts its
    offsets at a block's start. *)
@@ -295,10 +346,13 @@ type column = {
   cd : Bytes.t;
   mutable cn : int;
   csc : scratch;
+  (* format 12: its things' rank table in chunks, as [tblocks]'s *)
+  cwide : bool;
+  mutable cks : chunks;
 }
 
-let column cdir cdata coff =
-  { cdir; cdata; coff; cdoff = 0; crows = 0; cthings = 0; clast = -1; cfirst = 0; q0 = -1; tlo = 0; pres = Bytes.empty;
+let column ?(wide = false) cdir cdata coff =
+  { cwide = wide; cks = chunks (); cdir; cdata; coff; cdoff = 0; crows = 0; cthings = 0; clast = -1; cfirst = 0; q0 = -1; tlo = 0; pres = Bytes.empty;
     cw = Array.make Store.tb 0; ce = Array.make Store.tb 0; cd = Bytes.make Store.tb '\000'; cn = 0;
     csc = { sb = Bytes.create 1100 } }
 
@@ -353,6 +407,8 @@ let[@inline] col_end_thing c =
 
 let[@inline never] col_thing c e =
   col_end_thing c;
+  if c.cwide then ck_add c.cks e
+  else begin
   if c.clast < 0 then (c.tlo <- e land lnot 31; c.pres <- Bytes.make 64 '\000');
   let i = e - c.tlo in
   if (i lsr 3) + 8 >= Bytes.length c.pres then begin
@@ -360,7 +416,8 @@ let[@inline never] col_thing c e =
     Bytes.blit c.pres 0 b 0 (Bytes.length c.pres);
     c.pres <- b
   end;
-  Bytes.unsafe_set c.pres (i lsr 3) (Char.unsafe_chr (Char.code (Bytes.unsafe_get c.pres (i lsr 3)) lor (1 lsl (i land 7))));
+  Bytes.unsafe_set c.pres (i lsr 3) (Char.unsafe_chr (Char.code (Bytes.unsafe_get c.pres (i lsr 3)) lor (1 lsl (i land 7))))
+  end;
   c.cthings <- c.cthings + 1;
   c.clast <- e;
   c.cfirst <- c.crows
@@ -377,7 +434,7 @@ let[@inline] col_add c e w d =
 
 (* The columns of a part [l] for the rows' bounds [caps]: each property's rooms in its sections, in property order; a
    property with no room shares [none], whose streams have none: a row of it is a bug of the bounds *)
-let columns o (l : Store.base) caps =
+let columns ?(wide = false) o (l : Store.base) caps =
   let d = ref l.o_cdir and v = ref l.o_cdata and h = ref l.o_cmh and m = ref l.o_cmb in
   let ats = Array.make (Array.length caps) (0, 0, 0, 0) in
   let z = stream o 0 0 in
@@ -389,7 +446,7 @@ let columns o (l : Store.base) caps =
         else begin
           ats.(p) <- (!d, !v, !h, !m);
           let c =
-            column (stream o !d (Store.cdir_room cap)) (stream o !v (Store.cdata_room cap))
+            column ~wide (stream o !d (Store.cdir_room cap)) (stream o !v (Store.cdata_room cap))
               (mono (stream o !h (Store.cmh_room cap)) (stream o !m (Store.cmb_room cap)))
           in
           d := !d + Store.al (Store.cdir_room cap);
@@ -410,6 +467,8 @@ let columns_end o (l : Store.base) (cols, ats, none) =
   let cp = stream o l.o_cp (64 * np) and rk = stream o l.o_crank (l.o_cdir - l.o_crank) in
   let rank_at = Array.make np (-1) and words = Array.make np 0 in
   let same c c' =
+    if c.cwide then c'.cthings = c.cthings && ck_same c.cks c'.cks
+    else
     c'.cthings = c.cthings && c'.tlo = c.tlo && c'.clast = c.clast
     && begin
       let n = ((c.clast - c.tlo) lsr 3) + 1 in
@@ -432,6 +491,12 @@ let columns_end o (l : Store.base) (cols, ats, none) =
           incr q
         done;
         if !rep >= 0 then (rank_at.(p) <- rank_at.(!rep); words.(p) <- words.(!rep))
+        else if c.cwide then begin
+          (* format 12: the table of chunks; its entry holds their count where format 11's holds its words *)
+          rank_at.(p) <- rk.pos;
+          words.(p) <- c.cks.nk;
+          if ck_write (put64 rk) c.cks <> c.cthings then invalid_arg "Snapshot.merge: a column's chunks out of count"
+        end
         else begin
           let nw = ((c.clast - c.tlo) lsr 5) + 2 in
           rank_at.(p) <- rk.pos;
@@ -447,7 +512,7 @@ let columns_end o (l : Store.base) (cols, ats, none) =
       end
     end
   done;
-  Array.iter (fun c -> c.pres <- Bytes.empty) cols;
+  Array.iter (fun c -> c.pres <- Bytes.empty; c.cks <- chunks ()) cols;
   for p = 0 to np - 1 do
     let c = cols.(p) in
     let d, v, h, m = ats.(p) in
@@ -479,10 +544,13 @@ type tblocks = {
   tsc : scratch;
   cnt : int array;  (* a slot's values of one entry *)
   cols : column array;  (* the part's columns, a property each *)
+  (* format 12: the rank table in chunks (Store), in memory until the part ends *)
+  twide : bool;
+  tks : chunks;
 }
 
-let tblocks ~np ~cols rk dir data =
-  { rk; dir; data; doff = 0; bits = 0; rank = 0; things = 0; rows = 0; last = -1; bs = 0; si = Array.make 1024 0;
+let tblocks ?(wide = false) ~np ~cols rk dir data =
+  { twide = wide; tks = chunks (); rk; dir; data; doff = 0; bits = 0; rank = 0; things = 0; rows = 0; last = -1; bs = 0; si = Array.make 1024 0;
     bp = Array.make 1024 0; bw = Array.make 1024 0; bd = Bytes.make 1024 '\000'; nr = 0; ent = Array.make (max 1 np) (-1);
     tsc = { sb = Bytes.create 65536 }; cnt = Array.make (Store.tb + 1) 0; cols }
 
@@ -624,7 +692,8 @@ let grow t =
 
 (* the rank words up to thing e (excluded), then e's slot opened *)
 let new_thing t e =
-  if t.last >= 0 && (t.last lsr 5) < (e lsr 5) then begin
+  if t.twide then ck_add t.tks e
+  else if t.last >= 0 && (t.last lsr 5) < (e lsr 5) then begin
     (* the words of the 32-blocks between the last thing and e *)
     put64 t.rk (t.bits lor (t.rank lsl 32));
     t.rank <- t.things;
@@ -653,6 +722,12 @@ let[@inline] row t e p w d =
 (* the part's end: the last block, the rank words up to ne, the directory's end *)
 let tblocks_end t ne =
   tblock_flush t;
+  if t.twide then begin
+    let k = ck_write (put64 t.rk) t.tks in
+    if k <> t.things then invalid_arg "Snapshot.merge: a rank table of chunks out of count";
+    put64 t.dir t.doff
+  end
+  else begin
   if ne > 0 then begin
     let last_block = (ne - 1) lsr 5 in
     if t.last < 0 then for _ = 0 to last_block do put64 t.rk 0 done
@@ -664,6 +739,7 @@ let tblocks_end t ne =
   end;
   put64 t.rk (t.things lsl 32);
   put64 t.dir t.doff
+  end
 
 (* A part's rows by property, as a merge emits them in (property, value, thing) order: blocks of 128 rows, their
    directory (offset, first value), and the value index of the properties that have one. *)
@@ -698,10 +774,11 @@ type vblocks = {
   rd : Bytes.t;
   mutable rn : int;
   vsc : scratch;
+  vwide : bool;  (* format 12: a block's header of 16 bytes, its least thing in 8 *)
 }
 
-let vblocks poffs pblks pdists pidxs vdir vdata vrank voff =
-  { poffs; pblks; pdists; pidxs; vdir; vdata; vrank; voff; voff_blocks = 0; vdoff = 0; vblocks = 0; vrows = 0; p0 = 0;
+let vblocks ?(wide = false) poffs pblks pdists pidxs vdir vdata vrank voff =
+  { vwide = wide; poffs; pblks; pdists; pidxs; vdir; vdata; vrank; voff; voff_blocks = 0; vdoff = 0; vblocks = 0; vrows = 0; p0 = 0;
     dist = 0; lastw = 0; idx = false; vlo = 0; words = 0; wq = 0; wbits = 0; wcount = 0; rwords = 0; rw = Array.make Store.tb 0;
     re = Array.make Store.tb 0; rd = Bytes.make Store.tb '\000'; rn = 0; vsc = { sb = Bytes.create 2200 } }
 
@@ -716,7 +793,8 @@ let vblock_flush v =
       if e > !th then th := e
     done;
     let wv = min 64 (Pack.width (v.rw.(n - 1) - first) + !fl) and wt = Pack.width (!th - !tl) in
-    if !tl < 0 || !tl > 0xFFFFFFFF then invalid_arg "Snapshot.merge: a thing out of range";
+    if !tl < 0 || ((not v.vwide) && !tl > 0xFFFFFFFF) then invalid_arg "Snapshot.merge: a thing out of range";
+    let hd = if v.vwide then 16 else 8 in
     (* the things by gaps when that takes fewer bits: a row of the same value as the one before from its thing, the
        others from the least *)
     let gap k = if k > 0 && v.rw.(k) = v.rw.(k - 1) then v.re.(k) - v.re.(k - 1) - 1 else v.re.(k) - !tl in
@@ -725,7 +803,7 @@ let vblock_flush v =
     let gaps = !wg < wt in
     let wt = if gaps then !wg else wt in
     let nv = Store.pbytes n wv in
-    let total = Store.al (8 + nv + Store.pbytes n wt) in
+    let total = Store.al (hd + nv + Store.pbytes n wt) in
     room v.vsc total;
     let sb = v.vsc.sb in
     Bytes.fill sb 0 (total + 8) '\000';
@@ -733,14 +811,15 @@ let vblock_flush v =
     Bytes.set_uint8 sb 1 !fl;
     Bytes.set_uint8 sb 2 wt;
     Bytes.set_uint8 sb 3 (if gaps then 1 else 0);
-    Bytes.set_int32_le sb 4 (Int32.of_int !tl);
+    if v.vwide then Bytes.set_int64_le sb 8 (Int64.of_int !tl) else Bytes.set_int32_le sb 4 (Int32.of_int !tl);
+    let vb = hd * 8 in
     for k = 0 to n - 1 do
-      if !fl = 0 then Pack.put sb (64 + (k * wv)) (v.rw.(k) - first) wv
+      if !fl = 0 then Pack.put sb (vb + (k * wv)) (v.rw.(k) - first) wv
       else begin
-        if Bytes.unsafe_get v.rd k <> '\000' then Pack.put sb (64 + (k * wv)) 1 1;
-        Pack.put sb (64 + (k * wv) + 1) (v.rw.(k) - first) (wv - 1)
+        if Bytes.unsafe_get v.rd k <> '\000' then Pack.put sb (vb + (k * wv)) 1 1;
+        Pack.put sb (vb + (k * wv) + 1) (v.rw.(k) - first) (wv - 1)
       end;
-      Pack.put sb ((8 + nv) * 8 + (k * wt)) (if gaps then gap k else v.re.(k) - !tl) wt
+      Pack.put sb ((hd + nv) * 8 + (k * wt)) (if gaps then gap k else v.re.(k) - !tl) wt
     done;
     v.vdoff <- v.vdoff + align_block v.vdata total;
     put64 v.vdir v.vdoff;
@@ -1169,9 +1248,11 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
      fact of p1 or p2 in the new run *)
   let pairs = Array.of_list (List.filter (fun (p2, p1) -> p1 < np && p2 < np) (Schema.pairs v.schema)) in
   let pcap = Array.map (fun (p2, p1) -> ba.rows.(p1) + ba.rows.(p2) + bt.rows.(p1) + bt.rows.(p2)) pairs in
-  let ra = Store.rooms ~n_cap:a_ncap ~k_cap:a_kcap ~np ~vb_cap:a_vb ~vm_blocks:a_vm ~ns ~sblob:!sblob ~ne ~caps:caps_a in
-  let rt = Store.rooms ~n_cap:t_ncap ~k_cap:t_kcap ~np:t_np ~vb_cap:t_vb ~vm_blocks:t_vm ~ns:0 ~sblob:0 ~ne:t_ne ~caps:caps_t in
-  let fmt = if !format9 then 9 else if !format10 then 10 else format in
+  (* a wide database's run: format 12 (its rank tables in chunks, a row block's least thing in 8 bytes) *)
+  let wide = v.wide in
+  let ra = Store.rooms ~wide ~n_cap:a_ncap ~k_cap:a_kcap ~np ~vb_cap:a_vb ~vm_blocks:a_vm ~ns ~sblob:!sblob ~ne ~caps:caps_a in
+  let rt = Store.rooms ~wide ~n_cap:t_ncap ~k_cap:t_kcap ~np:t_np ~vb_cap:t_vb ~vm_blocks:t_vm ~ns:0 ~sblob:0 ~ne:t_ne ~caps:caps_t in
+  let fmt = if wide then format_wide else if !format9 then 9 else if !format10 then 10 else format in
   let pairs = if fmt = 9 then [||] else pairs and pcap = if fmt = 9 then [||] else pcap in
   (* the search entries (format 11), made first: their sections' rooms are their sizes *)
   let sa, st =
@@ -1181,10 +1262,10 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
   let ra = { ra with pairs = (if fmt = 9 then 0 else proom pcap); search = sa.size }
   and rt = { rt with pairs = (if fmt = 9 then 0 else proom (if bottom then Array.map (fun _ -> 0) pcap else pcap)); search = st.size } in
   let la =
-    Store.layout ~at:0 ~n:0 ~ne ~k:0 ~k_cap:a_kcap ~np ~ns ~sblob:!sblob ~hbits ~vb_cap:a_vb ~vwords:a_vw ~vm_blocks:a_vm ra ()
+    Store.layout ~wide ~at:0 ~n:0 ~ne ~k:0 ~k_cap:a_kcap ~np ~ns ~sblob:!sblob ~hbits ~vb_cap:a_vb ~vwords:a_vw ~vm_blocks:a_vm ra ()
   in
   let lt =
-    Store.layout ~at:la.len ~n:0 ~ne:t_ne ~k:0 ~k_cap:t_kcap ~np:t_np ~ns:0 ~sblob:0 ~hbits:0 ~vb_cap:t_vb ~vwords:t_vw
+    Store.layout ~wide ~at:la.len ~n:0 ~ne:t_ne ~k:0 ~k_cap:t_kcap ~np:t_np ~ns:0 ~sblob:0 ~hbits:0 ~vb_cap:t_vb ~vwords:t_vw
       ~vm_blocks:t_vm rt ()
   in
   let len = lt.len in
@@ -1212,12 +1293,13 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
       done_pages = []; ndone = 0; wbuf = Bytes.create (batch * Pages.size); free = [] }
   in
   let failed () = sa.close (); st.close (); (try disk.close fd with Disk.Io _ -> ()); (try disk.remove tmp with Disk.Io _ -> ()) in
-  let ca = columns o la caps_a and ct = columns o lt caps_t in
+  let ca = columns ~wide o la caps_a and ct = columns ~wide o lt caps_t in
+  let rank_room cap ne = if wide then Store.ck_room ~cap ~ne else 8 * (Store.blocks ne + 1) in
   let ta =
-    tblocks ~np ~cols:(let c, _, _ = ca in c) (stream o la.o_erank (8 * (Store.blocks ne + 1)))
+    tblocks ~wide ~np ~cols:(let c, _, _ = ca in c) (stream o la.o_erank (rank_room a_kcap ne))
       (stream o la.o_tdir (8 * (Store.blocks128 a_kcap + 1))) (stream o la.o_tdata ra.tdata)
   and tt =
-    tblocks ~np:t_np ~cols:(let c, _, _ = ct in c) (stream o lt.o_erank (8 * (Store.blocks t_ne + 1)))
+    tblocks ~wide ~np:t_np ~cols:(let c, _, _ = ct in c) (stream o lt.o_erank (rank_room t_kcap t_ne))
       (stream o lt.o_tdir (8 * (Store.blocks128 t_kcap + 1))) (stream o lt.o_tdata rt.tdata)
   in
   let na = ref 0 and nt = ref 0 in
@@ -1291,7 +1373,22 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
     let dnext = ref (Store.IM.to_seq v.delta.de ()) in
     let entries = ref [] in
     let bi = ref 0 in
-    for e = 0 to ne - 1 do
+    (* a wide database's things, far apart: from a thing to the next that a source holds (the least of their next
+       ones, each found again once passed), not to the next number *)
+    let parts = Array.init (2 * take) (fun i -> if i land 1 = 0 then src.(i / 2).a else src.(i / 2).t) in
+    let nexts = Array.make (2 * take) (-1) in
+    let next_from e =
+      let m = ref (match !dnext with Seq.Cons ((e', _), _) -> e' | Seq.Nil -> max_int) in
+      if !bi < bulk.n then m := min !m (Bulk.thing bulk (Bulk.row bulk !bi));
+      for i = 0 to (2 * take) - 1 do
+        if nexts.(i) < e then nexts.(i) <- Store.base_next parts.(i) e;
+        if nexts.(i) < !m then m := nexts.(i)
+      done;
+      !m
+    in
+    let cur = ref (if wide then next_from 0 else 0) in
+    while !cur < ne do
+      let e = !cur in
       let td =
         match !dnext with
         | Seq.Cons ((e', td), rest) when e' = e -> dnext := rest (); Some td
@@ -1348,7 +1445,8 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
         in
         go (List.sort compare !entries)
       end;
-      if !nts > 0 then pairs_of e
+      if !nts > 0 then pairs_of e;
+      cur := if wide then next_from (e + 1) else e + 1
     done;
     if !bi <> bulk.n then invalid_arg "Snapshot.merge: a fact of the large group is past the things";
     tblocks_end ta ne;
@@ -1360,7 +1458,7 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
     List.iter close [ ta.rk; ta.dir; ta.data; tt.rk; tt.dir; tt.data ];
     (* ---- by property: the rows (value, thing) in blocks, their directory, the value indexes ---- *)
     let vb (l : Store.base) (r : Store.rooms) np vb_cap vw vm =
-      vblocks (stream o l.o_poff (8 * (np + 1))) (stream o l.o_pblk (8 * (np + 1))) (stream o l.o_pdist (8 * np))
+      vblocks ~wide (stream o l.o_poff (8 * (np + 1))) (stream o l.o_pblk (8 * (np + 1))) (stream o l.o_pdist (8 * np))
         (stream o l.o_pidx (32 * np)) (stream o l.o_vdir (16 * (vb_cap + 1))) (stream o l.o_vdata r.vdata)
         (stream o l.o_vrank (8 * vw)) (mono (stream o l.o_vmh (16 * vm)) (stream o l.o_vmb r.vmb))
     in
@@ -1620,7 +1718,7 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
     let a = part la ~n:!na ~k:ta.things and t = part lt ~n:!nt ~k:tt.things in
     let run = { Store.a; t; lo; hi = v.group; level; s0 } in
     let runs = Array.append [| run |] (Array.sub rs take (nr - take)) in
-    { tmp; path; group = v.group; view = Store.of_runs ~schema:v.schema ~group:v.group ~next_e:v.next_e runs;
+    { tmp; path; group = v.group; view = Store.of_runs ~schema:v.schema ~wide:v.wide ~group:v.group ~next_e:v.next_e runs;
       replaced = Array.to_list src; sync = (fun () -> disk.fsync fd); forced = sync; bytes = header + (o.next * Pages.size) + (8 * npages) }
   | exception (Disk.Io _ as e) -> failed (); raise e
   | exception (Pages.Unreadable _ as e) -> failed (); raise e
@@ -1652,6 +1750,25 @@ exception Bad of string
 
 let bad fmt = Printf.ksprintf (fun s -> raise (Bad s)) fmt
 
+(* a run of a format after this binary's: never set aside nor replayed over, the database refused (Engine) *)
+exception Too_new of int
+
+(* the format of a run of [dir] newer than this binary's, if any: read before an open writes anything (Engine) *)
+let newer (disk : Disk.t) dir =
+  if not (disk.exists dir) then None
+  else
+    List.fold_left
+      (fun acc n ->
+        if acc <> None || not (Filename.check_suffix n ".run") then acc
+        else begin
+          let fd = disk.openf (Filename.concat dir n) false in
+          Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) (fun () ->
+              let h = Bytes.create 8 in
+              if disk.size fd < 8 then None
+              else (disk.pread fd 0 h 0 8; if u32 h 0 = magic && u32 h 4 > format_wide then Some (u32 h 4) else None))
+        end)
+      None (disk.readdir dir)
+
 (* Checks a run's header, page table, rank and offset tables and builds it, read through the cache; raises Bad. *)
 let check_and_build disk dir (lo0, hi0, file) id =
   let path = Filename.concat dir file in
@@ -1663,7 +1780,8 @@ let check_and_build disk dir (lo0, hi0, file) id =
     disk.pread fd 0 h 0 header;
     if u32 h 0 <> magic then bad "not a run";
     let fmt = u32 h 4 in
-    if fmt <> format && fmt <> 9 && fmt <> 10 then bad "an earlier format (%d), the journal is replayed" fmt;
+    if fmt > format_wide then raise (Too_new fmt);
+    if fmt <> format && fmt <> format_wide && fmt <> 9 && fmt <> 10 then bad "an earlier format (%d), the journal is replayed" fmt;
     let noffsets = offsets_of fmt in
     let nfields = fields_of fmt in
     let e = 24 + (8 * nfields) in
@@ -1718,8 +1836,9 @@ let check_and_build disk dir (lo0, hi0, file) id =
     in
     let pg = Pages.on_file len (load_from fd) in
     if disk == Disk.real || disk == Disk.read_only then Disk.close_when_gone fd pg;
-    let a = Store.of_offsets ~pg ~n:an ~ne:ane ~k:ak ~np:anp ~ns:ans ~sblob:asb ~hbits aoffs in
-    let t = Store.of_offsets ~pg ~n:tn ~ne:tne ~k:tk ~np:tnp ~ns:0 ~sblob:0 ~hbits:0 toffs in
+    let wide = fmt = format_wide in
+    let a = Store.of_offsets ~wide ~pg ~n:an ~ne:ane ~k:ak ~np:anp ~ns:ans ~sblob:asb ~hbits aoffs in
+    let t = Store.of_offsets ~wide ~pg ~n:tn ~ne:tne ~k:tk ~np:tnp ~ns:0 ~sblob:0 ~hbits:0 toffs in
     (* Pages read and checked now, then into the cache: the pages [ks] (logical numbers) that the file holds, in the
        file's order, the file pages that follow one another in one read (up to 1 MiB); from 64 pages, by up to 4
        domains, each with its own descriptor and its share of them: the CRC is most of a warm open (14 us a page),
@@ -1776,6 +1895,14 @@ let check_and_build disk dir (lo0, hi0, file) id =
     (* bounds: the rank tables count right, every offset table in order and within its rows and its room; a row's
        ids are checked by its page's CRC, and a read out of a run's pages fails, it never reads outside *)
     let ranks (b : Store.base) what =
+      if b.wide then begin
+        let n = Store.safe Store.i64 b b.o_erank in
+        if n < 0 || b.o_erank + (8 * (2 + (17 * n))) > b.o_tdir then bad "the rank table of %s is out of its room" what;
+        let k = Store.check_chunks b b.o_erank n ~limit:b.ne in
+        if k < 0 then bad "the rank table of %s is out of order" what;
+        if k <> b.k then bad "the rank table of %s does not end at %d" what b.k
+      end
+      else
       let r = ref 0 in
       for j = 0 to Store.blocks b.ne do
         let w = Store.safe Store.i64 b (b.o_erank + (8 * j)) in
@@ -1837,13 +1964,16 @@ let check_and_build disk dir (lo0, hi0, file) id =
           let col fmt = Printf.ksprintf (fun m -> bad "the column %d of %s %s" p what m) fmt in
           if at < 0 then (if rows <> 0 then col "has no rows")
           else begin
-            if tlo < 0 || tlo land 31 <> 0 || words < 2 || at < b.o_crank || at land 7 <> 0 || at + (8 * words) > b.o_cdir
+            let span = if b.wide then 2 + (17 * words) else words in
+            if tlo < 0 || tlo land 31 <> 0 || (if b.wide then words < 1 || tlo <> 0 else words < 2) || at < b.o_crank || at land 7 <> 0 || at + (8 * span) > b.o_cdir
                || dir < b.o_cdir || dir + (16 * Store.blocks128 rows) > b.o_cdata || data < b.o_cdata || data > b.o_cmh
             then col "is out of its sections";
             let things =
               match Hashtbl.find_opt ranks at with
               | Some (w, k) -> if w <> words then col "shares a rank table of another length"; k
-              | None -> let k = Store.check_rank b at words in Hashtbl.replace ranks at (words, k); k
+              | None ->
+                let k = if b.wide then Store.check_chunks b at words ~limit:b.ne else Store.check_rank b at words in
+                Hashtbl.replace ranks at (words, k); k
             in
             if things < 1 || things > rows || q0 < 0 || q0 > things then col "has a rank table out of order";
             if q0 = things then (if rows <> things then col "has rows of no thing")

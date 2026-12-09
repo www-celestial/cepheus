@@ -583,8 +583,11 @@ let append_data t (m : Raft.msg) =
     | exception Raftlog.Damaged m -> fail t m; None)
   | _ -> Some [||]
 
+(* a database of this server is wide (thing numbers past 2^31 - 1): a peer of an older protocol is sent no entry *)
+let wide_any t = List.exists (fun (d : db) -> d.live.e.meta_wide) (Atomic.get t.db_list)
+
 let send_loop t k o () =
-  let said = ref "" and pause = ref 0.05 in
+  let said = ref "" and pause = ref 0.05 and held = ref false in
   while not (Atomic.get t.stopping) do
     let next =
       Mutex.protect o.om (fun () ->
@@ -610,6 +613,12 @@ let send_loop t k o () =
         match o.link, append_data t m with
         | Some l, _ when l.pv < 3 && (match m with Raft.Ask | State _ | Timeout_now _ | Fetch_entries _ | Entries _ -> true | _ -> false) -> ()
           (* protocol 2 has none of them *)
+        | Some l, Some data when l.pv < 6 && Array.length data > 0 && wide_any t ->
+          (* the log holds a wide database's frames (its meta file written before their proposal): held back *)
+          if not !held then begin
+            held := true;
+            log "Raft: a database of this cluster has thing numbers past 2^31 - 1 (wide): %s speaks peer protocol %d, which cannot hold them, and is sent no entry; upgrade it" o.peer.pname l.pv
+          end
         | Some l, Some data -> (
           let b = Buffer.create 256 in
           (* a peer of protocol 2 has no Snap: the probe at the leader's start is an Append there *)

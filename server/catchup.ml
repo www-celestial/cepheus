@@ -236,7 +236,7 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
         if not (Hashtbl.mem seen name) then refuse "it lacks database %s" name;
         List.iter (fun d -> if is_dir (dir // d) then Ops.sync_dir (dir // d)) (List.rev Ops.copy_dirs);
         Ops.sync_dir dir;
-        let id = match Engine.read_meta Disk.read_only dir with id -> id | exception (Journal.Damaged m | Disk.Io m) -> refuse "%s: %s" name m in
+        let id = match Engine.read_meta Disk.read_only dir with id -> id | exception (Journal.Damaged m | Engine.Too_new m | Disk.Io m) -> refuse "%s: %s" name m in
         if id <> id_of name then refuse "database %s is not this cluster's (its id %s)" name id;
         let r = Ops.check ~tail:Journal.Copy ~live:false dir in
         (match r.damages with [] -> () | m :: _ -> refuse "database %s is damaged: %s" name m);

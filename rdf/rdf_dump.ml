@@ -47,7 +47,7 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
   in
   let skip e = values v e vo.predicate <> [] || values v e vo.source <> [] in
   let st = { quads = 0; subjects = 0 } in
-  for e = Schema.first_thing to Store.max_thing v do
+  Store.iter_numbers v (fun e ->
     let facts = ref [] in
     Store.iter_facts v e (fun p w -> if p < n && what.(p) <> None then facts := (p, w) :: !facts);
     if !facts <> [] && not (skip e) then begin
@@ -71,7 +71,6 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
       emit_graph None;
       Hashtbl.iter (fun g _ -> if g <> None then emit_graph g) by_graph;
       if Hashtbl.length by_graph > 0 then st.subjects <- st.subjects + 1
-    end
-  done;
+    end);
   w.finish ();
   st

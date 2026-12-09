@@ -63,9 +63,14 @@ val first_thing : int
 (** 65536: the first id of an ordinary thing. *)
 
 val last_thing : int
-(** 2,147,483,647 (2{^31} - 1): the largest thing id. A run counts the things it holds in 31 bits (the high half of
-    a 64-bit word of its rank table, read back into OCaml's 63-bit int) and stores a thing in 4 bytes; a group that
-    would give a larger id is refused. *)
+(** 2,147,483,647 (2{^31} - 1): the largest thing id of a narrow database, whose runs (format 11) a binary from
+    before the wide numbers reads. A group that makes a larger number makes the database wide first (Engine: its meta
+    file says so, its runs are of format 12, a binary from before refuses it at its first read). *)
+
+val last_wide : int
+(** The largest thing id of a wide database: 2{^46} - 1 (70,368,744,177,663), the widest the reasoner holds (it keys a
+    fact by its thing and property in one int); the runs, the journal and the wire hold more. A run counts the things
+    it holds in the high 31 bits of a rank word: a run holds at most 2{^31} - 1 things, whatever their numbers. *)
 
 type t
 

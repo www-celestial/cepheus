@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Thing numbers past $2^{31} - 1$.** A database that makes a thing number past 2,147,483,647 becomes **wide**, once
+  and for good, up to $2^{46} - 1$ (the reasoner keys a fact by thing `lsl 16` lor property in one 63-bit `int`); so
+  does `cepheus widen DIR` on a database no server holds. Its meta file `DIR/cepheus` goes to format 2 (F1's two
+  states, Rae et al. 2013: forced before the group's frame), its runs to format 12: each rank table in chunks of 512
+  numbers that hold a thing (Roaring's containers, Chambi et al. 2016), a row block's least thing in 8 bytes, a merge
+  stepping from a held thing to the next. A narrow database (every one until then) keeps its files as they were: the
+  binary of main opens it, and refuses a wide one at its first read (`DIR/cepheus is not a Cepheus database file`),
+  no file changed (`test/wide.sh`); this binary refuses a newer meta file or run, saying so, no file changed. The
+  large groups' and the reasoner's thing arrays are 64-bit, as SQLite's rowid and Datomic's entity ids; `cepheus
+  dump` and `export` step over the numbers no thing holds. Upgrade every server and the Cesia engines on its machine
+  before a database passes $2^{31} - 1$ ([production](docs/book/production.md#wide-thing-numbers)). The client
+  protocol is unchanged (thing ids were 64-bit integers already); the peer protocol goes to 6: a primary sends a wide
+  database's frames only to a replica of 6 (an older one is refused with `version`, saying why), and a Raft leader
+  sends an older member no entry while a database is wide (`test/wide.ml`, `test/wide.sh`, `test/server_wide.ml`).
+
 - **Databases added and dropped while the server runs.** `cepheus db add NAME [--memory]`, `cepheus db drop NAME
   [--force]`, `cepheus db list` (an admin token; the Admin requests `db add|drop|list`; `Client.add_database`,
   `Client.drop_database`, `Client.databases`; Cesia's `cepheus.AddDatabase` and `cepheus.DropDatabase`), as

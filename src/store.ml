@@ -75,6 +75,12 @@ type base = {
   cols : int array;  (* the columns' entries (8 ints a property, as o_cp holds them), read once *)
   prs : int array;  (* the pairs' entries (12 ints a pair, as o_pairs holds them), read once *)
   srch : int array;  (* the search section's properties (8 ints each, as o_search holds them), read once *)
+  wide : bool;
+      (* run format 12 (a wide database's): its rank tables in chunks (below, "rank tables of format 12"), a row
+         block's least thing in 8 bytes *)
+  rk_n : int;  (* format 12: the chunks of the part's rank table, the key of its first, and whether they follow *)
+  rk_k0 : int;
+  rk_dense : bool;
 }
 
 type run = {
@@ -134,27 +140,42 @@ let cmh_room cap = 16 * blocks128 (cap + 1)
 let cmb_room cap = (blocks128 (cap + 1) * pbytes tb (Pack.width (cap + 1))) + 8
 let crank_room ne = 8 * (blocks ne + 2)
 
-let rooms ~n_cap ~k_cap ~np ~vb_cap ~vm_blocks ~ns ~sblob ~ne ~caps =
+(* ---- rank tables of format 12 (a wide database's runs) ----
+   Thing numbers far apart (past 2^31, made over years, most of them deleted since) would leave a rank table of
+   format 11, a word every 32 numbers from 0, mostly empty and as long as the numbers are large. A table of format
+   12 keeps only its chunks of 512 numbers that hold a thing, as Roaring bitmaps keep only their containers that hold
+   a value (Chambi, Lemire, Kaser and Godin, "Better bitmap performance with Roaring bitmaps", 2016): its count of
+   chunks n, their keys (number lsr 9, increasing), their 16 words each, then the count of its things (lsl 32). A
+   word is format 11's: the presence bits of 32 numbers, and the things before them in the table (lsl 32). A chunk is
+   found by its key at once when the keys follow one another (the table of a dense part), else by a binary search. *)
+let ck_bits = 9
+
+(* the room of a table of at most [cap] things below [ne] *)
+let ck_room ~cap ~ne = let c = min (cap + 1) (((ne + 511) lsr ck_bits) + 1) in 8 * (2 + (17 * c))
+
+let crank_room_wide ~cap ~ne = ck_room ~cap ~ne
+
+let rooms ~wide ~n_cap ~k_cap ~np ~vb_cap ~vm_blocks ~ns ~sblob ~ne ~caps =
   let tbn = blocks128 k_cap in
   let entries = min n_cap (np * tbn) in
   (* a thing block: 16 bytes and 20 an entry (at most min(rows, np) a block), the records' first bits, and each entry's
      data as a column would take it (a field is chosen only when it takes no more): 129 residuals of at most 32 bits,
      values of at most 64 bits *)
   let tdata = (16 * tbn) + (24 * entries) + (entries * (pbytes (tb + 1) 32 + 8)) + (tbn * 24) + (8 * n_cap) + 8 in
-  (* a row block: 8 bytes, values of at most 64 bits, things of at most 32 *)
-  let vdata = (24 * vb_cap) + (12 * n_cap) + 8 in
+  (* a row block: 8 bytes (16 in format 12), values of at most 64 bits, things of at most 32 (64 in format 12) *)
+  let vdata = if wide then (32 * vb_cap) + (16 * n_cap) + 8 else (24 * vb_cap) + (12 * n_cap) + 8 in
   (* and the rest of a page skipped before a block that does not fit in it: at most a block's size a block *)
   let tdata = 2 * tdata and vdata = 2 * vdata in
   let sum f = Array.fold_left (fun n cap -> if cap > 0 then n + al (f cap) else n) 0 caps in
   { tdata; vdata; vmb = (vm_blocks * pbytes tb (Pack.width (n_cap + 1))) + 8; smb = (blocks128 (ns + 1) * pbytes tb (Pack.width (sblob + 1))) + 8;
-    crank = sum (fun _ -> crank_room ne); cdir = sum cdir_room; cdata = sum cdata_room; cmh = sum cmh_room; cmb = sum cmb_room;
+    crank = sum (fun cap -> if wide then crank_room_wide ~cap ~ne else crank_room ne); cdir = sum cdir_room; cdata = sum cdata_room; cmh = sum cmh_room; cmb = sum cmb_room;
     tord = (8 * (np + 1)) + (4 * n_cap) + 8; pairs = 8; search = 8 }
 
 (* The sections of a part from offset [at]. *)
-let layout ?(pg = Pages.empty) ~at ~n ~ne ~k ~k_cap ~np ~ns ~sblob ~hbits ~vb_cap ~vwords ~vm_blocks (r : rooms) () =
+let layout ?(pg = Pages.empty) ?(wide = false) ~at ~n ~ne ~k ~k_cap ~np ~ns ~sblob ~hbits ~vb_cap ~vwords ~vm_blocks (r : rooms) () =
   let off = ref at in
   let sec bytes = let o = !off in off := al (!off + bytes); o in
-  let o_erank = sec (8 * (blocks ne + 1)) in
+  let o_erank = sec (if wide then ck_room ~cap:k_cap ~ne else 8 * (blocks ne + 1)) in
   let o_tdir = sec (8 * (blocks128 k_cap + 1)) in
   let o_tdata = sec r.tdata in
   let o_poff = sec (8 * (np + 1)) in
@@ -181,7 +202,8 @@ let layout ?(pg = Pages.empty) ~at ~n ~ne ~k ~k_cap ~np ~ns ~sblob ~hbits ~vb_ca
   let o_search = sec r.search in
   { pg; hot = pg.Pages.hot; n; ne; k; np; ns; sblob; hbits; o_erank; o_tdir; o_tdata; o_poff; o_pblk; o_pdist; o_pidx;
     o_vdir; o_vdata; o_vrank; o_vmh; o_vmb; o_smh; o_smb; o_sblob; o_shash; o_cp; o_crank; o_cdir; o_cdata; o_cmh; o_cmb;
-    o_tord; o_pairs; o_search; len = !off; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |] }
+    o_tord; o_pairs; o_search; len = !off; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |]; wide;
+    rk_n = 0; rk_k0 = 0; rk_dense = false }
 
 (* the offsets of a part, as a run's header lists them (format 10: 25, the pairs' the 24th), and back (format 9: 24,
    no pairs: the section empty at the part's end) *)
@@ -190,12 +212,13 @@ let offsets b =
     b.o_vmb; b.o_smh; b.o_smb; b.o_sblob; b.o_shash; b.o_cp; b.o_crank; b.o_cdir; b.o_cdata; b.o_cmh; b.o_cmb; b.o_tord;
     b.o_pairs; b.o_search; b.len ]
 
-let of_offsets ~pg ~n ~ne ~k ~np ~ns ~sblob ~hbits l =
+let of_offsets ?(wide = false) ~pg ~n ~ne ~k ~np ~ns ~sblob ~hbits l =
   let mk o_erank o_tdir o_tdata o_poff o_pblk o_pdist o_pidx o_vdir o_vdata o_vrank o_vmh o_vmb o_smh o_smb o_sblob
       o_shash o_cp o_crank o_cdir o_cdata o_cmh o_cmb o_tord o_pairs o_search len =
     { pg; hot = pg.Pages.hot; n; ne; k; np; ns; sblob; hbits; o_erank; o_tdir; o_tdata; o_poff; o_pblk; o_pdist; o_pidx;
       o_vdir; o_vdata; o_vrank; o_vmh; o_vmb; o_smh; o_smb; o_sblob; o_shash; o_cp; o_crank; o_cdir; o_cdata; o_cmh; o_cmb;
-      o_tord; o_pairs; o_search; len; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |] }
+      o_tord; o_pairs; o_search; len; d0 = ne; r0 = k; e_lo = 0; cols = [||]; prs = [||]; srch = [| 0 |]; wide;
+      rk_n = 0; rk_k0 = 0; rk_dense = false }
   in
   match l with
   | [ a; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r; s; t; u; v; w; x; y; len ] -> mk a b c d e f g h i j k l m n o p q r s t u v w x y len
@@ -338,22 +361,89 @@ let[@inline] rank w e =
   if (bits lsr i) land 1 = 0 then -1
   else (w lsr 32) + if bits = 0xFFFFFFFF then i else popcount (bits land ((1 lsl i) - 1))
 
+(* ---- a table of format 12 at byte [at], read by [get] (i64 or ci64): its n chunks ---- *)
+let[@inline] ck_key_at at i = at + 8 + (8 * i)
+let[@inline] ck_word_at at n i w = at + 8 + (8 * n) + (((i lsl 4) + w) lsl 3)
+let[@inline] ck_last_at at n = at + 8 + (8 * n) + ((n lsl 4) lsl 3)
+
+(* the index of chunk c, or -1 (k0: the first key; dense: the keys follow one another) *)
+let ck_index get b at n k0 dense c =
+  if n = 0 || c < k0 then -1
+  else if dense then (if c - k0 < n then c - k0 else -1)
+  else begin
+    let lo = ref 0 and hi = ref (n - 1) and r = ref (-1) in
+    while !lo <= !hi && !r < 0 do
+      let m = (!lo + !hi) lsr 1 in
+      let k = get b (ck_key_at at m) in
+      if k = c then r := m else if k < c then lo := m + 1 else hi := m - 1
+    done;
+    !r
+  end
+
+(* the index of the first chunk whose key is c or more, n if none *)
+let ck_ceil get b at n c =
+  let lo = ref 0 and hi = ref n in
+  while !lo < !hi do
+    let m = (!lo + !hi) lsr 1 in
+    if get b (ck_key_at at m) < c then lo := m + 1 else hi := m
+  done;
+  !lo
+
+(* n, the first key and whether the keys follow one another *)
+let ck_head get b at =
+  let n = get b at in
+  if n = 0 then 0, 0, false
+  else let k0 = get b (ck_key_at at 0) in n, k0, get b (ck_key_at at (n - 1)) - k0 + 1 = n
+
+(* word j of the table (numbers 32 j .. 32 j + 31): a chunk's, or, outside the chunks, a word without bits whose count
+   is the things before it *)
+let ck_word get b at n k0 dense j =
+  let c = j lsr 4 in
+  let i = ck_index get b at n k0 dense c in
+  if i >= 0 then get b (ck_word_at at n i (j land 15))
+  else
+    let k = ck_ceil get b at n c in
+    if k < n then get b (ck_word_at at n k 0) land lnot 0xFFFFFFFF else get b (ck_last_at at n)
+
+(* the first word at or after j that a chunk holds (max_int: none); the last at or before j (-1: none) *)
+let ck_next get b at n j =
+  let c = j lsr 4 in
+  let k = ck_ceil get b at n c in
+  if k >= n then max_int else (let key = get b (ck_key_at at k) in if key = c then j else key lsl 4)
+
+let ck_prev get b at n j =
+  if j < 0 then -1
+  else
+    let c = j lsr 4 in
+    let k = ck_ceil get b at n (c + 1) - 1 in
+    if k < 0 then -1 else (let key = get b (ck_key_at at k) in if key = c then j else (key lsl 4) + 15)
+
+let[@inline] wslot get b e =
+  let i = ck_index get b b.o_erank b.rk_n b.rk_k0 b.rk_dense (e lsr ck_bits) in
+  if i < 0 then -1 else rank (get b (ck_word_at b.o_erank b.rk_n i ((e lsr 5) land 15))) e
+
 let[@inline] slot b e =
   if e >= b.d0 then (if e < b.ne then b.r0 + (e - b.d0) else -1)
   else if e < b.e_lo then -1
+  else if b.wide then wslot i64 b e
   else rank (i64 b (b.o_erank + ((e lsr 5) lsl 3))) e
 
 let[@inline] cslot b e =
   if e >= b.d0 then (if e < b.ne then b.r0 + (e - b.d0) else -1)
   else if e < b.e_lo then -1
+  else if b.wide then wslot ci64 b e
   else rank (ci64 b (b.o_erank + ((e lsr 5) lsl 3))) e
 
 (* d0 and r0 of a part, from its rank table: the longest run of things held up to the end (a part made by a load or a
    full merge holds every thing above the property things: their lookups read no rank) *)
 let dense b =
+  let b = if b.wide then (let n, k0, dense = ck_head ci64 b b.o_erank in { b with rk_n = n; rk_k0 = k0; rk_dense = dense }) else b in
   if b.ne = 0 then b
+  else if b.wide && b.rk_n = 0 then { b with d0 = b.ne; r0 = b.k; e_lo = b.ne }
   else begin
-    let word j = ci64 b (b.o_erank + (j lsl 3)) in
+    let word j =
+      if b.wide then ck_word ci64 b b.o_erank b.rk_n b.rk_k0 b.rk_dense j else ci64 b (b.o_erank + (j lsl 3))
+    in
     let d0 = ref b.ne and go = ref true and j = ref ((b.ne - 1) lsr 5) in
     while !go && !j >= 0 do
       let lo = !j lsl 5 in
@@ -370,11 +460,35 @@ let dense b =
       end
     done;
     let r0 = if !d0 >= b.ne then b.k else rank (word (!d0 lsr 5)) !d0 in
-    (* the first thing held: the rank words below it are empty *)
-    let j = ref 0 and last = (b.ne - 1) lsr 5 in
+    (* the first thing held: the rank words below it are empty (format 12: from the first chunk) *)
+    let j = ref (if b.wide then b.rk_k0 lsl 4 else 0) and last = (b.ne - 1) lsr 5 in
     while !j <= last && word !j land 0xFFFFFFFF = 0 do incr j done;
     let e_lo = if !j > last then b.ne else (!j lsl 5) + (let bits = word !j land 0xFFFFFFFF in let i = ref 0 in while (bits lsr !i) land 1 = 0 do incr i done; !i) in
     { b with d0 = !d0; r0; e_lo = min e_lo !d0 }
+  end
+
+(* the first thing at or after e that the part holds, or max_int: the step of a wide database's merge over the
+   numbers no source holds (far apart, past 2^31). Words of the rank table from e's on; in format 12, from a chunk to
+   the next *)
+let base_next b e =
+  if b.k = 0 || e >= b.ne then max_int
+  else begin
+    let e = max e b.e_lo in
+    if e >= b.d0 then e
+    else begin
+      let word j = if b.wide then ck_word ci64 b b.o_erank b.rk_n b.rk_k0 b.rk_dense j else ci64 b (b.o_erank + (j lsl 3)) in
+      let last = (b.ne - 1) lsr 5 in
+      let j = ref (e lsr 5) and r = ref max_int in
+      let bits = ref (word !j land 0xFFFFFFFF land lnot ((1 lsl (e land 31)) - 1)) in
+      while !r = max_int && !j <= last do
+        if !bits <> 0 then r := (!j lsl 5) + popcount ((!bits land - !bits) - 1)
+        else begin
+          j := if b.wide then ck_next ci64 b b.o_erank b.rk_n (!j + 1) else !j + 1;
+          if !j <= last then bits := word !j land 0xFFFFFFFF
+        end
+      done;
+      !r
+    end
   end
 
 (* a part as it is read: d0 and r0, its columns' entries in memory (np 64-byte entries: a few KB), and its pairs'
@@ -433,6 +547,11 @@ let[@inline never] cassemble b o n =
 let[@inline] g16 f i = Bytes.get_uint16_le f i
 let[@inline] g8 f i = Bytes.get_uint8 f i
 let[@inline] g32 f i = Int32.to_int (Bytes.get_int32_le f i) land 0xFFFFFFFF
+let[@inline] g64 f i = Int64.to_int (Bytes.get_int64_le f i)
+
+(* a row block's header: 8 bytes, its least thing a u32 at 4; 16 in format 12, its least thing a u64 at 8 *)
+let[@inline] vhead b = if b.wide then 16 else 8
+let[@inline] vleast b f i = if b.wide then g64 f (i + 8) else g32 f (i + 4)
 let[@inline] g64 f i = Int64.to_int (Bytes.get_int64_le f i)
 
 (* the next block's offset, from the directory word at d (the same page but at a page's last word) *)
@@ -552,9 +671,17 @@ let base_iter_e b e fn = base_iter_ef b e (fun p w _ -> fn p w)
 (* the rank (from 0) of thing e among those of p, or -1 *)
 let[@inline] ce b p k = Array.unsafe_get b.cols ((p lsl 3) + k)
 
+(* format 12: a column's table of chunks at byte ra (its entry: 0, ra, its chunks); thing e's rank in it, or -1 *)
+let wcthing get b ra n e =
+  let k0 = get b (ck_key_at ra 0) in
+  let dense = get b (ck_key_at ra (n - 1)) - k0 + 1 = n in
+  let i = ck_index get b ra n k0 dense (e lsr ck_bits) in
+  if i < 0 then -1 else rank (get b (ck_word_at ra n i ((e lsr 5) land 15))) e
+
 let[@inline] cthing b p e =
   let ra = ce b p 1 in
   if ra < 0 then -1
+  else if b.wide then (if e < 0 then -1 else wcthing i64 b ra (ce b p 2) e)
   else
     let d = e - ce b p 0 in
     if d < 0 || d lsr 5 >= ce b p 2 - 1 then -1 else rank (i64 b (ra + ((d lsr 5) lsl 3))) d
@@ -562,6 +689,7 @@ let[@inline] cthing b p e =
 let[@inline] ccthing b p e =
   let ra = ce b p 1 in
   if ra < 0 then -1
+  else if b.wide then (if e < 0 then -1 else wcthing ci64 b ra (ce b p 2) e)
   else
     let d = e - ce b p 0 in
     if d < 0 || d lsr 5 >= ce b p 2 - 1 then -1 else rank (ci64 b (ra + ((d lsr 5) lsl 3))) d
@@ -733,7 +861,23 @@ let rec base_mem b e p w =
 let base_iter_pt b p fn =
   if has_col b p then begin
     let ra = ce b p 1 in
-    if ra >= 0 then begin
+    if ra >= 0 && b.wide then begin
+      (* format 12: the chunks, in order *)
+      let n = ce b p 2 in
+      for i = 0 to n - 1 do
+        let key = ci64 b (ck_key_at ra i) in
+        for w = 0 to 15 do
+          let bits = ref (ci64 b (ck_word_at ra n i w) land 0xFFFFFFFF) in
+          let e0 = (key lsl ck_bits) + (w lsl 5) in
+          while !bits <> 0 do
+            let low = !bits land (- !bits) in
+            fn (e0 + popcount (low - 1));
+            bits := !bits lxor low
+          done
+        done
+      done
+    end
+    else if ra >= 0 then begin
       let tlo = ce b p 0 and words = ce b p 2 in
       for j = 0 to words - 2 do
         let bits = ref (ci64 b (ra + (j lsl 3)) land 0xFFFFFFFF) in
@@ -762,6 +906,40 @@ let top_bit x =
    word: a seek in O(1), then a step a thing (a word without one of p's things, as another kind's, a step a word). *)
 let base_holders b p ~desc e =
   if not (has_col b p) || ce b p 1 < 0 then fun () -> -1
+  else if b.wide then begin
+    (* format 12: the words of the chunks, from e's (or the next chunk's) on; a step over the numbers no chunk
+       holds *)
+    let ra = ce b p 1 and n = ce b p 2 in
+    let k0 = ci64 b (ck_key_at ra 0) in
+    let dense = ci64 b (ck_key_at ra (n - 1)) - k0 + 1 = n in
+    let word j = ck_word ci64 b ra n k0 dense j land 0xFFFFFFFF in
+    let j = ref 0 and bits = ref 0 in
+    if desc then begin
+      if e < 0 then j := -1
+      else begin
+        let j0 = e lsr 5 in
+        let jj = ck_prev ci64 b ra n j0 in
+        j := jj;
+        if jj = j0 then bits := word jj land ((1 lsl ((e land 31) + 1)) - 1) else if jj >= 0 then bits := word jj
+      end
+    end
+    else begin
+      let j0 = if e < 0 then 0 else e lsr 5 in
+      let jj = ck_next ci64 b ra n j0 in
+      j := jj;
+      if jj = j0 && e >= 0 then bits := word jj land lnot ((1 lsl (e land 31)) - 1) else if jj < max_int then bits := word jj
+    end;
+    let rec next () =
+      if !bits <> 0 then begin
+        if desc then (let h = top_bit !bits in bits := !bits lxor (1 lsl h); (!j lsl 5) + h)
+        else (let low = !bits land - !bits in bits := !bits lxor low; (!j lsl 5) + popcount (low - 1))
+      end
+      else if desc then (if !j < 0 then -1 else (j := ck_prev ci64 b ra n (!j - 1); if !j < 0 then -1 else (bits := word !j; next ())))
+      else if !j = max_int then -1
+      else (j := ck_next ci64 b ra n (!j + 1); if !j = max_int then -1 else (bits := word !j; next ()))
+    in
+    next
+  end
   else begin
     let ra = ce b p 1 and tlo = ce b p 0 and words = ce b p 2 - 1 in
     let word j = ci64 b (ra + (j lsl 3)) land 0xFFFFFFFF in
@@ -795,7 +973,18 @@ let base_rows_below b p e =
     let ra = ce b p 1 and tlo = ce b p 0 and words = ce b p 2 - 1 in
     let d = if e < tlo then 0 else e - tlo in
     let q =
-      if d <= 0 then 0
+      if b.wide then begin
+        (* format 12: the count of e's word (outside the chunks: the things before it), and its bits below e *)
+        let n = ce b p 2 in
+        if e <= 0 then 0
+        else if e = max_int then ci64 b (ck_last_at ra n) lsr 32
+        else
+          let k0 = ci64 b (ck_key_at ra 0) in
+          let dense = ci64 b (ck_key_at ra (n - 1)) - k0 + 1 = n in
+          let w = ck_word ci64 b ra n k0 dense (e lsr 5) in
+          (w lsr 32) + popcount (w land 0xFFFFFFFF land ((1 lsl (e land 31)) - 1))
+      end
+      else if d <= 0 then 0
       else if d lsr 5 >= words then ci64 b (ra + (words lsl 3)) lsr 32
       else (let w = ci64 b (ra + ((d lsr 5) lsl 3)) in (w lsr 32) + popcount (w land 0xFFFFFFFF land ((1 lsl (d land 31)) - 1)))
     in
@@ -837,6 +1026,25 @@ let check_rank b at words =
     r := !r + popcount (w land 0xFFFFFFFF)
   done;
   if !ok then !r else -1
+
+(* a table of format 12 at [at] of n chunks, below [limit]: its keys increasing, its counts right; its things, or -1 *)
+let check_chunks b at n ~limit =
+  if n < 0 then -1
+  else begin
+    let r = ref 0 and ok = ref true and prev = ref (-1) in
+    for i = 0 to n - 1 do
+      let key = ci64 b (ck_key_at at i) in
+      if key <= !prev || key < 0 || key > (limit lsr ck_bits) then ok := false;
+      prev := key;
+      for w = 0 to 15 do
+        let x = ci64 b (ck_word_at at n i w) in
+        if x lsr 32 <> !r then ok := false;
+        r := !r + popcount (x land 0xFFFFFFFF)
+      done
+    done;
+    if ci64 b (ck_last_at at n) <> !r lsl 32 then ok := false;
+    if !ok then !r else -1
+  end
 
 let check_offsets b mh mb n last =
   let ok = ref (cmono b mh mb 0 = 0 && cmono b mh mb n = last) and prev = ref (-1) in
@@ -888,13 +1096,13 @@ let[@inline] cvbytes b j =
   if i + n <= Pages.size then f, i else cassemble b bo n, 0
 
 (* the value of row k of a row block (its bytes at i, its first value) *)
-let[@inline] bval f i first k =
-  let wv = g8 f i in
-  if g8 f (i + 1) = 0 then first + Pack.get f (((i + 8) lsl 3) + (k * wv)) wv
-  else first + Pack.get f (((i + 8) lsl 3) + (k * wv) + 1) (wv - 1)
+let[@inline] bval b f i first k =
+  let wv = g8 f i and h = vhead b in
+  if g8 f (i + 1) = 0 then first + Pack.get f (((i + h) lsl 3) + (k * wv)) wv
+  else first + Pack.get f (((i + h) lsl 3) + (k * wv) + 1) (wv - 1)
 
 (* the value of row k of the row block j *)
-let rval b j k = let f, i = vbytes b j in bval f i (i64 b (b.o_vdir + (16 * j) + 8)) k
+let rval b j k = let f, i = vbytes b j in bval b f i (i64 b (b.o_vdir + (16 * j) + 8)) k
 
 (* the value of row r of p (p0 <= r < p1) *)
 let pvalue b p r = let d = r - poff b p in rval b (i64 b (b.o_pblk + (8 * p)) + (d lsr 7)) (d land 127)
@@ -935,7 +1143,7 @@ let lower b p w =
         let lo = ref 0 and hi = ref rows in
         while !lo < !hi do
           let mid = (!lo + !hi) lsr 1 in
-          if bval f i first mid < w then lo := mid + 1 else hi := mid
+          if bval b f i first mid < w then lo := mid + 1 else hi := mid
         done;
         r0 + !lo
       end
@@ -1026,9 +1234,9 @@ let scan b p r0 r1 fn =
       let k1 = min brows (k0 + (r1 - !r)) in
       let first = ci64 b (b.o_vdir + (16 * j) + 8) in
       let f, i = cvbytes b j in
-      let wv = g8 f i and fl = g8 f (i + 1) and wt = g8 f (i + 2) and tl = g32 f (i + 4) in
-      let va = (i + 8) lsl 3 in
-      let ta = (i + 8 + pbytes brows wv) lsl 3 in
+      let wv = g8 f i and fl = g8 f (i + 1) and wt = g8 f (i + 2) and tl = vleast b f i in
+      let va = (i + vhead b) lsl 3 in
+      let ta = (i + vhead b + pbytes brows wv) lsl 3 in
       let value k = if fl = 0 then first + Pack.get f (va + (k * wv)) wv else first + Pack.get f (va + (k * wv) + 1) (wv - 1) in
       if g8 f (i + 3) = 0 then
         for k = k0 to k1 - 1 do fn (tl + Pack.get f (ta + (k * wt)) wt) (value k) (fl <> 0 && Pack.get f (va + (k * wv)) 1 = 1) done
@@ -1510,13 +1718,26 @@ type delta = {
 
 let empty_delta = { de = IM.empty; dav = IM.empty; dpr = IM.empty; dft = IM.empty; dn = 0; dnet = 0 }
 
-type touched = { mutable bits : Bytes.t }
+(* Thing numbers as bits: a Bytes over the narrow numbers (below 2^31, grown as they come), pages of 2^15 numbers in a
+   persistent map above them (a wide database's numbers, too far apart for one array: Roaring bitmaps' two levels,
+   Chambi, Lemire, Kaser and Godin 2016). The writer sets bits in place (a page added makes a new map), and a reader
+   that sees one late sees a set that is still right for what it reads. *)
+type tbits = { mutable lo : Bytes.t; mutable hi : Bytes.t IM.t }
+
+let page_bits = 15
+
+let tbits () = { lo = Bytes.make 64 '\000'; hi = IM.empty }
+let tbits_empty () = { lo = Bytes.empty; hi = IM.empty }
+let tbits_is_empty t = Bytes.length t.lo = 0 && IM.is_empty t.hi
+let tbits_copy t = { lo = Bytes.copy t.lo; hi = IM.fold (fun k b m -> IM.add k (Bytes.copy b) m) t.hi IM.empty }
+
+type touched = tbits
 
 type view = {
   runs : run array;  (* newest first *)
   delta : delta;
   touched : touched;  (* the writer's: things that may have a delta entry; bits are only ever set *)
-  ftouched : Bytes.t;  (* a fork's own, or empty *)
+  ftouched : tbits;  (* a fork's own, or empty *)
   dict : dict;
   schema : Schema.t;
   group : int;  (* the last group applied *)
@@ -1525,6 +1746,10 @@ type view = {
   erased : bool;
       (* an erasure's marker was replayed into it (Resolve.replay): a fact derived from erased facts may have no proof
          left in a view of the history (Reason.why says so) *)
+  wide : bool;
+      (* the database's thing numbers may pass 2^31 - 1 (Schema.last_wide): its runs are written in format 12
+         (Snapshot), its meta file says so (Engine). A narrow view whose next number passes 2^31 - 1 becomes wide
+         ([widened]): the switch of the database's two states, made once, as F1's schema changes (Rae et al. 2013) *)
 }
 
 let new_chunks c0 = { c0; arr = [||]; count = c0 }
@@ -1532,13 +1757,21 @@ let new_chunks c0 = { c0; arr = [||]; count = c0 }
 (* the id after the newest run's texts *)
 let texts_end runs = if Array.length runs = 0 then 0 else runs.(0).s0 + runs.(0).a.ns
 
-let of_runs ?(schema = Schema.initial) ~group ~next_e runs =
+(* wide: asked, or a run of format 12, or a thing number past 2^31 - 1 *)
+let of_runs ?(schema = Schema.initial) ?(wide = false) ~group ~next_e runs =
   let c0 = texts_end runs in
-  { runs; delta = empty_delta; touched = { bits = Bytes.make 64 '\000' }; ftouched = Bytes.empty;
+  let wide = wide || next_e - 1 > Schema.last_thing || Array.exists (fun r -> r.a.wide) runs in
+  { runs; delta = empty_delta; touched = tbits (); ftouched = tbits_empty ();
     dict = { chunks = new_chunks c0; dcount = c0; smap = SM.empty; extra = IM.empty; dnext = c0 };
-    schema; group; next_e; writer = true; erased = false }
+    schema; group; next_e; writer = true; erased = false; wide }
 
 let empty () = of_runs ~group:0 ~next_e:Schema.first_thing [||]
+
+(* the last thing number the view may make: 2^31 - 1 narrow, 2^46 - 1 wide (Schema.last_wide) *)
+let last_thing v = if v.wide then Schema.last_wide else Schema.last_thing
+
+(* the view, wide once its next number passes the narrow numbers *)
+let widened v = if (not v.wide) && v.next_e - 1 > Schema.last_thing then { v with wide = true } else v
 
 let[@inline] bit (b : Bytes.t) e =
   let i = e lsr 3 in
@@ -1557,20 +1790,73 @@ let grown (b : Bytes.t) e =
     nb
   end
 
-let[@inline] is_touched v e = bit v.touched.bits e || (Bytes.length v.ftouched > 0 && bit v.ftouched e)
+let page_mask = (1 lsl page_bits) - 1
 
-let touch v e =
-  if v.writer then begin
-    let b = grown v.touched.bits e in
-    if b != v.touched.bits then v.touched.bits <- b;
-    set_bit b e;
-    v
+let[@inline] tbits_mem t e =
+  if e <= Schema.last_thing then bit t.lo e
+  else match IM.find_opt (e lsr page_bits) t.hi with Some b -> bit b (e land page_mask) | None -> false
+
+let tbits_add t e =
+  if e <= Schema.last_thing then begin
+    let b = grown t.lo e in
+    if b != t.lo then t.lo <- b;
+    set_bit b e
   end
   else begin
-    let b = grown v.ftouched e in
-    set_bit b e;
-    if b == v.ftouched then v else { v with ftouched = b }
+    let k = e lsr page_bits in
+    let b = match IM.find_opt k t.hi with Some b -> b | None -> let b = Bytes.make (1 lsl (page_bits - 3)) '\000' in t.hi <- IM.add k b t.hi; b in
+    set_bit b (e land page_mask)
   end
+
+(* the first bit set at or after bit i0 of b, or -1 *)
+let first_in (b : Bytes.t) i0 =
+  let n = Bytes.length b and r = ref (-1) and i = ref (i0 lsr 3) in
+  if !i < n then begin
+    let c = Char.code (Bytes.unsafe_get b !i) land (0xFF lsl (i0 land 7)) land 0xFF in
+    if c <> 0 then r := (!i lsl 3) + popcount ((c land - c) - 1) else incr i
+  end;
+  while !r < 0 && !i < n do
+    let c = Char.code (Bytes.unsafe_get b !i) in
+    if c <> 0 then r := (!i lsl 3) + popcount ((c land - c) - 1) else incr i
+  done;
+  !r
+
+(* the least number of t at or after e, or max_int *)
+let tbits_next t e =
+  let r = if e <= Schema.last_thing then first_in t.lo (max e 0) else -1 in
+  if r >= 0 then r
+  else begin
+    let e = max e (Schema.last_thing + 1) in
+    let rec go s =
+      match s () with
+      | Seq.Nil -> max_int
+      | Seq.Cons ((k, b), rest) ->
+        let x = first_in b (if k = e lsr page_bits then e land page_mask else 0) in
+        if x >= 0 then (k lsl page_bits) + x else go rest
+    in
+    go (IM.to_seq_from (e lsr page_bits) t.hi)
+  end
+
+(* [dst] gets every number of [src] *)
+let tbits_union dst src =
+  let b = grown dst.lo ((8 * Bytes.length src.lo) - 1) in
+  for i = 0 to Bytes.length src.lo - 1 do
+    Bytes.unsafe_set b i (Char.unsafe_chr (Char.code (Bytes.unsafe_get b i) lor Char.code (Bytes.unsafe_get src.lo i)))
+  done;
+  if b != dst.lo then dst.lo <- b;
+  IM.iter
+    (fun k s ->
+      match IM.find_opt k dst.hi with
+      | Some d -> Bytes.iteri (fun i c -> Bytes.unsafe_set d i (Char.unsafe_chr (Char.code (Bytes.unsafe_get d i) lor Char.code c))) s
+      | None -> dst.hi <- IM.add k (Bytes.copy s) dst.hi)
+    src.hi
+
+let[@inline] is_touched v e = tbits_mem v.touched e || ((not (tbits_is_empty v.ftouched)) && tbits_mem v.ftouched e)
+
+let touch v e =
+  if v.writer then (tbits_add v.touched e; v)
+  else if tbits_is_empty v.ftouched then (let t = tbits () in tbits_add t e; { v with ftouched = t })
+  else (tbits_add v.ftouched e; v)
 
 (* ---- the text order (run format 9) ---- *)
 
@@ -2056,15 +2342,15 @@ let base_read_things b p lo n (buf : int array) =
       let bo = b.o_vdata + o0 and len = ci64 b (d + 16) - o0 in
       let f0 = framec b bo and i0 = bo land Pages.mask in
       let f = if i0 + len <= Pages.size then f0 else cassemble b bo len and i = if i0 + len <= Pages.size then i0 else 0 in
-      let wv = g8 f i and wt = g8 f (i + 2) and tl = g32 f (i + 4) in
-      let ta = (i + 8 + pbytes brows wv) lsl 3 in
+      let wv = g8 f i and wt = g8 f (i + 2) and tl = vleast b f i in
+      let ta = (i + vhead b + pbytes brows wv) lsl 3 in
       let out = !r - lo - k0 in
       if g8 f (i + 3) = 0 then
         for k = k0 to k1 - 1 do Array.unsafe_set buf (out + k) (tl + Pack.get f (ta + (k * wt)) wt) done
       else begin
         (* things by gaps (as [scan]): the rows of one value, from its first row in the block, which a slice of
            (p, w) starts at or continues from the block's first row *)
-        let fl = g8 f (i + 1) and va = (i + 8) lsl 3 in
+        let fl = g8 f (i + 1) and va = (i + vhead b) lsl 3 in
         let value k = if fl = 0 then Pack.get f (va + (k * wv)) wv else Pack.get f (va + (k * wv) + 1) (wv - 1) in
         let s =
           if k0 = 0 then 0
@@ -3074,8 +3360,20 @@ let apply v add e p w = set v e p w (if add then 1 else 0)
 let max_thing v =
   Array.fold_left (fun m r -> max m (max r.a.ne r.t.ne - 1)) (v.next_e - 1) v.runs
 
+(* every thing number from Schema.first_thing that may hold a fact, in order: each one up to [max_thing] in a narrow
+   view; in a wide one (numbers far apart, past 2^31), those that some property's fact names as its thing, gathered
+   first (tbits: a bit each below 2^31, pages above), rather than every number *)
+let iter_numbers v fn =
+  if not v.wide then for e = Schema.first_thing to max_thing v do fn e done
+  else begin
+    let t = tbits () in
+    for p = 0 to Schema.count v.schema - 1 do iter_prop v p (fun e _ -> if e >= Schema.first_thing then tbits_add t e) done;
+    let e = ref (tbits_next t Schema.first_thing) in
+    while !e < max_int do fn !e; e := tbits_next t (!e + 1) done
+  end
+
 let fork v =
-  { v with writer = false; ftouched = (if Bytes.length v.ftouched = 0 then Bytes.empty else Bytes.copy v.ftouched) }
+  { v with writer = false; ftouched = (if tbits_is_empty v.ftouched then tbits_empty () else tbits_copy v.ftouched) }
 
 let facts v = Array.fold_left (fun n r -> n + r.a.n - r.t.n) v.delta.dnet v.runs
 

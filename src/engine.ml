@@ -94,6 +94,7 @@ type t = {
   mutable on_compacted : unit -> unit;
       (* after a compaction took erased facts out of the journal: a server cuts its other copies (Raft log, buffer) *)
   forget : bool;
+  mutable meta_wide : bool;  (* DIR/cepheus says wide (format 2): written once, before the first frame that needs it *)
       (* a memory database (Mem_disk): its journal keeps no history, each merge removes the segments its run holds *)
 }
 
@@ -515,6 +516,63 @@ let record t l =
     t.on_erase (List.map (fun (_, x, k) -> x, k) l)
   end
 
+let meta_magic = "cepheus database\n"
+
+exception Refused of string
+
+(* a database made by a newer binary, of a format this one does not read *)
+exception Too_new of string
+
+(* The database's file DIR/cepheus, in one of two states (F1's online schema change moves a schema between states,
+   each read by every server before the next is written: Rae et al., VLDB 2013): format 1, "cepheus database\n", its
+   id and a CRC, a narrow database, as every binary before the wide numbers wrote and reads it; format 2, "cepheus
+   database 2\n", its id, its flags (bit 0: wide, its thing numbers past 2^31 - 1 and its runs of format 12) and a
+   CRC. A binary from before refuses format 2 at its first read, before it touches any other file ("is not a Cepheus
+   database file"); this one refuses a format above 2 the same way, and says it is newer. The switch to format 2 is
+   made once, forced, before the first frame or run that needs it (Engine.commit, [widen_dir]). *)
+let meta_format = 2
+let meta_magic2 = "cepheus database 2\n"
+let meta_prefix = "cepheus database"
+
+let read_meta_wide disk dir =
+  let b = Disk.read_all disk (Filename.concat dir "cepheus") in
+  let crc_ok n = Int32.to_int (Bytes.get_int32_le b n) land 0xFFFFFFFF = Crc32c.bytes b 0 n in
+  let n1 = String.length meta_magic and n2 = String.length meta_magic2 in
+  let len = Bytes.length b in
+  if len = n1 + 16 + 4 && Bytes.sub_string b 0 n1 = meta_magic && crc_ok (n1 + 16) then Bytes.sub_string b n1 16, false
+  else if len = n2 + 16 + 8 + 4 && Bytes.sub_string b 0 n2 = meta_magic2 && crc_ok (n2 + 24) then
+    Bytes.sub_string b n2 16, Int64.to_int (Bytes.get_int64_le b (n2 + 16)) land 1 = 1
+  else begin
+    (* "cepheus database N\n": a format this binary does not know *)
+    let p = String.length meta_prefix in
+    let s = Bytes.to_string b in
+    match String.index_from_opt s p '\n' with
+    | Some e when len > p + 2 && String.sub s 0 p = meta_prefix && s.[p] = ' ' -> (
+      match int_of_string_opt (String.sub s (p + 1) (e - p - 1)) with
+      | Some f when f > meta_format ->
+        raise (Too_new (Printf.sprintf "%s is a Cepheus database of format %d, newer than this binary, which reads formats 1 and %d: open it with the binary that made it, or a newer one" dir f meta_format))
+      | _ -> raise (Journal.Damaged (dir ^ "/cepheus is not a Cepheus database file")))
+    | _ -> raise (Journal.Damaged (dir ^ "/cepheus is not a Cepheus database file"))
+  end
+
+let read_meta disk dir = fst (read_meta_wide disk dir)
+
+(* the file of format 1 (narrow), or 2 (wide), written beside and renamed, forced *)
+let meta_bytes id ~wide =
+  let b = Buffer.create 64 in
+  if wide then (Buffer.add_string b meta_magic2; Buffer.add_string b id; Buffer.add_int64_le b 1L)
+  else (Buffer.add_string b meta_magic; Buffer.add_string b id);
+  Buffer.add_int32_le b (Int32.of_int (Crc32c.string (Buffer.contents b)));
+  Buffer.to_bytes b
+
+let write_meta disk dir id ~wide = Disk.write_file disk (Filename.concat dir "cepheus") (meta_bytes id ~wide)
+
+(* a group past 2^31 - 1 made the view wide: the meta file says so, forced, before its frame goes anywhere (written
+   here, proposed to a Raft log, sent to a replica): a binary from before then refuses the database at its first
+   read, never meets a number it cannot hold; and a peer that speaks an older protocol is sent none of its frames
+   (Replica, Cluster) *)
+let widen_meta t (after : Store.view) = if after.wide && not t.meta_wide then (write_meta t.disk t.dir t.id ~wide:true; t.meta_wide <- true)
+
 (* Writes and forces the frame; on failure the database stops, and the batch's writes fail. A large group's run is
    forced beside its frame (two fsyncs at once, on two files), and named once both are done (G12); if only the run's
    fsync fails, the group is durable and confirmed, and the database stops (the next open replays it). *)
@@ -525,7 +583,7 @@ let commit t b =
     Array.map (function Ok _ -> Error e | r -> r) b.results
   | None -> (
     let runs_failed = ref None in
-    let journal () = match b.pending with Some p -> Journal.finish p | None -> Journal.append t.journal b.body b.first b.count in
+    let journal () = widen_meta t b.after; match b.pending with Some p -> Journal.finish p | None -> Journal.append t.journal b.body b.first b.count in
     let force () = try List.iter Snapshot.force b.runs with Disk.Io m -> runs_failed := Some m in
     match
       if b.count > 0 then begin
@@ -723,8 +781,6 @@ let random_id disk =
     Fun.protect ~finally:(fun () -> close_in ic) (fun () -> really_input_string ic 16)
   with Sys_error _ -> Printf.sprintf "%016d" (disk.Disk.now () mod 10_000_000_000_000_000)
 
-let meta_magic = "cepheus database\n"
-
 let rec mkdirs disk d =
   if not (disk.Disk.exists d) then begin
     mkdirs disk (Filename.dirname d);
@@ -732,15 +788,6 @@ let rec mkdirs disk d =
     disk.sync_dir (Filename.dirname d)
   end
 
-exception Refused of string
-
-let read_meta disk dir =
-  let b = Disk.read_all disk (Filename.concat dir "cepheus") in
-  let n = String.length meta_magic in
-  if Bytes.length b <> n + 16 + 4 || Bytes.sub_string b 0 n <> meta_magic
-     || Int32.to_int (Bytes.get_int32_le b (n + 16)) land 0xFFFFFFFF <> Crc32c.bytes b 0 (n + 16)
-  then raise (Journal.Damaged (dir ^ "/cepheus is not a Cepheus database file"))
-  else Bytes.sub_string b n 16
 
 (* Opens or creates the database in [dir]: recovery = newest snapshot that checks, then the journal after it.
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
@@ -760,16 +807,12 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let meta = Filename.concat dir "cepheus" in
         let jdir = Filename.concat dir "journal" and sdir = Filename.concat dir "snapshots" in
         let fresh = not (disk.exists meta) in
-        if fresh then begin
-          let id = id_source disk in
-          let b = Buffer.create 64 in
-          Buffer.add_string b meta_magic;
-          Buffer.add_string b id;
-          let crc = Crc32c.string (Buffer.contents b) in
-          Buffer.add_int32_le b (Int32.of_int crc);
-          Disk.write_file disk meta (Buffer.to_bytes b)
-        end;
-        let id = read_meta disk dir in
+        if fresh then Disk.write_file disk meta (meta_bytes (id_source disk) ~wide:false);
+        let id, wide = read_meta_wide disk dir in
+        let too_new f =
+          Too_new (Printf.sprintf "%s holds a run of format %d, newer than this binary, which reads formats up to %d: open it with a newer binary" dir f Snapshot.format_wide)
+        in
+        Option.iter (fun f -> raise (too_new f)) (Snapshot.newer disk (Filename.concat dir "snapshots"));
         (* After a crash, what the dead process wrote and did not force may sit in the page cache: the database's
            names, the journal's newest frames and names. They are forced before anything rests on them (G5, G12),
            unless the last process closed cleanly: [close] leaves a marker once everything is durable, and an open
@@ -801,8 +844,11 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         (* a journal of format 1 coded in columns once, before anything reads it *)
         ignore (Journal.convert disk jdir id);
         Snapshot.clean disk sdir;
-        let loaded, notes = Snapshot.load disk sdir id in
+        let loaded, notes =
+          try Snapshot.load disk sdir id with Snapshot.Too_new f -> raise (too_new f)
+        in
         let start, from = match loaded with Some (v, pos) -> v, Some pos | None -> Store.empty (), None in
+        let start = if wide then { start with wide } else start in
         let v = ref start and merged = ref start.group in
         (* the erasures not compacted: those of the file, and those of the groups replayed, recorded before a run
            holds their groups *)
@@ -852,12 +898,14 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
           raise (Journal.Damaged (Printf.sprintf "the journal ends at group %d, before the snapshot of group %d"
                                     (Journal.next_group journal - 1) start.group));
         flush ();
+        (* a journal whose groups passed 2^31 - 1 under a meta file that does not say so (a copy of an older one) *)
+        if !v.wide && not wide then write_meta disk dir id ~wide:true;
         let t =
           { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; on_erase = ignore;
-            on_compacted; forget }
+            on_compacted; forget; meta_wide = wide || !v.wide }
         in
         if !v.group = 0 && bootstrap then begin
           (* a new database: the first group describes the system properties (a replica's copy takes its primary's) *)
@@ -880,6 +928,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
       | Journal.Damaged m | Pages.Unreadable m -> release (); Error (Damaged m)
       | Disk.Io m -> release (); Error (Io m)
       | Refused m -> release (); Error (Busy m)
+      | Too_new m -> release (); Error (Invalid m)
       | Search_hook.Unavailable m -> release (); Error (Invalid m)
   with
   | Disk.Io m -> Error (Io m)
@@ -1021,7 +1070,7 @@ type diff = (int * int * int, int) Hashtbl.t
    thing, set once the fact is in the table ([nt] of them): R's facts enter the table only when a step touches them,
    with the states (absent, derived) before, and stay there when their two states agree (the frame takes R's facts
    the table lacks as derived) *)
-type run_of_its_own = { r : Store.run; file : string; facts : Bulk.t; things : Bytes.t; rt : Bytes.t; mutable nt : int }
+type run_of_its_own = { r : Store.run; file : string; facts : Bulk.t; things : Store.tbits; rt : Bytes.t; mutable nt : int }
 
 type built = {
   bv : Store.view;  (* under the new rules: the state after [applied] logged groups, with the change *)
@@ -1146,7 +1195,7 @@ let fact_states (v : Store.view) (cs : Group.change array) =
 let track (d : diff) (run : run_of_its_own option) (w : facts) (c : facts) =
   (* [ws], [cs]: the states 4 b + a of the fact on each side, -1 when that side did not touch it *)
   let one e p x ~ws ~cs =
-    let ri = match run with Some ro when e lsr 3 < Bytes.length ro.things && bit ro.things e -> run_row ro.facts e p x | _ -> -1 in
+    let ri = match run with Some ro when Store.tbits_mem ro.things e -> run_row ro.facts e p x | _ -> -1 in
     if ri < 0 && ws >= 0 && cs >= 0 && ws = cs && not (Hashtbl.mem d (e, p, x)) then ()  (* both sides alike, as before *)
     else begin
       let k = (e, p, x) in
@@ -1237,10 +1286,8 @@ let run_of_its_own t (bv : Store.view) (a : Reason.apart) =
   let w = Snapshot.merge ~bulk:facts ~sync:false ~file t.disk (sdir t) t.id alone ~take:0 ~level:0 none in
   let r = w.view.runs.(0) in
   (* its things, a bit each: most facts a step touches are of other things, found so with one bit *)
-  let top = ref 0 in
-  for i = 0 to n - 1 do top := max !top (Int32.to_int (Bigarray.Array1.unsafe_get e i)) done;
-  let things = Bytes.make ((!top / 8) + 1) '\000' in
-  for i = 0 to n - 1 do set_bit things (Int32.to_int (Bigarray.Array1.unsafe_get e i)) done;
+  let things = Store.tbits () in
+  for i = 0 to n - 1 do Store.tbits_add things (Bigarray.Array1.unsafe_get e i) done;
   Histogram.record run_us (Journal.clock () - t0);
   { bv with runs = Array.append [| r |] bv.runs }, { r; file; facts; things; rt = Bytes.make ((n + 7) / 8) '\000'; nt = 0 }
 
@@ -1372,8 +1419,9 @@ let syncer l () =
       Mutex.unlock l.sm;
       let results =
         if l.raft && b.own && b.count > 0 && l.e.stopped = None then
-          (* proposed first; written, published and seen by the hooks only once committed *)
-          match l.propose b.first b.count (Journal.frame_bytes b.body b.first b.count) with
+          (* proposed first; written, published and seen by the hooks only once committed (a wide group's meta file
+             before its proposal: a member of an older protocol is sent none of it) *)
+          match widen_meta l.e b.after; l.propose b.first b.count (Journal.frame_bytes b.body b.first b.count) with
           | Ok () -> l.follow.before b; let r = commit l.e b in l.follow.after (); r
           | Error e ->
             Mutex.protect l.sm (fun () -> l.rollback <- true);
@@ -1549,13 +1597,8 @@ let install_change l ch (b : built) =
         if not (Store.IM.is_empty bv.dict.extra) then raise (Interfered (Conflict "the change met a text the writer had not interned"));
         (* the view adopted: the writer's dictionary (the same numbers), its things marked touched *)
         let tb = v.touched in
-        let f = bv.ftouched in
-        let bits = Store.grown tb.bits ((8 * Bytes.length f) - 1) in
-        for i = 0 to Bytes.length f - 1 do
-          Bytes.unsafe_set bits i (Char.unsafe_chr (Char.code (Bytes.unsafe_get bits i) lor Char.code (Bytes.unsafe_get f i)))
-        done;
-        if bits != tb.bits then tb.bits <- bits;
-        let va = { bv with writer = true; dict = v.dict; touched = tb; ftouched = Bytes.empty; schema = bv.schema } in
+        Store.tbits_union tb bv.ftouched;
+        let va = { bv with writer = true; dict = v.dict; touched = tb; ftouched = Store.tbits_empty (); schema = bv.schema } in
         (* the frame: each fact of the difference with its kind; the asserted ones first, in the group's order *)
         let kind st : Group.kind =
           match st lsr 2, st land 3 with
@@ -1934,3 +1977,29 @@ let expire l =
   | r -> r
   | exception Journal.Damaged m -> Error (Damaged m)
   | exception Disk.Io m -> Error (Io m)
+
+(* The switch to the wide numbers by a command (cepheus widen DIR), ahead of the need, on a database no process holds:
+   its meta file in format 2, forced; its runs of format 12 from its next merge on. A binary from before the wide
+   numbers refuses it from then on, at its first read. [Ok false]: it was wide already. *)
+let widen_dir (disk : Disk.t) dir =
+  let lock = Filename.concat dir "lock" in
+  if not (disk.exists (Filename.concat dir "cepheus")) then Error (Invalid (dir ^ " holds no Cepheus database"))
+  else if not (disk.lock lock) then Error (Busy (dir ^ " is open in another process"))
+  else
+    Fun.protect ~finally:(fun () -> disk.unlock lock) (fun () ->
+        match read_meta_wide disk dir with
+        | _, true -> Ok false
+        | id, false -> write_meta disk dir id ~wide:true; Ok true
+        | exception Journal.Damaged m -> Error (Damaged m)
+        | exception Too_new m -> Error (Invalid m)
+        | exception Disk.Io m -> Error (Io m))
+
+(* For the tests: the database's next thing number, as if that many things had been made (a database pushed near
+   2^31 without making two billion things). The writer's next group takes it, its frame keeps it (Group.first_new:
+   a replay takes the largest). Only while no write is under way. *)
+let jump_next (l : live) n =
+  let t = l.e in
+  if n > t.working.next_e then begin
+    t.working <- { t.working with next_e = n };
+    Atomic.set t.published { (Atomic.get t.published) with next_e = n }
+  end

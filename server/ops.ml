@@ -92,6 +92,7 @@ let check ?(disk = Disk.read_only) ~tail ~live dir =
   let damage fmt = Printf.ksprintf (fun m -> damages := m :: !damages) fmt in
   let note fmt = Printf.ksprintf (fun m -> notes := m :: !notes) fmt in
   match Engine.read_meta disk dir with
+  | exception Engine.Too_new m -> refuse "%s" m
   | exception Journal.Damaged m ->
     { group = 0; segments = 0; journal_bytes = 0; frames = 0; runs = 0; run_bytes = 0; pages = 0; packs = 0; vault_bytes = 0;
       records = 0; damages = [ m ]; notes = []; tail = None; tail_written = false; kept_trailer = None }
@@ -539,7 +540,7 @@ let restore ?(target = End) ~replace src dst =
   (match state src with
    | Open -> refuse "%s is open in another process: restore from a backup (cepheus backup), or stop its server first" src
    | Closed | Crashed -> ());
-  let id = match Engine.read_meta Disk.read_only src with id -> id | exception Journal.Damaged m -> refuse "%s" m | exception Disk.Io m -> refuse "%s" m in
+  let id = match Engine.read_meta Disk.read_only src with id -> id | exception (Journal.Damaged m | Engine.Too_new m | Disk.Io m) -> refuse "%s" m in
   (* the destination: a new folder, or an empty one, or with --replace a database no process holds *)
   let dst = if Filename.check_suffix dst "/" && String.length dst > 1 then String.sub dst 0 (String.length dst - 1) else dst in
   let has_db = Sys.file_exists (dst // "cepheus") in
@@ -555,7 +556,7 @@ let restore ?(target = End) ~replace src dst =
      that database's journal, which would be the restored one's (the same id), or the start refuses frames of a
      database it no longer finds; so it may hold none of the restored database's, nor of the one replaced *)
   if (Sys.file_exists (parent // "server.wal.1") || Sys.file_exists (parent // "server.wal.2")) && not (held (parent // "cepheus.lock")) then begin
-    let ids = id :: (if has_db then (try [ Engine.read_meta Disk.read_only dst ] with Journal.Damaged _ | Disk.Io _ -> []) else []) in
+    let ids = id :: (if has_db then (try [ Engine.read_meta Disk.read_only dst ] with Journal.Damaged _ | Engine.Too_new _ | Disk.Io _ -> []) else []) in
     match Wal.recover Disk.read_only parent with
     | exception (Journal.Damaged m | Disk.Io m) ->
       refuse "the server of %s did not stop cleanly, and its commit buffer (server.wal.1, .2) does not read (%s): start the server and stop it (cepheus stop), then restore" parent m

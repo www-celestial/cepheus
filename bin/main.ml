@@ -29,6 +29,9 @@
      cepheus sparql DIR QUERY | --update U        a SPARQL 1.1 query or update on a database's directory
                                                   (sparql/plugin/sparql_cmd.ml)
      cepheus verify DIR                           a database's files checked, nothing changed; each damage named
+     cepheus widen DIR                            a database no server holds switched to the wide thing numbers
+                                                  (past 2^31 - 1) ahead of the need; a binary from before then
+                                                  refuses it
      cepheus backup --config FILE DEST            every database of FILE's server copied while it serves, into
                                                   DEST/DATE, checked
      cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]
@@ -53,6 +56,7 @@ let usage () =
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
     \       cepheus erase DIR THING KIND [--why TEXT] | cepheus compact DIR (cepheus erase --help)\n\
+    \       cepheus widen DIR\n\
     \       cepheus migrate DIR rename|retype|drop|alter ... (cepheus migrate --help)\n\
     \       cepheus verify DIR\n\
     \       cepheus backup --config FILE DEST\n\
@@ -385,6 +389,16 @@ let local cmd rest =
     Printf.printf "%s compacted\n" dir
   | _ -> prerr_string erase_help; exit 2
 
+(* ---- cepheus widen: a database switched to the wide thing numbers (Engine.widen_dir), on a database no server holds.
+   A database switches by itself when a group passes 2^31 - 1; the command makes the switch at a time of the
+   operator's choosing (it is one way: a binary from before the wide numbers refuses the database from then on) ---- *)
+
+let widen dir =
+  match Cepheus.Engine.widen_dir Cepheus.Disk.real dir with
+  | Ok true -> Printf.printf "%s: wide thing numbers (up to 2^46 - 1); its next runs are of format 12\n" dir
+  | Ok false -> Printf.printf "%s: wide already\n" dir
+  | Error e -> die "%s: %s" dir (Cepheus.Engine.message e)
+
 (* ---- cepheus migrate: a change of the schema, on a database no server holds (Cepheus.migrate) ---- *)
 
 let migrate_help =
@@ -534,6 +548,7 @@ let migrate_cmd rest =
 let () =
   match Array.to_list Sys.argv with
   | _ :: (("erase" | "compact") as cmd) :: rest -> local cmd rest
+  | [ _; "widen"; dir ] -> widen dir
   | _ :: "migrate" :: rest -> migrate_cmd rest
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
