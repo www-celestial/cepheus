@@ -816,7 +816,8 @@ let load c ~id ~kind d ~thing ~prop ~from ~len =
     match Files.root_of v thing prop with
     | Error (code, m) -> err c ~id ~kind code "%s" m
     | Ok root -> (
-      match Files.vault d.files with
+      (* a replica never makes a vault key: its vault opens with its primary's (vault.key copied there) *)
+      match Files.vault ~make:(c.srv.read_only () = None) d.files with
       | Error m -> err c ~id ~kind "io" "the vault of %s: %s" d.name (hidden c ~id ~kind m)
       | Ok vt -> (
         match if len >= 0 then Ok len else Result.map (fun s -> s - from) (Vault.size vt root) with

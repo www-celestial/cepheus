@@ -760,7 +760,7 @@ let serve (cfg : Config.t) =
         let dbs = Array.map fst opened in
         match
           Array.map
-            (fun (d, _) -> Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions)
+            (fun (d, _) -> Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files)
             opened
         with
         | exception Journal.Damaged m -> Array.iter (fun d -> Engine.stop d.live) dbs; Wal.stop wal; Unix.close lockfd; Error m
@@ -787,9 +787,11 @@ let serve (cfg : Config.t) =
             | word, page -> fun () -> Follow.use_page d.follow word; d.page <- Some page; d.replica := false);
         let opened_ms = (Unix.gettimeofday () -. t0) *. 1e3 in
         let sid = server_id cfg.data in
-        let stop_all () =
+        (* [files] false: the vaults stay open for a primary's handover (its replicas pull the files its last groups
+           cite), closed after it *)
+        let stop_all ?(files = true) () =
           Option.iter Cluster.stop cluster;
-          Array.iter (fun d -> Files.close d.core.files; Engine.stop d.live) dbs;
+          Array.iter (fun d -> if files then Files.close d.core.files; Engine.stop d.live) dbs;
           Wal.stop wal
         in
         let ops = function
@@ -993,9 +995,11 @@ let serve (cfg : Config.t) =
           List.iter Core.drain conns;
           Atomic.set ticking false;
           Thread.join tk;
-          stop_all ();
-          (* a primary's replicas get its last groups and its word that it stopped (at most 10 s) *)
+          stop_all ~files:false ();
+          (* a primary's replicas get its last groups and its word that it stopped (at most 10 s), and the files they
+             cite *)
           Replica.handover rep;
+          Array.iter (fun d -> Files.close d.core.files) dbs;
           Option.iter (fun s -> try Unix.shutdown s Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) peer;
           Option.iter Thread.join peer_acceptor;
           Option.iter Unix.close peer;
