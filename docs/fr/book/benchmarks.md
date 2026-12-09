@@ -121,6 +121,48 @@ Results", SC 2015. [Le Boudec 2010] J.-Y. Le Boudec, "Performance Evaluation of 
 EPFL Press, 2010. [Tene 2015] G. Tene, "How NOT to Measure Latency", conférence, Strange Loop 2015, et les outils
 HdrHistogram et wrk2.
 
+## La recherche plein texte (2026-12-02), sur 2 millions de passages
+
+**Méthode.** Le corpus : 2 009 644 passages de Wikipédia de MIRACL v1.0 (Apache 2.0) : 1 405 365 en français et 604 279
+en anglais, 768 MB de titres et de textes (126,5 millions de mots), avec les questions dev de MIRACL qui y ont un passage
+jugé (343 en français, 640 en anglais) pour la pertinence. Chaque moteur indexe le titre et le texte de chaque passage
+dans sa langue (français : élisions, mots vides, un stemmer français ; anglais : mots vides, le stemmer de Porter), garde
+l'id du passage et une catégorie (de 0 à 9, un dixième des passages chacune) pour les filtres, et répond à chaque requête
+par ses 20 meilleurs résultats selon son propre score (BM25 pour Cepheus, Tantivy, Lucene, le bm25() de SQLite, les
+règles de classement de Meilisearch ; ts_rank_cd pour PostgreSQL, et le même index sans aucun classement). Les jeux de
+requêtes (graine 20261127, 200 par langue) : un mot, deux mots qui doivent correspondre tous les deux, une phrase de 2 ou
+3 mots, un préfixe de 3 à 5 lettres, un mot à une modification près que le corpus ne contient jamais (un mot mal écrit, à
+une modification), un ou deux mots avec un filtre sur la catégorie, et les 983 questions de MIRACL comme leurs mots reliés
+par OR, classés. Chaque côté : le `fbench` de Cepheus (le moteur dans le processus, une question `Match` + l'id + le
+filtre, `Sort` par le score, `Limit 20`, son cache de 1 GiB), Tantivy 0.27 et Lucene 10.6 (des programmes sur leur
+bibliothèque, l'index mappé en mémoire), SQLite 3.54 FTS5 (le sqlite3 de Python, les tokenizers `porter` et `unicode61
+remove_diacritics 2`), PostgreSQL 18.6 (des colonnes `tsvector` générées par langue, des index GIN,
+`websearch_to_tsquery`, par le `\timing` de psql), Meilisearch 1.58 (son serveur HTTP, `searchableAttributes` le titre
+puis le texte, la tolérance aux fautes de frappe active). Le temps d'une requête : de la requête donnée à ses 20 ids
+connus, une requête à la fois, après un passage non chronométré. Des tours alternés (l'ordre des côtés tourne à chaque
+tour), chaque tour chaque sorte une fois de chaque côté ; la médiane des médianes des tours, entre crochets la plus petite
+et la plus grande ; chaque processus épinglé sur les 4 mêmes CPU logiques (2 cœurs physiques) par `taskset`, celui d'un
+serveur aussi, dans un scope systemd de 3 GB sans swap.
+
+**La construction de l'index** (le chargement propre à chaque moteur des 2 009 644 passages, une fois ; une machine
+partagée avec d'autres jobs, une charge moyenne de 5 à 13 sur ses 8 threads : ce sont des mesures d'un passage chacune, et
+leur ordre, pas leur dernier chiffre, est le résultat) :
+
+| Moteur | Chargement | Pic de mémoire résidente | Sur le disque |
+|---|---|---|---|
+| Cepheus (`fbench load`, des lots de 50 000, les réglages par défaut, un conteneur de 3 GB) | 538 s, puis 178 s pour le merge (2 806 passages par seconde) | 1 653 MB | 2 175 MB (2,83 fois le texte) |
+| Tantivy 0.27 (4 threads) | 83 s | 859 MB | 943 MB |
+| Lucene 10.6 (4 threads) | 101 s | 1 322 MB | 835 MB |
+| SQLite 3.54 FTS5 (1 thread) | 165 s | 21 MB | 1 457 MB (les textes compris) |
+
+**Où les géants gagnent.** La bibliothèque d'un moteur de recherche construit son index 5 à 8 fois plus vite et 2,3 à 2,6
+fois plus petit : Tantivy et Lucene indexent des documents écrits une fois et jamais relus comme des faits, là où Cepheus
+garde chaque passage comme des faits d'une base (son journal, ses runs, ses vues à chaque groupe) et construit l'index à
+côté d'eux, dans les mêmes runs, pour qu'une recherche à n'importe quelle vue soit exacte ; SQLite garde les textes en
+quelques centaines de MB de plus que Tantivy et dans 21 MB de mémoire, un thread à la fois. Les temps des requêtes face à
+Tantivy, Lucene, SQLite, PostgreSQL et Meilisearch sur ce corpus, et leur pertinence sur les questions de MIRACL, sont
+mesurés dans la passe de la release.
+
 ## Le reasoner EL (2026-12-02)
 
 Le [reasoner EL](reasoner.md) à côté des reasoners qu'emploie la communauté des ontologies, sur la même machine et les

@@ -549,6 +549,67 @@ let () =
   ignore (Sys.command ("rm -rf " ^ Filename.quote da ^ " " ^ Filename.quote db))
 
 let () =
+  section "a file pulled by a copy (a replica): its tree from the root, the records it lacks only, each checked";
+  let da = fresh "pa" and db = fresh "pb" and dc = fresh "pc" in
+  let r = Rng.make 53 in
+  let a = ok "open a" (Vault.open_ Disk.real da ~master) and b = ok "open b" (Vault.open_ Disk.real db ~master) in
+  let files = List.init 6 (fun i -> let x = (if i mod 2 = 0 then text else random) r (Rng.int r 4_000_000) in x, fst (put ~r a (1 + (i mod 3)) x)) in
+  let asked = ref 0 and calls = ref 0 in
+  let change = ref (fun (_ : string) (x : Bytes.t) -> x) in
+  let fetch_from v names give =
+    incr calls;
+    asked := !asked + List.length names;
+    List.iter (fun n -> give (!change n (ok "raw" (Vault.raw v n)))) names;
+    Ok ()
+  in
+  let key_from v d = match Vault.entry v d with Some e -> Ok e | None -> Error (Vault.Missing "no such domain") in
+  let pull into root = Vault.copy_file into root ~fetch:(fetch_from a) ~key:(key_from a) in
+  let total = List.fold_left (fun acc (_, root) -> acc + ok "copy" (pull b root)) 0 files in
+  C.check (total = Vault.records a && !asked = total) "every file pulled: %d records copied, %d asked" total !asked;
+  C.check (List.for_all (fun (x, root) -> whole b root = Ok x) files) "the copy reads every file";
+  asked := 0;
+  calls := 0;
+  let again = List.fold_left (fun acc (_, root) -> acc + ok "copy" (pull b root)) 0 files in
+  C.check (again = 0 && !asked = 0 && !calls = 0) "pulled again: nothing asked, nothing copied";
+  (* a copy cut by a crash: the root alone, then the rest *)
+  let x = random r 3_000_000 in
+  let root, _ = put ~r a 1 x in
+  ok "add" (Vault.add_raw b (ok "raw" (Vault.raw a root)));
+  let n = ok "copy" (pull b root) in
+  C.check (n > 0 && whole b root = Ok x) "a copy that holds the root alone: the rest pulled (%d records)" n;
+  (* a record changed on the way (its CRCs made again), or another record under the name asked: refused *)
+  let c = ok "open c" (Vault.open_ Disk.real dc ~master) in
+  let y = random r 2_000_000 in
+  let root_y, _ = put ~r a 2 y in
+  change :=
+    (fun _ m ->
+      if Bytes.get_uint8 m 5 = 1 then begin
+        let m = Bytes.copy m in
+        Bytes.set m 71 (Char.chr (Char.code (Bytes.get m 71) lxor 1));
+        Bytes.set_int32_le m 24 (Int32.of_int (Crc32c.bytes m 64 (Bytes.length m - 64)));
+        m
+      end
+      else m);
+  C.check (match pull c root_y with Error (Vault.Damaged _) -> true | _ -> false) "a chunk changed on the way (its CRCs made again): refused by its tag";
+  let other = List.hd (List.filter (fun nm -> match Vault.raw a nm with Ok rr -> Bytes.get_uint8 rr 5 = 1 | _ -> false) (Vault.names a)) in
+  change := (fun nm m -> if Bytes.get_uint8 m 5 = 1 && nm <> other then ok "raw" (Vault.raw a other) else m);
+  C.check (match pull c root_y with Error (Vault.Damaged _) -> true | _ -> false) "another record under the name asked: refused";
+  change := (fun _ m -> m);
+  C.check (ok "copy" (pull c root_y) > 0 && whole c root_y = Ok y) "the same file pulled whole afterwards";
+  (* an erased domain: the copy takes the erasure, reads nothing of it *)
+  let z = random r 1_000_000 in
+  let root_z, _ = put ~r a 3 z in
+  ok "erase" (Vault.erase a 3);
+  C.check (Vault.erased a = [ 3 ]) "the domains erased: [3]";
+  let d = fresh "pd" in
+  let e = ok "open d" (Vault.open_ Disk.real d ~master) in
+  C.check (match pull e root_z with Error (Vault.Erased 3) -> true | Error x -> C.check false "%s" (Vault.message x); false | Ok _ -> false)
+    "a file of a domain erased there: Erased";
+  C.check (Vault.erased e = [ 3 ]) "the copy took the erasure";
+  List.iter Vault.close [ a; b; c; e ];
+  ignore (Sys.command ("rm -rf " ^ String.concat " " (List.map Filename.quote [ da; db; dc; d ])))
+
+let () =
   section "fuzz: records and nodes changed at random: the right bytes or an error, nothing else";
   let dir = fresh "fuzz" in
   let r = Rng.make 61 in

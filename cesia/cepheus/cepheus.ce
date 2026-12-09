@@ -62,7 +62,10 @@ Kind(name, fields, keep = missing) = kind(name, fields, keep)
     the database, to give to every other function, or an Err. The address is cepheus://host:port/database; on the
     server's machine, where the server's Unix socket is in /run/cepheus, the connection goes through it and the reads
     are served here; elsewhere it is TLS to host:port, which needs ca, the certificate of the cluster's authority.
-    ?socket=DIR names another folder of the Unix socket. token is the program's secret, made by cepheus token add. *)
+    ?socket=DIR names another folder of the Unix socket. token is the program's secret, made by cepheus token add.
+    Several servers of one cluster, separated by commas (cepheus://srv1:7400,srv2:7400,srv3:7400/shop): the
+    connection goes to the one that takes writes (a primary, a Raft cluster's leader) and follows it when another
+    takes over, each request not answered sent again (a write applied once). *)
 Connect(url, kinds, token = missing, ca = missing) = connect(url, kinds, token, ca)
 
 (** The map of a thing's fields of a kind: an Ok of it, missing for a field it has no value of, a list for a field of

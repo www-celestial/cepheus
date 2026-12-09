@@ -113,12 +113,23 @@ let () =
     | Error e -> failwith ("put: " ^ e.code ^ " " ^ e.message)
   in
   for i = 1 to 50 do ignore (write [ Resolve.Add (-1, pk, Int i) ]) done;
-  (* the replica copies the database *)
+  (* the replica copies the database, and the files with srv1's vault.key beside its cluster.toml *)
   C.check (run [ "replicate"; "srv1"; "--config"; cfg2 ] = 0) "cepheus replicate srv1";
+  let key2 = Filename.concat (Filename.dirname cfg2) "vault.key" in
+  write_file key2 (In_channel.with_open_bin (Filename.concat (Filename.dirname cfg1) "vault.key") In_channel.input_all);
+  Unix.chmod key2 0o600;
   let pid2 = Serve.start bin cfg2 in
   wait_socket (sock "srv2");
   wait_for "the replica copies" (fun () -> group "srv2" = group "srv1");
   C.check (holding (data "srv2") [ "Zebulon Quixotic" ] <> []) "the replica's files hold the person before";
+  let load_at me thing prop =
+    let c = Result.get_ok (Client.connect (Client.Unix_socket (sock me)) wtext) in
+    let db = Result.get_ok (Client.open_db c "main") in
+    let r = Client.load c db ~thing ~prop () in
+    Client.close c;
+    r
+  in
+  C.check (load_at "srv2" pic pic_content = Ok data_bytes) "the replica took the picture and loads it before";
   (* the erasure: the person, and their document (cascade); the note is another kind's thing, erased apart *)
   let g = (match Client.write w mdb ~why:"a request to be forgotten" [ Resolve.Erase (zeb, "person"); Resolve.Erase (note, "note") ] with
            | Ok r -> r.group
@@ -142,6 +153,8 @@ let () =
   C.check (facts "srv1" pic <> []) "the picture of another kind keeps its facts";
   wait_for "the vault key of the person goes" (fun () -> match Client.load w mdb ~thing:pic ~prop:pic_content () with Ok _ -> false | Error _ -> true);
   C.check true "the picture's bytes no longer load: their owner's vault key is erased";
+  wait_for "the replica's vault key of the person goes" (fun () -> match load_at "srv2" pic pic_content with Ok _ -> false | Error _ -> true);
+  C.check true "on the replica too";
   (* the compaction, at the next tick of each server *)
   wait_for "the primary compacts" (fun () -> holding (data "srv1") secrets = []);
   C.check true "no file of the primary's database holds the person's texts";

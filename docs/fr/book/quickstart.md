@@ -12,7 +12,7 @@ tourner en production : [le guide de production](production.md).
 - OCaml 5 avec dune (l'outil de compilation d'OCaml), un compilateur C, et les en-têtes d'OpenSSL 3 (le package
   `libssl-dev` sur Debian et Ubuntu, `openssl-devel` sur Fedora ; un package est du code ou un logiciel groupé sous un
   nom, qui s'installe d'un coup).
-- Pour le programme Cesia : Cesia 1.4 ou plus récent. Le **moteur** du package, la partie OCaml du client, est compilé
+- Pour le programme Cesia : Cesia 1.3 ou plus récent. Le **moteur** du package, la partie OCaml du client, est compilé
   contre l'interface native du Cesia qui le chargera (le fichier compilé qui décrit ce que Cesia offre au code OCaml
   qu'il charge) ([le package](cesia.md#le-package)) : la release de Cepheus (sa version publiée) apporte le moteur
   compilé pour chaque release de Cesia, et le plugin de la recherche plein texte à côté de lui, que `cesia pkg` va
@@ -88,7 +88,7 @@ cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.4.0.
+std/ holds the libraries of Cesia 1.3.0.
 Created todo. Run it: cd todo && cesia do run
 deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
 ```

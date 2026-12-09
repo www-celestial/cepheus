@@ -285,7 +285,7 @@ de 38 bits, des choses de 18).
 écrit le run (`p cepheus/search "fr"` : [`Cepheus.search`](api.md#recherche--un-index-de-mots)), les valeurs de p
 d'une chose sont son **document**, que l'analyzer (ce qui change un texte en termes) coupe en termes (des stems, la
 racine commune des formes d'un mot, passés par le folding :
-[internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)). Le run tient les **entrées** du
+[internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)). Le run tient les **entrées** du
 document : pour chaque terme t du document, (t, chose) avec le compte du terme dans le document, tf, la longueur du
 document, dl, et les positions du terme ; pour la norme, le terme "", ("", chose) avec dl ; pour chaque mot tel qu'il
 est écrit, passé par le folding mais sans stemmer (les recherches par préfixe et les recherches fuzzy, qui tolèrent

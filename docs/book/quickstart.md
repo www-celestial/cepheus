@@ -9,7 +9,7 @@ for your home directory). Running it in production: [the production guide](produ
 - Linux on x86-64 or arm64, with the processor's CRC-32C instruction ([limits](limits.md#files-and-the-platform)).
 - OCaml 5 with dune, a C compiler, and the headers of OpenSSL 3 (the package `libssl-dev` on Debian and Ubuntu,
   `openssl-devel` on Fedora).
-- For the Cesia program: Cesia 1.4 or later. The package's **engine**, the OCaml part of the client, is compiled
+- For the Cesia program: Cesia 1.3 or later. The package's **engine**, the OCaml part of the client, is compiled
   against the native interface of the Cesia that will load it ([the package](cesia.md#the-package)): Cepheus's release
   brings the engine built for each release of Cesia, and full-text search's plugin beside it, which `cesia pkg` fetches
   with the package. A Cesia built from its sources (Cesia's README, "From the sources"), here in `~/cesia`, takes the
@@ -79,7 +79,7 @@ cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.4.0.
+std/ holds the libraries of Cesia 1.3.0.
 Created todo. Run it: cd todo && cesia do run
 deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
 ```

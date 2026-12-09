@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **A replica copies the vault's files.** Before it applies a frame, a replica pulls from its primary the records of
+  every file the frame's groups add (`KIND/Content`, the root of the file's tree) that its vault lacks, on a
+  connection of its own (peer protocol 4: `Files`, `Records`, `Key`), each record checked under its domain's key and
+  its name recomputed from its bytes (`Vault.copy_file`), forced before the group: a replica never holds a fact that
+  names a file it lacks (G22), `Load` gives the bytes there, its backups hold them, a promoted replica serves them. The
+  primary's erasures reach it on the stream (`Erased`). `cepheus status`: `replica.files_copied`,
+  `replica.files_skipped`, and `replica.files` while it waits for `vault.key`
+  ([the server](docs/book/server.md#the-vaults-files-on-a-replica), [the vault](docs/book/vault.md#copies-what-a-replica-pulls-by-a-files-tree)).
+  A Raft cluster's followers took the files through the log already.
+- **Failover for programs.** `cepheus://srv1:7400,srv2:7400,srv3:7400/shop`: given every server's address (as
+  libpq's multi-host strings), the Cesia client and the OCaml library (`Client.connect ~also`) connect to the server
+  that takes writes (libpq's `target_session_attrs=read-write`) and follow it: to a Raft cluster's new leader, to a
+  promoted replica. Requests not answered are sent again there, a write with its session and serial (applied once,
+  G14), reads at the server that takes writes (G15), watches from their last group. The Cesia client now follows
+  `not_leader` and `no_leader` as the OCaml library did. A server's `Welcome` says its place after its fields (whether
+  it takes writes, where they go, the cluster's other servers), which older clients skip; a replica's `read_only`
+  carries the primary's address for programs after its message, as `not_leader` does
+  ([failover](docs/book/server.md#failover-what-a-program-sees), [Cesia](docs/book/cesia.md#several-servers-failover)).
+  A replica is still promoted by hand: two servers cannot elect one safely; three (Raft) fail over by themselves.
+- **Upgrading a primary and its replica**: copy the primary's `vault.key` beside the replica's `cluster.toml` (mode
+  0600). Without it the replica waits before the first group that adds a file, and says why in `cepheus status`
+  (`replica.files`) and its log. Upgrade the replica first or the primary first: a primary of peer protocol 3 sends no
+  files (the replica says so once in its log), a replica of 3 is never sent them. A program that names a replica
+  alone reads there and gets `read_only` for its writes, as before.
 - **Erasure, for real**: `Erase (thing, kind)` (OCaml), `cepheus.Erase(thing, db, kind = K)` (Cesia),
   `cepheus erase DIR THING KIND` (the command): a `Delete` whose things (the thing, and every thing a `cascade` deletes
   with it) are erased. The group carries a marker for each (change kind 6, property 11 `cepheus/erase`); once it is
@@ -150,7 +174,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   0.15 MB; the server library's own inlining, below, takes 0.37 MB away). A release publishes the plugin beside each
   engine, built and tested with it (`cepheus_search-TAG.cmxs`, listed in `cepheus_search-engines.txt`), and `cesia pkg
   add` brings it with the engine and locks it, each install keeping it: `plugins = ["cepheus_search"]` in `[native]`,
-  which asks for Cesia 1.4 (`cesia` of `[project]`). A program without it sends its Matches to the server
+  which asks for Cesia 1.3 (`cesia` of `[project]`). A program without it sends its Matches to the server
   ([Cesia](docs/book/cesia.md#match-search-ranked), [quickstart](docs/book/quickstart.md)).
 - **The command's start** keeps 2.4 MB less resident (10.7 MB against 13.1, 19 % less) and takes 11.7 ms against
   12.7 (8 % less; 21 runs each alternated, THP off): the units' initialisations, which every start runs, sit side by

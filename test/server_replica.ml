@@ -14,6 +14,9 @@
    - a promotion while srv1 sends is refused, and so is one without the handover after srv1 was killed; srv1's clean
      stop hands every group over; `cepheus promote` then makes srv2 a primary: every group srv1 confirmed is there,
      a write resent in its session gets its first receipt (G14), new writes are taken in epoch 2;
+   - the vault's files: put on srv1, pulled by srv2 before the groups citing them (srv2 without srv1's vault.key
+     waits, cepheus status says why, then takes them once it is copied), read there, an owner's erasure reaching it,
+     the replica's backup holding the files' bytes, the promoted server giving them;
    - an old primary that asks at start (Replica.check_peers) learns that srv2 holds a newer epoch;
    - srv1, made a replica of srv2, follows it from where it stopped (its history a prefix) and both hold the same
      groups; its files 0600, its data directory 0700.
@@ -136,6 +139,55 @@ let () =
    | Ok (_, facts) -> C.check (facts <> []) "a read on the replica"
    | Error e -> C.check false "a read on the replica: %s" e.message);
   Client.close r;
+  (* the vault's files: put on srv1, pulled by srv2 before it applies the groups that cite them; srv2 without srv1's
+     vault.key waits (cepheus status says why), then takes them once the key is copied; an owner's erasure on srv1
+     reaches srv2 *)
+  let fdb, fps =
+    match Client.declare w "main" [ prop "doc/Name" Ttext; prop "doc/Size" Tint; prop "doc/Type" Ttext; prop "doc/Owner" Tlink; prop "doc/Content" Ttext; prop "who" Ttext ] with
+    | Ok (db, ps) -> db, ps
+    | Error e -> failwith ("declare: " ^ e.message)
+  in
+  let[@warning "-8"] [ _; _; _; _; pcontent; pwho ] = fps in
+  let bytes n seed = String.init n (fun i -> Char.chr ((((i * 2654435761) lxor seed) lsr 7) land 255)) in
+  let f1 = bytes (3 lsl 20) 1 and f2 = bytes 700_000 2 and f3 = bytes 5_000 3 in
+  let owner = match Client.write w fdb [ Resolve.Add (-1, pwho, Text "an owner") ] with Ok r -> List.assoc (-1) r.things | Error e -> failwith e.message in
+  let put name ?owner data =
+    match Client.put w fdb ~kind:"doc" ~name ?owner data with Ok r -> List.assoc (-1) r.things | Error e -> C.check false "a put: %s %s" e.code e.message; -1
+  in
+  let t1 = put "one" f1 and t2 = put "two" ~owner f2 in
+  let load_on me th =
+    match Client.connect (Client.Unix_socket (sock me)) wtext with
+    | Error m -> "error " ^ m
+    | Ok c ->
+      Fun.protect ~finally:(fun () -> Client.close c) (fun () ->
+          match Client.open_db c "main" with
+          | Error e -> "error " ^ e.code
+          | Ok db -> ( match Client.load c db ~thing:th ~prop:pcontent () with Ok s -> s | Error e -> "error " ^ e.code))
+  in
+  C.check (load_on "srv1" t1 = f1 && load_on "srv1" t2 = f2) "two files put on the primary, read back there";
+  wait_for "the replica without the vault key says so" (fun () -> stat "srv2" "database.main.replica.files" <> "");
+  C.check (group "srv2" "main" < group "srv1" "main") "the replica without srv1's vault.key waits, the groups citing the files not applied: %s"
+    (stat "srv2" "database.main.replica.files");
+  let key1 = Filename.concat (Filename.dirname cfg1) "vault.key" and key2 = Filename.concat (Filename.dirname cfg2) "vault.key" in
+  write_file key2 (In_channel.with_open_bin key1 In_channel.input_all);
+  Unix.chmod key2 0o600;
+  wait_for "the replica takes the files once the key is there" caught_up;
+  C.check (stat "srv2" "database.main.replica.files" = "" && int_of_string (stat "srv2" "database.main.replica.files_copied") > 0)
+    "with srv1's vault.key copied, the replica took the files (%s records)" (stat "srv2" "database.main.replica.files_copied");
+  C.check (load_on "srv2" t1 = f1 && load_on "srv2" t2 = f2) "the replica gives both files' bytes";
+  let t3 = put "three" f3 in
+  wait_for "a file put while the replica follows" caught_up;
+  C.check (load_on "srv2" t3 = f3) "a file put while the replica follows: read there";
+  (match Client.erase w fdb ~owner with
+   | Ok () -> C.check (load_on "srv1" t2 = "error erased") "an owner's files erased on the primary"
+   | Error e -> C.check false "an erasure on the primary: %s %s" e.code e.message);
+  wait_for "the erasure reaches the replica" (fun () -> load_on "srv2" t2 = "error erased");
+  C.check (load_on "srv2" t1 = f1) "the erasure reached the replica; the database's own file is still there";
+  let root1 =
+    match Client.get w fdb t1 with
+    | Ok (_, facts) -> ( match List.assoc_opt pcontent facts with Some (Value.Text h) -> Option.get (Cepheus_vault.Vault.of_hex h) | _ -> failwith "no root")
+    | Error e -> failwith e.message
+  in
   (* killed while writes go on, it catches up *)
   let wt = Thread.create (fun () -> write_some w 300) () in
   Thread.delay 0.05;
@@ -183,6 +235,15 @@ let () =
   C.check (run [ "backup"; "--config"; cfg2; dest ] = 0) "cepheus backup on the replica while the primary writes";
   Thread.join wt;
   let folder = List.find (fun n -> n <> "cepheus-backup.lock") (Array.to_list (Sys.readdir dest)) in
+  (* the replica's backup holds the files' bytes: its vault opens with the key and reads the file *)
+  (match Cepheus_vault.Vault.open_ Disk.real (Filename.concat (Filename.concat (Filename.concat dest folder) "main") "vault")
+           ~master:(In_channel.with_open_bin key1 In_channel.input_all) with
+   | Error e -> C.check false "the vault in the replica's backup: %s" (Cepheus_vault.Vault.message e)
+   | Ok v ->
+     let out = Buffer.create (String.length f1) in
+     let got = Cepheus_vault.Vault.load v root1 ~from:0 ~len:(String.length f1) (fun b o n -> Buffer.add_subbytes out b o n) in
+     C.check (got = Ok () && Buffer.contents out = f1) "the replica's backup holds the files' bytes (its vault reads them)";
+     Cepheus_vault.Vault.close v);
   let restored = Filename.concat dir "rside" in
   C.check (run [ "restore"; Filename.concat (Filename.concat dest folder) "side"; restored ] = 0) "the replica's backup restores";
   (match Cepheus.open_ restored with
@@ -243,6 +304,7 @@ let () =
   C.check (stat "srv2" "role" = "primary (promoted from srv1)") "status: promoted";
   C.check (group "srv2" "main" = final_main && group "srv2" "side" = final_side) "no confirmed group missing after the promotion";
   C.check (stat "srv2" "database.main.epoch" = "2") "epoch 2";
+  C.check (load_on "srv2" t1 = f1 && load_on "srv2" t3 = f3) "the promoted server gives the files' bytes";
   C.check (mode (Filename.concat (Config.database_dir c2 "main") "epochs") = 0o600) "the epochs file is 0600";
   (* G14 across the promotion: the last write, sent again in its session, gets its first receipt *)
   let w2 = Result.get_ok (Client.connect ~session:4242 (Client.Unix_socket (sock "srv2")) wtext) in

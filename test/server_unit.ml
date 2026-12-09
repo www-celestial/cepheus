@@ -317,6 +317,26 @@ let wire () =
       let bytes = Buffer.to_bytes b in
       check (Wire.get_reply kind flags (Codec.reader bytes 0 (Bytes.length bytes)) = rep) "wire: a reply round trips")
     replies;
+  (* a server's place after Welcome's fields (Wire.place): none from an older server, with or without the members of
+     a Raft cluster; a Welcome with it still reads as before (an older program skips it) *)
+  let w = Wire.Welcome { server = "s"; cluster = "c"; session = 9; frame = 16; inflight = 3 } in
+  let place tail =
+    let b = Buffer.create 64 in
+    Wire.put_reply b w;
+    tail b;
+    let bytes = Buffer.to_bytes b in
+    Wire.get_reply Wire.k_hello 0 (Codec.reader bytes 0 (Bytes.length bytes)) = w, Wire.place (Codec.reader bytes 0 (Bytes.length bytes)),
+    Wire.members (Codec.reader bytes 0 (Bytes.length bytes))
+  in
+  check (place ignore = (true, None, [])) "wire: a Welcome from an older server says no place";
+  check (place (fun b -> Wire.put_members b [ "a:1"; "b:2" ]) = (true, None, [ "a:1"; "b:2" ])) "wire: nor one with a Raft cluster's members alone";
+  check (place (fun b -> Wire.put_place b ~members:[] ~role:Wire.r_replica ~writes_to:"p:7400" ~peers:[ "p:7400" ]) = (true, Some (Wire.r_replica, "p:7400", [ "p:7400" ]), []))
+    "wire: a replica's place: where writes go, its peers";
+  check (place (fun b -> Wire.put_place b ~members:[ "a:1"; "b:2"; "c:3" ] ~role:Wire.r_follower ~writes_to:"b:2" ~peers:[ "b:2"; "c:3" ])
+         = (true, Some (Wire.r_follower, "b:2", [ "b:2"; "c:3" ]), [ "a:1"; "b:2"; "c:3" ]))
+    "wire: a Raft follower's place, after the members an older program reads";
+  check (place (fun b -> Wire.put_place b ~members:[] ~role:Wire.r_writes ~writes_to:"" ~peers:[]) = (true, Some (Wire.r_writes, "", []), []))
+    "wire: a single server's place: it takes writes";
   (* a count larger than the bytes left is refused before anything is allocated *)
   let b = Buffer.create 16 in
   Codec.put_varint b 0; Codec.put_varint b 1; Codec.put_varint b 1_000_000_000;
@@ -1000,7 +1020,8 @@ let request_ids () =
     let c =
       { Client.address = Client.Unix_socket "/nonexistent"; token = ""; program = "unit"; fd = None; tls = None; ca = None;
         cluster = None; inb = Bytes.create 16; have = 0; next_id = 0x7FFF_FFFE; out = Buffer.create 64; body = Buffer.create 64;
-        session = 0; serial = 0; waiting = Hashtbl.create 1; early = Hashtbl.create 1; welcome = None; follows = []; spoken = Wire.version; members = [] }
+        session = 0; serial = 0; waiting = Hashtbl.create 1; early = Hashtbl.create 1; welcome = None; follows = []; spoken = Wire.version; members = [];
+        addresses = []; seek_writes = false; role = Wire.r_writes; writes_to = None }
     in
     let ids = List.init 4 (fun _ -> Client.send c (Wire.Ping "")) in
     check (not (List.mem 0 ids) && List.length (List.sort_uniq compare ids) = 4) "ids: no request takes id 0 when they wrap (%s)"

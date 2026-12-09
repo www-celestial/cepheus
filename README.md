@@ -143,7 +143,7 @@ install -m 755 _build/default/bin/main.exe ~/.local/bin/cepheus
 ```
 
 A Cesia program takes the package `cesia/cepheus` with `cesia pkg add github.com/www-celestial/cepheus@v0.1.0
-cesia/cepheus`, which brings its engine from the release, and full-text search's plugin beside it; it needs Cesia 1.4
+cesia/cepheus`, which brings its engine from the release, and full-text search's plugin beside it; it needs Cesia 1.3
 or later ([Cepheus from Cesia](docs/book/cesia.md)).
 
 ## Build and test

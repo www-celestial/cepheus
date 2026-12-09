@@ -1,0 +1,110 @@
+(** Failover through the Cesia client (test/cesia.sh): a program connected with every server's address
+    (cepheus://a,b,c/database) writes notes and puts files while the script kills the server that takes writes
+    (kill -9) and another one takes over. raft: a Raft cluster of three, the leader killed while the program writes; a
+    new leader is elected and the writes go on. pair: a primary and its replica, the primary killed once the replica
+    holds every group (its copy is asynchronous: what the primary confirmed after the replica's last group would be
+    lost), then the replica promoted (cepheus promote --force) while the program writes. In both, every write answered
+    Ok is in the database once (G14: a write sent again after the failover is applied once), every file put reads
+    back whole from the server that took over (the replica copied the vault's chunks), and some write waited for it.
+
+    CEPHEUS_URL=cepheus://h1:p1,h2:p2,h3:p3/db CEPHEUS_CA=... CEPHEUS_TOKEN=... \
+      cesia run --allow native=cepheus,env,read src/failover.ce raft|pair GO
+    GO: the file the script makes once it killed the server (pair: the program waits for it before it writes on) *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/fiber
+use std/io
+use std/list
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Note = cepheus.Kind("note", {Run: cepheus.Text(), N: cepheus.Int(), Mark: cepheus.Text(unique = true)})
+Scans = cepheus.Files("scan")
+run = sys.Args[1]
+go = sys.Args[2]
+db = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Note, Scans], token = sys.Env("CEPHEUS_TOKEN"), ca = sys.Env("CEPHEUS_CA")))
+
+defn bytes(n)
+  (** File n's bytes, its own: about 120 KB, several of the vault's chunks. *)
+  text.Repeat(20_000, "$n:")
+end
+
+defn worker(w, from, more, gate)
+  (** Worker w's notes from [from], a file every 20th: [more] of them, counted once the file [gate] is there (at
+      once without one). What was answered Ok, the files put, the longest a write waited. *)
+  sent = 0
+  ok = 0
+  files = []
+  slowest = 0
+  k = from
+  left = more
+  while left > 0
+    n = w * 10_000 + k
+    start = sys.Now()
+    sent += 1
+    if result.IsOk(cepheus.Insert(Note, {Run: run, N: n, Mark: "$run-$n"}, db))
+      ok += 1
+    end
+    if math.Mod(k, 20) == 0
+      f = cepheus.Put(Scans, "$run-$n", bytes(n), db)
+      if result.IsOk(f)
+        files = list.Concat(files, [{N: n, File: result.Unwrap(f)}])
+      end
+    end
+    took = sys.Now() - start
+    if took > slowest
+      slowest = took
+    end
+    if value.IsMissing(gate) or sys.Exists(gate)
+      left -= 1
+    end
+    k += 1
+  end
+  {Sent: sent, Ok: ok, Files: files, Slowest: slowest}
+end
+
+defn phase(from, more, gate = missing)
+  (** Four workers at once. *)
+  tasks = [fiber.Spawn(() -> worker(w, from, more, gate)) for w in 1..4]
+  [result.Unwrap(fiber.Wait(t)) for t in tasks]
+end
+
+defn check(done)
+  (** Every write answered Ok in the database once, every file put read back whole. *)
+  sent = list.Sum([d.Sent for d in done])
+  ok = list.Sum([d.Ok for d in done])
+  rows = cepheus.Find(2, (x, n) -> {Where: [[x, Note.Run, run], [x, Note.N, n]], Give: {X: x, N: n}}, db)?
+  ns = [r.N for r in rows]
+  once = value.Len(list.Unique(ns)) == value.Len(ns)
+  io.Print("$run: every write answered Ok, each in the database once:", sent == ok and ok == value.Len(ns) and once)
+  put = 0
+  whole = 0
+  for d in done
+    for f in d.Files
+      put += 1
+      r = cepheus.Read(Scans, f.File, db)
+      if result.IsOk(r)
+        if result.Unwrap(r) == bytes(f.N)
+          whole += 1
+        end
+      end
+    end
+  end
+  listed = value.Len(cepheus.List(Scans, db)?)
+  io.Print("$run: every file put reads back whole:", put > 0 and whole == put and listed == put)
+  io.Print("$run: a write waited for the server that took over:", list.Max([d.Slowest for d in done]) > 0.1)
+  io.Print("$run counts:", sent, "writes,", ok, "answered Ok,", value.Len(ns), "in the database;", put, "files put,", whole, "whole,", listed, "listed")
+  result.Ok(missing)
+end
+
+first = phase(1, 50)
+io.Print("ready")
+if run == "pair"
+  (* nothing more to the primary once the replica holds every group: the script kills it, then makes [go] *)
+  while not sys.Exists(go)
+    sys.Sleep(0.02)
+  end
+end
+result.Unwrap(check(list.Concat(first, phase(51, 100, gate = go))))

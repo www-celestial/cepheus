@@ -380,8 +380,9 @@ rien, lire les faits du reasoner non plus : ce sont des faits.
   la seule façon dont un plugin de Cepheus vient à un programme (`Plugin`, `plugins/`). `cepheus` est le seul fichier
   à installer ; aucun fichier n'est cherché à côté, si bien qu'aucun ne peut manquer, avoir été mis là par un autre
   utilisateur, ou être d'un autre build. À sa première utilisation, le plugin devient un fichier en mémoire (sous Linux
-  un memfd, scellé contre toute écriture avant d'être chargé ; ailleurs un fichier du dossier temporaire, mode 0600,
-  supprimé une fois chargé).
+  un memfd, scellé contre toute écriture avant d'être chargé, son descripteur gardé ouvert tant que le processus vit,
+  pour que chaque plugin soit un fichier à lui pour le chargeur, quel que soit l'ordre où ils se chargent ; ailleurs un
+  fichier du dossier temporaire, mode 0600, supprimé une fois chargé).
 - **Vérifié avant qu'une ligne de son code ne tourne** : il est de ce build-là exactement, chaque interface avec
   laquelle il a été compilé et chaque implémentation qu'il appelle sont celles du programme (leurs CRC, des
   empreintes, comme le Dynlink d'OCaml les vérifie) ; un plugin d'un autre build, ou d'un autre OCaml, est refusé.

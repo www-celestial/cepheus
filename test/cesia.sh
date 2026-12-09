@@ -5,8 +5,10 @@
 # docs/book/sparql.md and
 # the Cesia ones of docs/book/rules.md (test/cesia-docs.ce: each block with the blocks before it, on a database of its own); the client
 # over TLS (OWL 2 RL there too, and a token of one kind) and through the Unix socket with local reads
-# (test/cesia-live.ce); and the server killed with kill -9 and started again while the program writes: every write
-# answered Ok is in the database once.
+# (test/cesia-live.ce); the server killed with kill -9 and started again while the program writes: every write
+# answered Ok is in the database once; and failover (test/cesia-failover.ce): a program given every server's address
+# writes and puts files while the server that takes writes is killed (kill -9), a Raft cluster's leader or a primary
+# whose replica is then promoted; every write answered Ok is there once, every file reads back whole.
 #   test/cesia.sh TMP     the engine in native/ (tools/test.sh puts it there), cesia on the PATH, the server built
 set -e
 cd "$(dirname "$0")/.."
@@ -56,10 +58,10 @@ serve() {
 prog=""
 stop() {
   [ -n "$prog" ] && kill "$prog" 2>/dev/null
-  kill "$(cat "$tmp/pid")" 2>/dev/null || true
-  wait "$(cat "$tmp/pid")" 2>/dev/null || true
+  # the failover's servers too
+  for p in $(cat "$tmp/pid" "$tmp"/f/*/pid 2>/dev/null); do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
   # the databases' visibility pages (/dev/shm/cepheus-ID.visible, ID the 16 bytes after DIR/cepheus's first line)
-  for d in "$tmp"/s/data/*/; do
+  for d in "$tmp"/s/data/*/ "$tmp"/f/*/data/*/; do
     if [ -f "$d/cepheus" ]; then rm -f "/dev/shm/cepheus-$(od -An -tx1 -j17 -N16 "$d/cepheus" | tr -d ' \n').visible"; fi
   done
 }
@@ -118,6 +120,98 @@ prog=""
 grep -q '^restart: 1500 writes answered Ok, 1500 in the database$' "$tmp/restart.out" || { cat "$tmp/restart.out"; exit 1; }
 grep -q '^restart watch: 1500 rows, groups growing: true$' "$tmp/restart.out" || { cat "$tmp/restart.out"; exit 1; }
 echo "cesia live: TLS, local reads, watches and a kill -9 of the server: $(grep -c . "$root/test/cesia-live.expected") lines as expected, 1500 writes once each, watched through the restart; a token per kind read at the server; files put, read, listed, deleted and erased"
+
+# Failover: a program connected with every server's address (cepheus://a,b,c/shop, over TLS) writes notes and puts
+# files while the server that takes writes is killed with kill -9. A Raft cluster of three: the leader killed while
+# the program writes, another one elected. A primary and its replica: the primary killed once the replica holds every
+# group, the replica promoted (cepheus promote --force) while the program writes on. Each server in a folder of its
+# own, the same CA, tokens and vault.key in each.
+fo=$tmp/f
+mkdir -p "$fo"
+$B cluster init fo --dir "$fo/ca" > /dev/null
+for n in srv2 srv3; do $B cluster cert $n --dir "$fo/ca" > /dev/null; done
+fid=$(sed -n 's/^id = "\(.*\)"$/\1/p' "$fo/ca/cluster.toml")
+(umask 077 && head -c 32 /dev/urandom > "$fo/vault.key")
+fport=$((port + 50))
+# fsrv RUN K NAME PEERS: server K of RUN (peer port fport+K, programs' port fport+10+K)
+fsrv() {
+  d=$fo/$1$2
+  mkdir -p "$d/run"
+  chmod 700 "$d" "$d/run"
+  printf '[cluster]\nname = "fo"\nid = "%s"\nme = "%s"\n%s\n[clients]\nlisten = "127.0.0.1:%d"\nsocket = "run"\ndomains = 1\n[tls]\nca = "%s/ca.pem"\ncert = "%s/%s.pem"\nkey = "%s/%s.key"\n[storage]\ndata = "data"\ncache = "64M"\n[[database]]\nname = "shop"\n' \
+    "$fid" "$3" "$4" $((fport + 10 + $2)) "$fo/ca" "$fo/ca" "$3" "$fo/ca" "$3" > "$d/cluster.toml"
+  cp "$fo/tokens.toml" "$d/tokens.toml"
+  cp -p "$fo/vault.key" "$d/vault.key"
+}
+fpeers() { for k in $(seq "$1"); do printf '[[peer]]\nname = "srv%d"\naddress = "127.0.0.1:%d"\nclients = "127.0.0.1:%d"\n' "$k" $((fport + k)) $((fport + 10 + k)); done; }
+# fstart DIR: started, its socket there (within 120 s)
+fstart() {
+  setsid $B serve --config "$1/cluster.toml" < /dev/null >> "$1/serve.log" 2>&1 &
+  echo $! > "$1/pid"
+  for _ in $(seq 2400); do
+    [ -S "$1/run/.s.cepheus.$(sed -n 's/^listen = "127.0.0.1:\(.*\)"$/\1/p' "$1/cluster.toml")" ] && return 0
+    kill -0 "$(cat "$1/pid")" 2>/dev/null || break
+    sleep 0.05
+  done
+  echo "a failover server did not start:"; cat "$1/serve.log"; exit 1
+}
+fstat() { CEPHEUS_TOKEN=$fadmin $B status --config "$1/cluster.toml" 2>/dev/null | sed -n "s/^$2: //p"; }
+fkill() { kill -9 "$(cat "$1/pid")"; wait "$(cat "$1/pid")" 2>/dev/null || true; rm -f "$1/pid"; }
+# frun RUN URL: the program, in the background; its output in $fo/RUN.out
+frun() {
+  CEPHEUS_URL=$2 CEPHEUS_CA=$fo/ca/ca.pem CEPHEUS_TOKEN=$fshop timeout 180 cesia run --allow native=cepheus,env,read src/failover.ce "$1" "$fo/$1.go" < /dev/null > "$fo/$1.out" 2>&1 &
+  prog=$!
+  for _ in $(seq 3000); do grep -q ready "$fo/$1.out" 2>/dev/null && return 0; kill -0 $prog 2>/dev/null || break; sleep 0.02; done
+  cat "$fo/$1.out"; exit 1
+}
+fcheck() {
+  wait $prog || { prog=""; cat "$fo/$1.out"; exit 1; }
+  prog=""
+  for line in "every write answered Ok, each in the database once: true" "every file put reads back whole: true" "a write waited for the server that took over: true"; do
+    grep -qx "$1: $line" "$fo/$1.out" || { echo "cesia failover $1: no line \"$1: $line\""; cat "$fo/$1.out"; exit 1; }
+  done
+}
+mkdir -p "$fo/tokens"
+printf '[cluster]\nname = "fo"\nid = "%s"\nme = "srv1"\n[[peer]]\nname = "srv1"\naddress = "127.0.0.1:%d"\n[clients]\nsocket = "run"\n[storage]\ndata = "data"\n[[database]]\nname = "shop"\n' "$fid" $((fport + 1)) > "$fo/tokens/cluster.toml"
+fshop=$($B token add shop --database shop=write --config "$fo/tokens/cluster.toml" 2>/dev/null)
+fadmin=$($B token add admin --admin --config "$fo/tokens/cluster.toml" 2>/dev/null)
+mv "$fo/tokens/tokens.toml" "$fo/tokens.toml"
+cp "$root/test/cesia-failover.ce" src/failover.ce
+# Raft: the leader killed while the program writes
+for k in 1 2 3; do fsrv raft $k srv$k "$(fpeers 3)"; done
+for k in 1 2 3; do fstart "$fo/raft$k"; done
+frun raft "cepheus://127.0.0.1:$((fport + 11)),127.0.0.1:$((fport + 12)),127.0.0.1:$((fport + 13))/shop"
+leader=""
+for _ in $(seq 600); do
+  for k in 1 2 3; do [ "$(fstat "$fo/raft$k" raft.role)" = leader ] && leader=$k; done
+  [ -n "$leader" ] && break
+  sleep 0.05
+done
+[ -n "$leader" ] || { echo "cesia failover raft: no leader"; exit 1; }
+fkill "$fo/raft$leader"
+touch "$fo/raft.go"
+fcheck raft
+for k in 1 2 3; do [ -f "$fo/raft$k/pid" ] && fkill "$fo/raft$k"; done
+# a primary and its replica: the primary killed once the replica holds every group, the replica then promoted
+fport=$((fport + 20))
+for k in 1 2; do fsrv pair $k srv$k "$(fpeers 2)"; done
+$B replicate srv1 --config "$fo/pair2/cluster.toml" > /dev/null
+fstart "$fo/pair1"
+fstart "$fo/pair2"
+frun pair "cepheus://127.0.0.1:$((fport + 11)),127.0.0.1:$((fport + 12))/shop"
+for _ in $(seq 1200); do
+  g1=$(fstat "$fo/pair1" database.shop.group)
+  [ -n "$g1" ] && [ "$g1" = "$(fstat "$fo/pair2" database.shop.group)" ] && break
+  sleep 0.05
+done
+[ -n "$g1" ] && [ "$g1" = "$(fstat "$fo/pair2" database.shop.group)" ] || { echo "cesia failover pair: the replica did not catch up"; exit 1; }
+fkill "$fo/pair1"
+touch "$fo/pair.go"
+sleep 1
+CEPHEUS_TOKEN=$fadmin $B promote --force --config "$fo/pair2/cluster.toml" > /dev/null || { echo "cesia failover pair: promote --force failed"; cat "$fo/pair2/serve.log"; exit 1; }
+fcheck pair
+fkill "$fo/pair2"
+echo "cesia failover: $(sed -n 's/^raft counts: //p' "$fo/raft.out") (Raft, the leader killed); $(sed -n 's/^pair counts: //p' "$fo/pair.out") (the primary killed, the replica promoted)"
 
 # full-text search's file beside the engine missing, then changed by one byte: Snippet and a searchable fork refused,
 # naming the file and why; a plain fork written and read as ever

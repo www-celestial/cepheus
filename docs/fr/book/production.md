@@ -162,8 +162,9 @@ le cache de pages du journal), et jamais un groupe déchiré. Elle laisse de cô
 s'ouvre comme une base à part entière. Prise sur une [replica](server.md#les-sauvegardes-depuis-la-replica) (une
 copie de la base tenue à jour sur une autre machine), elle ne coûte rien au primary (le serveur qui reçoit les
 écritures) et tient les groupes que tenait la replica : avec un primary et une replica, sauvegardez la replica.
-Une replica ne copie pas encore les fichiers du [vault](vault.md) : sa sauvegarde tient les faits qui les citent, pas
-leurs octets. Sauvegardez donc aussi le vault depuis le primary, ou sauvegardez le primary seul.
+Son vault tient chaque fichier que nomment ses groupes (elle les tire avant de les appliquer : [le
+serveur](server.md#les-fichiers-du-vault-sur-une-replica)), si bien que sa sauvegarde tient les octets des fichiers avec
+les faits qui les citent ; gardez `vault.key` (celui du primary, copié sur la replica) à part.
 
 ```sh
 sudo -u cepheus cepheus backup --config /etc/cepheus/cluster.toml /backup/cepheus
@@ -435,6 +436,7 @@ database.shop.write_samples: 571
 | `domains`, `domains.cap` | les domains que tient le serveur en ce moment (les siens, ceux des writers de ses bases, de ses connexions, des helpers des questions), et le plafond du runtime (`OCAMLRUNPARAM=d=N`, 128 par défaut) | `domains` près du plafond : les merges et les questions tournent alors sur moins de domains ([limites](limits.md#les-fichiers-et-la-plateforme)) |
 | `commit_buffer.rounds`, `.frames`, `.alone` | les fsyncs du buffer, les frames qu'ils ont rendues durables, les frames forcées dans leur propre journal (une base écrite seule) | `.frames` / `.rounds` : les frames partagées par un seul fsync ([commit buffer](server.md#plusieurs-bases-un-seul-fsync--le-commit-buffer)) |
 | `role` | `primary` ; `replica of PEER` sur une replica, avec les lignes `replica.*` de chaque base ; `primary (promoted from PEER)` après un `cepheus promote` ([ce que sert une replica](server.md#ce-que-sert-une-replica)) | un changement que vous n'avez pas fait (un `cepheus promote`) |
+| `database.NAME.replica.files_copied`, `.files_skipped`, `.files` | sur une replica : les records du vault tirés du primary, les fichiers qu'il n'a pas pu donner (manquants ou abîmés chez lui, ou effacés), et, tant que les fichiers attendent, pourquoi ([les fichiers du vault sur une replica](server.md#les-fichiers-du-vault-sur-une-replica)) | `.files` présent : copiez le `vault.key` du primary à côté du `cluster.toml` de la replica (0600) ; `.files_skipped` qui monte : `cepheus verify` sur le primary |
 | `database.NAME.group` | son groupe durable le plus récent | immobile alors que des programmes écrivent : leurs écritures échouent ; lisez leurs erreurs et le log |
 | `database.NAME.facts` | les faits de son état le plus récent | la croissance, pour le disque et la mémoire |
 | `database.NAME.resent` | les écritures répondues de nouveau depuis la table des sessions : envoyées de nouveau après une connexion coupée, appliquées une seule fois ([G14](server.md#écritures-appliquées-une-seule-fois-les-sessions-g14)) | une hausse régulière : des connexions se coupent (le réseau, `idle_timeout`, des redémarrages) |

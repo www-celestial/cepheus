@@ -86,6 +86,7 @@ does; written out, it is:
 ```text
 cepheus://srv1:7400/shop                     the database shop of the server srv1, port 7400 (the default)
 cepheus://localhost:7400/shop?socket=DIR     the Unix socket in DIR instead of /run/cepheus
+cepheus://srv1:7400,srv2:7400/shop           a primary and its replica: the one that takes writes, followed
 ```
 
 What `Connect` does, in order:
@@ -114,6 +115,66 @@ Hello), with an `Err` of Code `"unreachable"` ([limits](limits.md#the-server)).
 One connection serves every fiber of the program (a **fiber** is one of Cesia's light threads: many run on one core,
 each waiting without holding the others): see [many fibers, one connection](#many-fibers-one-connection).
 `cepheus.Close(db)` ends it; any call on it after gives an `Err` with Code `"closed"`.
+
+### Several servers: failover
+
+A cluster keeps its databases on several servers: a primary and its replica, or a Raft cluster of three
+([server](server.md#a-replica)). Give `Connect` every server's address, separated by commas (at most 16), as
+PostgreSQL's libpq takes several hosts:
+
+```text
+cepheus://srv1:7400,srv2:7400/shop               a primary and its replica
+cepheus://srv1:7400,srv2:7400,srv3:7400/shop     a Raft cluster of three
+```
+
+`Connect` tries them in order and keeps the server that **takes writes**: the primary, or the leader (libpq's
+`target_session_attrs=read-write`). Each server says in its handshake whether it takes writes, where they go if not,
+and where the cluster's other servers are: the package goes where it is told. Each address is reached as a single one
+is: over TLS with `ca`, or through the server's Unix socket when the server is on this machine.
+
+When that server goes away (killed, its machine lost), or answers that it no longer takes writes, the package finds
+the one that does, by the same rounds (after 10 ms, then twice as long each time, up to 1 s; 50 ms in a Raft
+cluster), and sends there every request not answered. The program sees calls that take longer, then answer as usual:
+
+- **A write is applied once.** Sent again with its session and serial, it gets its first answer if the old server had
+  confirmed it (G14).
+- **A read sees every write confirmed before it** (G15): reads go to the server that takes writes. A `Watch` asks
+  again from the group of its last message.
+- **In a Raft cluster** a new leader takes over about a second after the old one died. **With a pair**, the replica
+  takes writes once it is promoted, by hand (`cepheus promote`: [why](server.md#a-replica)); the calls wait until
+  then. A pair's copy is asynchronous: at a forced promotion, writes the primary confirmed after the replica's newest
+  group are lost; a Raft cluster loses none.
+- After 30 s without a server that takes writes, each call in flight gets `unreachable`: a write among them was applied
+  once or not at all.
+
+With one address, `Connect` connects there whatever the server: on a replica, reads are served there and writes get
+`read_only`, as before.
+
+The same program runs on one server or on several; only the address changes (with the `use` lines of the first example):
+
+```cesia norun
+use std/value
+
+Ticket = cepheus.Kind("ticket", {Seat: cepheus.Int(unique = true)})
+
+(* cepheus://srv1:7400,srv2:7400,srv3:7400/shop with ca, or a single server *)
+shop = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Ticket], token = sys.Env("CEPHEUS_TOKEN"), ca = sys.Env("CEPHEUS_CA")))
+sold = 0
+for k in 1..50
+  if result.IsOk(cepheus.Insert(Ticket, {Seat: k}, shop))
+    sold += 1
+  end
+end
+seats = result.Unwrap(cepheus.Find(1, (t) -> {Where: [[t, Ticket.Seat, 7]], Give: {T: t}}, shop))
+io.Print(sold, "tickets sold, seat 7 sold once:", value.Len(seats) == 1)
+```
+
+```text
+50 tickets sold, seat 7 sold once: true
+```
+
+`test/cesia.sh` runs such a program through a leader killed (kill -9) and through a primary killed and its replica
+promoted: every write answered `Ok` is in the database once, every file put reads back whole.
 
 ## Kinds, and the values they hold
 
@@ -520,7 +581,7 @@ program that never searches pays nothing for it. Without that file, a database's
 and a database with a searchable property is read at the server rather than locally; on a fork, what needs search
 (a write of a searchable property, a Match) and `Snippet` give `Err`, naming the file that is missing. A release of
 Cepheus has that file beside each of its engines, built with it (`cepheus_search-engines.txt` lists them), and `cesia
-pkg add` brings it with the engine and locks it, as `plugins` of `[native]` in Cepheus's `cesia.toml` asks (Cesia 1.4):
+pkg add` brings it with the engine and locks it, as `plugins` of `[native]` in Cepheus's `cesia.toml` asks (Cesia 1.3):
 each `cesia pkg install` keeps it ([the quick start](quickstart.md#3-a-project-for-the-program)).
 
 "Late invoices" comes first: both words are in its title, which weighs twice, and "invoices" is "invoice" to the
@@ -1468,7 +1529,7 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
 | `io`, `busy` | the server's disk failed, or another process holds the database | the server's operations |
 | `closed` | the database was closed by `Close` | connect again |
 | `auth`, `denied` | the token is unknown, or lacks the right on this database or on a kind the call reads or adds to (G16) | the token's rights: `cepheus token add` |
-| `unreachable` | no server answered (at `Connect`), or none for 30 s (a call after) | start the server; a write was applied once or not at all |
+| `unreachable` | no server answered (at `Connect`), or none for 30 s (a call after), or, given several servers, none took writes for 30 s | start the server, promote the replica; a write was applied once or not at all |
 | `unknown_database` | the server has no database of this name | add it to `cluster.toml` |
 | `too_large`, `stopping`, `too_many_connections`, `version` | the server's limits and state ([errors](errors.md)) | as the message says |
 

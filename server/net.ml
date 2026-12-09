@@ -786,7 +786,7 @@ let serve (cfg : Config.t) =
         let dbs = Array.map fst opened in
         match
           Array.map
-            (fun (d, _) -> Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions)
+            (fun (d, _) -> Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files)
             opened
         with
         | exception Journal.Damaged m -> Array.iter (fun d -> Engine.stop d.live) dbs; Wal.stop wal; Unix.close lockfd; Error m
@@ -813,9 +813,11 @@ let serve (cfg : Config.t) =
             | word, page -> fun () -> Follow.use_page d.follow word; d.page <- Some page; d.replica := false);
         let opened_ms = (Unix.gettimeofday () -. t0) *. 1e3 in
         let sid = server_id cfg.data in
-        let stop_all () =
+        (* [files] false: the vaults stay open for a primary's handover (its replicas pull the files its last groups
+           cite), closed after it *)
+        let stop_all ?(files = true) () =
           Option.iter Cluster.stop cluster;
-          Array.iter (fun d -> Files.close d.core.files; Engine.stop d.live) dbs;
+          Array.iter (fun d -> if files then Files.close d.core.files; Engine.stop d.live) dbs;
           Wal.stop wal
         in
         let ops = function
@@ -829,7 +831,9 @@ let serve (cfg : Config.t) =
           Core.create ~server_id:sid ~cluster_id:cfg.id ~dbs:(Array.map (fun d -> d.core) dbs) ~tokens ~now:Disk.real.now
             ~new_session:(fun () -> 1 + (Int64.to_int (String.get_int64_le (Tokens.random 8) 0) land 0x3FFF_FFFF_FFFF_FFFF))
             ~more:(fun () -> (if raft then raft_status () else Wal.status wal @ Replica.server_lines rep) @ Space.server_lines cfg.data)
-            ~read_only:(fun () -> Replica.read_only rep) ?lead:(Option.map Cluster.lead cluster) ~raft
+            ~read_only:(fun () -> Replica.read_only rep) ~primary:(fun () -> Replica.primary_address rep)
+            ~peers:(List.filter_map (fun (p : Config.peer) -> if p.pname = cfg.me then None else Some (Config.client_address cfg p)) cfg.peers)
+            ?lead:(Option.map Cluster.lead cluster) ~raft
             ?files_commit:(Option.map Cluster.files_commit cluster) ?files_erase:(Option.map Cluster.files_erase cluster)
             ~members:(if raft then List.map (Config.client_address cfg) cfg.peers else []) ~ops
             ~question_timeout:(float_of_int cfg.question_timeout) ~slow_ms:cfg.slow_ms ()
@@ -1037,9 +1041,11 @@ let serve (cfg : Config.t) =
           List.iter Core.drain conns;
           Atomic.set ticking false;
           Thread.join tk;
-          stop_all ();
-          (* a primary's replicas get its last groups and its word that it stopped (at most 10 s) *)
+          stop_all ~files:false ();
+          (* a primary's replicas get its last groups and its word that it stopped (at most 10 s), and the files they
+             cite *)
           Replica.handover rep;
+          Array.iter (fun d -> Files.close d.core.files) dbs;
           Option.iter (fun s -> try Unix.shutdown s Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) peer;
           Option.iter Thread.join peer_acceptor;
           Option.iter Unix.close peer;

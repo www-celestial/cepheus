@@ -514,7 +514,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | corps de la requête | corps de la réponse |
 |---|---|---|
-| 1 Hello | la version en varint (1 à 12), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
+| 1 Hello | la version en varint (1 à 12), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
 | 2 Open | le nom de la base | Opened : le handle (le numéro de la base ouverte sur cette connexion), le groupe le plus récent, les propriétés (id, nom, code du type, many, unique) ; au-delà de la limite des frames, en frames d'environ 1 MiB de propriétés, toutes sauf la dernière avec `more`, chacune avec son handle, son groupe et son nombre |
 | 3 Get | handle, chose | Facts : le groupe de la vue, le nombre, (propriété, valeur)... ; au-delà de la limite des frames, en frames d'environ 1 MiB de faits, toutes sauf la dernière avec `more`, chacune avec son groupe et son nombre |
 | 4 Find | handle, question, select, puis, seulement quand la question en a, ses opérateurs et son ordre : un octet 1, ses opérateurs (un nombre, puis chacun : 0 un pattern, 1 un range, 2 In : variable, nombre, valeurs, 3 Not : nombre, éléments, 4 Or : nombre d'alternatives, chacune un nombre et ses éléments, 5 Prefix : variable, texte, 6 Less : deux variables, 7 LessOrEqual : deux variables, 8 Optional : un pattern, depuis la version 7 ; 9 Trunc : sa variable, la variable de la date, l'unité et le fuseau (deux textes), depuis la version 9 ; 10 Match : la variable de son score (en zigzag, -1 pour aucune), la variable de sa chose, un nombre de champs, chacun une propriété et son poids (les 8 octets du float), la requête (un texte), depuis la version 11), Sort (un nombre, puis la colonne de chaque clé et un octet 1 quand elle est décroissante), Limit (0 : aucune), After (un octet 0, ou 1, un nombre et les valeurs) ; puis, depuis la version 6 et seulement quand le programme en donne un, le temps de la question en millisecondes (de 1 à une semaine ; l'ordre est alors envoyé, vide s'il le faut) | Rows (en frames d'environ 1 MiB, toutes sauf la dernière avec `more` ; un Give sans Sort qui dépasse les cellules que le serveur tient, lignes fois colonnes, est envoyé à mesure que ses lignes sont trouvées, aucune n'est tenue) : le groupe de la vue, les colonnes, le nombre, les valeurs ligne par ligne ; une cellule qu'un Optional a laissée sans valeur est le link $-2^{62}$, qu'aucune chose n'a (une valeur des lignes seulement) |
@@ -747,7 +747,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 |---|---|---|
 | `auth` | Hello avec un token inconnu ; une requête avant Hello ; un token retiré depuis | vérifier le token ; la connexion se ferme |
 | `denied` | il manque au token le droit pour cette base ou cette opération ; une session d'un autre token | un token qui a ce droit |
-| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 5) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
+| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 12) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
 | `too_large` | une frame de plus de 16 MiB (la connexion se ferme) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
@@ -761,7 +761,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 | `denied` (Follow) | `Follow` sur TCP : les lectures locales sont pour les programmes de la machine du serveur, par son Unix socket | lire à travers le serveur ; le client OCaml le fait de lui-même |
 | `busy` (Follow) | `Follow` quand les fichiers de runs n'ont pas pu être ouverts huit fois de suite (des merges les supprimant entre-temps) | suivre à nouveau : le client OCaml le fait, en moins de 100 ms |
 | `internal` | le serveur a échoué sur une requête, ou dans une autre tâche de la connexion (la réponse d'une écriture, un push), sur ce qu'il n'attendait pas : un bug, ou de la mémoire qui a manqué. Sur l'id de la requête, ou sur l'id 0 ; puis la connexion se ferme, ses écritures en cours recevant d'abord leur réponse ([plus bas](#une-requête-qui-fait-échouer-le-serveur)) | se reconnecter (le client OCaml le fait) ; signaler la ligne du log du serveur |
-| `read_only` | `Write`, `Put` ou `Erase` sur une replica ; le message nomme son primary (le serveur qui prend les écritures) et l'adresse du primary | écrire au primary |
+| `read_only` | `Write`, `Put` ou `Erase` sur une replica ; le message nomme son primary (le serveur qui prend les écritures) et l'adresse du primary, et l'adresse du primary pour les programmes suit le message, comme pour `not_leader` | écrire au primary : un client à qui l'on donne plusieurs serveurs y va de lui-même ([failover](#le-failover--ce-que-voit-un-programme)) |
 | `denied` (Follow, replica) | `Follow` sur une replica : son état est en retard sur celui de son primary | lire par le socket ; le client OCaml le fait de lui-même |
 | `invalid` (promote) | `promote` (qui fait d'une replica un primary : la promotion) sur un primary, pendant que le primary envoie encore, ou sans son handover (la passation que fait l'arrêt propre du primary) et sans `--force` | arrêter proprement le primary, puis promouvoir ; `--force` une fois qu'il ne peut plus écrire |
 | `busy` (promote) | une promotion en cours, ou une page de visibilité tenue par un autre serveur de cette machine | promouvoir à nouveau une fois qu'elle s'est terminée |
@@ -1144,7 +1144,8 @@ garde en mémoire une frame par replica, quel que soit le retard de la replica ;
 frames données à son writer et pas encore durables (toujours une frame au moins, jusqu'aux 256 MiB que permet le
 journal).
 
-Le protocole des peers ne passe que par le port peer, dans les frames du [protocole](#le-framing), kinds 20 à 26 :
+Le protocole des peers ne passe que par le port peer, dans les frames du [protocole](#le-framing), kinds 20 à 26, et 30
+à 33 pour les fichiers du vault ([plus bas](#les-fichiers-du-vault-sur-une-replica)) :
 
 | message | de | contient |
 |---|---|---|
@@ -1155,11 +1156,42 @@ Le protocole des peers ne passe que par le port peer, dans les frames du [protoc
 | `Beat` | primary | son groupe durable le plus récent, chaque seconde sans frame |
 | `Stopped` | primary | son arrêt propre : chaque groupe jusqu'à celui-ci a été envoyé ([plus bas](#la-promotion-à-la-main)) |
 | `Applied` | replica | elle tient durablement chaque groupe jusqu'à celui-ci |
+| `Files` (30) | replica | la base : la connexion porte ensuite `Records` et `Key` (version 4) |
+| `Records` (31) | replica | des noms (au plus 4 096) ; la réponse : les records, scellés, tels que le vault les tient, en frames d'environ 1 MiB, ou `missing`, `damaged` |
+| `Key` (32) | replica | un domaine ; la réponse : sa clé, scellée par la clé maître, ou rien |
+| `Erased` (33) | primary | les domaines que son vault a effacés : tous au début du flux, puis chaque nouveau en moins d'une seconde |
 
 Le certificat que montre un peer doit être signé par la CA du cluster et nommer un `[[peer]]` autre que le serveur
 lui-même ; un serveur qui se connecte vérifie le certificat de l'autre pour son adresse et son nom. Chaque côté donne à
 l'autre 5 s pour son handshake et son Hello, puis 30 s de silence avant de fermer le flux ; la replica se reconnecte
 après 0,1 s, puis après un délai deux fois plus long à chaque fois, jusqu'à 5 s.
+
+### Les fichiers du vault sur une replica
+
+Un groupe peut ajouter un fichier : un fait `KIND/Content` dont la valeur est la racine de l'arbre du fichier dans le
+[vault](vault.md). Avant d'appliquer une frame, la replica cherche ces racines dans les groupes de la frame (les
+propriétés nommées `.../Content` de type texte, d'après le schéma et les déclarations de la frame elle-même), et pour
+chaque racine que son vault ne tient pas en entier, elle tire ce qui lui manque du primary, sur une connexion à part
+(`Files`) : l'arbre est parcouru depuis la racine, les noms qui manquent sont demandés par lots (`Records`), chaque
+record est vérifié comme le vault vérifie les siens (son CRC, puis ouvert sous la clé de son domaine et son nom recalculé
+à partir de ses octets : un record changé en route, ou un autre envoyé sous ce nom, est refusé), la clé de son domaine
+est demandée une fois (`Key`), et chaque record est forcé avant que la frame soit appliquée. Ainsi **une replica ne tient
+jamais un fait qui nomme un fichier qui lui manque** (G22 tient sur la replica), ses sauvegardes tiennent les octets des
+fichiers, et une replica promue les sert. C'est la façon dont les volume servers de SeaweedFS copient un needle par son
+id (la conception seulement), avec des noms qui sont le hash du contenu lui-même.
+
+Le vault de la replica s'ouvre avec la clé maître du primary : copiez le `vault.key` du primary à côté du
+`cluster.toml` de la replica (mode 0600), comme on copie les certificats. Une replica n'en fabrique jamais. Sans elle,
+ou avec une autre, la replica attend avant le premier groupe qui ajoute un fichier, réessaie toutes les 2 s, le dit dans
+le log une fois par minute et dans `cepheus status` (`replica.files`), et prend les fichiers une fois la clé là. Un
+fichier que le primary ne peut pas donner (un record manquant ou abîmé dans son vault) est sauté, compté
+(`replica.files_skipped`, à côté de `replica.files_copied`, les records tirés) et écrit dans le log : ses faits sont
+appliqués, comme sur le primary, qui sert `damaged` pour lui aussi. L'effacement d'un propriétaire atteint la replica par
+le flux (`Erased`) : la clé de son domaine y est détruite aussi. Un `Erase` d'une chose ([effacement et
+rétention](#effacement-et-rétention)) la détruit quand la replica applique le groupe, et un fichier dont un `Erase` de
+la même frame efface le propriétaire (ou le fichier lui-même) n'est pas tiré du tout ; un fichier dont le primary a déjà
+effacé le propriétaire (sa clé y est un effacement) non plus : ses records ne sont jamais copiés. Un primary du protocole des peers 3 (une version plus
+ancienne, pendant une mise à jour) n'envoie pas de fichiers : la replica le dit une fois dans son log.
 
 ### Ce que sert une replica
 
@@ -1167,13 +1199,16 @@ Les lectures (`Open`, `Get`, `Find`, `Watch`) : l'état après un de ses groupes
 un groupe que son primary n'a pas rendu durable. Une lecture sur une replica n'est pas linearizable (elle ne voit pas
 forcément chaque écriture confirmée avant son début) : elle peut manquer une écriture que le primary a confirmée un
 instant plus tôt (G15 tient sur la machine du primary). `Write`, `Put` et `Erase` reçoivent `Err read_only`, dont le
-message nomme le primary et son adresse. `Follow` (les lectures locales) reçoit `denied` : les clients OCaml et Cesia
-lisent alors par le socket. Les fichiers du [vault](vault.md) ne sont pas encore copiés : un `Load` sur une replica ne
-trouve aucun octet.
+message nomme le primary et son adresse, et dont le corps porte, après le message, l'adresse du primary pour les
+programmes, comme celui de `not_leader`. `Follow` (les lectures locales) reçoit `denied` : les clients OCaml et Cesia
+lisent alors par le socket. `Load` donne les octets d'un fichier : la replica les tient avant le groupe qui nomme le
+fichier ([plus haut](#les-fichiers-du-vault-sur-une-replica)).
 
 `cepheus status` dit `role: replica of srv1` et, pour chaque base, `replica_of`, `replica.connected`,
 `replica.primary_group` (le groupe le plus récent du primary, d'après ses beats, les messages qu'il envoie chaque
-seconde), `replica.handover`, `replica.epoch` et, tant que suivre échoue, `replica.error`. Sur le primary,
+seconde), `replica.handover`, `replica.epoch`, `replica.files_copied` et `replica.files_skipped` (les records du vault
+tirés, les fichiers que le primary n'a pas pu donner ou avait effacés), et, tant que suivre échoue, `replica.error`, tant
+que les fichiers attendent `vault.key`, `replica.files`. Sur le primary,
 `role: primary`, l'`epoch` de chaque base et, pour chaque replica qui le suit : `replica.srv2.group` (ce qu'elle tient
 durablement), `replica.srv2.lag_us_p50`, `_p99`, `_max` et `lag_samples` : des microsecondes, de l'instant où le
 sender a vu un groupe durable jusqu'à l'`Applied` de la replica pour ce groupe.
@@ -1200,8 +1235,18 @@ CEPHEUS_TOKEN=cph_... cepheus promote --config /etc/cepheus/cluster.toml   # on 
   (les lecteurs locaux sont admis), et les écritures sont prises. La table des sessions a suivi les groupes (G14) : un
   programme qui renvoie, avec sa session et son serial, une écriture que l'ancien primary a confirmée reçoit son
   premier reçu du nouveau primary.
-- Les programmes joignent le nouveau primary à sa propre adresse : un client qui nomme les deux serveurs et passe au
-  suivant sur `read_only` n'est pas encore là.
+- Les programmes qui nomment les deux serveurs (`cepheus://srv1:7400,srv2:7400/shop`) joignent le nouveau primary
+  d'eux-mêmes, leurs écritures attendant pendant ce temps ([failover](#le-failover--ce-que-voit-un-programme)) ; un
+  programme qui nomme un seul serveur le joint à sa propre adresse.
+
+**Pourquoi une promotion n'est pas automatique.** Deux serveurs ne peuvent pas élire l'un d'eux sans risque. Une
+replica qui n'entend plus son primary ne peut pas distinguer un primary mort d'un lien coupé : se promouvoir elle-même
+après un délai ferait deux primaries chaque fois que le lien casse et que le primary vit (un split brain : chacun
+confirme des écritures qui manquent à l'autre), et elle perdrait à chaque fois les écritures du lag. Un choix
+automatique sûr demande une majorité qui voit la décision, ce qu'est Raft (l'article de Raft, section 5 ; la thèse,
+chapitre 3) : pour un failover sans opérateur, faites tourner trois serveurs ([un cluster de
+trois](#un-cluster-de-trois-raft)). Avec une paire, l'opérateur décide, après avoir isolé l'ancien primary (plus bas),
+et les clients suivent.
 
 **Les epochs.** Chaque base garde l'historique de ses promotions dans `DIR/epochs` (0600) : une liste de (epoch, son
 premier groupe) ; sans le fichier, l'epoch 1 à partir du groupe 1 (toute base faite avant les replicas). L'idée est la
@@ -1228,9 +1273,10 @@ leader ne confirme rien sans une majorité.
 Le répertoire de données d'une replica tient les fichiers des bases de son primary (leur id, leurs runs, leurs
 segments), si bien que [`cepheus backup`](production.md#les-sauvegardes) avec le `cluster.toml` de la replica les copie
 pendant que la replica tourne, et le primary ne fait aucun travail pour cela : avec un primary et une replica,
-sauvegardez la replica. Une replica ne copie pas encore les fichiers du [vault](vault.md) : sa sauvegarde tient
-les faits qui les citent, pas leurs octets. Sauvegardez donc aussi le vault depuis le primary, ou le primary seul.
-La copie tient les groupes que tenait la replica (quelques-uns derrière le primary au plus, son
+sauvegardez la replica. Son vault tient chaque fichier que nomment ses groupes ([plus
+haut](#les-fichiers-du-vault-sur-une-replica)), si bien que la sauvegarde tient les octets des fichiers avec les faits
+qui les citent ; sauvegardez à part le `vault.key` de la replica (celui du primary), comme pour tout serveur. La copie
+tient les groupes que tenait la replica (quelques-uns derrière le primary au plus, son
 retard dans `cepheus status`), et `epochs` aussi : une copie sans lui recommencerait à l'epoch 1, et un historique
 promu la refuserait comme replica. Le script de sauvegarde des versions d'avant les copie de la même façon.
 
@@ -1327,7 +1373,16 @@ serveur est-il une replica, un lot tient-il le run d'un grand groupe).
   premier reçu, des écritures prises dans l'epoch 2) ; un ancien primary informé au démarrage de l'epoch plus récente ;
   l'ancien primary qui suit le nouveau ; les mêmes groupes dans les deux journaux ; les modes des fichiers (0600, le
   répertoire de données 0700) ; un changement des règles sur le primary et un chargement sur le chemin des grands
-  groupes avec les conséquences de la règle, tous deux lus sur la replica.
+  groupes avec les conséquences de la règle, tous deux lus sur la replica ; des fichiers mis sur le primary, tirés par
+  la replica avant les groupes qui les nomment (sans `vault.key` elle attend et le dit, puis les prend), lus là,
+  l'effacement d'un propriétaire qui l'atteint, le vault de sa sauvegarde qui donne les octets, la replica promue qui
+  les sert.
+- `vault_unit` : `Vault.copy_file` depuis rien, de nouveau (rien de demandé), la racine seule puis le reste ; un record
+  changé en route, ou un autre envoyé sous un nom, refusé et rien de gardé ; un domaine effacé refusé.
+- `test/cesia.sh` (failover) : un programme Cesia à qui l'on donne les adresses des deux serveurs écrit et met des
+  fichiers ; le primary est tué (kill -9) une fois que la replica tient chaque groupe, la replica promue avec `--force`
+  pendant que le programme continue d'écrire : chaque écriture répondue Ok est là une fois, chaque fichier se relit en
+  entier depuis le nouveau primary.
 
 ### Sécurité
 
@@ -1562,7 +1617,7 @@ protocole 1, saute les octets qui suivent le message d'une erreur : pas de nouve
 `Welcome` d'un serveur Raft porte, après ses champs, l'adresse de chaque membre pour les programmes). La bibliothèque
 OCaml le suit (`Client`, qu'utilisent la commande `cepheus`, les tests et les benchmarks) : elle se connecte au leader
 et renvoie la requête, une écriture avec sa session et son serial, pour qu'elle soit appliquée une fois (G14). Le client
-Cesia ne le suit pas encore : il donne au programme `not_leader`, dont le message nomme l'adresse du leader. Tant qu'il
+Cesia le suit de la même façon ([failover](#le-failover--ce-que-voit-un-programme)). Tant qu'il
 n'y a pas de leader (une élection est en cours) ou que le nouveau n'est pas prêt, un serveur répond `Err no_leader`, et
 la bibliothèque réessaie après une pause (10 ms, qui double jusqu'à 50 ms dans un cluster, 1 s ailleurs), dans son
 budget de retries (30 s) ; un programme dont le serveur a disparu essaie le membre suivant que ce serveur a nommé dans
@@ -1625,11 +1680,13 @@ interrogeant aussi les autres. Il reste sans leader seulement quand aucun serveu
 seule une majorité abîmée tenait) : l'opérateur restaure alors les serveurs abîmés
 ([sauvegardes](production.md#les-sauvegardes)).
 
-### Le protocole des peers, version 3
+### Le protocole des peers, version 4
 
-Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 3 ; un peer de version 2 est
-accepté (une mise à jour serveur par serveur : un serveur refusé avec `version` réessaie en disant 2, et on ne lui
-envoie jamais ce qu'ajoute la version 3 ; un follower de version 2 en retard sur le début du leader reste en retard,
+Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 4 ; un peer de version 2 ou 3
+est accepté (une mise à jour serveur par serveur : un serveur refusé avec `version` réessaie en disant un de moins, et
+on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 4 ajoute les fichiers du vault d'une replica
+([plus haut](#les-fichiers-du-vault-sur-une-replica)), dont un cluster Raft ne se sert pas : ses fichiers passent par
+son log ; un follower de version 2 en retard sur le début du leader reste en retard,
 comme avant), un peer de version 1 est refusé avec `version`. `Raft` (kind 27) fait d'une connexion un flux de messages de Raft, dans un seul sens, venant du
 peer du certificat, chacun une frame de kind 28 (id 0) : `Pre_vote` et `Vote` (un term, le dernier index et le
 dernier term du demandeur), leurs réponses (accordé, un term), `Append` (le term du leader, un numéro, l'index et le
@@ -1843,6 +1900,77 @@ standby synchrone à mesure qu'il est écrit : non mesuré ici.
   follower supprimé : il prend une copie et suit, de même tué pendant sa copie et avec sa source tuée pendant elle ;
   un groupe de 32 MiB en morceaux, avec un follower tué pendant lui, puis le leader tué pendant lui : tout ou rien sur
   chaque serveur.
+- **Un programme Cesia** (`test/cesia.sh`, failover) : avec les adresses des trois serveurs, il écrit et met des
+  fichiers pendant que le leader est tué (kill -9) : chaque écriture répondue Ok est là une fois, chaque fichier se
+  relit en entier depuis le nouveau leader, et une écriture l'a attendu.
+
+## Le failover : ce que voit un programme
+
+Un programme à qui l'on donne **l'adresse de chaque serveur** suit le serveur qui prend les écritures : le primary
+d'une paire, le leader d'un cluster Raft. L'adresse les liste, séparés par des virgules, comme la libpq de PostgreSQL
+prend plusieurs hôtes :
+
+```text
+cepheus://srv1:7400,srv2:7400/shop               a primary and its replica
+cepheus://srv1:7400,srv2:7400,srv3:7400/shop     a Raft cluster of three
+```
+
+**Le trouver.** Chaque serveur dit, dans son `Welcome` ([le protocole](#le-protocole)), s'il prend les écritures, où
+elles vont sinon (le primary d'une replica, le leader d'un follower), et les adresses des autres serveurs du cluster.
+Le client essaie les adresses dans leur ordre et garde le premier serveur qui prend les écritures, comme le fait la
+libpq avec `target_session_attrs=read-write` ; un serveur qui ne les prend pas est laissé pour celui qu'il nomme, puis
+l'adresse suivante ; les adresses que nomment les serveurs s'ajoutent à celles du programme, comme le client d'etcd
+synchronise ses endpoints depuis les membres du cluster (clientv3, Apache-2.0 : l'idée seulement). Un tour qui n'en
+trouve aucun (une élection, une promotion en cours) est refait après 10 ms, puis après un délai deux fois plus long à
+chaque fois, jusqu'à 50 ms dans un cluster Raft et 1 s pour une paire.
+
+**Le suivre.** Quand son serveur disparaît (tué, sa machine perdue) ou répond qu'il ne prend plus les écritures
+(`not_leader`, `no_leader`, `read_only`), le client cherche de nouveau, par les mêmes tours, et y envoie chaque requête
+sans réponse ; les requêtes du pipeline gardent leur ordre d'envoi. Dans un cluster Raft, un nouveau leader est prêt
+environ une seconde après la mort de l'ancien ([les élections](#les-élections)), et une requête en vol l'attend. Pour
+une paire, la replica refuse les écritures jusqu'à ce qu'elle soit promue ([à la main](#la-promotion-à-la-main)) : les
+requêtes attendent jusque-là.
+
+**Ce que voit le programme.** Des appels qui prennent plus de temps, puis répondent comme d'habitude ; aucune erreur
+tant qu'un serveur qui prend les écritures est trouvé dans le budget de retries (30 s depuis le premier refus ou la
+première coupure). Ensuite :
+
+- **Les écritures, une fois.** Une écriture renvoyée porte sa session et son serial : le nouveau serveur y répond à
+  partir de la table des sessions qui a suivi les groupes (G14), si bien qu'une écriture que l'ancien serveur a
+  confirmée n'est pas appliquée deux fois, et qu'une qu'il n'avait pas confirmée est appliquée une fois. Après 30 s
+  sans serveur qui prend les écritures, les appels en cours reçoivent `unreachable` : une écriture parmi eux a été
+  appliquée une fois ou pas du tout.
+- **Les lectures, linearizable.** Les lectures vont au serveur qui prend les écritures, comme les écritures : une
+  lecture voit chaque écriture confirmée avant son début (G15 sur le primary, le leader sous son lease). Un watch est
+  redemandé à partir du groupe de son dernier message, et continue.
+- **Les fichiers.** `Put` et `Load` suivent de la même façon ; le nouveau serveur tient chaque fichier que nomment ses
+  groupes : un follower Raft les prend par le log, une replica les tire avant chaque groupe ([plus
+  haut](#les-fichiers-du-vault-sur-une-replica)).
+- **Ce que perd une paire.** La copie d'une replica est asynchrone : lors d'une promotion forcée, les écritures que le
+  primary a confirmées après le groupe le plus récent de la replica sont perdues (le lag dans `cepheus status`), et
+  leur programme a appris qu'elles étaient confirmées. Un arrêt propre passe d'abord chaque groupe ; un cluster Raft
+  n'en perd aucune.
+
+Avec **une seule adresse**, le client se connecte là, quel que soit le rôle du serveur : sur une replica, les lectures
+y sont servies et les écritures reçoivent `read_only`, comme dans les versions d'avant ; sur un serveur seul, un
+primary ou un membre Raft, il suit le serveur qui prend les écritures comme plus haut quand il peut joindre les autres
+(en TCP, avec la CA), en apprenant leurs adresses par le `Welcome`. Un serveur d'une version plus ancienne ne dit rien
+de sa place : le client le prend alors tel qu'il est.
+
+Un programme Cesia ([Cepheus depuis Cesia](cesia.md#plusieurs-serveurs--le-failover)), qui tourne tel quel contre une
+paire ou un cluster :
+
+```sh
+export CEPHEUS_URL=cepheus://srv1:7400,srv2:7400/shop CEPHEUS_CA=/etc/cepheus/ca.pem CEPHEUS_TOKEN=cph_...
+cesia run --allow native=cepheus,env,read src/main.ce      # writes on while srv1 is killed and srv2 promoted
+```
+
+et la bibliothèque OCaml : `Client.connect ~ca ~also:[ Tcp ("srv2", 7400) ] (Tcp ("srv1", 7400)) token`.
+
+*Testé par* `server_unit` (la place dans le `Welcome` : aucune d'un serveur plus ancien, avec et sans les membres ;
+relue telle qu'écrite), `server_raft` (un programme connecté à un follower écrit par le leader ; le leader tué pendant
+des écritures), `server_replica`, et `test/cesia.sh` (un programme Cesia à travers un leader tué, puis à travers un
+primary tué et sa replica promue : chaque écriture répondue Ok là une fois, chaque fichier entier).
 
 ## Sécurité
 
@@ -2167,12 +2295,12 @@ Les nombres bruts et les scripts : les fichiers de mesure de ce travail (pas dan
   leader sert chaque lecture, les followers aucune : les lectures sur les followers sous des leases ne sont pas
   construites), et une seule copie partagée des pages pour beaucoup de lecteurs d'une même machine (chaque lecteur garde
   son propre cache : [ce que cela coûte](#ce-que-cela-coûte)).
-- Une replica ne copie pas encore les fichiers du vault, un client ne passe pas de lui-même au nouveau primary, et une
-  promotion se fait à la main ([une replica](#une-replica)).
+- La promotion d'une replica se fait à la main ([pourquoi](#une-replica)) ; pour un failover sans opérateur, un
+  cluster Raft.
 - Dans un cluster Raft ([plus haut](#un-cluster-de-trois-raft)) : ajouter ou retirer un serveur (une commande,
   `cepheus cluster add` et `remove`, un à la fois, des learners d'abord, des serveurs qui reçoivent le log sans voter,
   avec la copie des bases plus haut en dessous), faire grandir en cluster le répertoire de données d'un serveur seul,
-  les lectures locales, et le client Cesia qui suit `not_leader`.
+  et les lectures locales.
 
 Ce qui est construit : le client Cesia ([Cepheus depuis Cesia](cesia.md)), par lequel un programme Cesia atteint une
 base par un serveur seulement, par `cepheus.Connect`, et lit localement sur la machine du serveur ; les questions

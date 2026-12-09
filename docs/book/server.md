@@ -464,7 +464,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | request body | reply body |
 |---|---|---|
-| 1 Hello | version varint (1 to 12), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; a second Hello on a connection is `invalid` (its token stays the first's) |
+| 1 Hello | version varint (1 to 12), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; then the server's place ([failover](#failover-what-a-program-sees)): the members of a Raft cluster (a count, then each address for programs; 0 elsewhere), its role (0 it takes writes, 1 a replica, 2 a Raft member that does not lead now), where writes go (an address for programs, or empty), the addresses of the cluster's other servers. An older client skips these bytes. A second Hello on a connection is `invalid` (its token stays the first's) |
 | 2 Open | database name | Opened: handle, newest group, the properties (id, name, type code, many, unique); past the frame limit, in frames of about 1 MiB of properties, all but the last with `more`, each with its handle, group and count |
 | 3 Get | handle, thing | Facts: the view's group, count, (property, value)...; past the frame limit, in frames of about 1 MiB of facts, all but the last with `more`, each with its group and count |
 | 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9; 10 Match: its score's variable (zigzag, -1 for none), its thing's variable, a count of fields, each a property and its weight (the float's 8 bytes), the query (a text), from version 11), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
@@ -674,7 +674,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 |---|---|---|
 | `auth` | Hello with an unknown token; a request before Hello; a token removed since | check the token; the connection closes |
 | `denied` | the token lacks the right for this database or operation; a session of another token | a token with the right |
-| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 5) | a library connects again in the version before; else a server and a library of the same release |
+| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 12) | a library connects again in the version before; else a server and a library of the same release |
 | `too_large` | a frame over 16 MiB (the connection closes); a question past the server's work budget, or an answer it would hold past its cells (a Find with Sort or aggregates, a watch's first answer); a Watch past the watches of a connection or of the server ([limits](limits.md#questions)) | write in smaller groups; ask a narrower question, or pages; unwatch first |
 | `unknown_database` | a name or handle the server does not hold | declare it in cluster.toml |
 | `stopping` | the server is stopping | connect again: the library does |
@@ -688,7 +688,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 | `denied` (Follow) | `Follow` over TCP: local reads are for programs on the server's machine, over its Unix socket | read through the server; the OCaml client does by itself |
 | `busy` (Follow) | `Follow` when the run files could not be opened eight times in a row (merges removing them meanwhile) | follow again: the OCaml client does, within 100 ms |
 | `internal` | the server failed on a request, or in another task of the connection (a write's reply, a push), with what it did not expect: a bug, or memory that ran out. On the request's id, or on id 0; then the connection closes, its writes in flight answered first ([below](#a-request-that-makes-the-server-fail)) | connect again (the OCaml client does); report the server's log line |
-| `read_only` | `Write`, `Put` or `Erase` on a replica; the message names its primary and the primary's address | write to the primary |
+| `read_only` | `Write`, `Put` or `Erase` on a replica; the message names its primary and the primary's address, and the primary's address for programs follows the message, as `not_leader`'s | write to the primary: a client given several servers goes there by itself ([failover](#failover-what-a-program-sees)) |
 | `denied` (Follow, replica) | `Follow` on a replica: its state is behind its primary's | read through the socket; the OCaml client does by itself |
 | `invalid` (promote) | `promote` on a primary, while the primary still sends, or without its handover and without `--force` | stop the primary cleanly, then promote; `--force` once it cannot write any more |
 | `busy` (promote) | a promotion under way, or a visibility page held by another server of this machine | promote again once it ends |
@@ -1018,7 +1018,8 @@ of the replica shares its commit buffer. Then it tells the primary up to which g
 one path. The primary holds one frame a replica in memory, however far behind the replica is; the replica holds at
 most 64 MiB of frames given to its writer and not yet durable (always one frame, up to the journal's 256 MiB).
 
-The peer protocol runs on the peer port only, in the frames of [the protocol](#framing), kinds 20 to 26:
+The peer protocol runs on the peer port only, in the frames of [the protocol](#framing), kinds 20 to 26, and 30 to 33
+for the vault's files ([below](#the-vaults-files-on-a-replica)):
 
 | message | from | holds |
 |---|---|---|
@@ -1029,23 +1030,56 @@ The peer protocol runs on the peer port only, in the frames of [the protocol](#f
 | `Beat` | primary | its newest durable group, each second without a frame |
 | `Stopped` | primary | its clean stop: every group up to this one was sent ([below](#promotion-by-hand)) |
 | `Applied` | replica | it holds every group up to this one durably |
+| `Files` (30) | replica | the database: the connection then carries `Records` and `Key` (version 4) |
+| `Records` (31) | replica | names (at most 4,096); the reply: the records, sealed, as the vault holds them, in frames of about 1 MiB, or `missing`, `damaged` |
+| `Key` (32) | replica | a domain; the reply: its key, sealed by the master key, or nothing |
+| `Erased` (33) | primary | the domains its vault erased: all at the stream's start, then each new one within a second |
 
 The certificate a peer shows must be signed by the cluster's CA and name a `[[peer]]` other than the server itself;
 a server connecting checks the other's certificate for its address and its name. Each side gives the other 5 s for
 its handshake and Hello, then 30 s of silence before it closes the stream; the replica connects again after 0.1 s,
 then twice as long each time, up to 5 s.
 
+### The vault's files on a replica
+
+A group may add a file: a fact `KIND/Content` whose value is the root of the file's tree in [the vault](vault.md).
+Before the replica applies a frame, it reads the frame's groups for such roots (the properties named `.../Content`
+of text type, from the schema and from the frame's own declarations), and for each root its vault does not hold
+whole, it pulls what it lacks from the primary, on a connection of its own (`Files`): the tree is walked from the
+root, the names it lacks asked in batches (`Records`), each record checked as the vault checks its own (its CRC, then
+opened under its domain's key and its name recomputed from its bytes: a record changed on the way, or another one
+sent under the name, is refused), its domain's key asked once (`Key`), and every record forced before the frame is
+applied. So **a replica never holds a fact that names a file it lacks** (G22 holds on the replica), its backups hold
+the files' bytes, and a promoted replica serves them. It is the way SeaweedFS's volume servers copy a needle by its
+id (design only), with names that are the content's own hash.
+
+The replica's vault opens with the primary's master key: copy the primary's `vault.key` beside the replica's
+`cluster.toml` (mode 0600), as the certificates are copied. A replica never makes one. Without it, or with another,
+the replica waits before the first group that adds a file, tries again every 2 s, says so in the log once a minute
+and in `cepheus status` (`replica.files`), and takes the files once the key is there. A file the primary cannot give
+(a record missing or damaged in its vault) is skipped, counted (`replica.files_skipped`, beside
+`replica.files_copied`, the records pulled) and logged: its facts are applied, as on the primary, which serves `damaged` for it too. An
+owner's erasure reaches the replica on the stream (`Erased`): its domain's key is destroyed there as well. An `Erase`
+of a thing ([erasure and retention](#erasure-and-retention)) destroys it when the replica applies the group, and a
+file whose owner (or the file itself) an `Erase` of the same frame erases is not pulled at all; nor is a file whose
+owner the primary erased already (its key is an erasure there): its records are never copied. A primary of
+peer protocol 3 (an older release, during an upgrade) sends no files: the replica says so in its log, once.
+
 ### What a replica serves
 
 Reads (`Open`, `Get`, `Find`, `Watch`): the state after one of its groups, every group before it included, never a
 group its primary did not make durable. A read on a replica is not linearizable: it may miss a write the primary
 confirmed a moment ago (G15 holds on the primary's machine). `Write`, `Put` and `Erase` get `Err read_only`, whose
-message names the primary and its address. `Follow` (local reads) gets `denied`: the OCaml and Cesia clients then
-read through the socket. The files of [the vault](vault.md) are not copied yet: a `Load` on a replica finds no bytes.
+message names the primary and its address, and whose body carries the primary's address for programs after the
+message, as `not_leader`'s. `Follow` (local reads) gets `denied`: the OCaml and Cesia clients then read through the
+socket. `Load` gives a file's bytes: the replica holds them before the group that names the file
+([above](#the-vaults-files-on-a-replica)).
 
 `cepheus status` says `role: replica of srv1` and, for each database, `replica_of`, `replica.connected`,
-`replica.primary_group` (the primary's newest group, from its beats), `replica.handover`, `replica.epoch` and, while
-following fails, `replica.error`. On the primary, `role: primary`, each database's `epoch` and, for each replica that
+`replica.primary_group` (the primary's newest group, from its beats), `replica.handover`, `replica.epoch`,
+`replica.files_copied` and `replica.files_skipped` (the vault's records pulled, the files the primary could not give
+or had erased), and, while
+following fails, `replica.error`, while the files wait for `vault.key`, `replica.files`. On the primary, `role: primary`, each database's `epoch` and, for each replica that
 follows it: `replica.srv2.group` (what it holds durably), `replica.srv2.lag_us_p50`, `_p99`, `_max` and
 `lag_samples`: microseconds from the moment the sender saw a group durable to the replica's `Applied` for it.
 
@@ -1069,8 +1103,17 @@ CEPHEUS_TOKEN=cph_... cepheus promote --config /etc/cepheus/cluster.toml   # on 
   made whole at the next start), each database's visibility page is opened (local readers are let in), and writes
   are taken. The session table followed the groups (G14): a program that sends again, with its session and serial, a
   write the old primary confirmed gets its first receipt from the new primary.
-- Programs reach the new primary at its own address: a client that names both servers and moves to the next on
-  `read_only` is not there yet.
+- Programs that name both servers (`cepheus://srv1:7400,srv2:7400/shop`) reach the new primary by themselves, their
+  writes waiting meanwhile ([failover](#failover-what-a-program-sees)); a program that names one server reaches it at
+  its own address.
+
+**Why a promotion is not automatic.** Two servers cannot elect one of them safely. A replica that no longer hears its
+primary cannot tell a primary that died from a link that broke: promoting itself on a timeout would make two
+primaries whenever the link breaks and the primary lives (a split brain: each confirms writes the other lacks), and it
+would drop the writes of the lag every time. A safe automatic choice needs a majority that sees the decision, which is
+what Raft is (the Raft paper, section 5; the dissertation, chapter 3): for failover without an operator, run three
+servers ([a cluster of three](#a-cluster-of-three-raft)). With a pair, the operator decides, having fenced the old
+primary (below), and the clients follow.
 
 **Epochs.** Each database keeps the history of its promotions in `DIR/epochs` (0600): a list of (epoch, its first
 group); without the file, epoch 1 from group 1 (every database made before replicas). The idea is PostgreSQL's
@@ -1094,9 +1137,9 @@ happen: a leader confirms nothing without a majority.
 
 A replica's data directory holds the files of its primary's databases (their id, their runs, their segments), so
 [`cepheus backup`](production.md#backups) with the replica's `cluster.toml` copies them while the replica runs, and
-the primary does no work for it: on a primary and a replica, back up the replica. A replica does not copy the files
-of [the vault](vault.md) yet, so its backup holds the facts that cite them, not their bytes: back up the vault from the
-primary too, or back up the primary alone. The copy holds the groups the
+the primary does no work for it: on a primary and a replica, back up the replica. Its vault holds every file its
+groups name ([above](#the-vaults-files-on-a-replica)), so the backup holds the files' bytes with the facts that cite
+them; back up the replica's `vault.key` (the primary's) apart, as for any server. The copy holds the groups the
 replica held (a few behind the primary at most, its lag in `cepheus status`), and `epochs` too: a copy without it
 would start again at epoch 1, and a promoted history would refuse it as a replica. The backup script of earlier
 versions copies them the same way.
@@ -1187,7 +1230,14 @@ the server a replica, does a batch hold a large group's run).
   promote` (every confirmed group there, a write sent again answered with its first receipt, writes taken in epoch
   2); an old primary told at start of the newer epoch; the old primary following the new one; the same groups in
   both journals; the files' modes (0600, the data directory 0700); a change of the rules on the primary and a load
-  on the path of large groups with the rule's consequences, both read on the replica.
+  on the path of large groups with the rule's consequences, both read on the replica; files put on the primary
+  pulled by the replica before the groups that name them (without `vault.key` it waits and says so, then takes them),
+  read there, an owner's erasure reaching it, its backup's vault giving the bytes, the promoted replica serving them.
+- `vault_unit`: `Vault.copy_file` from nothing, again (nothing asked), the root alone then the rest; a record changed
+  on the way, or another one sent under a name, refused and nothing kept; an erased domain refused.
+- `test/cesia.sh` (failover): a Cesia program given both servers' addresses writes and puts files; the primary is
+  killed (kill -9) once the replica holds every group, the replica promoted with `--force` while the program writes
+  on: every write answered Ok is there once, every file reads back whole from the new primary.
 
 ### Security
 
@@ -1398,8 +1448,7 @@ leader's address for programs after the message (every client's decoder, back to
 error's message: no new protocol version; likewise, a Raft server's `Welcome` carries every member's address for
 programs after its fields). The OCaml library follows it (`Client`, which the `cepheus` command, the tests and the
 benchmarks use): it connects to the leader and sends the request again, a write with its session and serial, so that it
-is applied once (G14). The Cesia client does not follow it yet: it gives the program `not_leader`, whose message names
-the leader's address. While there is no leader (an election runs) or the new one is not ready, a server answers
+is applied once (G14). The Cesia client follows it the same way ([failover](#failover-what-a-program-sees)). While there is no leader (an election runs) or the new one is not ready, a server answers
 `Err no_leader`, and the library tries again after a pause (10 ms, doubling up to 50 ms in a cluster, 1 s elsewhere), within
 its retry budget (30 s); a program whose server is gone tries the next member the server named in its Welcome. A write
 that was in flight when its leader stopped leading gets the same treatment: applied once or not at all, the new leader
@@ -1453,11 +1502,12 @@ elects a leader again as soon as one sound server knows their marks committed, w
 the others too. It stays without a leader only when no sound server does (entries a damaged majority alone held): the
 operator then restores the damaged servers ([backups](production.md#backups)).
 
-### The peer protocol, version 3
+### The peer protocol, version 4
 
-On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 3; a peer of version 2 is
-taken (a rolling upgrade: a server refused with `version` tries again saying 2, and is never sent what version 3
-adds; a follower of version 2 behind the leader's start stays behind, as before), one of version 1 is refused with
+On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 4; a peer of version 2 or 3 is
+taken (a rolling upgrade: a server refused with `version` tries again saying one less, and is never sent what a later
+version adds; version 4 adds the vault's files of a replica ([above](#the-vaults-files-on-a-replica)), which a Raft
+cluster does not use: its files go through its log; a follower of version 2 behind the leader's start stays behind, as before), one of version 1 is refused with
 `version`. `Raft` (kind 27) turns a connection into a stream of Raft's messages, one way, from the
 certificate's peer, each a frame of kind 28 (id 0): `Pre_vote` and `Vote` (a term, the asker's last index and term),
 their replies (granted, a term), `Append` (the leader's term, a number, the index and term before the entries, the
@@ -1645,6 +1695,69 @@ synchronous standby as it is written: not measured here.
   rolling restart; loads past a segment of the log, then a follower's data directory removed: it takes a copy and
   follows, the same with it killed during its copy and with its source killed during it; a group of 32 MiB in pieces,
   with a follower killed during it, then with the leader killed during it: all of it or none on every server.
+- **A Cesia program** (`test/cesia.sh`, failover): given the three servers' addresses, it writes and puts files while
+  the leader is killed (kill -9): every write answered Ok is there once, every file reads back whole from the new
+  leader, and some write waited for it.
+
+## Failover: what a program sees
+
+A program given **every server's address** follows the server that takes writes: the primary of a pair, the leader of
+a Raft cluster. The address lists them, separated by commas, as PostgreSQL's libpq takes several hosts:
+
+```text
+cepheus://srv1:7400,srv2:7400/shop               a primary and its replica
+cepheus://srv1:7400,srv2:7400,srv3:7400/shop     a Raft cluster of three
+```
+
+**Finding it.** Each server says, in its `Welcome` ([the protocol](#the-protocol)), whether it takes writes, where they
+go if not (a replica's primary, a follower's leader), and the addresses of the cluster's other servers. The client
+tries the addresses in their order and keeps the first server that takes writes, as libpq does with
+`target_session_attrs=read-write`; a server that does not is left for the one it names, then the next address; the
+addresses the servers name are added to the program's, as etcd's client syncs its endpoints from the cluster's members
+(clientv3, Apache-2.0: the idea only). A round that finds none (an election, a promotion under way) is made again
+after 10 ms, then twice as long each time, up to 50 ms in a Raft cluster and 1 s for a pair.
+
+**Following it.** When its server goes away (killed, its machine lost) or answers that it no longer takes writes
+(`not_leader`, `no_leader`, `read_only`), the client looks again, by the same rounds, and sends every request not
+answered there; the pipeline's requests keep their order of sending. In a Raft cluster a new leader is ready about a
+second after its old one died ([elections](#elections)), and a request in flight waits for it. For a pair, the
+replica refuses writes until it is promoted ([by hand](#promotion-by-hand)): requests wait until then.
+
+**What the program sees.** Calls that take longer, then answer as usual; no error while a server that takes writes
+is found within the retry budget (30 s from the first refusal or break). Then:
+
+- **Writes, once.** A write sent again carries its session and serial: the new server answers it from the session
+  table that followed the groups (G14), so a write the old server confirmed is not applied twice, and one it had not
+  is applied once. After 30 s without a server that takes writes, the calls in flight get `unreachable`: a write among
+  them was applied once or not at all.
+- **Reads, linearizable.** Reads go to the server that takes writes, as writes do: a read sees every write confirmed
+  before it began (G15 on the primary, the leader under its lease). A watch is asked again from the group of its last
+  message, and goes on.
+- **Files.** `Put` and `Load` follow the same way; the new server holds every file its groups name: a Raft follower
+  takes them through the log, a replica pulls them before each group ([above](#the-vaults-files-on-a-replica)).
+- **What a pair loses.** A replica's copy is asynchronous: at a forced promotion, the writes the primary confirmed
+  after the replica's newest group are lost (the lag in `cepheus status`), and their program was told they were
+  confirmed. A clean stop hands every group over first; a Raft cluster loses none.
+
+With **one address**, the client connects there whatever the server's role: on a replica, reads are served there and
+writes get `read_only`, as in earlier versions; on a single server, a primary or a Raft member, it follows the server
+that takes writes as above when it can reach the others (over TCP, with the CA), learning their addresses from the
+`Welcome`. A server of an earlier version says nothing of its place: the client then takes it as it is.
+
+A Cesia program ([Cepheus from Cesia](cesia.md#several-servers-failover)), runnable as it is against a pair or a
+cluster:
+
+```sh
+export CEPHEUS_URL=cepheus://srv1:7400,srv2:7400/shop CEPHEUS_CA=/etc/cepheus/ca.pem CEPHEUS_TOKEN=cph_...
+cesia run --allow native=cepheus,env,read src/main.ce      # writes on while srv1 is killed and srv2 promoted
+```
+
+and the OCaml library: `Client.connect ~ca ~also:[ Tcp ("srv2", 7400) ] (Tcp ("srv1", 7400)) token`.
+
+*Tested by* `server_unit` (the place in `Welcome`: none from an older server, with and without the members; read
+back as written), `server_raft` (a program connected to a follower writes through the leader; the leader killed under
+writes), `server_replica`, and `test/cesia.sh` (a Cesia program through a leader killed, then through a primary killed
+and its replica promoted: every write answered Ok there once, every file whole).
 
 ## Security
 
@@ -1932,11 +2045,10 @@ Raw numbers and scripts: the job's measurement files (not in the repository) wer
 - Local readers on other machines (a replica serves its reads through its socket; in a Raft cluster the leader serves
   every read, followers none: reads on followers under leases are not built), and one shared copy of the pages for many
   readers of one machine (each reader keeps its own cache: [what it costs](#what-it-costs)).
-- A replica does not copy the files of the vault yet, a client does not move to the new primary by itself, and a
-  promotion is made by hand ([a replica](#a-replica)).
+- A replica's promotion is made by hand ([why](#a-replica)); for failover without an operator, a Raft cluster.
 - In a Raft cluster ([above](#a-cluster-of-three-raft)): adding or removing a server (a command, `cepheus cluster
   add` and `remove`, one at a time, learners first, the copy of the databases above beneath it), a single server's
-  data directory grown into a cluster, local reads, and the Cesia client following `not_leader`.
+  data directory grown into a cluster, and local reads.
 
 What is built: the Cesia client ([Cepheus from Cesia](cesia.md)), by which a Cesia program reaches a database through
 a server only, by `cepheus.Connect`, and reads locally on the server's machine; live questions on the wire

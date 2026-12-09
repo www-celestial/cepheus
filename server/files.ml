@@ -18,10 +18,11 @@ type cell = {
   disk : Disk.t;
   master : unit -> (string, string) result;
   existing : unit -> (string, string) result;  (* the master key, never made (a Raft follower's) *)
+  mutable closed : bool;  (* the server stops: never opened again *)
 }
 
 let cell ?(disk = Disk.real) ?existing ~master dir =
-  { m = Mutex.create (); vault = None; dir; disk; master; existing = Option.value existing ~default:master }
+  { m = Mutex.create (); vault = None; dir; disk; master; existing = Option.value existing ~default:master; closed = false }
 
 (* the vault, opened at its first use; [make] false: with a master key that exists, never one made (a Raft cluster's
    servers share one: a follower that lacks it must not make another) *)
@@ -29,6 +30,7 @@ let vault ?(make = true) c =
   Mutex.protect c.m (fun () ->
       match c.vault with
       | Some v -> Ok v
+      | None when c.closed -> Error "the server is stopping"
       | None -> (
         match (if make then c.master else c.existing) () with
         | Error m -> Error m
@@ -37,7 +39,14 @@ let vault ?(make = true) c =
           | Ok v -> c.vault <- Some v; Ok v
           | Error e -> Error (Vault.message e))))
 
-let close c = Mutex.protect c.m (fun () -> Option.iter Vault.close c.vault; c.vault <- None)
+let close c = Mutex.protect c.m (fun () -> Option.iter Vault.close c.vault; c.vault <- None; c.closed <- true)
+
+(* the vault if it is open, or if it is on the disk (opened then with the master key that exists, never one made);
+   None for a database that never had a file *)
+let on_disk c =
+  match Mutex.protect c.m (fun () -> c.vault) with
+  | Some v -> Some v
+  | None -> if c.disk.exists (Filename.concat c.dir "keys") then Result.to_option (vault ~make:false c) else None
 
 (* ---- the master key ---- *)
 

@@ -197,7 +197,7 @@ version before's 5.32 (search's share of the core, 0.15 MB, and less the copies 
 library's client side, 0.37 MB: `server/dune`), and a program's first call takes 21.0 ms against 22.7 (21 runs each
 alternated, THP off, Cesia cf50cea2). A release publishes the plugin beside each engine, built with it
 (`cepheus_search-TAG.cmxs`, listed in `cepheus_search-engines.txt`), and `cesia pkg` brings it with the engine and
-locks it (`plugins` of `[native]`, Cesia 1.4): without it, a program sends its Matches to the server, and reads a
+locks it (`plugins` of `[native]`, Cesia 1.3): without it, a program sends its Matches to the server, and reads a
 database with a searchable property through it. The engine carries the plugin's digest
 (BLAKE2b-256, `search_link.ml`, written by the build), and the plugin is the file beside it,
 `native/cepheus_search-TAG.cmxs`, the command's own. At the first search (`Plugin.beside`) the engine reads that file

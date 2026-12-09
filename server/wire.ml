@@ -656,6 +656,47 @@ let members (r : Codec.reader) =
   | l -> l
   | exception Codec.Short -> []
 
+(* What a server says of its place after Welcome's fields and the members (any server of this version; every older
+   decoder skips it, as it skips the members): whether it takes writes ([r_writes]: a single server, a primary, a Raft
+   leader), or not ([r_replica], [r_follower]: a Raft member that does not lead now), the address for programs where
+   writes go then ("" when it does not know), and the addresses for programs of the cluster's other servers (a client
+   given one address learns there where else to go, as etcd's client syncs its endpoints from the members) *)
+let r_writes = 0
+let r_replica = 1
+let r_follower = 2
+
+let put_place b ~members ~role ~writes_to ~peers =
+  put_members b members;
+  Codec.put_varint b role;
+  Codec.put_string b writes_to;
+  put_members b peers
+
+(* the role, where writes go and the other servers, read after a Welcome's fields; None from a server that does not
+   say them (an older one) *)
+let place (r : Codec.reader) =
+  match
+    let _ = Codec.get_string r in
+    let _ = Codec.get_string r in
+    let _ = Codec.get_varint r in
+    let _ = Codec.get_varint r in
+    let _ = Codec.get_varint r in
+    if Codec.at_end r then None
+    else begin
+      let n = Codec.get_varint r in
+      if n > 64 then raise Codec.Short;
+      for _ = 1 to n do ignore (Codec.get_string r) done;
+      if Codec.at_end r then None
+      else
+        let role = Codec.get_varint r in
+        let writes_to = Codec.get_string r in
+        let k = Codec.get_varint r in
+        if k > 64 then raise Codec.Short;
+        Some (role, writes_to, List.init k (fun _ -> Codec.get_string r))
+    end
+  with
+  | x -> x
+  | exception Codec.Short -> None
+
 let moved flags (r : Codec.reader) =
   if flags land f_error = 0 then None
   else

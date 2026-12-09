@@ -186,10 +186,18 @@ let apply_promoted role ~dir_of =
                                                       way, from the certificate's peer, each a frame of kind Msg (id 0)
    Version 3 adds Raft's messages Snap (server/raft.ml) and a copy of the databases (server/catchup.ml):
      Copy                                          -> Copy frames: Begin, File and Bytes, End (or an error)
-   A peer of version 1 is refused with the error version; one of version 2 is taken, and never sent what version 3
-   adds (a connector refused with version tries again announcing 2: an older peer, during a rolling upgrade). *)
+   Version 4 adds the vault's files for a replica (below, "the vault's files"):
+     Files      database                           -> Files (empty) (or an error), then on that connection:
+       Records  count | names                      -> Records frames: count | records (each a string), the flag more
+                                                      but on the last (or an error: missing, damaged)
+       Key      domain                             -> Key        the domain's entry, sealed (or "")
+     Erased     count | domains: a push of the primary on the replication stream, the domains its vault erased (all
+                at the stream's start, then each new one)
+   A peer of version 1 is refused with the error version; one of an older version is taken, and never sent what a
+   later version adds (a connector refused with version tries again announcing one less: an older peer, during a
+   rolling upgrade). *)
 
-let version = 3
+let version = 4
 let oldest = 2
 
 (* the version a connection announces (the tests: an older peer) *)
@@ -204,6 +212,10 @@ let k_applied = 26
 let k_raft = 27
 let k_msg = 28
 let k_copy = 29
+let k_files = 30
+let k_records = 31
+let k_key = 32
+let k_erased = 33
 let piece = 1 lsl 20
 
 (* the time a peer has for its handshake and Hello, and the stream for a frame or a beat *)
@@ -303,6 +315,7 @@ type db = {
   live : Engine.live;
   follow : Follow.t;
   sessions : Sessions.t;
+  files : Files.cell;  (* its vault *)
   mutable epochs : epochs;
   dm : Mutex.t;
   mutable senders : sender list;  (* as a primary *)
@@ -314,6 +327,11 @@ type db = {
   mutable last_error : string;
   mutable link : link option;
   mutable thread : Thread.t option;
+  (* the vault's files pulled from the primary *)
+  mutable flink : link option;  (* the connection they come by *)
+  mutable files_note : string;  (* why a file cannot be taken yet (no vault.key, another one), for cepheus status *)
+  mutable files_copied : int;  (* records taken *)
+  mutable files_skipped : int;  (* files the primary could not give (a text that is no file, damage there, erased) *)
 }
 
 type t = {
@@ -334,15 +352,16 @@ type t = {
 
 let handover_path dir = Filename.concat dir "handover"
 
-let make_db ~name ~dir ~live ~follow ~sessions =
+let make_db ~name ~dir ~live ~follow ~sessions ~files =
   let handover =
     match int_of_string_opt (String.trim (read_file (handover_path dir))) with
     | Some g -> Some g
     | None -> None
     | exception Sys_error _ -> None
   in
-  { name; dir; live; follow; sessions; epochs = load_epochs dir; dm = Mutex.create (); senders = []; connected = false;
-    connections = 0; primary_group = 0; handover; last_error = ""; link = None; thread = None }
+  { name; dir; live; follow; sessions; files; epochs = load_epochs dir; dm = Mutex.create (); senders = []; connected = false;
+    connections = 0; primary_group = 0; handover; last_error = ""; link = None; thread = None; flink = None; files_note = "";
+    files_copied = 0; files_skipped = 0 }
 
 let create cfg role dbs =
   { cfg; role; dbs; stopping = Atomic.make false; final = Atomic.make false; rm = Mutex.create (); peers_open = 0;
@@ -352,12 +371,18 @@ let is_replica t = match t.role with Replica_of _ -> true | _ -> false
 
 let peer_of (cfg : Config.t) name = List.find_opt (fun (p : Config.peer) -> p.pname = name) cfg.peers
 
+(* where programs reach the primary this server follows ("" when it is no replica) *)
+let primary_address t =
+  match t.role with
+  | Replica_of p -> ( match peer_of t.cfg p with Some x -> Config.client_address t.cfg x | None -> "")
+  | _ -> ""
+
 (* why a write is refused here: Some while the server is a replica *)
 let read_only t =
   match t.role with
   | Replica_of p ->
     Some (Printf.sprintf "this server is a replica of %s (%s): write to the primary" p
-            (match peer_of t.cfg p with Some x -> x.address | None -> "?"))
+            (match primary_address t with "" -> "?" | a -> a))
   | _ -> None
 
 (* The session table follows the groups a replica holds (G14 across a promotion: a write sent again to the promoted
@@ -381,8 +406,10 @@ let status_lines t (d : db) =
   match t.role with
   | Replica_of p ->
     [ "replica_of", p; "replica.connected", string_of_bool d.connected; "replica.primary_group", string_of_int d.primary_group;
-      "replica.handover", (match d.handover with Some g -> string_of_int g | None -> "none"); "replica.epoch", string_of_int (last_epoch d.epochs) ]
+      "replica.handover", (match d.handover with Some g -> string_of_int g | None -> "none"); "replica.epoch", string_of_int (last_epoch d.epochs);
+      "replica.files_copied", string_of_int d.files_copied; "replica.files_skipped", string_of_int d.files_skipped ]
     @ (if d.last_error = "" then [] else [ "replica.error", d.last_error ])
+    @ (if d.files_note = "" then [] else [ "replica.files", d.files_note ])
   | Primary | Promoted _ ->
     ("epoch", string_of_int (last_epoch d.epochs))
     :: List.concat_map
@@ -428,6 +455,90 @@ let frame_msg ~first ~count ~crc body len emit =
     emit ~more:(!o < len) c
   done
 
+(* ---- the vault's files (protocol 4) ----
+   A replica pulls the files its frames cite before it applies them (below, the replica's part): on a connection of
+   its own, the records its vault lacks by their names, and a domain's key sealed by the master key (which both
+   servers share, vault.key), as SeaweedFS's volume servers copy needles by their ids (Apache-2.0: design only, no
+   code taken). The primary gives them from its vault as they are on its disk, sealed and checked by their CRCs
+   (Vault.raw), never their plain bytes; the replica checks each whole under its key (Vault.copy_file). Its erasures
+   reach the replica on the stream (Erased): every domain at the stream's start, then each new one within a second. *)
+
+module Vault = Cepheus_vault.Vault
+
+(* the most names a Records asks for (a node has at most 1,024 children), and the bytes of records a frame of its
+   reply carries before the next one (a record is at most 256 KiB and a few bytes) *)
+let max_names = 4096
+
+(* the domains the primary's vault erased that the replica was not told of, pushed on its stream *)
+let push_erased (d : db) l told =
+  if l.pv >= 4 then
+    match Files.on_disk d.files with
+    | None -> ()
+    | Some v ->
+      let fresh = List.filter (fun x -> not (Hashtbl.mem told x)) (Vault.erased v) in
+      let rec go l' =
+        match l' with
+        | [] -> ()
+        | _ ->
+          let now = List.filteri (fun i _ -> i < 65_536) l' and rest = List.filteri (fun i _ -> i >= 65_536) l' in
+          let b = Buffer.create (16 + (8 * List.length now)) in
+          Codec.put_varint b (List.length now);
+          List.iter (Codec.put_varint b) now;
+          send l ~kind:k_erased b;
+          List.iter (fun x -> Hashtbl.replace told x ()) now;
+          go rest
+      in
+      go fresh
+
+(* a replica's connection for the files of database [d]: Records and Key, one after the other, until it closes *)
+let serve_files (d : db) l =
+  match Files.vault ~make:false d.files with
+  | Error m -> send_err l "unavailable" (Printf.sprintf "the vault of %s: %s" d.name m)
+  | Ok v ->
+    send l ~kind:k_files (Buffer.create 1);
+    timeouts l.fd !stream_s;
+    let rec loop () =
+      match next_frame l with
+      | k, _, r when k = k_records ->
+        let n = Codec.get_varint r in
+        if n < 1 || n > max_names then raise (Broken (Printf.sprintf "a Records of %d names" n));
+        let names = List.init n (fun _ -> let x = Codec.get_string r in if String.length x <> 32 then raise Codec.Short; x) in
+        let b = Buffer.create (piece + 65536) in
+        let count = ref 0 and body = Buffer.create (piece + 65536) in
+        let flush ~more =
+          Buffer.clear b;
+          Codec.put_varint b !count;
+          Buffer.add_buffer b body;
+          send l ~kind:k_records ~flags:(if more then Wire.f_more else 0) b;
+          Buffer.clear body;
+          count := 0
+        in
+        let rec give = function
+          | [] -> flush ~more:false
+          | name :: rest -> (
+            match Vault.raw v name with
+            | Error e ->
+              let code = match e with Vault.Missing _ -> "missing" | Vault.Damaged _ -> "damaged" | _ -> "unavailable" in
+              send_err l code (Vault.message e)
+            | Ok rc ->
+              if Buffer.length body > 0 && Buffer.length body + Bytes.length rc > piece then flush ~more:true;
+              Codec.put_varint body (Bytes.length rc);
+              Buffer.add_bytes body rc;
+              incr count;
+              give rest)
+        in
+        give names;
+        loop ()
+      | k, _, r when k = k_key ->
+        let dom = Codec.get_varint r in
+        let b = Buffer.create 128 in
+        Codec.put_string b (Option.value (Vault.entry v dom) ~default:"");
+        send l ~kind:k_key b;
+        loop ()
+      | _ -> raise (Broken "Records or Key was expected")
+    in
+    loop ()
+
 (* the stream to one replica, from [next], until it goes, the server stops, or the database is closed (then its last
    groups, and Stopped) *)
 let stream t (d : db) l ~peer ~next =
@@ -450,12 +561,15 @@ let stream t (d : db) l ~peer ~next =
   in
   let emit ~more b = send l ~kind:k_frame ~flags:(if more then Wire.f_more else 0) b in
   let last_sent = ref (Unix.gettimeofday ()) and seen = ref (-1) and cur = ref None in
+  let told = Hashtbl.create 16 and erasures_seen = ref (Unix.gettimeofday ()) in
   (try
+     push_erased d l told;
      let c = Journal.cursor Disk.real (Filename.concat e.dir "journal") e.id ~next in
      cur := Some c;
      let go = ref true in
      while !go && not s.gone do
        let fin = Atomic.get t.final in
+       if Unix.gettimeofday () -. !erasures_seen >= beat_s then (push_erased d l told; erasures_seen := Unix.gettimeofday ());
        let v = Mutex.protect d.follow.fm (fun () -> d.follow.vseq) in
        let upto = (Atomic.get e.published).group in
        if upto > !seen then begin
@@ -577,7 +691,12 @@ let serve_peer t ctx fd =
                match t.on_copy with
                | Some f -> f name l
                | None -> send_err l "invalid" "this server is not a member of a Raft cluster")
-             | _ -> send_err l "invalid" "Replicate, Epochs, Raft or Copy was expected");
+             | k, _, r when k = k_files && v >= 4 -> (
+               let db = Codec.get_string r in
+               match Array.find_opt (fun d -> d.name = db) t.dbs with
+               | None -> send_err l "unknown_database" (Printf.sprintf "no database %S on this server" db)
+               | Some d -> serve_files d l)
+             | _ -> send_err l "invalid" "Replicate, Epochs, Raft, Copy or Files was expected");
             close_link l
           end
       with Broken _ | Codec.Short -> close_link l)
@@ -666,6 +785,191 @@ let primary_id cfg (p : Config.peer) name =
         | exception (Broken m) -> Error m
         | exception Codec.Short -> Error "a bad reply")
 
+(* ---- the replica's part of the vault's files ----
+   Each frame's groups are read, before the frame goes to the writer, for the files they add: a text that is a root
+   (64 hexadecimal digits) on a property named KIND/Content (Files); the ids of such properties come from the
+   published schema at the stream's start, then from the declarations the frames carry, in their order. Each file is
+   made whole in this vault first (Vault.copy_file, the records it lacks pulled from the primary and checked under
+   their key): a fact on the replica never cites a record its vault lacks (G22), and its backups hold every file. *)
+
+(* while the vault cannot take a file (no vault.key, or another one than the primary's): said in cepheus status
+   (replica.files) and once a minute in the log, tried again every [files_retry] seconds, the frames after it waiting *)
+let files_retry = ref 2.0
+
+let files_wait t (d : db) said m =
+  d.files_note <- m;
+  let now = Unix.gettimeofday () in
+  if now -. !said >= 60. then (said := now; log "database %s: %s; trying again every %.0f s" d.name m !files_retry);
+  let t0 = Unix.gettimeofday () in
+  while (not (Atomic.get t.stopping)) && Unix.gettimeofday () -. t0 < !files_retry do Thread.delay 0.05 done;
+  if Atomic.get t.stopping then raise (Broken "the server stops")
+
+(* the replica's vault, opened with the vault.key that is there: never one made (it must be its primary's) *)
+let rec replica_vault t (d : db) said =
+  match Files.vault ~make:false d.files with
+  | Ok v -> v
+  | Error m ->
+    files_wait t d said (Printf.sprintf "the vault cannot take the primary's files yet (copy the primary's vault.key here): %s" m);
+    replica_vault t d said
+
+let drop_flink (d : db) = Option.iter close_link d.flink; d.flink <- None
+
+(* the connection the files of [d] come by, made at the first one *)
+let files_link t (d : db) (p : Config.peer) =
+  match d.flink with
+  | Some l -> l
+  | None -> (
+    match connect t.cfg p with
+    | Error m -> raise (Broken m)
+    | Ok l -> (
+      let b = Buffer.create 64 in
+      Codec.put_string b d.name;
+      match send l ~kind:k_files b; expect l k_files with
+      | Ok _ -> timeouts l.fd !stream_s; d.flink <- Some l; l
+      | Error (c, m) -> close_link l; raise (Broken (Printf.sprintf "%s: files: %s: %s" p.pname c m))
+      | exception e -> close_link l; raise e))
+
+(* the records [names] from the primary, given to [give] in their order *)
+let fetch_records l names give =
+  let b = Buffer.create (16 + (34 * List.length names)) in
+  Codec.put_varint b (List.length names);
+  List.iter (Codec.put_string b) names;
+  send l ~kind:k_records b;
+  let rec more () =
+    let k, flags, r = next_frame l in
+    if flags land Wire.f_error <> 0 then
+      match Wire.get_reply 0 flags r with
+      | Wire.Err { code = "missing"; message } -> Error (Vault.Missing message)
+      | Wire.Err { code = "damaged"; message } -> Error (Vault.Damaged message)
+      | Wire.Err e -> raise (Broken (e.code ^ ": " ^ e.message))
+      | _ -> raise (Broken "a bad error frame")
+    else if k <> k_records then raise (Broken (Printf.sprintf "a frame of kind %d where Records was expected" k))
+    else begin
+      let n = Codec.get_varint r in
+      for _ = 1 to n do give (Bytes.unsafe_of_string (Codec.get_string r)) done;
+      if flags land Wire.f_more <> 0 then more () else Ok ()
+    end
+  in
+  more ()
+
+(* a domain's entry (its key sealed by the master key, or its erasure) from the primary *)
+let fetch_key l dom =
+  let b = Buffer.create 16 in
+  Codec.put_varint b dom;
+  send l ~kind:k_key b;
+  match expect l k_key with
+  | Ok r -> ( match Codec.get_string r with "" -> Error (Vault.Missing (Printf.sprintf "the primary holds no key of owner %d" dom)) | e -> Ok e)
+  | Error (c, m) -> raise (Broken (c ^ ": " ^ m))
+
+(* the file of [root] whole in this vault. A file the primary cannot give (missing or damaged there: a text that only
+   looks like a root, a damaged pack) or whose owner it erased is skipped, counted, and the frame applied: the primary
+   could not serve it either. A broken connection breaks the stream: the frame is not applied, and pulled again. *)
+let rec pull_file t (d : db) p said root =
+  let v = replica_vault t d said in
+  match
+    let l = files_link t d p in
+    Vault.copy_file v root ~fetch:(fetch_records l) ~key:(fetch_key l)
+  with
+  | Ok n -> d.files_copied <- d.files_copied + n; d.files_note <- ""
+  | Error e -> (
+    (* a refusal may come in the middle of a reply: the connection is made again *)
+    drop_flink d;
+    match e with
+    | Vault.Invalid m ->
+      files_wait t d said (Printf.sprintf "the vault cannot take the primary's files yet (it needs the primary's vault.key): %s" m);
+      pull_file t d p said root
+    | Vault.Missing m | Vault.Damaged m ->
+      d.files_skipped <- d.files_skipped + 1;
+      log "database %s: the file %s is not copied, the primary cannot give it: %s" d.name (String.sub (Vault.hex root) 0 16) m
+    | Vault.Erased _ -> d.files_skipped <- d.files_skipped + 1
+    | Vault.Io m | Vault.Busy m -> raise (Broken ("the vault: " ^ m)))
+  | exception (Broken _ as x) -> drop_flink d; raise x
+  | exception Codec.Short -> drop_flink d; raise (Broken "a reply about files that does not decode")
+
+(* the domains the primary erased, erased here too *)
+let erase_here t (d : db) said doms =
+  let v = replica_vault t d said in
+  let mine = Vault.erased v in
+  List.iter
+    (fun x ->
+      if not (List.mem x mine) then
+        match Vault.erase v x with
+        | Ok () -> log "database %s: the files of owner %d erased, as on the primary" d.name x
+        | Error e -> raise (Broken ("the vault: " ^ Vault.message e)))
+    doms
+
+(* a text property of files' roots: KIND/Content (true in the table); a link to a file's owner, whose key seals it:
+   KIND/Owner (false) *)
+let is_content name = Filename.check_suffix name "/Content"
+let is_owner name = Filename.check_suffix name "/Owner"
+
+let content_props (v : Store.view) =
+  let h = Hashtbl.create 8 in
+  for p = Schema.first_prop to Schema.count v.schema - 1 do
+    match Schema.find v.schema p with
+    | Some x when x.typ = Value.Ttext && is_content x.name -> Hashtbl.replace h p true
+    | Some x when x.typ = Value.Tlink && is_owner x.name -> Hashtbl.replace h p false
+    | _ -> ()
+  done;
+  h
+
+let contains (b : Bytes.t) len sub =
+  let n = String.length sub in
+  let rec at i j = j >= n || (Bytes.get b (i + j) = sub.[j] && at i (j + 1)) in
+  let rec go i = i + n <= len && (at i 0 || go (i + 1)) in
+  go 0
+
+(* the roots of the files a frame's groups add, in their order, each once; [content] takes the declarations they make.
+   A file the frame erases (an Erase of the file, or of its owner: the markers of its groups, Engine.markers) is left
+   out: the primary destroyed, or is about to destroy, its owner's key, and a copy of its records would only wait here
+   for the erasure, sealed under a key the replica would hold meanwhile. One group decoded at a time; bytes that do not
+   decode end the reading (the writer refuses the frame) *)
+let frame_roots content (body : Bytes.t) len count =
+  if (not (Hashtbl.fold (fun _ c a -> a || c) content false)) && not (contains body len "/Content") then []
+  else begin
+    let r = Codec.reader body 0 len in
+    let roots = ref [] and seen = Hashtbl.create 4 and erased = Hashtbl.create 4 in
+    (try
+       for _ = 1 to count do
+         let g = Group.decode r in
+         List.iter (fun (_, x, _) -> Hashtbl.replace erased x ()) (Engine.markers g);
+         Array.iter
+           (fun (c : Group.change) ->
+             if c.p = Schema.p_name && Schema.is_prop_space c.e && Group.present c then
+               match c.v with
+               | Value.Text n when is_content n -> Hashtbl.replace content c.e true
+               | Value.Text n when is_owner n -> Hashtbl.replace content c.e false
+               | _ -> ())
+           g.changes;
+         let added (c : Group.change) = c.kind = Group.Added || c.kind = Group.Now_asserted in
+         let mine = ref [] in
+         Array.iter
+           (fun (c : Group.change) ->
+             if added c && Hashtbl.find_opt content c.p = Some true then
+               match c.v with
+               | Value.Text h -> (
+                 match Vault.of_hex h with
+                 | Some root when not (Hashtbl.mem seen root) -> Hashtbl.replace seen root (); mine := (root, c.e) :: !mine
+                 | _ -> ())
+               | _ -> ())
+           g.changes;
+         if !mine <> [] then begin
+           (* each file's owner, as the same group gives it *)
+           let owner = Hashtbl.create 4 in
+           Array.iter
+             (fun (c : Group.change) ->
+               if added c && Hashtbl.find_opt content c.p = Some false then
+                 match c.v with Value.Link o -> Hashtbl.replace owner c.e o | _ -> ())
+             g.changes;
+           List.iter (fun (root, f) -> roots := (root, f, Hashtbl.find_opt owner f) :: !roots) !mine
+         end
+       done
+     with Codec.Short | Invalid_argument _ -> ());
+    List.rev !roots
+    |> List.filter_map (fun (root, f, o) ->
+           if Hashtbl.mem erased f || (match o with Some o -> Hashtbl.mem erased o | None -> false) then None else Some root)
+  end
+
 (* the frames in flight: given to the writer, not yet durable here *)
 type flight = {
   fm : Mutex.t;
@@ -679,8 +983,10 @@ type flight = {
 let window = ref (64 lsl 20)
 
 (* one stream from the primary, until it breaks *)
-let receive t d l =
+let receive t d l p =
   let fl = { fm = Mutex.create (); fc = Condition.create (); ac = Condition.create (); q = Queue.create (); bytes = 0; failed = None } in
+  (* the vault's files (protocol 4): the properties of roots as the frames before this stream left them *)
+  let content = content_props (Atomic.get d.live.e.published) and said = ref neg_infinity in
   let durable () = (Atomic.get d.live.e.published).group in
   let ack g = let b = Buffer.create 16 in Codec.put_varint b g; (try send l ~kind:k_applied b with Broken _ -> ()) in
   let ender = ref false in
@@ -735,6 +1041,8 @@ let receive t d l =
           done;
           if !o <> len then raise (Broken "a frame shorter than it said");
           if Crc32c.bytes body 0 len <> crc then raise (Broken (Printf.sprintf "the frame of group %d does not check (CRC)" first));
+          (* the files its groups cite, whole in the vault before the frame is applied *)
+          if l.pv >= 4 then List.iter (pull_file t d p said) (frame_roots content body len count);
           (* the window: at most [window] bytes in flight, but always one frame *)
           Mutex.protect fl.fm (fun () ->
               while fl.bytes > 0 && fl.bytes + len > !window && fl.failed = None do Condition.wait fl.fc fl.fm done);
@@ -743,6 +1051,10 @@ let receive t d l =
           Mutex.protect fl.fm (fun () -> Queue.push (req, len) fl.q; fl.bytes <- fl.bytes + len; Condition.signal fl.ac);
           if not (Engine.submit d.live (Engine.Apply (req, { first; count; body; len }))) then Engine.deliver req (Error Engine.Closed)
         | k, _, r when k = k_beat -> d.primary_group <- Codec.get_varint r; ack (durable ())
+        | k, _, r when k = k_erased ->
+          let n = Codec.get_varint r in
+          if n < 0 || n > 65_536 then raise Codec.Short;
+          erase_here t d said (List.init n (fun _ -> Codec.get_varint r))
         | k, _, r when k = k_stopped ->
           let g = Codec.get_varint r in
           d.primary_group <- g;
@@ -772,7 +1084,7 @@ let receive t d l =
 
 (* the follower of one database: connects, streams, and connects again after a pause that grows (0.1 s to 5 s) *)
 let follow_loop t d (p : Config.peer) () =
-  let pause = ref 0.1 and said = ref "" in
+  let pause = ref 0.1 and said = ref "" and said_v3 = ref false in
   let note m =
     d.last_error <- m;
     if m <> !said then (said := m; log "database %s: following %s: %s" d.name p.pname m)
@@ -809,7 +1121,11 @@ let follow_loop t d (p : Config.peer) () =
            said := "";
            d.last_error <- "";
            pause := 0.1;
-           let r = receive t d l in
+           if l.pv < 4 && !said_v3 = false then begin
+             said_v3 := true;
+             log "database %s: %s speaks peer protocol %d: the vault's files are not copied (upgrade it)" d.name p.pname l.pv
+           end;
+           let r = receive t d l p in
            Mutex.protect d.dm (fun () -> d.link <- None; d.connected <- false);
            match r with Ok () -> () | Error m -> note m))));
     if not (Atomic.get t.stopping) then begin
@@ -829,8 +1145,8 @@ let start_followers t =
 
 let stop_followers t =
   Atomic.set t.stopping true;
-  Array.iter (fun d -> Option.iter shut (Mutex.protect d.dm (fun () -> d.link))) t.dbs;
-  Array.iter (fun d -> Option.iter Thread.join d.thread; d.thread <- None) t.dbs
+  Array.iter (fun d -> Option.iter shut (Mutex.protect d.dm (fun () -> d.link)); Option.iter shut d.flink) t.dbs;
+  Array.iter (fun d -> Option.iter Thread.join d.thread; d.thread <- None; drop_flink d) t.dbs
 
 (* ---- promotion ---- *)
 
