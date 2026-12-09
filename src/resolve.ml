@@ -21,7 +21,7 @@ let invalid fmt = Printf.ksprintf (fun s -> fail (Invalid s)) fmt
 
 (* What a schema thing is, from its facts in v: a property (a name and a type, the kind its links name, the property
    it is ordered within), a rule (a name and a definition), or nothing yet. *)
-type thing = Prop of Schema.prop * Schema.link option * int option * Lang.lang option | Rule of string * string | Nothing
+type thing = Prop of Schema.prop * Schema.link option * int option * Lang.lang option * Schema.state | Rule of string * string | Nothing
 
 (* p2 cepheus/within p1, checked on the facts of both property things (p1 may be declared in the same group): both
    one-valued, of one kind, p2 an inline value, whose words keep the order of its values *)
@@ -42,11 +42,13 @@ let within_check (v : Store.view) (d2 : Schema.prop) p2 p1 =
     | _ -> Error (Printf.sprintf "%s: cepheus/within names #%d, which is not a property" d2.name p1)
 
 let read_thing (v : Store.view) p =
-  let one q = let r = ref None in Store.iter_values v p q (fun w -> r := Some w); !r in
+  let one2 x q = let r = ref None in Store.iter_values v x q (fun w -> r := Some w); !r in
+  let one q = one2 p q in
   let has_link () = Store.has_value v p Schema.p_to || Store.has_value v p Schema.p_delete in
   let has_within () = Store.has_value v p Schema.p_within in
   let has_search () = Store.has_value v p Schema.p_search in
   let has_keep () = Store.has_value v p Schema.p_keep in
+  let has_change () = Store.has_value v p Schema.p_was || Store.has_value v p Schema.p_migration in
   match one Schema.p_name, one Schema.p_type, one Schema.p_rule with
   | Some nw, Some tw, None -> (
     match Value.of_code tw with
@@ -86,14 +88,32 @@ let read_thing (v : Store.view) p =
         | Some w when w < 1 -> Error (Printf.sprintf "%s: cepheus/keep is a number of days, 1 or more, not %d" d.name w)
         | _ -> Ok ()
       in
-      match link, search, keep with
-      | Error m, _, _ | _, Error m, _ | _, _, Error m -> Error m
-      | Ok l, Ok s, Ok () -> (
+      (* a change under way (Migrate): a fill's source and stamp are properties, the stamp an int of one value of the
+         database's *)
+      let state =
+        match one Schema.p_migration with
+        | None -> Ok Schema.Live
+        | Some tw -> (
+          let t = Store.text v tw in
+          let is_prop q = Store.has_value v q Schema.p_type && not (Store.has_value v q Schema.p_rule) in
+          match Schema.state_of_text t with
+          | None -> Error (Printf.sprintf "%s: cepheus/migration says %S, which is no state of a change" d.name t)
+          | Some (Schema.Fill { from; stamp }) when from = p || stamp = p || from = stamp || not (is_prop from) || not (is_prop stamp) ->
+            Error (Printf.sprintf "%s: cepheus/migration %S names no property to fill from, or no stamp" d.name t)
+          | Some (Schema.Fill { stamp; _ } as st) -> (
+            match one2 stamp Schema.p_type, one2 stamp Schema.p_many with
+            | Some c, m when c = Value.code Value.Tint && (match m with Some w -> w = 0 | None -> true) -> Ok st
+            | _ -> Error (Printf.sprintf "%s: the stamp of its fill, #%d, is no int of one value" d.name stamp))
+          | Some st -> Ok st)
+      in
+      match link, search, keep, state with
+      | Error m, _, _, _ | _, Error m, _, _ | _, _, Error m, _ | _, _, _, Error m -> Error m
+      | Ok l, Ok s, Ok (), Ok st -> (
         match one Schema.p_within with
-        | None -> Ok (Prop (d, l, None, s))
-        | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1, s)) | Error m -> Error m))))
+        | None -> Ok (Prop (d, l, None, s, st))
+        | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1, s, st)) | Error m -> Error m))))
   | Some nw, None, Some rw ->
-    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () || has_keep () then
+    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () || has_keep () || has_change () then
       Error (Printf.sprintf "rule %d takes a name and a definition only" p)
     else Ok (Rule (Store.text v nw, Store.text v rw))
   | None, None, None ->
@@ -103,14 +123,18 @@ let read_thing (v : Store.view) p =
     else if has_within () then Error (Printf.sprintf "property %d keeps cepheus/within without a name and a type" p)
     else if has_search () then Error (Printf.sprintf "property %d keeps cepheus/search without a name and a type" p)
     else if has_keep () then Error (Printf.sprintf "property %d keeps cepheus/keep without a name and a type" p)
+    else if has_change () then Error (Printf.sprintf "property %d keeps cepheus/was or cepheus/migration without a name and a type" p)
     else Ok Nothing
   | _, _, Some _ -> Error (Printf.sprintf "rule %d needs a name and a definition, and no type" p)
   | _ -> Error (Printf.sprintf "property %d needs both a name and a type" p)
 
 let install_thing schema p = function
-  | Ok (Prop (d, l, w, s)) -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p (Some d)) p l) p None) p w) p s
-  | Ok (Rule (n, t)) -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p (Some (n, t))) p None) p None
-  | Ok Nothing | Error _ -> Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p None) p None) p None
+  | Ok (Prop (d, l, w, s, st)) ->
+    Schema.set_state (Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p (Some d)) p l) p None) p w) p s) p st
+  | Ok (Rule (n, t)) ->
+    Schema.set_state (Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p (Some (n, t))) p None) p None) p Schema.Live
+  | Ok Nothing | Error _ ->
+    Schema.set_state (Schema.set_search (Schema.set_within (Schema.set_rule (Schema.set_link (Schema.set schema p None) p None) p None) p None) p None) p Schema.Live
 
 (* a property thing's facts changed: its schema entry read again; a pair declared, undeclared or changed has the
    delta's entries of its things made again (Store.pairs_reset) *)
@@ -141,6 +165,11 @@ let is_kind (v : Store.view) (ix : Schema.index) x k =
 
 (* the name of a link property, the kind of its things: invoice/Client, invoice *)
 let prop_name (v : Store.view) p = match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p
+
+(* ---- changes of the schema (Migrate) ---- *)
+
+let older = Schema.older
+let retired_message (v : Store.view) p = Schema.retired_message v.schema p
 
 (* Applies one change (the state its kind leaves) and keeps the schema in step. No word is kept for "absent": every
    int is a value's word (min_int is the smallest Int, Date or Money), so a value not in the view is the None of
@@ -240,6 +269,9 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
       invalid "thing numbers end at %d: this group would make #%d" Schema.last_thing (!next - 1);
     let id x = if x < 0 then Hashtbl.find temps x else x in
     let first_new = v0.next_e and count_new = !next - v0.next_e in
+    (* the sweep's group (Migrate.sweep): retractions of retired properties' facts, nothing else *)
+    let sweeping = String.starts_with ~prefix:Schema.sweep_why why in
+    if sweeping && List.exists (function Retract _ -> false | _ -> true) ops then invalid "a sweep's group holds retractions only";
     (* Expect: against the state before the group *)
     List.iter
       (function
@@ -291,6 +323,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
     in
     let add e p x =
       let d = desc !v p in
+      if Schema.retired !v.schema p then invalid "%s" (retired_message !v p);
       check_thing e p;
       if not (Value.has_type d.typ x) then invalid "%s is not a %s (property %s)" (Value.to_string x) (Value.typ_name d.typ) d.name;
       (match x with
@@ -356,6 +389,10 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         | Retract (e, p, x) ->
           let e = id e and x = (match x with Value.Link t -> Value.Link (id t) | x -> x) in
           let d = desc !v p in
+          (* a retired property's facts leave by the sweep's groups alone (Migrate.sweep): a program that retracts one
+             meant to change a value the database now keeps elsewhere *)
+          if Schema.retired !v.schema p <> sweeping then
+            invalid "%s" (if sweeping then Printf.sprintf "a sweep retracts the facts of retired properties only, not of %s" d.name else retired_message !v p);
           check_thing e p;
           if not (Value.has_type d.typ x) then invalid "%s is not a %s (property %s)" (Value.to_string x) (Value.typ_name d.typ) d.name;
           assert_retract e p x
@@ -456,6 +493,26 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
             | _ -> ())
         out
     end;
+    (* a fill under way (Migrate, gh-ost's and pgroll's online copy): each thing whose facts of a fill's source this
+       group changed has its stamp set to the group's number and its values of the new property retracted, in this
+       group. A filler's group made from a read before it expects the stamp it read, and is refused; so no value of
+       the new property is older than its source's, and the things left to convert are those with a stamp. *)
+    if Schema.has_fills !v.schema then begin
+      let hit = Hashtbl.create 8 and order = ref [] in
+      Out.iter_newest
+        (fun (c : Group.change) ->
+          match Schema.fill_of !v.schema c.p with
+          | Some (q, st) when not (Hashtbl.mem hit (c.e, q)) -> Hashtbl.add hit (c.e, q) (); order := (c.e, q, st) :: !order
+          | _ -> ())
+        out;
+      List.iter
+        (fun (e, q, st) ->
+          let d = desc !v q and ws = ref [] in
+          Store.iter_values_st !v e q (fun w s -> if s = 1 then ws := w :: !ws);
+          List.iter (fun w -> assert_word false e q (Store.value !v d.typ w) !v w) (List.rev !ws);
+          add e st (Value.Int n))
+        !order
+    end;
     let changes = Out.changes out in
     (* the schema things this group touched: properties checked below, rules here, before they run *)
     let touched = Hashtbl.create 2 in
@@ -465,7 +522,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         match read_thing !v p, Schema.find v0.schema p, Schema.rule v0.schema p with
         | Error m, _, _ -> invalid "%s" m
         | Ok (Rule _), Some a, _ -> invalid "%s is a property: it never becomes a rule" a.name
-        | Ok (Prop (d, _, _, _)), _, Some _ -> invalid "a rule never becomes a property (%s)" d.name
+        | Ok (Prop (d, _, _, _, _)), _, Some _ -> invalid "a rule never becomes a property (%s)" d.name
         | _ -> ())
       touched;
     if Schema.rules_key !v.schema <> Schema.rules_key v0.schema || Hashtbl.length touched > 0 then begin
@@ -477,6 +534,23 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
             | Ok r -> (match Rules.check !v r with Error m -> invalid "%s" m | Ok () -> r))
           (Schema.rules !v.schema)
       in
+      (* a property in a change (Migrate) is named by no rule: a retired one holds no new value, a fill's are the
+         filler's *)
+      if Schema.has_fills !v.schema || Schema.has_retired !v.schema then
+        List.iter
+          (fun (r : Rules.t) ->
+            let head = match r.head with Rules.Give h when h.p >= 0 -> [ (if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p) ] | _ -> [] in
+            List.iter
+              (fun p ->
+                if p >= 0 then
+                  match Schema.state !v.schema p with
+                  | Schema.Retired _ -> invalid "rule %s: %s" r.name (retired_message !v p)
+                  | Schema.Fill _ -> invalid "rule %s names %s, which a change of the schema fills" r.name (prop_name !v p)
+                  | Schema.Live ->
+                    if Schema.is_stamp !v.schema p || Schema.fill_of !v.schema p <> None then
+                      invalid "rule %s names %s, which a change of the schema is converting" r.name (prop_name !v p))
+              (head @ List.map (fun (q : Query.pattern) -> if q.p < 0 then -1 else Rules.base_prop q.p) r.where))
+          rules;
       (* a link that names a kind is written only: its things are checked at the write that gives it *)
       List.iter
         (fun (r : Rules.t) ->
@@ -544,6 +618,19 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
             | _ -> ())
           | _ -> ())
       changes;
+    (* a fill that ends (Migrate's switch): only once no thing waits for its conversion, none with a stamp; a group
+       written meanwhile gave one, and the filler converts it first *)
+    Hashtbl.iter
+      (fun p () ->
+        match Schema.state v0.schema p, Schema.state v.schema p with
+        | _, Schema.Fill { from; _ } when (match Schema.fill_of v.schema from with Some (q, _) -> q <> p | None -> true)
+                                          || List.exists (fun (q, st) -> q <> p && (match st with Schema.Fill f -> f.from = from | _ -> false)) (Schema.fills_list v.schema) ->
+          fail (Conflict (Printf.sprintf "%s: another change of %s is under way" (prop_name v p) (prop_name v from)))
+        | Schema.Fill _, Schema.Fill _ -> ()
+        | Schema.Fill { stamp; _ }, _ when Store.count_prop v stamp > 0 ->
+          fail (Conflict (Printf.sprintf "the fill of %s is not done: %d things changed since their conversion" (prop_name v0 p) (Store.count_prop v stamp)))
+        | _ -> ())
+      touched;
     (* schema rules for the property things this group touched *)
     Hashtbl.iter
       (fun p () ->
@@ -1220,6 +1307,36 @@ let empty =
 (* The property ids for these names on [v], and the operations that declare the missing ones (each with an Expect
    that its id is still free, so that a declaration that lost a race for an id is refused and made again); Error for
    a name declared already with another type, cardinality or unique flag. *)
+(* What became of a name no property has now, if one had it (cepheus/was): a program that declares it has a schema
+   older than the database's, and is told so rather than given a new, empty property. *)
+let was_message (v : Store.view) n =
+  match Store.word v (Value.Text n) with
+  | None -> None
+  | Some w -> (
+    let r = ref None in
+    Store.iter_things v Schema.p_was w (fun x -> if !r = None then r := Some x);
+    match !r with
+    | None -> None
+    | Some x -> (
+      match Schema.state v.schema x with
+      | Schema.Retired _ -> Some (retired_message v x)
+      | _ -> Some (Printf.sprintf "%s was renamed %s (a change of the schema): %s" n (prop_name v x) older)))
+
+(* A name declared with another type than the property's: what a program is told, the change that made it when one did *)
+let other_kind (v : Store.view) (d : Schema.prop) =
+  let was =
+    match Store.word v (Value.Text d.name) with
+    | None -> None
+    | Some w ->
+      let r = ref None in
+      Store.iter_things v Schema.p_was w (fun x ->
+          match Schema.state v.schema x, Schema.find v.schema x with
+          | Schema.Retired (Some _), Some a when !r = None && a.typ = d.typ && a.many = d.many -> r := Some x
+          | _ -> ());
+      !r
+  in
+  match was with Some x -> retired_message v x | None -> d.name ^ " is declared already as another kind of property"
+
 let declare (v : Store.view) (props : Schema.prop list) =
   let next = ref Schema.first_prop in
   let free () =
@@ -1234,9 +1351,9 @@ let declare (v : Store.view) (props : Schema.prop list) =
       match Schema.by_name v.schema d.name with
       | Some p ->
         let cur = Option.get (Schema.find v.schema p) in
-        if cur.typ <> d.typ || cur.many <> d.many || cur.unique <> d.unique then
-          bad := Some (Printf.sprintf "%s is declared already as another kind of property" d.name);
+        if (cur.typ <> d.typ || cur.many <> d.many || cur.unique <> d.unique) && !bad = None then bad := Some (other_kind v d);
         ids := p :: !ids
+      | None when was_message v d.name <> None -> if !bad = None then bad := was_message v d.name
       | None ->
         let p = free () in
         ids := p :: !ids;

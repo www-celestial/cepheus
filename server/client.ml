@@ -579,7 +579,8 @@ let local_view c db =
 
 let facts_of (v : Store.view) thing =
   let l = ref [] in
-  Store.iter_facts v thing (fun p w -> match Schema.find v.schema p with Some d -> l := (p, Store.value v d.typ w) :: !l | None -> ());
+  Store.iter_facts v thing (fun p w ->
+      match Schema.find v.schema p with Some d when not (Schema.retired v.schema p) -> l := (p, Store.value v d.typ w) :: !l | _ -> ());
   List.rev !l
 
 (* [attempt ()] again on a new connection after a broken one (the server stopped, restarted, or closed an idle
@@ -802,15 +803,52 @@ let keep_of c db p =
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Int d when q = Schema.p_keep -> Some d | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
+(* The schema of a database read at the server: the facts of its schema things (Migrate.schema_props, a Find each),
+   made a view that holds them (Migrate.mirror). [Ok None] when no property ever changed (no cepheus/was) and [only]
+   asks for that case alone, or the server knows no change of the schema (an older one). *)
+let schema_mirror ?(only = false) c db =
+  let read sp =
+    match find c db { Query.vars = 2; where = [ { e = Var 0; p = sp; v = Var 1 } ]; ranges = [] } with
+    | Ok (_, rows) -> Ok (List.filter_map (fun r -> match r with [| Value.Link e; x |] -> Some (e, sp, x) | _ -> None) rows)
+    | Error e -> Error e
+  in
+  match read Schema.p_was with
+  | Error _ -> Ok None
+  | Ok [] when only -> Ok None
+  | Ok was -> (
+    let rec all acc = function
+      | [] -> Ok acc
+      | sp :: rest when sp = Schema.p_was -> all acc rest
+      | sp :: rest -> (match read sp with Ok l -> all (l @ acc) rest | Error e -> Error e)
+    in
+    match all was Migrate.schema_props with
+    | Error e -> Error e
+    | Ok facts -> (match Migrate.mirror facts with Ok v -> Ok (Some v) | Error f -> Error { code = f.code; message = f.message }))
+
 (* the properties' ids for these names, declaring the missing ones in one write (as Cepheus.declare): the schema is
    read with Open again, and a declaration that lost a race for an id is made again without the ids it tried. Open
    lists the properties only: an id held by a rule (a schema thing too) is found by that conflict, and skipped.
    [links]: (name, link) of link properties that name a kind, declared in the same write (Resolve.link_ops); the kind
    an existing one names is read from its facts. *)
+(* a name renamed, dropped or given another type by a change of the schema: what became of it, from the schema's
+   history (Resolve.declare on its mirror), rather than a new, empty property; read only when a name is new to the
+   database or declared otherwise *)
+let history c db (props : Schema.prop list) =
+  if not (List.exists (fun (d : Schema.prop) -> match prop db d.name with None -> true | Some p -> List.assoc p db.props <> d) props) then None
+  else
+    match schema_mirror ~only:true c db with
+    | Ok (Some v) -> (match Resolve.declare v props with Error m -> Some m | Ok _ -> None)
+    | _ -> None
+
 let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) c name (props : Schema.prop list) =
   match open_db ~local:false c name with
   | Error e -> Error e
-  | Ok db ->
+  | Ok db -> (
+    match if avoid = [] then history c db props else None with
+    | Some m -> Error { code = "invalid"; message = m }
+    | None -> declared ~avoid ~links ~withins ~searches ~keeps c name db props)
+
+and declared ~avoid ~links ~withins ~searches ~keeps c name db (props : Schema.prop list) =
     let used = avoid @ List.map fst db.props in
     let next = ref Schema.first_prop and ops = ref [] and ids = ref [] and bad = ref None in
     let free () =

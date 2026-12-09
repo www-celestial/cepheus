@@ -128,7 +128,11 @@ let max_optional_var = Sys.int_size - 1
 
 let less_of = function Less (x, y) -> Some (x, y, true) | Less_or_equal (x, y) -> Some (x, y, false) | _ -> None
 
-let typ_of (v : Store.view) p = match Schema.find v.schema p with Some d -> d | None -> bad "no property %d" p
+let typ_of (v : Store.view) p =
+  match Schema.find v.schema p with
+  | Some _ when Schema.retired v.schema p -> bad "%s" (Schema.retired_message v.schema p)
+  | Some d -> d
+  | None -> bad "no property %d" p
 
 (* the type of every variable, from every pattern where it is *)
 let types (v : Store.view) nvars items =

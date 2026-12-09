@@ -209,6 +209,55 @@ val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int
     cut at words, that holds the most words the query matches in the language ([Lang.of_name "en"]), and their byte
     spans in it, from its start. Raises [Search_hook.Unavailable] when the search's plugin did not load. *)
 
+(** {2 Changing the schema: rename, migrate, drop, alter}
+
+    The shape of the data changes while the database serves, each change idempotent: it does what the state it finds
+    needs, nothing once it is done, so a program gives its changes at each start and the first to run does them
+    ([docs/book/changes.md]). A change of type is filled in groups while writes go on; a second program that starts
+    the same change waits for it ([Migrate.lease] seconds without a group, and it takes it over: the first was
+    killed). A program whose schema is older gets a clear error ({!Invalid}): its declaration of a name renamed,
+    dropped or given another type is refused, saying what became of it; a write of a retired property is refused; a
+    question that names one is refused; {!get} leaves it out. *)
+
+type change =
+  | Rename of string * string
+      (** [Rename ("client/name", "client/full_name")]: one group; the property keeps its id and its facts, a program
+          that resolved it before reads and writes it still. The old name stays the property's (cepheus/was): no
+          other property ever takes it. The kind (the name before ['/']) changes only when no link names it and the
+          property is in no pair. Done when a property has the new name and had the old; nothing when neither is. *)
+  | Migrate of prop * (value -> value option)
+      (** [Migrate (prop "client/age" Tint, f)]: the property of that name becomes this declaration (its type, its
+          cardinality, its unique flag), each of its values made by [f] ([None]: no value). A new property
+          ("client/age~new") is filled in groups of [Migrate.batch] things while writes go on (a write of the old
+          one meanwhile sets the thing's stamp, and the thing is converted again); the old one and the new are both
+          readable until the switch, one group: the new property takes the name, the old one is retired (its facts
+          retracted by the sweep, kept in the history). A link, a search and a retention of the old property carry
+          to the new one when its type takes them. Refused while a rule names the property, or a property is
+          ordered within it. Only the unique flag differs: one group, checked by the writer. A function that raises,
+          gives a value of another type, two values to a property of one, or a taken unique value stops the change
+          with {!Invalid} or {!Not_unique}: the fill stays, and a [migrate] with a mended function goes on from where
+          it stopped. *)
+  | Drop of string
+      (** [Drop "client/fax"]: one group: the property is retired at once (no write gives it a value, no question
+          names it, {!get} leaves it out; its name stays its own), then its facts are retracted by the sweep, in
+          groups: they stay in the history, as every retraction's. A thing a link with [Refuse] would lose (a dropped
+          property was its last fact of its kind) keeps them. Refused while a rule names it, or a property is ordered
+          within it. *)
+  | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
+      (** The property becomes, in one group: unique or not; a link to the things of a kind with an [on_delete] (the
+          writer checks every value), or to any thing; ordered within another property, by name (the pairs are
+          made again at the next merges), or within none; searchable in a language, or not. *)
+
+val migrate : db -> change list -> (unit, error) result
+(** Each change in order, to its end, then the sweep ({!sweep}). *)
+
+val source : db -> Migrate.source
+(** Where {!Migrate.run} and {!Migrate.start} read and write the database: for the tests and tools. *)
+
+val sweep : db -> (int, error) result
+(** The facts of the retired properties retracted, in groups of at most 1000 (by 0, why ["cepheus: sweep NAME"]): the
+    number retracted. A server sweeps on its own. *)
+
 (** {1 Rules}
 
     A rule derives facts from facts: for every answer of its body (a question's patterns and ranges), the fact of its
@@ -512,6 +561,7 @@ module Pack = Pack
 module Pages = Pages
 module Histogram = Histogram
 module Journal = Journal
+module Migrate = Migrate
 module Pool = Pool
 module Writers = Writers
 module Query = Query

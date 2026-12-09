@@ -41,6 +41,29 @@ let of_resolve = function
   | Resolve.Invalid m -> Invalid m
   | Resolve.Not_unique m -> Not_unique m
 
+(* errors as a change of the schema (Migrate) says them, by their codes as the server's: both ways *)
+let to_failure e : Migrate.failure =
+  match e with
+  | Conflict m -> { code = "conflict"; message = m }
+  | Invalid m -> { code = "invalid"; message = m }
+  | Not_unique m -> { code = "unique"; message = m }
+  | Damaged m -> { code = "damaged"; message = m }
+  | Io m -> { code = "io"; message = m }
+  | Busy m -> { code = "busy"; message = m }
+  | Closed -> { code = "closed"; message = "the database is closed" }
+  | Timeout m -> { code = "timeout"; message = m }
+
+let of_failure ({ code; message } : Migrate.failure) =
+  match code with
+  | "conflict" -> Conflict message
+  | "unique" -> Not_unique message
+  | "damaged" -> Damaged message
+  | "io" -> Io message
+  | "busy" -> Busy message
+  | "closed" -> Closed
+  | "timeout" -> Timeout message
+  | _ -> Invalid message
+
 type receipt = { group : int; things : (int * int) list }
 
 type t = {
@@ -1836,6 +1859,19 @@ let retention (v : Store.view) =
       if !days < max_int then out := (k, !days) :: !out)
     ix.kinds;
   List.rev !out
+
+(* ---- The sweep: the facts of the retired properties (a change of the schema, Migrate) retracted, in groups that
+   the writer resolves as any (who: 0, why: "cepheus: sweep NAME", which alone retracts them); they stay in the history. A server runs it every
+   ten seconds when some retired property holds facts; Cepheus.migrate at the end of its changes. ---- *)
+let sweep l =
+  let t = l.e in
+  match
+    Migrate.sweep ~view:(fun () -> Atomic.get t.published) ~write:(fun ~why ops -> match write l ops 0 why with Ok _ -> Ok () | Error e -> Error (to_failure e))
+  with
+  | Ok n -> Ok n
+  | Error f -> Error (of_failure f)
+  | exception Journal.Damaged m -> Error (Damaged m)
+  | exception Disk.Io m -> Error (Io m)
 
 let expire_batch = 1000
 

@@ -546,7 +546,7 @@ let get_thing ctx d (k : kind) thing =
           Store.iter_facts v (Query.rep v thing) (fun p w ->
               if p < ns then begin
                 let i = Array.unsafe_get slot p in
-                if i >= 0 then f i (of_word v (Array.unsafe_get typs i) w)
+                if i >= 0 && not (Schema.retired v.schema p) then f i (of_word v (Array.unsafe_get typs i) w)
               end))
     with Pages.Unreadable m -> refuse "damaged" "%s" m)
   | None -> (

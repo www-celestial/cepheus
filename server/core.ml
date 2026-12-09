@@ -433,7 +433,7 @@ let get c ~id ~kind d thing =
   let each g =
     Store.iter_facts v thing (fun p w ->
         match Schema.find v.schema p with
-        | Some dsc when (match t with None -> true | Some t -> bit t p 1) -> g p dsc.typ w
+        | Some dsc when (match t with None -> true | Some t -> bit t p 1) && not (Schema.retired v.schema p) -> g p dsc.typ w
         | _ -> ())
   in
   each (fun p typ w -> incr n; Codec.put_varint f p; put_word f v typ w);

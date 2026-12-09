@@ -951,7 +951,7 @@ let serve (cfg : Config.t) =
           let stamp = ref (file_stamp tokens_file) in
           let failed = Atomic.make None in
           let ticking = Atomic.make true in
-          let ticks = ref 0 and expire_every = 3600 in
+          let ticks = ref 0 and expire_every = 3600 and sweeping = Atomic.make false in
           let ticker () =
             while Atomic.get ticking do
               Thread.delay 1.0;
@@ -989,6 +989,31 @@ let serve (cfg : Config.t) =
                              | Error e -> log "database %s: the retention: %s" d.core.name (Engine.message e))
                          dbs)
                      ());
+              (* every ten seconds, the facts of the properties a change of the schema retired (Migrate: dropped, or
+                 the old one of a change of type) retracted (Engine.sweep), in a thread of its own, one at a time *)
+              if !ticks mod 10 = 0 && not (Atomic.get sweeping) then begin
+                let todo =
+                  List.filter
+                    (fun d -> ((not !(d.replica)) || d.live.raft) && Migrate.sweepable (Atomic.get d.live.e.published))
+                    (Array.to_list dbs)
+                in
+                if todo <> [] then begin
+                  Atomic.set sweeping true;
+                  ignore
+                    (Thread.create
+                       (fun () ->
+                         List.iter
+                           (fun d ->
+                             match Engine.sweep d.live with
+                             | Ok 0 -> ()
+                             | Ok n -> log "database %s: %d facts of retired properties retracted" d.core.name n
+                             | Error e when Engine.is_not_leader e -> ()
+                             | Error e -> log "database %s: the sweep: %s" d.core.name (Engine.message e))
+                           todo;
+                         Atomic.set sweeping false)
+                       ())
+                end
+              end;
               Array.iter
                 (fun d -> match d.live.e.stopped with
                    | Some e when Atomic.get failed = None ->

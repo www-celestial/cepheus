@@ -17,6 +17,8 @@ let p_within = 9
 let p_search = 10
 let p_erase = 11
 let p_keep = 12
+let p_was = 13
+let p_migration = 14
 let first_prop = 16
 let first_thing = 65536
 let last_thing = (1 lsl 31) - 1
@@ -34,7 +36,9 @@ let system =
      Some { name = "cepheus/within"; typ = Value.Tlink; many = false; unique = false };
      Some { name = "cepheus/search"; typ = Value.Ttext; many = false; unique = false };
      Some { name = "cepheus/erase"; typ = Value.Ttext; many = true; unique = false };
-     Some { name = "cepheus/keep"; typ = Value.Tint; many = false; unique = false } |]
+     Some { name = "cepheus/keep"; typ = Value.Tint; many = false; unique = false };
+     Some { name = "cepheus/was"; typ = Value.Ttext; many = true; unique = false };
+     Some { name = "cepheus/migration"; typ = Value.Ttext; many = false; unique = false } |]
 
 (* ---- links that name a kind: Link(to = "client") ----
    A property's kind is its name before its first '/' (the whole name without one): client/City is of the kind
@@ -64,6 +68,27 @@ type index = {
   linkers : (int * on_delete) array array;  (* by kind: the link properties that name it, by id *)
 }
 
+(* ---- a property in a change of the schema (Migrate): its fact cepheus/migration ----
+   A property being filled from another (Migrate, its fill under way): [Fill { from; stamp }], with the property whose
+   facts mark the things changed since their conversion. A retired property (dropped, or the old one of a Migrate):
+   [Retired successor], the property that took its name and its values (None: dropped); it keeps a name of its own
+   ("N~id"), takes no new value, and loses its facts as the sweep retracts them (Migrate.sweep). The text of the fact:
+   "fill FROM STAMP HOLDER UNTIL CURSOR", "dropped" or "migrated Q", the last two followed by " left" once the sweep
+   left the facts a link refuses to lose. *)
+
+type state = Live | Fill of { from : int; stamp : int } | Retired of int option
+
+let state_of_text t =
+  let num s = match int_of_string_opt s with Some n when n >= 0 -> Some n | _ -> None in
+  match String.split_on_char ' ' t with
+  | [ "fill"; f; s; h; u; c ] -> (
+    match num f, num s, int_of_string_opt u, int_of_string_opt c with
+    | Some from, Some stamp, Some _, Some _ when h <> "" -> Some (Fill { from; stamp })
+    | _ -> None)
+  | [ "dropped" ] | [ "dropped"; "left" ] -> Some (Retired None)
+  | [ "migrated"; q ] | [ "migrated"; q; "left" ] -> (match num q with Some q -> Some (Retired (Some q)) | None -> None)
+  | _ -> None
+
 module SM = Map.Make (String)
 
 module IM = Map.Make (Int)
@@ -79,6 +104,9 @@ type t = {
   paired : Bytes.t;  (* by property id: 1 when it is the p1 or the p2 of a declared pair; empty when none *)
   search : Lang.lang IM.t;  (* p -> its analyzer: the searchable properties (p cepheus/search "fr") *)
   searched : Bytes.t;  (* by property id: 1 when it is searchable; empty when none is *)
+  states : state IM.t;  (* the properties in a change (Migrate): those not Live *)
+  fills : (int * int) IM.t;  (* a fill's source -> (its target, its stamp) *)
+  retired : Bytes.t;  (* by property id: 1 retired, 2 a fill's stamp; empty when none is either *)
   ix : index option Atomic.t;  (* made at the first use, for this table of properties and links *)
 }
 
@@ -88,7 +116,8 @@ let initial =
   let names = ref SM.empty in
   Array.iteri (fun i -> function Some p -> names := SM.add p.name i !names | None -> ()) system;
   { props = Array.append system (Array.make (first_prop - Array.length system) None); names = !names; rules = IM.empty; rkey = 0;
-    links = IM.empty; within = IM.empty; paired = Bytes.empty; search = IM.empty; searched = Bytes.empty; ix = Atomic.make None }
+    links = IM.empty; within = IM.empty; paired = Bytes.empty; search = IM.empty; searched = Bytes.empty;
+    states = IM.empty; fills = IM.empty; retired = Bytes.empty; ix = Atomic.make None }
 
 let find s p = if p >= 0 && p < Array.length s.props then Array.unsafe_get s.props p else None
 let by_name s n = SM.find_opt n s.names
@@ -185,12 +214,65 @@ let set_search s p lang =
     in
     { s with search; searched }
 
+(* ---- changes of the schema under way (Migrate) ---- *)
+let state s p = if IM.is_empty s.states then Live else match IM.find_opt p s.states with Some st -> st | None -> Live
+let has_fills s = not (IM.is_empty s.fills)
+let fill_of s p = if IM.is_empty s.fills then None else IM.find_opt p s.fills
+let fills s = IM.bindings s.fills
+let fills_list s = List.filter (fun (_, st) -> match st with Fill _ -> true | _ -> false) (IM.bindings s.states)
+let[@inline] retired s p = p >= 0 && p < Bytes.length s.retired && Bytes.unsafe_get s.retired p = '\001'
+let[@inline] is_stamp s p = p >= 0 && p < Bytes.length s.retired && Bytes.unsafe_get s.retired p = '\002'
+let has_retired s = IM.exists (fun _ -> function Retired _ -> true | _ -> false) s.states
+let retireds s = List.filter_map (fun (p, st) -> match st with Retired q -> Some (p, q) | _ -> None) (IM.bindings s.states)
+
+let set_state s p st =
+  match IM.find_opt p s.states, st with
+  | None, Live -> s
+  | Some a, b when a = b -> s
+  | _ ->
+    let states = match st with Live -> IM.remove p s.states | st -> IM.add p st s.states in
+    let fills = IM.fold (fun q st m -> match st with Fill { from; stamp } -> IM.add from (q, stamp) m | _ -> m) states IM.empty in
+    let retired =
+      if IM.is_empty states then Bytes.empty
+      else begin
+        let top = IM.fold (fun q st m -> match st with Fill { stamp; _ } -> max m (max q stamp) | _ -> max m q) states 0 in
+        let b = Bytes.make (top + 1) '\000' in
+        IM.iter (fun q -> function Retired _ -> Bytes.set b q '\001' | Fill { stamp; _ } -> Bytes.set b stamp '\002' | Live -> ()) states;
+        b
+      end
+    in
+    { s with states; fills; retired; ix = Atomic.make None }
+
+(* the name a retired property had: its own is "N~id" *)
+let retired_name n = match String.rindex_opt n '~' with Some i -> String.sub n 0 i | None -> n
+
+let older = "this program's schema is older than the database's: start it with the new one"
+
+(* the why of the sweep's groups, which alone retract the facts of retired properties *)
+let sweep_why = "cepheus: sweep"
+
+let a_typ many (t : Value.typ) =
+  let n = Value.typ_name t in
+  if many then "many values of " ^ n else (match n.[0] with 'a' | 'e' | 'i' | 'o' | 'u' -> "an " | _ -> "a ") ^ n
+
+(* what a program that uses a retired property is told *)
+let retired_message s p =
+  let n = match find s p with Some d -> retired_name d.name | None -> string_of_int p in
+  match state s p with
+  | Retired (Some q) -> (
+    match find s p, find s q with
+    | Some a, Some b when a.typ <> b.typ || a.many <> b.many ->
+      Printf.sprintf "%s is %s since a change of the schema (it was %s): %s" n (a_typ b.many b.typ) (a_typ a.many a.typ) older
+    | _ -> Printf.sprintf "%s changed (a change of the schema): %s" n older)
+  | _ -> Printf.sprintf "%s was dropped (a change of the schema): %s" n older
+
 let make_index s =
   let n = Array.length s.props in
   let kind_ids = Hashtbl.create 16 and kinds = ref [] and nk = ref 0 in
   let id k = match Hashtbl.find_opt kind_ids k with Some i -> i | None -> let i = !nk in Hashtbl.add kind_ids k i; kinds := k :: !kinds; incr nk; i in
   let pkind = Array.make n (-1) in
-  for p = first_prop to n - 1 do match s.props.(p) with Some d -> pkind.(p) <- id (kind_of d.name) | None -> () done;
+  (* a fill's stamp (Migrate) is of no kind: its facts make no thing of one, and no Delete retracts them *)
+  for p = first_prop to n - 1 do match s.props.(p) with Some d when not (is_stamp s p) -> pkind.(p) <- id (kind_of d.name) | _ -> () done;
   (* a kind a link names that has no property yet: numbered all the same *)
   IM.iter (fun _ l -> ignore (id l.kind)) s.links;
   let members = Array.make !nk [] and linkers = Array.make !nk [] in

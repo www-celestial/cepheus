@@ -15,6 +15,7 @@ module Pool = Pool
 module Writers = Writers
 module Histogram = Histogram
 module Journal = Journal
+module Migrate = Migrate
 module Query = Query
 module Reason = Reason
 module Resolve = Resolve
@@ -332,7 +333,8 @@ let same (v : view) x = Query.same v x
 let get (v : view) e =
   let e = Query.rep v e in
   let out = ref [] in
-  Store.iter_facts v e (fun p w -> match typ_of v p with Some t -> out := (p, Store.value v t w) :: !out | None -> ());
+  (* a retired property's facts (a change of the schema), left for the sweep, are no longer the thing's *)
+  Store.iter_facts v e (fun p w -> match typ_of v p with Some t when not (Schema.retired v.schema p) -> out := (p, Store.value v t w) :: !out | _ -> ());
   List.sort compare !out
 
 let values (v : view) e p =
@@ -494,6 +496,38 @@ let snapshot = function
   | Temporary _ -> Error (Invalid "a fork has no files")
 
 let expire = function Durable l -> Engine.expire l | Temporary _ -> Error (Invalid "a fork has no files")
+
+(* ---- changes of the schema (Migrate: src/migrate.ml) ---- *)
+
+type change =
+  | Rename of string * string
+  | Migrate of prop * (value -> value option)
+  | Drop of string
+  | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
+
+let source db =
+  Migrate.local ~view:(fun () -> view db) ~write:(fun ~why ops -> match write db ~why ops with Ok _ -> Ok () | Error e -> Error (Engine.to_failure e))
+
+let sweep db =
+  match db with
+  | Durable l -> Engine.sweep l
+  | Temporary _ -> (
+    match Migrate.sweep ~view:(fun () -> view db) ~write:(fun ~why ops -> match write db ~why ops with Ok _ -> Ok () | Error e -> Error (Engine.to_failure e)) with
+    | Ok n -> Ok n
+    | Error f -> Error (Engine.of_failure f))
+
+let change_of = function
+  | Rename (a, b) -> Migrate.Rename (a, b), fun _ -> None
+  | Migrate (d, f) -> Migrate.Retype d, f
+  | Drop n -> Migrate.Drop n, fun _ -> None
+  | Alter a ->
+    ( Migrate.Alter (a.name, { unique = a.unique; link = Option.map (fun (kind, on_delete) -> { Schema.kind; on_delete }) a.link; within = a.within; search = a.search }),
+      fun _ -> None )
+
+let migrate db changes =
+  match Migrate.run (source db) (List.map change_of changes) with
+  | Error f -> Error (Engine.of_failure f)
+  | Ok () -> Result.map ignore (sweep db)
 
 let compact db = match expire db with Error e -> Error e | Ok _ -> snapshot db
 

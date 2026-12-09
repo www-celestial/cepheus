@@ -103,7 +103,11 @@ let compare_words (v : Store.view) (ty : Value.typ) (a : int) b =
   if a = b then 0
   else match ty with Ttext -> String.compare (Store.text v a) (Store.text v b) | Tfloat -> Value.total_order (float_of_word v a) (float_of_word v b) | _ -> compare a b
 
-let typ_of (v : Store.view) p = match Schema.find v.schema p with Some d -> d | None -> bad "no property %d" p
+let typ_of (v : Store.view) p =
+  match Schema.find v.schema p with
+  | Some _ when Schema.retired v.schema p -> bad "%s" (Schema.retired_message v.schema p)
+  | Some d -> d
+  | None -> bad "no property %d" p
 
 (* the type of each variable, from where it appears; a variable in no pattern that a set binds ([sets]: a Match's
    things, Ask) is a thing's *)

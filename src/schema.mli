@@ -45,6 +45,17 @@ val p_keep : int
     A thing of a kind whose properties keep d days, made (its id given) by a group older than d days, is erased
     ([Engine.expire]). Known to every database, as [cepheus/erase]; no group 1 declares it. *)
 
+val p_was : int
+(** [cepheus/was], 13: on a property, a name it had (many): a rename (Migrate) keeps the old name here, and so does a
+    retired property its last one. Such a name is the property's for ever: a declaration of it, by a program whose
+    schema is older than the database's, is refused, saying what became of it (Resolve.declare). Known to every
+    database, as [cepheus/keep]; no group 1 declares it. *)
+
+val p_migration : int
+(** [cepheus/migration], 14: on a property in a change of the schema, its state ({!state}), a text: "fill FROM STAMP
+    HOLDER UNTIL CURSOR" on the new property of a Migrate under way, "dropped" or "migrated Q" on a retired one (with
+    " left" once its sweep left the facts a link refuses to lose). Known to every database, as [cepheus/was]. *)
+
 val first_prop : int
 (** 16: the first id of a property of the application; property ids are below {!first_thing}. *)
 
@@ -134,6 +145,56 @@ val searched : t -> int -> bool
 (** Is the property searchable: one test of a byte. *)
 
 val set_search : t -> int -> Lang.lang option -> t
+
+(** {1 Changes under way (Migrate)} *)
+
+type state =
+  | Live
+  | Fill of { from : int; stamp : int }
+      (** filled from the property [from] (a Migrate under way); [stamp], a property of the database's, marks each
+          thing whose [from] changed since it was converted (the writer sets it to the group's number) *)
+  | Retired of int option
+      (** dropped (None), or the old property of a Migrate, whose name and values the property given took: it takes no
+          new value, and its facts are retracted by the sweep *)
+
+val state_of_text : string -> state option
+(** The state a [cepheus/migration] text says; None for a text that is none. *)
+
+val state : t -> int -> state
+val set_state : t -> int -> state -> t
+val has_fills : t -> bool
+
+val fill_of : t -> int -> (int * int) option
+(** [fill_of s p]: the fill whose source is p, as (its new property, its stamp). *)
+
+val fills : t -> (int * (int * int)) list
+
+val fills_list : t -> (int * state) list
+(** The properties being filled, with their states. *)
+
+val retired : t -> int -> bool
+(** One test of a byte. *)
+
+val is_stamp : t -> int -> bool
+(** Is the property a fill's stamp: of no kind (its facts make no thing of one). *)
+
+val retired_message : t -> int -> string
+(** What a program that names a retired property is told: what became of it, and that its schema is older than the
+    database's. *)
+
+val older : string
+
+val sweep_why : string
+(** "cepheus: sweep": the why of the sweep's groups (Migrate.sweep), the only groups that retract the facts of a
+    retired property, and that hold nothing else. *)
+
+val a_typ : bool -> Value.typ -> string
+(** "an int", "a text", "many values of a date": a type in a message. *)
+val retired_name : string -> string
+(** The name a retired property had (its own is "N~id"). *)
+
+val has_retired : t -> bool
+val retireds : t -> (int * int option) list
 
 type index = private {
   pkind : int array;  (** by property id: its kind's number, -1 for no property *)
