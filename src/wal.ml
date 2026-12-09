@@ -51,6 +51,9 @@ type t = {
   mutable busy : bool;  (* a round is being written and forced *)
   mutable own : int;  (* journals forcing a frame of their own, given to the buffer when it was idle *)
   mutable dom : unit Domain.t option;
+  mutable purge : int;
+      (* an erasure compacted ([purge]): 2, the next round goes to the other file whatever the active one's size; 1,
+         the file left is removed once clean; 0, nothing asked *)
   manual : bool;
   nrounds : int Atomic.t;
   nframes : int Atomic.t;
@@ -133,7 +136,7 @@ let read_file disk path =
 
 let make ?(manual = false) disk dir =
   let file n = { path = Filename.concat dir n; fd = None; gen = 0; size = 0; rounds = 0; held = Hashtbl.create 16 } in
-  { disk; files = Array.map file names; active = 0; dirty = false; stopped = None; recovered = Hashtbl.create 16;
+  { disk; files = Array.map file names; active = 0; dirty = false; purge = 0; stopped = None; recovered = Hashtbl.create 16;
     clients = []; m = Mutex.create (); work = Condition.create (); dirt = Condition.create (); pending = [];
     running = false; busy = false; own = 0; dom = None; manual; nrounds = Atomic.make 0; nframes = Atomic.make 0; nown = Atomic.make 0 }
 
@@ -216,7 +219,7 @@ let write_round t cs =
   | None -> (
     let f = t.files.(t.active) in
     match
-      if f.size > !limit && not (Mutex.protect t.m (fun () -> t.dirty)) then begin
+      if (f.size > !limit || Mutex.protect t.m (fun () -> t.purge = 2)) && not (Mutex.protect t.m (fun () -> t.dirty)) then begin
         let o = t.files.(1 - t.active) in
         o.gen <- f.gen + 1;
         o.size <- 0;
@@ -224,6 +227,7 @@ let write_round t cs =
         Mutex.protect t.m (fun () ->
             t.active <- 1 - t.active;
             t.dirty <- true;
+            if t.purge = 2 then t.purge <- 1;
             Condition.signal t.dirt)
       end;
       let f = t.files.(t.active) in
@@ -301,9 +305,26 @@ let clean t =
   match job with
   | None -> ()
   | Some (f, js) -> (
-    match List.iter Journal.checkpoint js with
-    | () -> Mutex.protect t.m (fun () -> Hashtbl.reset f.held; t.dirty <- false)
+    match
+      List.iter Journal.checkpoint js;
+      Mutex.protect t.m (fun () ->
+          Hashtbl.reset f.held;
+          (* a purge: the file clean, its rounds removed with it, before the next switch may take it *)
+          if t.purge = 1 then begin
+            Option.iter (fun fd -> f.fd <- None; t.disk.Disk.close fd) f.fd;
+            if t.disk.exists f.path then (t.disk.remove f.path; sync_dir t);
+            f.size <- 0;
+            f.rounds <- 0;
+            t.purge <- 0
+          end;
+          t.dirty <- false)
+    with
+    | () -> ()
     | exception Disk.Io m -> stop_with t m)
+
+(* After an erasure's compaction (Engine.compact_erasures): the next round goes to the other file, and the file it
+   leaves, with every round written before, is removed once its journals are forced *)
+let purge t = Mutex.protect t.m (fun () -> if t.stopped = None && t.running then t.purge <- 2)
 
 (* A frame that comes when the buffer is idle (no round written, none waiting) and no journal forces one of its own is
    forced in its own journal (false: the journal's fsync, then [own_done]), as before the buffer: a database written

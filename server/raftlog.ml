@@ -417,6 +417,20 @@ let append t ~first ~commit entries =
       List.iteri (fun k (term, d) -> remember t (first + k) term d; t.last_term <- term) entries;
       t.next <- first + List.length entries)
 
+(* the next round in a segment of its own, unless the newest holds none: after an erasure's compaction, so that the
+   segments holding its frames are cut once every member holds what follows (cut_before never cuts the newest) *)
+let rotate t =
+  Mutex.protect t.m (fun () ->
+      if t.failed then raise (Disk.Io "the Raft log: an earlier write failed");
+      if t.size > sh then
+        fail t (fun () ->
+            let fd = new_segment t.disk t.dir t.secure ~first:t.next ~prev_term:t.last_term ~cluster:t.cluster in
+            t.disk.close t.fd;
+            t.fd <- fd;
+            t.seg <- t.next;
+            t.size <- sh;
+            t.segs <- t.segs @ [ t.next, t.last_term ]))
+
 (* the round holding index i (rounds of no entry hold none) *)
 let find_round t i =
   let lo = ref 0 and hi = ref (t.nr - 1) and res = ref None in

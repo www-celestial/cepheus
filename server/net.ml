@@ -571,8 +571,29 @@ let notify msg =
 
 let file_stamp path = match Unix.stat path with st -> Some (st.st_mtime, st.st_size, st.st_ino) | exception Unix.Unix_error _ -> None
 
+(* An erasure's hooks (Engine.on_erase, on_compacted): the vault key of each erased thing that owns files destroyed (its
+   files unreadable wherever their records went, as Wire.Erase does), on every server that applies the group; after a
+   compaction, the commit buffer's rounds and the Raft log's older segments that hold the erased facts' frames leave
+   at their next switch (Wal.purge, Raftlog.rotate: the old segments are cut once every member holds what follows) *)
+let erase_keys name dir files things =
+  if Sys.file_exists (Filename.concat dir "vault") then
+    match Files.vault ~make:false files with
+    | Error m -> log "database %s: the vault keys of erased things were not erased: %s" name m
+    | Ok vt ->
+      List.iter
+        (fun (x, _) ->
+          if Cepheus_vault.Vault.domain_entry vt x <> None then
+            match Cepheus_vault.Vault.erase vt x with
+            | Ok () -> ()
+            | Error e -> log "database %s: the vault key of erased thing %d was not erased: %s" name x (Cepheus_vault.Vault.message e))
+        (List.sort_uniq compare things)
+
 let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
   let one i name =
+    let compacted () =
+      Wal.purge wal;
+      match raft with Some (o : Cluster.opened) -> (try Raftlog.rotate o.rlog with Disk.Io m -> log "the Raft log could not start a segment: %s" m) | None -> ()
+    in
     let dir = Config.database_dir cfg name in
     let raft_id = Cluster.database_id cfg.id name in
     (* a replica's database not copied yet takes its primary's id, and stays empty until its groups come *)
@@ -589,10 +610,11 @@ let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
     | Ok id_source ->
     let opened =
       match raft with
-      | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) Disk.real dir
+      | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted Disk.real dir
       | Some (o : Cluster.opened) ->
         (* a Raft cluster's: the same id and first group on every server; its journal written again from the Raft log *)
-        Engine.open_ ~id_source ~raft:(fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g) ~bootstrap_time:0 Disk.real dir
+        Engine.open_ ~id_source ~raft:(fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g) ~bootstrap_time:0
+          ~on_compacted:compacted Disk.real dir
     in
     match opened with
     | Error e -> Error (Printf.sprintf "database %s: %s" name (Engine.message e))
@@ -634,6 +656,9 @@ let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
                 Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
                   ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault") }
           in
+          (* the vault keys of erased things: those a crash left before their erase too (each erased once) *)
+          e.on_erase <- erase_keys name dir core.files;
+          erase_keys name dir core.files (List.map (fun (_, x, k) -> x, k) e.erasures);
           Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica }, lines))
   in
   (* in parallel, a domain each, at most [domains] at once *)
@@ -921,6 +946,7 @@ let serve (cfg : Config.t) =
           let stamp = ref (file_stamp tokens_file) in
           let failed = Atomic.make None in
           let ticking = Atomic.make true in
+          let ticks = ref 0 and expire_every = 3600 in
           let ticker () =
             while Atomic.get ticking do
               Thread.delay 1.0;
@@ -941,6 +967,23 @@ let serve (cfg : Config.t) =
                 cluster;
               Array.iter (fun d -> Follow.tick d.follow) dbs;
               Array.iter (fun d -> Engine.tidy d.live) dbs;
+              (* every hour, the kinds kept so many days lose their older things (Engine.expire), in a thread of its
+                 own: its writes wait for the writer as any; a replica's and a Raft follower's are refused *)
+              incr ticks;
+              if !ticks mod expire_every = 0 then
+                ignore
+                  (Thread.create
+                     (fun () ->
+                       Array.iter
+                         (fun d ->
+                           if not !(d.replica) || d.live.raft then
+                             match Engine.expire d.live with
+                             | Ok 0 -> ()
+                             | Ok n -> log "database %s: %d things past their kind's retention erased" d.core.name n
+                             | Error e when Engine.is_not_leader e -> ()
+                             | Error e -> log "database %s: the retention: %s" d.core.name (Engine.message e))
+                         dbs)
+                     ());
               Array.iter
                 (fun d -> match d.live.e.stopped with
                    | Some e when Atomic.get failed = None ->

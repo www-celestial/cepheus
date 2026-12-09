@@ -59,6 +59,11 @@ val clean : t -> unit
 (** Forces every journal with frames in the file that is not active, so that it may be emptied. A failure stops the
     buffer: every later write fails (G10). *)
 
+val purge : t -> unit
+(** After an erasure's compaction: the next round goes to the other file whatever the active one's size, and the file
+    it leaves, with every round written before (frames that may hold erased facts), is removed once {!clean} forced
+    its journals. Nothing happens before a next write. *)
+
 val stopped : t -> string option
 (** Why the buffer stopped: a write or fsync of its file, or a journal's at {!clean}, failed. *)
 

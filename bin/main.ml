@@ -46,6 +46,7 @@ let usage () =
     \       cepheus import|export DB ... --config FILE (cepheus import --help)\n\
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
+    \       cepheus erase DIR THING KIND [--why TEXT] | cepheus compact DIR (cepheus erase --help)\n\
     \       cepheus verify DIR\n\
     \       cepheus backup --config FILE DEST\n\
     \       cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]\n\
@@ -315,8 +316,51 @@ let ops cmd args =
   in
   exit code
 
+(* ---- cepheus erase, cepheus compact: on a database no server holds ---- *)
+
+let erase_help =
+  "usage: cepheus erase DIR THING KIND [--why TEXT]\n\
+  \       cepheus compact DIR\n\n\
+   erase: the thing's facts of the kind erased, with every thing a link with on_delete cascade deletes with it\n\
+   (refused when a link with on_delete refuse names it), in one group (who: 0, why: TEXT); then the compaction.\n\
+   compact: the things of kinds kept so many days and made before them erased (cepheus/keep), then the erasures\n\
+   recorded compacted: their facts, in every group up to the erasure's, leave the journal (its sealed segments\n\
+   written again without them; each group keeps its number, time, who and why) and the runs (one run written\n\
+   again, its dictionary without the texts only they held). A backup taken before still holds them.\n\
+   A server compacts on its own: at the next merge, within an hour, or at its next start.\n"
+
+let local cmd rest =
+  let why = ref "" and pos = ref [] in
+  let rec go = function
+    | "--why" :: w :: r -> why := w; go r
+    | ("--help" | "-h") :: _ -> print_string erase_help; exit 0
+    | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s" x
+    | x :: r -> pos := x :: !pos; go r
+    | [] -> ()
+  in
+  go rest;
+  let open_db dir = match Cepheus.open_ dir with Ok db -> db | Error e -> die "%s: %s" dir (Cepheus.message e) in
+  let compact db = match Cepheus.compact db with Ok () -> () | Error e -> Cepheus.close db; die "the compaction: %s" (Cepheus.message e) in
+  match cmd, List.rev !pos with
+  | "erase", [ dir; thing; kind ] -> (
+    let x = match int_of_string_opt thing with Some x -> x | None -> die "THING is a thing's id, a number: %s" thing in
+    let db = open_db dir in
+    match Cepheus.write db ~why:!why [ Cepheus.Erase (x, kind) ] with
+    | Ok r ->
+      compact db;
+      Cepheus.close db;
+      Printf.printf "thing %d erased (kind %s) at group %d, and compacted\n" x kind r.group
+    | Error e -> Cepheus.close db; die "%s" (Cepheus.message e))
+  | "compact", [ dir ] ->
+    let db = open_db dir in
+    compact db;
+    Cepheus.close db;
+    Printf.printf "%s compacted\n" dir
+  | _ -> prerr_string erase_help; exit 2
+
 let () =
   match Array.to_list Sys.argv with
+  | _ :: (("erase" | "compact") as cmd) :: rest -> local cmd rest
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest
   | _ :: "sparql" :: rest -> (
