@@ -93,6 +93,7 @@ key = "/etc/cepheus/srv1.key"      # its private key, readable by the server's u
 [storage]
 data = "/var/lib/cepheus"          # one directory a database inside it, and the server's own files
 cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G, or 1/8 of the memory limit
+erase_within = 3600                # seconds an erasure waits at most for a merge before its compaction; 0 to 2592000; default 3600
 
 [log]
 slow_ms = 200                      # a question or a write of this many ms or more gets a line; 0: none; default 200
@@ -156,6 +157,9 @@ name = "stock"
   shop-web, 1722.7 ms, 37074621 candidates, 20 rows, ok: find give x0 x1 where [x0 invoice/status ?] [x0
   invoice/client x2] [x1 invoice/client x2] sort column 1 desc limit 20`. De 0 à 3 600 000 (une heure) ; 0 : aucune ligne. Ce que tient la ligne, et comment
   la lire : [les questions et les écritures lentes](production.md#les-questions-et-les-écritures-lentes).
+- `erase_within` : un effacement ([plus bas](#effacement-et-rétention)) est compacté après le premier merge qui le
+  suit, et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
+  la seconde suivante, au prix d'un merge complet de la base à chaque fois.
 
 ### tokens.toml
 
@@ -230,6 +234,10 @@ cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]
                                          a backup restored into DIR, to its end, a group or a time, opened and
                                          checked, in a new epoch; --replace moves a database in DIR aside
 cepheus verify|backup|restore --help     the usage, and the exit status: 0 done, 1 damage found, 2 refused or failed
+cepheus erase DIR THING KIND [--why TEXT]
+                                         on a database no server holds: the thing erased (as Erase), then compacted
+cepheus compact DIR                      on a database no server holds: its retention, then its erasures compacted
+                                         ([erasure and retention](#effacement-et-rétention))
 ```
 
 Un premier serveur sur un portable :
@@ -326,6 +334,26 @@ Restart=on-failure
 TimeoutStopSec=120
 MemoryMax=8G
 ```
+
+### Effacement et rétention
+
+Un `Erase` (le `cepheus.Erase(thing, db, kind = K)` de Cesia, le `Erase (thing, kind)` d'OCaml) est une écriture comme
+une autre : il prend le droit que prend un `Delete`, va au primary (ou au leader Raft), et est appliqué par chaque
+serveur qui applique le groupe. Chacun d'eux alors :
+
+- détruit la clé du vault de chaque chose effacée qui possède des fichiers (`DIR/vault` ; G24), tout de suite ;
+- note l'effacement (`DIR/erasures`), et le compacte après le premier merge qui suit, ou une fois qu'il a attendu
+  `erase_within` secondes, ou à son démarrage suivant : les faits effacés quittent son journal et ses runs
+  ([effacer](api.md#effacer--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et
+  son log Raft commence un nouveau segment, les plus anciens étant coupés dès que chaque membre tient ce qui suit ;
+- après le compactage, le round suivant de son commit buffer va à l'autre fichier, et le fichier qu'il quitte, qui
+  peut tenir les frames du groupe d'effacement et celles d'avant, est supprimé une fois ses journaux forcés.
+
+Toutes les heures, chaque base applique sa rétention : les choses d'un kind gardé tant de jours (`cepheus.Kind(name,
+fields, keep = 30)`, `Cepheus.keep`) et faites avant sont effacées, par groupes de mille (by 0, why `"cepheus: keep
+KIND"`), et le log dit combien. Un replica, et un follower Raft, le laissent au primary ou au leader, dont ils
+appliquent les groupes. `cepheus compact DIR` fait les deux d'un coup sur une base qu'aucun serveur ne tient ;
+`cepheus erase DIR THING KIND` y efface une chose ([les commandes](#les-commandes)).
 
 ## Plusieurs bases, un seul fsync : le commit buffer
 
@@ -486,7 +514,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | corps de la requête | corps de la réponse |
 |---|---|---|
-| 1 Hello | la version en varint (1 à 11), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
+| 1 Hello | la version en varint (1 à 12), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
 | 2 Open | le nom de la base | Opened : le handle (le numéro de la base ouverte sur cette connexion), le groupe le plus récent, les propriétés (id, nom, code du type, many, unique) ; au-delà de la limite des frames, en frames d'environ 1 MiB de propriétés, toutes sauf la dernière avec `more`, chacune avec son handle, son groupe et son nombre |
 | 3 Get | handle, chose | Facts : le groupe de la vue, le nombre, (propriété, valeur)... ; au-delà de la limite des frames, en frames d'environ 1 MiB de faits, toutes sauf la dernière avec `more`, chacune avec son groupe et son nombre |
 | 4 Find | handle, question, select, puis, seulement quand la question en a, ses opérateurs et son ordre : un octet 1, ses opérateurs (un nombre, puis chacun : 0 un pattern, 1 un range, 2 In : variable, nombre, valeurs, 3 Not : nombre, éléments, 4 Or : nombre d'alternatives, chacune un nombre et ses éléments, 5 Prefix : variable, texte, 6 Less : deux variables, 7 LessOrEqual : deux variables, 8 Optional : un pattern, depuis la version 7 ; 9 Trunc : sa variable, la variable de la date, l'unité et le fuseau (deux textes), depuis la version 9 ; 10 Match : la variable de son score (en zigzag, -1 pour aucune), la variable de sa chose, un nombre de champs, chacun une propriété et son poids (les 8 octets du float), la requête (un texte), depuis la version 11), Sort (un nombre, puis la colonne de chaque clé et un octet 1 quand elle est décroissante), Limit (0 : aucune), After (un octet 0, ou 1, un nombre et les valeurs) ; puis, depuis la version 6 et seulement quand le programme en donne un, le temps de la question en millisecondes (de 1 à une semaine ; l'ordre est alors envoyé, vide s'il le faut) | Rows (en frames d'environ 1 MiB, toutes sauf la dernière avec `more` ; un Give sans Sort qui dépasse les cellules que le serveur tient, lignes fois colonnes, est envoyé à mesure que ses lignes sont trouvées, aucune n'est tenue) : le groupe de la vue, les colonnes, le nombre, les valeurs ligne par ligne ; une cellule qu'un Optional a laissée sans valeur est le link $-2^{62}$, qu'aucune chose n'a (une valeur des lignes seulement) |
@@ -530,7 +558,12 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   et un octet 1 pour dense ; 2 `Prev`, une colonne et `back`) ; la colonne de chaque fenêtre vient après celles de ses
   lignes, dans cet ordre ([les fenêtres](cesia.md#les-fenêtres--running-rank-prev-each)). Au plus 64 fenêtres et 64
   colonnes d'Each ; un `Over` d'un `Over` est refusé à la lecture.
-- **Les versions.** La version 11 ajoute les recherches (`Match`, le tag 10 des opérateurs) et la déclaration d'une
+- **Les versions.** La version 12 ajoute l'opération Erase (le tag 6, plus bas) et la rétention d'un kind (le fait
+  `cepheus/keep`, la propriété 12, une écriture comme une autre) et rien d'autre : un programme de version 12 se
+  connecte à un serveur de 11 en 11, et un groupe avec un Erase ou un fait de la propriété 12 (un `Connect` avec un
+  kind gardé tant de jours) est refusé dans le programme (`invalid` : "this server speaks protocol 11: Erase and the
+  retention of a kind (keep) need a server of protocol 12") avant d'être envoyé, puisqu'un serveur plus ancien ferme
+  la connexion sur une opération qu'il ne connaît pas et ne connaît pas la propriété 12. La version 11 ajoute les recherches (`Match`, le tag 10 des opérateurs) et la déclaration d'une
   propriété cherchable (le fait `cepheus/search`, la propriété 10, une écriture comme une autre) et rien d'autre : un
   programme de version 11 se connecte à un serveur de 10 en 10, et une question avec un `Match`, ou un `Connect` qui
   déclare un champ cherchable, est refusé dans le programme (`invalid` : « this server speaks protocol 10: Match and
@@ -569,7 +602,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   fichiers (Put, Piece, Load, Erase) et rien d'autre : un programme de version 3 se connecte à un serveur de 2 en 2
   (comme plus bas), et un fichier est refusé dans le programme (`invalid` : « this server speaks protocol 2 or older:
   files need a server of protocol 3 »). La version 2 ajoute les opérateurs et l'ordre de la question (plus bas) et rien
-  d'autre ; un serveur parle les versions 1 à 11, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
+  d'autre ; un serveur parle les versions 1 à 12, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
   dans Hello ; un serveur de version 1 se contente de la refuser (`version`) et ferme, et la bibliothèque se reconnecte
   en 1 : ses questions de patterns et de ranges reçoivent leur réponse comme avant, et une question avec `Not`, `Or`,
   `In`, `Prefix`, Sort, Limit ou After est refusée dans le programme (`invalid` : « this server speaks protocol 1: ...
@@ -584,6 +617,8 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   `Incr` quand il peut ajouter au kind du compteur et à celui d'`into` ([les droits](#les-droits-g16)). 5 Delete
   (version 8) : la chose (zigzag), puis le nom du kind (une string d'au plus 255 octets) : les faits de la chose de ce
   kind retirés au writer, et les liens qui nomment le kind suivis ([supprimer une chose](cesia.md#supprimer-une-chose)).
+  6 Erase (version 12) : comme Delete, et les choses qu'il supprime effacées ([effacer](api.md#effacer--le-droit-à-loubli)) ;
+  les droits d'un token sont vérifiés comme pour un Delete.
 - Chaque lecture nomme le groupe de la vue qui lui a répondu, chaque reçu (Receipt, la réponse à une écriture) son
   groupe : un programme peut vérifier ce qu'il a lu contre ce qu'il a écrit.
 

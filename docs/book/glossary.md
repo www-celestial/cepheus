@@ -13,7 +13,8 @@ the usual one, both are given.
 - **anti-dependency** (rw edge) — in a history, an edge from a transaction that read a version of an item to the
   transaction that wrote the next version: the reader saw the state before the writer. A cycle through one is Adya's
   G2 anomaly. [case](case-seats.md#real-crashes-and-a-checker-of-the-whole-history)
-- **append-only** — a file that is only ever extended, never rewritten in place: the journal's segments.
+- **append-only** — a file that is only ever extended, never rewritten in place: the journal's segments (an
+  erasure's compaction writes a sealed one again beside it, and renames it over).
   [architecture](architecture.md#the-journal-a-write-ahead-log)
 - **asserted fact** — a fact a program wrote (`Add`), as opposed to one a rule derived; the extensional database (EDB)
   of Datalog. A fact can be both asserted and derived. [rules](rules.md#what-the-database-holds-the-least-model)

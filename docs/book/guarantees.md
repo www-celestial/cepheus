@@ -35,6 +35,7 @@ it was answered from; `server_sim` checks them over a simulated network with the
 | G22 | no fact cites a chunk or node of the vault that is not on the disk | F1, F2 |
 | G23 | the vault serves no byte of a file but the bytes that were put | F3 (any change of the disk) |
 | G24 | after `Erase`, no read of the vault, or of a copy that took its keys since, gives a byte of the owner's files | always |
+| G25 | once an `Erase (thing, kind)` is compacted, no file of the database's directory holds the values its facts alone held, and nothing else is lost | F1, F2 (a crash during the compaction: the next open does it) |
 
 ## The faults
 
@@ -788,3 +789,30 @@ may stay on a flash disk until reused ([the vault](vault.md#erasing-an-owner)).
 *Tested by* `test/vault_unit.ml` (an erased domain's files `erased`, after a reopen too; its sealed key absent from the
 keys' file; erased on a copy that took the keys) and `server_unit` (Erase through the server, rights, and a put refused
 after it).
+
+## G25 Erasure of facts
+
+*Statement.* Once the erasures of `Erase (x, k)` (x and the things its cascades delete) are compacted, no file of the
+database's directory holds a text or a float that only their facts of their kinds held, in any group up to the
+erasure's; the database holds the same groups (numbers, times, who and why), and every other fact of the state and of
+the history as before.
+
+*Proof.* The compaction runs with nothing in flight. (1) The journal starts a new segment: the older ones are sealed.
+(2) A full merge writes one run of the state, which holds no erased fact (the erasure retracted them), with a
+dictionary that writes empty every text and float no fact of the state uses, no rule names, and an erased change held;
+installed as any merge (G12), the old run files removed. (3) Each sealed segment that holds a change of x of a
+property of k, in a group up to the erasure's, of a fact not in the state, is written again without those changes,
+beside, forced, renamed over (whole or not at all); any other change, and every group, is written as it was. The
+values of the dropped changes were in no other change of the journal (a change kept with the same value is of a fact
+in the state, whose text the dictionary keeps), so none is left; the frames of the newest segment, appended after
+(1), are not of groups up to the erasure's. (4) The file of erasures is updated last: a crash before leaves it, and
+the next open does (1) to (4) again; (3) writes no segment where nothing is left to drop. Not covered: a copy made
+before (a backup), the file system's free blocks, the group's `why`, facts of other kinds, facts other things derived
+([erasing](api.md#erasing-the-right-to-be-forgotten)).
+
+*Tested by* `test/erase.ml` (a person, their order by cascade, an old and a new mail, a rule's fact derived from them:
+after the compaction no file holds any of their texts, the others' facts are whole, the database verifies, the history
+replayed shows none of them and proves the derived fact by `cepheus/erased`; a `kill -9` before the run is named,
+before each segment's rename and before the file of erasures goes: the next open finishes, nothing else lost; a
+retention of a day) and `test/erase_server.ml` (a primary and its replica: no file of either database directory, nor
+of a backup taken after, holds the person's texts; the owner's file key destroyed).

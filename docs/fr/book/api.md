@@ -90,6 +90,7 @@ type op =
   | Expect of int * int * value option     (* Some v: the fact holds before the group; None: the thing has no value *)
   | Incr of int * int * int * (int * int) option   (* thing, property, by, into: a counter the group increments *)
   | Delete of int * string                 (* thing, kind: its facts of the kind retracted, the links followed *)
+  | Erase of int * string                  (* thing, kind: a Delete whose things leave the history on the disk too *)
 type receipt = { group : int; things : (int * int) list }   (* the group's number; its new things, (-k, id) *)
 val write : db -> ?by:int -> ?why:string -> op list -> (receipt, error) result
 val thing : receipt -> int -> int
@@ -128,6 +129,10 @@ applique les groupes, un à la fois) le prend ; les groupes sont appliqués un �
   kind et pointent vers elle suivent leur `on_delete` ([les liens qui nomment un
   kind](#les-liens-qui-nomment-un-kind--les-foreign-keys)). Une chose sans fait du kind : rien à retirer. Dans le
   journal, il est ce qu'il a fait : les retraits.
+- **`Erase (thing, kind)`** est un `Delete (thing, kind)` dont les choses sont effacées : la chose, et chaque chose
+  qu'un `cascade` supprime avec elle, perd ses faits du kind dans l'état tout de suite, et dans l'historique sur le
+  disque au compactage suivant ([effacer](#effacer--le-droit-à-loubli)). Un lien en `refuse` le refuse comme il refuse
+  un `Delete`.
 
 Une facture prend le numéro suivant dans le groupe qui la crée, et un groupe refusé n'en prend aucun :
 
@@ -192,6 +197,133 @@ par deux threads : 9,8 s pour confirmer tous les groupes, 3,2 s pour le snapshot
 run), un pic de 292 MB avec un cache de 64 MB ([benchmarks](benchmarks.md#les-chargements-par-morceaux-2026-11-12-à-10-millions-de-faits)) ;
 jusqu'au snapshot, une lecture visite chaque run (à 1 million de faits, un client par e-mail sur 8 runs 1,40 µs, sur
 2 runs 0,73).
+
+## Effacer : le droit à l'oubli
+
+Un retrait cache un fait de l'état ; le journal le garde, avec chaque groupe, pour l'historique et pour la reprise.
+`Erase (thing, kind)` sort aussi le fait de l'historique, comme le droit à l'effacement du RGPD (article 17) le demande
+pour les données d'une personne : il fait ce que fait `Delete (thing, kind)`, et le groupe porte un **marqueur**
+(chose, kind) pour la chose et pour chaque chose qu'un `cascade` supprime avec elle. Une fois le groupe durable,
+l'effacement est noté (`DIR/erasures`), et au **compactage** suivant chaque fait d'une chose effacée d'une propriété de
+son kind, dans chaque groupe jusqu'à celui de l'effacement, quitte :
+
+- le **journal** : le journal commence un nouveau segment, puis chaque segment plus ancien qui tient un tel changement
+  est réécrit sans lui, à côté de l'ancien, forcé et renommé par-dessus (un crash laisse l'ancien segment ou le
+  nouveau, entier). Chaque groupe reste, avec son numéro, son heure, qui et pourquoi, et le marqueur ; un groupe qui a
+  perdu des changements en garde une trace, pour qu'une vue de l'historique rejouée depuis le journal sache que des
+  faits sont partis ;
+- les **runs** : un merge complet écrit chaque run et le delta en un seul run, dont le dictionnaire ne tient aucun
+  texte (ni float) que seuls des faits effacés tenaient ; les anciens fichiers de run sont supprimés. L'index plein
+  texte perd leurs mots dans le même merge ;
+- la **copie d'un replica** : le replica applique le groupe d'effacement comme tout groupe, note l'effacement et
+  compacte ses propres fichiers ;
+- un **cluster Raft** : chaque membre compacte son journal ; le log Raft commence un nouveau segment, et les plus
+  anciens, qui tiennent les frames, sont coupés dès que chaque membre tient ce qui suit ; le commit buffer du serveur
+  (`DATA/server.wal.1`, `.2`) quitte les rounds écrits avant à sa bascule suivante ;
+- le **vault** : chaque chose effacée dont le vault tient la clé (le propriétaire d'un fichier) voit sa clé détruite,
+  sur chaque serveur qui applique le groupe : ses fichiers sont illisibles partout où leurs octets sont allés (G24).
+
+Le compactage a lieu à `compact db` (ou `snapshot db`), après le premier merge qui suit l'effacement, à l'ouverture
+suivante, et sur un serveur au plus tard dans les `erase_within` secondes ([serveur](server.md#effacement-et-rétention) :
+une heure par défaut), dans l'esprit du seuil de persistance des suppressions de Lethe (SIGMOD 2020). Comme l'excision
+de Datomic et l'evict de XTDB, c'est une opération à part du retrait ordinaire ; comme le `DELETE` puis le `VACUUM` de
+PostgreSQL, et le compaction filter de RocksDB, les octets partent quand les fichiers sont réécrits, pas quand la
+suppression est confirmée.
+
+```ocaml
+open Cepheus
+
+(* does a file under [dir] hold [s]? *)
+let rec holds dir s =
+  Array.exists
+    (fun n ->
+      let p = Filename.concat dir n in
+      if Sys.is_directory p then holds p s
+      else
+        let b = In_channel.with_open_bin p In_channel.input_all and k = String.length s in
+        let rec at i = i + k <= String.length b && (String.sub b i k = s || at (i + 1)) in
+        at 0)
+    (Sys.readdir dir)
+
+let () =
+  let db = Result.get_ok (open_ "people") in
+  let[@warning "-8"] (Ok [ name; mail; of_; note ]) =
+    declare db [ prop "person/name" Ttext; prop "person/mail" Ttext; prop "order/of" Tlink; prop "order/note" Ttext ] in
+  Result.get_ok (link_to db [ (of_, "person", Cascade) ]);
+  let r =
+    Result.get_ok
+      (write db [ Add (-1, name, Text "Ada Byron"); Add (-1, mail, Text "ada@old.example"); Add (-2, name, Text "Alan Turing");
+                  Add (-3, of_, Link (-1)); Add (-3, note, Text "a gift for Ada") ]) in
+  let ada = thing r (-1) and order = thing r (-3) in
+  ignore (write db [ Add (ada, mail, Text "ada@new.example") ]);
+  let e = Result.get_ok (write db ~why:"a request to be forgotten" [ Erase (ada, "person") ]) in
+  let v = view db in
+  Printf.printf "group %d: Ada has %d facts, her order %d; %d erasures wait\n" e.group (List.length (get v ada))
+    (List.length (get v order)) (erasures db);
+  Printf.printf "on the disk before the compaction: her old mail %b\n" (holds "people" "ada@old.example");
+  Result.get_ok (compact db);
+  Printf.printf "after: %d wait; her name %b, her mails %b %b, her order %b; Alan %b\n" (erasures db)
+    (holds "people" "Ada Byron") (holds "people" "ada@old.example") (holds "people" "ada@new.example")
+    (holds "people" "a gift for Ada") (holds "people" "Alan Turing");
+  close db
+```
+
+```output
+group 6: Ada has 0 facts, her order 0; 2 erasures wait
+on the disk before the compaction: her old mail true
+after: 0 wait; her name false, her mails false false, her order false; Alan true
+```
+
+**Ce qui n'est pas effacé**, dit simplement :
+
+- **Une sauvegarde prise avant le compactage** tient les faits, entiers : Cepheus ne peut pas atteindre une copie hors
+  de son répertoire de données. Une sauvegarde prise entre l'effacement et son compactage tient les faits et
+  l'effacement : restaurée jusqu'à sa fin, sa première ouverture les compacte ; restaurée jusqu'à un groupe d'avant
+  l'effacement, ils reviennent. Ne gardez pas les sauvegardes plus longtemps que le délai que vous promettez, ou
+  effacez à nouveau après une restauration. Une copie faite autrement (un export, un log, le cache d'un programme) est
+  au programme d'effacer.
+- **Les blocs libres du système de fichiers** : les anciens segments et runs sont supprimés, pas écrasés ; leurs octets
+  restent sur le support jusqu'à ce qu'il réutilise les blocs (un disque chiffré les rend illisibles une fois sa clé
+  partie).
+- **Le groupe** : son numéro, son heure, `by` et `why` restent (n'écrivez pas de donnée personnelle dans `why`), ainsi
+  que le numéro de la chose, que d'autres faits peuvent encore nommer.
+- **Les autres kinds et les liens** : les faits de la chose d'un autre kind restent (effacez chaque kind). Un lien vers
+  elle depuis une autre chose suit son `on_delete` : `refuse` refuse l'effacement, `cascade` efface aussi la chose qui
+  pointe, `clear` retire le lien, dont l'ancienne valeur (un numéro) reste dans l'historique.
+- **Les faits dérivés de faits effacés sur d'autres choses** : ils quittent l'état à l'effacement (les règles ne les
+  donnent plus) ; leurs anciennes entrées dans l'historique restent. Une vue de l'historique rejouée depuis le journal
+  les tient sans leurs sources, et `why` y répond `By { rule = "cepheus/erased"; from = []; _ }` au lieu d'échouer.
+- **Les vues tenues en mémoire** par un programme qui tourne, jusqu'à ce qu'il les lâche.
+
+### La rétention : un kind gardé tant de jours
+
+| fonction | ce qu'elle fait |
+|---|---|
+| `keep : db -> (string * int) list -> (unit, error) result` | chaque kind gardé tant de jours (1 ou plus ; 0 enlève la rétention) : le fait `[p cepheus/keep days]` sur chaque propriété du kind, en un seul groupe. `Invalid` pour un kind sans propriété |
+| `retention : view -> (string * int) list` | les kinds gardés, avec leurs jours |
+| `expire : db -> (int, error) result` | efface (`Erase`, by 0, why `"cepheus: keep KIND"`) chaque chose d'un kind gardé faite il y a plus de ses jours (son id donné par un groupe plus ancien que cela, d'après les heures des groupes du journal) : le nombre effacé. Une chose qu'un lien en `refuse` nomme est laissée |
+
+Un serveur lance `expire` toutes les heures ; `compact` le lance d'abord. Les faits quittent alors le disque au
+compactage, comme ceux d'un effacement : une rétention sur le disque, pas un filtre à la lecture (comme le compaction
+filter TTL de RocksDB).
+
+```ocaml
+open Cepheus
+
+let () =
+  let db = Result.get_ok (open_ "site") in
+  let[@warning "-8"] (Ok [ page; _ ]) = declare db [ prop "visit/page" Ttext; prop "visit/at" Tdate ] in
+  Result.get_ok (keep db [ ("visit", 30) ]);
+  ignore (write db [ Add (-1, page, Text "/home") ]);
+  List.iter (fun (k, d) -> Printf.printf "%s kept %d days\n" k d) (retention (view db));
+  Printf.printf "erased now: %d\n" (Result.get_ok (expire db));
+  close db
+```
+
+```output
+visit kept 30 days
+erased now: 0
+```
 
 ## Le schéma
 
@@ -923,6 +1055,8 @@ chaque règle du mapping : [RDF et ontologies](rdf.md).
 | fonction | ce qu'elle fait |
 |---|---|
 | `snapshot : db -> (unit, error) result` | fait un merge maintenant : le delta (les changements depuis le dernier merge) et chaque run en un seul run, une seule base, la plus rapide à lire, pour que l'ouverture suivante ne rejoue rien ; il attend d'abord un merge en cours. Rien à faire s'il y a un seul run et qu'aucun groupe n'est venu depuis le dernier merge. Erreurs : `Io`, `Damaged` (une page d'un run), l'erreur qui a arrêté la base, `Closed` ; sur un fork, `Invalid "a fork has no files"` |
+| `compact : db -> (unit, error) result` | `expire`, puis le compactage des effacements notés ([effacer](#effacer--le-droit-à-loubli)) : un nouveau segment, un merge complet dont le dictionnaire laisse les textes que seuls des faits effacés tenaient, les segments plus anciens réécrits sans leurs changements. Un `snapshot` avec des effacements notés fait de même. Erreurs : celles de `snapshot`, et `Damaged` pour un segment qui ne se vérifie pas |
+| `erasures : db -> int` | les effacements notés et pas encore compactés |
 | `verify : string -> (int, error) result` | lit tout le journal d'une base fermée depuis son premier segment et vérifie chaque frame, chaque trailer et chaque numéro de groupe : le nombre de groupes, ou `Damaged` qui nomme le premier défaut, ou `Io`. Il ne prend pas le lock : ne le lancez jamais sur une base ouverte. Les fichiers de run ne sont pas lus (ils sont vérifiés à chaque ouverture, et sont des caches du journal) |
 | `notes : db -> string list` | ce que la dernière ouverture a mis de côté : `"snapshot <name> set aside: <reason>"` pour chaque fichier de run qui ne s'est pas vérifié, ou qui est d'un format plus ancien (`<name>.snap` : le journal est rejoué) ; `[]` pour un fork |
 

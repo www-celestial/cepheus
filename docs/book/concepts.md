@@ -96,8 +96,9 @@ the next thing numbers in the order they first appear, and the receipt says whic
 a fact that already holds, or a `Retract` of one that does not, changes nothing; a group whose operations change
 nothing still takes a number.
 
-Nothing is erased: a retraction is a change of a later group, and the journal keeps every group. Here the journal of
-a closed database, read with the internal `Journal.read`, shows a rename as the writer resolved it:
+A retraction erases nothing: it is a change of a later group, and the journal keeps every group. (Taking a fact out of
+the history too is another operation, `Erase`, for the right to be forgotten: [erasing](api.md#erasing-the-right-to-be-forgotten).)
+Here the journal of a closed database, read with the internal `Journal.read`, shows a rename as the writer resolved it:
 
 ```ocaml
 open Cepheus

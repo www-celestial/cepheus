@@ -1259,7 +1259,8 @@ owner, cold)` stores a file and gives its id once its bytes and its facts are on
 id, db, from, len)` gives its bytes, all of them or a range (only the chunks under it are read); `cepheus.List(Scans,
 db)` its files (a `Find`); `cepheus.Delete(Scans, id, db)` retracts its facts ([deleting a thing](#deleting-a-thing));
 `cepheus.Erase(owner, db)` destroys an
-owner's key, after which every file it owned is unreadable, everywhere its bytes went. The rights of a token on the kind
+owner's key, after which every file it owned is unreadable, everywhere its bytes went (an `Erase` with a kind does it
+too, for every erased thing: [erasing a thing](#erasing-a-thing-the-right-to-be-forgotten)). The rights of a token on the kind
 are its rights on the files. How the bytes are kept (chunks stored once, compressed, sealed, checked at every read):
 [the vault](vault.md).
 
@@ -1330,6 +1331,29 @@ There is one `Delete`, for every kind. On a kind of [files](#files) it does what
 retracted, with two checks of its own: the group is refused, Code `"conflict"`, if the file changed meanwhile, and a
 thing that is no file of the kind is an `Err` of Code `"missing"`; its bytes stay in the vault while the history cites
 them.
+
+## Erasing a thing: the right to be forgotten
+
+`cepheus.Erase(id, db, kind = K, by = 0, why = "")` does what `Delete(K, id, db)` does, and more: the thing, and every
+thing a `cascade` deletes with it, is erased. Its fields of the kind leave the state at once; at the next compaction
+(the next merge, within `erase_within` seconds, an hour by default, or at the server's next start) they leave the
+history on the disk too, in every group up to this one: the journal, the runs, a replica's copy, a Raft cluster's
+log. The group keeps who, why and when, and the server destroys the vault key of each erased thing that owns files.
+An `Ok` of the group's number; a link with `"refuse"` refuses it as it refuses a `Delete`.
+
+```text
+Visit = cepheus.Kind("visit", {Page: cepheus.Text(), At: cepheus.Date()}, keep = 30)
+db = cepheus.Connect("cepheus://srv1:7400/shop", [Client, Order, Line, Visit], token = sys.Env("CEPHEUS_TOKEN"), ca = "/etc/cepheus/ca.pem")?
+g = cepheus.Erase(order, db, kind = Order, why = "a request to be forgotten")?   # its lines too (onDelete = "cascade")
+cepheus.Get(Order, order, db)?                                                     # missing, at once
+```
+
+A backup taken before the compaction still holds the erased fields: what is erased, when, and what stays (the
+group's `why`, the file system's free blocks, the facts of other kinds): [erasing](api.md#erasing-the-right-to-be-forgotten).
+
+A kind may be **kept** a number of days, as `Visit` above: `Connect` declares it (the fact `cepheus/keep` of each of
+its properties), and every hour the server erases the things of the kind made more than 30 days ago, as `Erase` does:
+their fields leave the disk at the compaction that follows, not only the answers. Needs a server of protocol 12.
 
 ## Forks
 
@@ -1607,8 +1631,10 @@ linearizable without it.
 - A change of the field a field is `within`, on a database that has it (a migration: retract its `cepheus/within`
   fact, then `Connect` with the new one); `within` on a `Text` (in the order of its bytes) or a `Float`.
 - A change of the kind a link names, or of its `onDelete`, on a database that has it (a migration); `Delete` as an
-  operation of `Write`, beside others in one group; a default value for a link (SQL's `SET DEFAULT`); erasing a
-  deleted thing from the history.
+  operation of `Write`, beside others in one group; a default value for a link (SQL's `SET DEFAULT`).
+- `Erase` of a thing deleted before, from Cesia (`Erase` of a kind needs the kind's fields known: the OCaml
+  `Erase (thing, kind)` takes any thing); a retention shorter than a day; `Connect` with a kind no longer kept (the
+  OCaml `Cepheus.keep db [ (kind, 0) ]` takes it away).
 - Search: languages other than French and English (each is a stop list and a stemmer to add), synonyms, a field
   searchable in two languages, a score that a write of the field updates in a `Watch`.
 - Windows: `RANGE` frames (rows equal in the order counted together, and frames of a span of dates), `Next` (SQL's

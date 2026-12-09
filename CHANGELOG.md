@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Erasure, for real**: `Erase (thing, kind)` (OCaml), `cepheus.Erase(thing, db, kind = K)` (Cesia),
+  `cepheus erase DIR THING KIND` (the command): a `Delete` whose things (the thing, and every thing a `cascade` deletes
+  with it) are erased. The group carries a marker for each (change kind 6, property 11 `cepheus/erase`); once it is
+  durable the erasure is recorded (`DIR/erasures`), and at the next compaction (`Cepheus.compact`, `snapshot`, the
+  first merge after it, the next open, or on a server within `[storage] erase_within` seconds, an hour by default) the
+  erased facts, in every group up to the erasure's, leave the journal (sealed segments written again beside and
+  renamed, every group kept with its number, time, who and why), the runs (a full merge whose dictionary drops the
+  texts only they held), a replica's copy, a Raft member's journal and log, and the commit buffer. The server destroys
+  the vault key of each erased thing that owns files. A view of the history replayed from a rewritten journal proves a
+  fact derived from erased ones by `cepheus/erased` instead of failing. A backup taken before the compaction still
+  holds them, as the docs say ([erasing](docs/book/api.md#erasing-the-right-to-be-forgotten), G25).
+- **Retention by kind**: `Cepheus.keep db [ ("visit", 30) ]`, Cesia's `Kind(name, fields, keep = 30)` (the fact
+  `cepheus/keep`, property 12): every hour a server erases the things of the kind made more than that many days ago
+  (`Cepheus.expire`), and their facts leave the disk at the compaction that follows. `cepheus compact DIR`.
+- **Protocol 12**: the operation Erase (tag 6) and property 12; a program of 12 speaks 11 to an older server and
+  refuses those before sending them. Databases written before open as they are (no erasure file, properties 11 and 12
+  known to every version that reads them; an older version opens a database with an erasure's marker by replaying it
+  as a fact of a system property it does not know: upgrade before erasing).
+
 ## 0.1.0 (2026-12-03)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and

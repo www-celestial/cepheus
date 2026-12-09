@@ -26,7 +26,8 @@ a merge domain: the delta and the newest runs, merged in order ─► DIR/snapsh
 
 A **write-ahead log** (WAL) is a file where every change is written, and made durable, before it counts: after a
 crash the database replays it and loses nothing that was confirmed. Cepheus' log is the **journal**: one per
-database, in **segment** files of up to 64 MiB (`DIR/journal/<first group>.seg`), only ever appended to. It is a
+database, in **segment** files of up to 64 MiB (`DIR/journal/<first group>.seg`), only ever appended to (but for an
+erasure's compaction, which writes sealed segments again without the erased facts: [erasing](api.md#erasing-the-right-to-be-forgotten)). It is a
 redo log of resolved changes: each group is written once, already checked and resolved (an `Add` that replaced a
 value is written as a retraction and an addition), and nothing is ever undone, so recovery only applies the groups in
 order.

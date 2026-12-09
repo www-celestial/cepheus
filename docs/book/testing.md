@@ -413,6 +413,20 @@ buffers of no slack, round trips, and sealed texts forged or changed. 1.1 millio
 undeclared kind, an owner that is no thing, a name too long, a load by another property, four puts at once), and an
 erasure; 3,000 random file requests read back as written and 24,000 changed ones read or refused.
 
+### Erasure
+
+`test/erase.ml` erases a person (and the order a cascade deletes with them) and searches every file of the database
+directory for their texts after the compaction (none), the others' (all there), and checks the rest: the other facts
+whole, every group kept (`verify`), the history replayed from the rewritten journal without them, a fact a rule
+derived from them proved by `cepheus/erased`. It kills a child process (`kill -9`, by a disk that stops at a chosen
+call) before the merged run is named, before each rewritten segment's rename and before the file of erasures is
+removed: each time the next open finishes the compaction, and nothing else is lost. A `Delete` records no erasure;
+`refuse` refuses an erasure; a kind kept one day loses, at `expire` under a clock moved on, its things made before and
+no others. With `CEPHEUS_OLD_DB` naming a copy of a database an earlier version wrote, it opens it, reads its groups
+and erases in it. `test/erase_server.ml` runs a primary and its replica (`erase_within = 0`): a person, a document
+that cascades from them and a file they own, erased through the server; the files of both database directories, and a
+backup taken after, hold none of the person's texts, the file's key is destroyed, and the backup restores.
+
 ## Not yet
 
 Jepsen-style tests of real servers under network faults are not built. The simulation of a Raft cluster loses,

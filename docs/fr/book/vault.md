@@ -246,8 +246,11 @@ effacé (il n'est jamais recréé : un nouveau fichier de ce propriétaire est r
 propriétaire est alors scellé par une clé qui n'existe plus nulle part : illisible sur ce disque, dans une replica (une
 copie de la base tenue à jour sur une autre machine), dans une sauvegarde des packs (le « crypto-shredding » : détruire
 des données en détruisant leur clé). Ce que cela n'efface pas : les faits des fichiers (leurs noms, tailles, types)
-restent dans le journal (le fichier où la base ne fait qu'ajouter ses écritures) comme tout fait, jusqu'à ce que le
-journal efface lui-même les valeurs personnelles ; et les blocs de l'ancien fichier des clés peuvent rester sur un
+restent dans le journal (le fichier où la base ne fait qu'ajouter ses écritures) comme tout fait, jusqu'à ce que les
+fichiers soient effacés comme des choses : un `Erase (file, kind)` de chacun, ou de leur propriétaire quand le champ
+`Owner` du kind de fichiers pointe vers le kind du propriétaire avec `on_delete = cascade`
+([effacer](api.md#effacer--le-droit-à-loubli)) ; un serveur détruit la clé de chaque chose qu'un `Erase` efface et qui
+possède des fichiers, donc effacer le propriétaire comme chose fait les deux. Les blocs de l'ancien fichier des clés peuvent rester sur un
 disque flash ou sur un système de fichiers copy-on-write (qui écrit chaque changement ailleurs au lieu de réécrire en
 place) jusqu'à ce qu'ils soient réutilisés. Ce qui les détruit à coup sûr, c'est une nouvelle master key (les clés
 scellées de nouveau sous elle, l'ancienne détruite) : pas encore construit.

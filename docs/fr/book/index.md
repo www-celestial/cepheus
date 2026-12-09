@@ -62,8 +62,8 @@ exacte.
 - [API](api.md) : chaque fonction et chaque type publics, avec ses paramètres, son résultat, ses erreurs et un exemple.
 - [Erreurs](errors.md) : chaque message, d'où il vient, ce qu'il veut dire, ce qu'il faut faire.
 - [Limites et valeurs par défaut](limits.md) : chaque borne et chaque valeur par défaut, et l'endroit où elle est fixée.
-- [Garanties](guarantees.md) : G1 à G24 (G14 à G16 celles du serveur, G17 à G20 celles des règles, G21 celle des
-  questions vivantes, G22 à G24 celles du vault), sous quelles pannes, leurs conditions exactes, leurs preuves et
+- [Garanties](guarantees.md) : G1 à G25 (G14 à G16 celles du serveur, G17 à G20 celles des règles, G21 celle des
+  questions vivantes, G22 à G24 celles du vault, G25 l'effacement des faits), sous quelles pannes, leurs conditions exactes, leurs preuves et
   leurs tests.
 - [Exploitation](operations.md) : les fichiers, l'ouverture et la recovery, les dommages et les erreurs du disque, la
   sauvegarde, la vérification, la mémoire, l'espace disque, les outils.

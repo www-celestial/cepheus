@@ -81,6 +81,7 @@ key = "/etc/cepheus/srv1.key"      # its private key, readable by the server's u
 [storage]
 data = "/var/lib/cepheus"          # one directory a database inside it, and the server's own files
 cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G, or 1/8 of the memory limit
+erase_within = 3600                # seconds an erasure waits at most for a merge before its compaction; 0 to 2592000; default 3600
 
 [log]
 slow_ms = 200                      # a question or a write of this many ms or more gets a line; 0: none; default 200
@@ -134,6 +135,9 @@ name = "stock"
   values left out: `cepheus: slow question: database shop, token shop-web, 1722.7 ms, 37074621 candidates, 20 rows,
   ok: find give x0 x1 where [x0 invoice/status ?] [x0 invoice/client x2] [x1 invoice/client x2] sort column 1 desc
   limit 20`. 0 to 3,600,000 (an hour); 0: no line. What the line holds, and how to read it: [slow questions and writes](production.md#slow-questions-and-writes).
+- `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it,
+  and at the latest at the first tick (every second) once it has waited this many seconds: 0 compacts at the next
+  second, at the price of a full merge of the database each time.
 
 ### tokens.toml
 
@@ -206,6 +210,10 @@ cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]
                                          a backup restored into DIR, to its end, a group or a time, opened and
                                          checked, in a new epoch; --replace moves a database in DIR aside
 cepheus verify|backup|restore --help     the usage, and the exit status: 0 done, 1 damage found, 2 refused or failed
+cepheus erase DIR THING KIND [--why TEXT]
+                                         on a database no server holds: the thing erased (as Erase), then compacted
+cepheus compact DIR                      on a database no server holds: its retention, then its erasures compacted
+                                         ([erasure and retention](#erasure-and-retention))
 ```
 
 A first server on a laptop:
@@ -292,6 +300,26 @@ Restart=on-failure
 TimeoutStopSec=120
 MemoryMax=8G
 ```
+
+### Erasure and retention
+
+An `Erase` (Cesia's `cepheus.Erase(thing, db, kind = K)`, OCaml's `Erase (thing, kind)`) is a write as any: it takes
+the right a `Delete` takes, goes to the primary (or the Raft leader), and is applied by every server that applies the
+group. Each of them then:
+
+- destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once;
+- records the erasure (`DIR/erasures`), and compacts it after the first merge that follows, or once it has waited
+  `erase_within` seconds, or at its next start: the erased facts leave its journal and its runs
+  ([erasing](api.md#erasing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its
+  Raft log starts a new segment, the older ones being cut once every member holds what follows;
+- after the compaction, its commit buffer's next round goes to the other file, and the file it leaves, which may hold
+  the erase group's frames and those before, is removed once its journals are forced.
+
+Every hour, each database runs its retention: the things of a kind kept so many days (`cepheus.Kind(name, fields,
+keep = 30)`, `Cepheus.keep`) and made before are erased, in groups of a thousand (by 0, why `"cepheus: keep
+KIND"`), and the log says how many. A replica, and a Raft follower, leave it to the primary or the leader, whose groups
+they apply. `cepheus compact DIR` does both at once on a database no server holds; `cepheus erase DIR THING KIND`
+erases a thing there ([commands](#commands)).
 
 ## Many databases, one fsync: the commit buffer
 
@@ -436,7 +464,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | request body | reply body |
 |---|---|---|
-| 1 Hello | version varint (1 to 11), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; a second Hello on a connection is `invalid` (its token stays the first's) |
+| 1 Hello | version varint (1 to 12), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; a second Hello on a connection is `invalid` (its token stays the first's) |
 | 2 Open | database name | Opened: handle, newest group, the properties (id, name, type code, many, unique); past the frame limit, in frames of about 1 MiB of properties, all but the last with `more`, each with its handle, group and count |
 | 3 Get | handle, thing | Facts: the view's group, count, (property, value)...; past the frame limit, in frames of about 1 MiB of facts, all but the last with `more`, each with its group and count |
 | 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9; 10 Match: its score's variable (zigzag, -1 for none), its thing's variable, a count of fields, each a property and its weight (the float's 8 bytes), the query (a text), from version 11), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
@@ -477,7 +505,12 @@ On a follow stream the server pushes (request id 0):
   group's first row; 1 `Rank`, the keys of Sort it ranks by and a byte 1 for dense; 2 `Prev`, a column and `back`); each
   window's column comes after its rows' own, in that order ([windows](cesia.md#windows-running-rank-prev-each)). At
   most 64 windows and 64 columns of Each; an `Over` of an `Over` is refused when it is read.
-- **Versions.** Version 11 adds the searches (`Match`, tag 10 of the operators) and the declaration of a searchable
+- **Versions.** Version 12 adds the operation Erase (tag 6, below) and the retention of a kind (the fact
+  `cepheus/keep`, property 12, a write as any) and nothing else: a program of version 12 connects to a server of 11 in
+  11, and a group with an Erase or a fact of property 12 (a `Connect` with a kind kept so many days) is refused in the
+  program (`invalid`: "this server speaks protocol 11: Erase and the retention of a kind (keep) need a server of
+  protocol 12") before it is sent, since an older server closes the connection on an operation it does not know and
+  knows no property 12. Version 11 adds the searches (`Match`, tag 10 of the operators) and the declaration of a searchable
   property (the fact `cepheus/search`, property 10, a write as any) and nothing else: a program of version 11 connects
   to a server of 10 in 10, and a question with a `Match`, or a `Connect` that declares a searchable field, is refused
   in the program (`invalid`: "this server speaks protocol 10: Match and searchable properties need a server of
@@ -512,7 +545,7 @@ On a follow stream the server pushes (request id 0):
   older: Incr needs a server of protocol 4") before it is sent. Version 3 adds the files (Put, Piece, Load, Erase) and
   nothing else: a program of version 3 connects to a server of 2 in 2 (as below), and a file is refused in the program
   (`invalid`: "this server speaks protocol 2 or older: files need a server of protocol 3"). Version 2 adds the
-  question's operators and order (below) and nothing else; a server speaks 1 to 11, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
+  question's operators and order (below) and nothing else; a server speaks 1 to 12, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
   and closes, and the library connects again in 1: its questions of patterns and ranges are answered as before, and
   one with `Not`, `Or`, `In`, `Prefix`, Sort, Limit or After is refused in the program (`invalid`: "this server speaks
   protocol 1: ... need a server of protocol 2") rather than sent. A program of version 1 is served by a server of 2
@@ -525,7 +558,9 @@ On a follow stream the server pushes (request id 0):
   byte 0, or 1 followed by `into`'s thing (zigzag) and property. A token adds an `Incr` when it may add to the
   counter's kind and to `into`'s ([rights](#rights-g16)). 5 Delete (version 8): the thing (zigzag), then the kind's
   name (a string of at most 255 bytes): the thing's facts of that kind retracted at the writer, and the links that
-  name the kind followed ([deleting a thing](cesia.md#deleting-a-thing)).
+  name the kind followed ([deleting a thing](cesia.md#deleting-a-thing)). 6 Erase (version 12): as Delete, and the
+  things it deletes erased ([erasing](api.md#erasing-the-right-to-be-forgotten)); a token's rights are checked as for a
+  Delete.
 - Every read names the group of the view it was answered from, every receipt its group: a program can check what it
   read against what it wrote.
 

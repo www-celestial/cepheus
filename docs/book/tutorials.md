@@ -774,7 +774,8 @@ Ok(191) Ok(missing)
 
 One group deleted the draft and its two lines (`cascade`) and retracted the note's link (`clear`), and the screen got
 it as one change that takes both lines away. Eve then had no invoice left, and is deleted. A deleted thing stays in the
-history: the journal keeps every group, this one too, with who and why ([Cepheus from Cesia](cesia.md#deleting-a-thing)).
+history: the journal keeps every group, this one too, with who and why ([Cepheus from Cesia](cesia.md#deleting-a-thing));
+`cepheus.Erase(eve, db, kind = Client)` would take her out of the history too ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)).
 
 **PostgreSQL** declares the same with `REFERENCES … ON DELETE`:
 
@@ -842,7 +843,8 @@ that may delete invoices, and may not delete lines, deletes their lines all the 
 may write every kind its deletion can reach, and is refused whole otherwise. A cascade in Cepheus is bounded: past the
 group's work budget (a million facts for one `Delete`) it is refused whole, nothing done, where PostgreSQL deletes any
 number of rows, in one transaction that holds their locks. And a deleted client stays in Cepheus's history, where
-PostgreSQL's row is gone once `VACUUM` passes; erasing a thing from the history is another operation, not built yet. A
+PostgreSQL's row is gone once `VACUUM` passes; erasing a thing from the history is another operation, `Erase`, whose
+facts leave the disk at the next compaction as PostgreSQL's leave at `VACUUM` ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A
 thing also stops being a client when its last client fact is retracted, by `Retract` as by `Delete`, and the links to
 it follow their `onDelete` all the same. Measured: [below](#what-it-costs).
 

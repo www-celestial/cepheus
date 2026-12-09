@@ -90,6 +90,7 @@ type op =
   | Expect of int * int * value option     (* Some v: the fact holds before the group; None: the thing has no value *)
   | Incr of int * int * int * (int * int) option   (* thing, property, by, into: a counter the group increments *)
   | Delete of int * string                 (* thing, kind: its facts of the kind retracted, the links followed *)
+  | Erase of int * string                  (* thing, kind: a Delete whose things leave the history on the disk too *)
 type receipt = { group : int; things : (int * int) list }   (* the group's number; its new things, (-k, id) *)
 val write : db -> ?by:int -> ?why:string -> op list -> (receipt, error) result
 val thing : receipt -> int -> int
@@ -125,6 +126,10 @@ returns at once. The group's number is given when the writer takes it; groups ar
   at that point of the group; then, as for any group that leaves a thing with no such fact, the links that name the
   kind and link to it follow their `on_delete` ([links that name a kind](#links-that-name-a-kind-foreign-keys)). A
   thing with no fact of the kind: nothing to retract. In the journal it is what it did: the retractions.
+- **`Erase (thing, kind)`** is a `Delete (thing, kind)` whose things are erased: the thing, and every thing a
+  `cascade` deletes with it, loses its facts of the kind in the state at once, and in the history on the disk at the
+  next compaction ([erasing](#erasing-the-right-to-be-forgotten)). A link with `refuse` refuses it as it refuses a
+  `Delete`.
 
 An invoice takes the next number in the group that makes it, and a refused group takes none:
 
@@ -181,6 +186,126 @@ groups stay side by side until 16 of them merge in one pass ([architecture](arch
 and `snapshot` at the end leaves one run. At 10 million facts in groups of 5,000 clients (about 415,000 facts) by two
 threads: 9.8 s to confirm every group, 3.2 s for the snapshot, a peak of 292 MB with a 64 MB cache ([benchmarks](benchmarks.md#chunked-loads-2026-11-12-at-10-million-facts));
 until the snapshot a read visits each run (at 1 million facts, a client by e-mail on 8 runs 1.40 µs, on 2 runs 0.73).
+
+## Erasing: the right to be forgotten
+
+A retraction hides a fact from the state; the journal keeps it, and every group, for the history and for recovery.
+`Erase (thing, kind)` takes the fact out of the history too, as the GDPR's right to erasure (article 17) asks of a
+person's data: it does what `Delete (thing, kind)` does, and the group carries a **marker** (thing, kind) for the thing
+and for each thing a `cascade` deletes with it. Once the group is durable the erasure is recorded (`DIR/erasures`), and
+at the next **compaction** every fact of an erased thing of a property of its kind, in every group up to the erasure's,
+leaves:
+
+- the **journal**: the journal starts a new segment, then each older segment that holds such a change is written again
+  without it, beside the old one, forced and renamed over it (a crash leaves the old segment or the new one, whole).
+  Every group stays, with its number, its time, who and why, and the marker; a group that lost changes holds a trace
+  of it, so that a view of the history replayed from the journal knows that facts went;
+- the **runs**: one full merge writes every run and the delta into one run, whose dictionary holds no text (nor float)
+  that only erased facts held; the old run files are removed. The full-text index loses their words in the same merge;
+- a **replica's copy**: the replica applies the erase group as any, records the erasure and compacts its own files;
+- a **Raft cluster**: each member compacts its journal; the Raft log starts a new segment, and the older ones, which
+  hold the frames, are cut once every member holds what follows; the server's commit buffer
+  (`DATA/server.wal.1`, `.2`) leaves the rounds written before at its next switch;
+- the **vault**: each erased thing whose key the vault holds (a file's owner) has the key destroyed, on every server
+  that applies the group: its files are unreadable wherever their bytes went (G24).
+
+The compaction runs at `compact db` (or `snapshot db`), after the first merge that follows the erasure, at the next
+open, and on a server within `erase_within` seconds at the latest ([server](server.md#erasure-and-retention): an hour
+by default), in the spirit of Lethe's delete-persistence threshold (SIGMOD 2020). As Datomic's excision and XTDB's
+evict, it is a separate operation from the ordinary retraction; as PostgreSQL's `DELETE` and `VACUUM`, and RocksDB's
+compaction filter, the bytes leave when the files are written again, not when the delete is confirmed.
+
+```ocaml
+open Cepheus
+
+(* does a file under [dir] hold [s]? *)
+let rec holds dir s =
+  Array.exists
+    (fun n ->
+      let p = Filename.concat dir n in
+      if Sys.is_directory p then holds p s
+      else
+        let b = In_channel.with_open_bin p In_channel.input_all and k = String.length s in
+        let rec at i = i + k <= String.length b && (String.sub b i k = s || at (i + 1)) in
+        at 0)
+    (Sys.readdir dir)
+
+let () =
+  let db = Result.get_ok (open_ "people") in
+  let[@warning "-8"] (Ok [ name; mail; of_; note ]) =
+    declare db [ prop "person/name" Ttext; prop "person/mail" Ttext; prop "order/of" Tlink; prop "order/note" Ttext ] in
+  Result.get_ok (link_to db [ (of_, "person", Cascade) ]);
+  let r =
+    Result.get_ok
+      (write db [ Add (-1, name, Text "Ada Byron"); Add (-1, mail, Text "ada@old.example"); Add (-2, name, Text "Alan Turing");
+                  Add (-3, of_, Link (-1)); Add (-3, note, Text "a gift for Ada") ]) in
+  let ada = thing r (-1) and order = thing r (-3) in
+  ignore (write db [ Add (ada, mail, Text "ada@new.example") ]);
+  let e = Result.get_ok (write db ~why:"a request to be forgotten" [ Erase (ada, "person") ]) in
+  let v = view db in
+  Printf.printf "group %d: Ada has %d facts, her order %d; %d erasures wait\n" e.group (List.length (get v ada))
+    (List.length (get v order)) (erasures db);
+  Printf.printf "on the disk before the compaction: her old mail %b\n" (holds "people" "ada@old.example");
+  Result.get_ok (compact db);
+  Printf.printf "after: %d wait; her name %b, her mails %b %b, her order %b; Alan %b\n" (erasures db)
+    (holds "people" "Ada Byron") (holds "people" "ada@old.example") (holds "people" "ada@new.example")
+    (holds "people" "a gift for Ada") (holds "people" "Alan Turing");
+  close db
+```
+
+```output
+group 6: Ada has 0 facts, her order 0; 2 erasures wait
+on the disk before the compaction: her old mail true
+after: 0 wait; her name false, her mails false false, her order false; Alan true
+```
+
+**What is not erased**, said plainly:
+
+- **A backup taken before the compaction** holds the facts, whole: Cepheus cannot reach a copy outside its data
+  directory. A backup taken between the erasure and its compaction holds the facts and the erasure: restored to its
+  end, its first open compacts them; restored to a group before the erasure, they are back. Keep backups no longer
+  than the delay you promise, or erase again after a restore. A copy made otherwise (an export, a log, a program's
+  cache) is the program's to erase.
+- **The file system's free blocks**: the old segments and runs are removed, not overwritten; their bytes stay on the
+  device until it reuses the blocks (an encrypted disk makes them unreadable once its key is gone).
+- **The group**: its number, its time, `by` and `why` stay (write no personal data in `why`), and so does the thing's
+  number, which other facts may still name.
+- **Other kinds and links**: the thing's facts of another kind stay (erase each kind). A link to it from another
+  thing follows its `on_delete`: `refuse` refuses the erasure, `cascade` erases the linking thing too, `clear` retracts
+  the link, whose old value (a number) stays in the history.
+- **Facts derived from erased ones on other things**: they leave the state at the erasure (the rules no longer give
+  them); their old entries in the history stay. A view of the history replayed from the journal holds them without
+  their sources, and `why` there answers `By { rule = "cepheus/erased"; from = []; _ }` instead of failing.
+- **Views held in memory** by a running program, until it drops them.
+
+### Retention: a kind kept so many days
+
+| function | what it does |
+|---|---|
+| `keep : db -> (string * int) list -> (unit, error) result` | each kind kept that many days (1 or more; 0 takes the retention away): the fact `[p cepheus/keep days]` on each property of the kind, in one group. `Invalid` for a kind with no property |
+| `retention : view -> (string * int) list` | the kinds kept, with their days |
+| `expire : db -> (int, error) result` | erases (`Erase`, by 0, why `"cepheus: keep KIND"`) every thing of a kept kind made more than its days ago (its id given by a group older than that, from the journal's group times): the number erased. A thing a `refuse` link names is left |
+
+A server runs `expire` every hour; `compact` runs it first. The facts then leave the disk at the compaction, as an
+erasure's: retention on the disk, not a filter at read time (as RocksDB's TTL compaction filter).
+
+```ocaml
+open Cepheus
+
+let () =
+  let db = Result.get_ok (open_ "site") in
+  let[@warning "-8"] (Ok [ page; _ ]) = declare db [ prop "visit/page" Ttext; prop "visit/at" Tdate ] in
+  Result.get_ok (keep db [ ("visit", 30) ]);
+  ignore (write db [ Add (-1, page, Text "/home") ]);
+  List.iter (fun (k, d) -> Printf.printf "%s kept %d days\n" k d) (retention (view db));
+  Printf.printf "erased now: %d\n" (Result.get_ok (expire db));
+  close db
+```
+
+```output
+visit kept 30 days
+erased now: 0
+```
 
 ## The schema
 
@@ -877,6 +1002,8 @@ process's followed copy: `cepheus load DB FILE --config`). The example and every
 | function | what it does |
 |---|---|
 | `snapshot : db -> (unit, error) result` | merges now: the delta (the changes since the last merge) and every run into one run, one base, the fastest to read, so that the next open replays nothing; it first waits for a merge under way. Nothing to do if there is one run and no group came since the last merge. Errors: `Io`, `Damaged` (a page of a run), the error that stopped the database, `Closed`; on a fork, `Invalid "a fork has no files"` |
+| `compact : db -> (unit, error) result` | `expire`, then the compaction of the erasures recorded ([erasing](#erasing-the-right-to-be-forgotten)): a new segment, a full merge whose dictionary drops the texts only erased facts held, the older segments written again without their changes. A `snapshot` with erasures recorded does the same. Errors: those of `snapshot`, and `Damaged` for a segment that does not check |
+| `erasures : db -> int` | the erasures recorded and not yet compacted |
 | `verify : string -> (int, error) result` | reads the whole journal of a closed database from its first segment and checks every frame, trailer and group number: the number of groups, or `Damaged` naming the first fault, or `Io`. It does not take the lock: never run it on an open database. Run files are not read (they are checked at each open, and are caches of the journal) |
 | `notes : db -> string list` | what the last open set aside: `"snapshot <name> set aside: <reason>"` for each run file that did not check, or that has an earlier format (`<name>.snap`: the journal is replayed); `[]` for a fork |
 

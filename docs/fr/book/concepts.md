@@ -104,7 +104,9 @@ reçoivent les numéros de chose suivants dans l'ordre de leur première apparit
 (`thing receipt (-1)`). Un `Add` d'un fait déjà vrai, ou un `Retract` d'un fait qui ne l'est pas, ne change rien ; un
 groupe dont les opérations ne changent rien prend quand même un numéro.
 
-Rien n'est effacé : un retrait est un changement d'un groupe ultérieur, et le journal garde tous les groupes. Ici, le
+Un retrait n'efface rien : c'est un changement d'un groupe ultérieur, et le journal garde tous les groupes. (Sortir
+aussi un fait de l'historique est une autre opération, `Erase`, pour le droit à l'oubli :
+[effacer](api.md#effacer--le-droit-à-loubli).) Ici, le
 journal d'une base fermée, lu avec la fonction interne `Journal.read`, montre un renommage tel que le writer l'a
 résolu :
 

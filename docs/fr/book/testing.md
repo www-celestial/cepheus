@@ -485,6 +485,21 @@ d'écrire perdu au milieu d'un put, les bornes (un kind non déclaré, un propri
 trop long, un chargement par une autre propriété, quatre puts à la fois), et un effacement ; 3 000 requêtes de
 fichiers aléatoires se relisent comme écrites et 24 000 requêtes changées sont lues ou refusées.
 
+### L'effacement
+
+`test/erase.ml` efface une personne (et la commande qu'une cascade supprime avec elle) et cherche leurs textes dans
+chaque fichier du répertoire de la base après le compactage (aucun), ceux des autres (tous là), et vérifie le reste :
+les autres faits entiers, chaque groupe gardé (`verify`), l'historique rejoué depuis le journal réécrit sans eux, un
+fait qu'une règle a dérivé d'eux prouvé par `cepheus/erased`. Il tue un processus enfant (`kill -9`, par un disque qui
+s'arrête à un appel choisi) avant que le run mergé soit nommé, avant le renommage de chaque segment réécrit et avant
+que le fichier des effacements soit supprimé : à chaque fois l'ouverture suivante finit le compactage, et rien d'autre
+n'est perdu. Un `Delete` ne note aucun effacement ; `refuse` refuse un effacement ; un kind gardé un jour perd, à
+`expire` sous une horloge avancée, ses choses faites avant et aucune autre. Avec `CEPHEUS_OLD_DB` qui nomme une copie
+d'une base écrite par une version précédente, il l'ouvre, lit ses groupes et y efface. `test/erase_server.ml` lance un
+primary et son replica (`erase_within = 0`) : une personne, un document qui cascade depuis elle et un fichier qu'elle
+possède, effacés à travers le serveur ; les fichiers des deux répertoires de base, et d'une sauvegarde prise après, ne
+tiennent aucun des textes de la personne, la clé du fichier est détruite, et la sauvegarde se restaure.
+
 ## Pas encore
 
 Les tests à la Jepsen de vrais serveurs sous des pannes de réseau ne sont pas construits. La simulation d'un cluster

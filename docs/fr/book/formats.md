@@ -41,6 +41,20 @@ suppression sont forcées (le fsync du répertoire). Une ouverture dans le proce
 qui a `shared` et pas `closed` (`Busy`) : ses frames confirmées les plus récentes peuvent n'être que dans
 `DATA/server.wal.1` ou `.2`, les fichiers du serveur.
 
+## `DIR/erasures`
+
+Les effacements notés et pas encore compactés ([effacer](api.md#effacer--le-droit-à-loubli)) : présent seulement
+tant qu'il y en a.
+
+```text
+"cepheus erasures\n" | count int | each: group int | thing int | kind string | CRC-32C of the bytes before u32
+```
+
+Écrit entier dès qu'un groupe d'effacement est durable (et par une ouverture qui en rejoue un, avant qu'un run tienne
+son groupe) : à côté (`DIR/erasures.tmp`), forcé, renommé par-dessus, le répertoire forcé. Le compactage le supprime
+une fois ses effacements faits ; un crash avant le laisse, et l'ouverture suivante compacte à nouveau. Un fichier qui
+ne se vérifie pas est un dommage (l'ouverture refuse).
+
 ## Segment de journal `DIR/journal/<first group, 20 digits>.seg`
 
 ```text
@@ -70,7 +84,18 @@ trailer qui se vérifie se lirait comme un dommage).
 
 Un segment est créé avec son en-tête, forcé, et son répertoire forcé, avant qu'aucune frame y entre. Un nouveau segment
 commence quand la frame suivante ferait passer le segment courant au-delà de 64 MiB (67 108 864 octets) ; il est créé
-avant que l'ancien soit fermé, pour qu'un échec laisse le journal sur l'ancien segment.
+avant que l'ancien soit fermé, pour qu'un échec laisse le journal sur l'ancien segment. Le compactage d'un effacement
+en commence un aussi, sans rien en vol, pour que chaque segment d'avant soit scellé.
+
+**Le compactage d'un effacement** est la seule fois où un segment est réécrit (à côté de l'ancien, `NAME.seg.tmp`,
+forcé, renommé par-dessus, le répertoire forcé, comme la conversion du format 1 plus bas) : chaque segment scellé qui
+tient un changement d'un fait effacé (un changement de la chose x, d'une propriété du kind k, dans un groupe jusqu'à
+celui de l'effacement, d'un fait absent de l'état actuel) est écrit avec le même en-tête et les mêmes frames, les
+groupes de chaque frame codés à nouveau sans ces changements. Chaque groupe reste, avec son numéro, son heure, `by`,
+`why` et ses nouvelles choses ; un groupe qui a perdu des changements tient d'abord la **trace** (kind 6 sur la chose
+0, kind `""`), qui n'efface rien. Un segment sans tel changement n'est pas écrit : un compactage refait (après un crash)
+n'écrit rien de plus. Les runs reprennent dans le segment le plus récent, après la rotation, dont les offsets ne
+bougent jamais.
 
 ## Un groupe
 
@@ -99,6 +124,8 @@ number varint | time int (ms) | by int | why string | first new thing varint | c
                      Text (tag 4): the text's place in the group's texts
 kind   = 0 an asserted fact retracted | 1 a fact asserted | 2 a fact derived by a rule | 3 a derived fact without a
          proof any more | 4 a derived fact now asserted too | 5 an asserted fact retracted that a rule still derives
+         | 6 an erasure's marker (not a fact): thing x, property 11 (cepheus/erase), the kind's name as a Text; first
+         in its group, replayed first (x's asserted facts of the kind removed)
 tag    = Value.encode's byte: 0 Int | 1 Float | 2 Bool | 4 Text | 5 Date | 6 Money | 7 Link (one column a
          property and tag: a property's values are all of its type, so one column a property in practice)
 string = length varint | bytes (UTF-8 by convention; Cepheus does not look inside)

@@ -51,8 +51,8 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 - [API](api.md): every public function and type, with its parameters, result, errors and an example.
 - [Errors](errors.md): every message, where it comes from, what it means, what to do.
 - [Limits and defaults](limits.md): every bound and default value, and where it is set.
-- [Guarantees](guarantees.md): G1 to G24 (G14 to G16 the server's, G17 to G20 the rules', G21 live questions', G22 to
-  G24 the vault's), under which faults, their
+- [Guarantees](guarantees.md): G1 to G25 (G14 to G16 the server's, G17 to G20 the rules', G21 live questions', G22 to
+  G24 the vault's, G25 the erasure of facts), under which faults, their
   exact conditions, proofs and tests.
 - [Operations](operations.md): files, opening and recovery, damage and disk errors, backup, verification, memory, disk
   space, tools.

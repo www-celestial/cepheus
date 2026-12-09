@@ -41,6 +41,7 @@ durable à partir duquel elle a été répondue ; `server_sim` les vérifie sur 
 | G22 | aucun fait ne cite un chunk (un morceau d'un fichier) ou un nœud (une entrée de l'arbre qui relie les chunks d'un fichier) du vault de fichiers (là où Cepheus garde les octets des fichiers) qui n'est pas sur le disque | F1, F2 |
 | G23 | le vault ne sert aucun octet d'un fichier autre que les octets qui y ont été mis | F3 (tout changement du disque) |
 | G24 | après `Erase`, aucune lecture du vault, ni d'une copie qui a pris ses clés depuis, ne donne un octet des fichiers du propriétaire | toujours |
+| G25 | une fois un `Erase (thing, kind)` compacté, aucun fichier du répertoire de la base ne tient les valeurs que ses faits seuls tenaient, et rien d'autre n'est perdu | F1, F2 (un crash pendant le compactage : l'ouverture suivante le fait) |
 
 ## Les pannes
 
@@ -927,3 +928,33 @@ toujours la clé ; les blocs de l'ancien fichier peuvent rester sur un disque fl
 *Testé par* `test/vault_unit.ml` (les fichiers d'un domaine effacé `erased`, après une réouverture aussi ; sa clé
 scellée absente du fichier des clés ; effacé sur une copie qui a pris les clés) et `server_unit` (Erase à travers le
 serveur, les droits, et un put refusé après lui).
+
+## G25 L'effacement des faits
+
+*Énoncé.* Une fois compactés les effacements d'`Erase (x, k)` (x et les choses que ses cascades suppriment), aucun
+fichier du répertoire de la base ne tient un texte ou un float que seuls leurs faits de leurs kinds tenaient, dans
+aucun groupe jusqu'à celui de l'effacement ; la base tient les mêmes groupes (numéros, heures, qui et pourquoi), et
+chaque autre fait de l'état et de l'historique comme avant.
+
+*Preuve.* Le compactage tourne sans rien en vol. (1) Le journal commence un nouveau segment : les plus anciens sont
+scellés. (2) Un merge complet écrit un seul run de l'état, qui ne tient aucun fait effacé (l'effacement les a
+retirés), avec un dictionnaire qui écrit vide chaque texte et chaque float qu'aucun fait de l'état n'utilise, qu'aucune
+règle ne nomme, et qu'un changement effacé tenait ; installé comme tout merge (G12), les anciens fichiers de run
+supprimés. (3) Chaque segment scellé qui tient un changement de x d'une propriété de k, dans un groupe jusqu'à celui
+de l'effacement, d'un fait absent de l'état, est réécrit sans ces changements, à côté, forcé, renommé par-dessus (en
+entier ou pas du tout) ; tout autre changement, et chaque groupe, est écrit tel qu'il était. Les valeurs des
+changements laissés n'étaient dans aucun autre changement du journal (un changement gardé avec la même valeur est
+celui d'un fait de l'état, dont le dictionnaire garde le texte), donc aucune ne reste ; les frames du segment le plus
+récent, ajoutées après (1), ne sont pas celles de groupes jusqu'à celui de l'effacement. (4) Le fichier des
+effacements est mis à jour en dernier : un crash avant le laisse, et l'ouverture suivante refait (1) à (4) ; (3)
+n'écrit aucun segment où il ne reste rien à laisser. Non couvert : une copie faite avant (une sauvegarde), les blocs
+libres du système de fichiers, le `why` du groupe, les faits des autres kinds, les faits que d'autres choses ont
+dérivés ([effacer](api.md#effacer--le-droit-à-loubli)).
+
+*Testé par* `test/erase.ml` (une personne, sa commande par cascade, un ancien et un nouveau mail, le fait d'une règle
+dérivé d'eux : après le compactage aucun fichier ne tient aucun de leurs textes, les faits des autres sont entiers, la
+base se vérifie, l'historique rejoué n'en montre aucun et prouve le fait dérivé par `cepheus/erased` ; un `kill -9`
+avant que le run soit nommé, avant le renommage de chaque segment et avant que le fichier des effacements parte :
+l'ouverture suivante finit, rien d'autre perdu ; une rétention d'un jour) et `test/erase_server.ml` (un primary et son
+replica : aucun fichier d'aucun des deux répertoires de base, ni d'une sauvegarde prise après, ne tient les textes de
+la personne ; la clé de fichiers du propriétaire détruite).

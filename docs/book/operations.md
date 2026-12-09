@@ -117,7 +117,8 @@ the merge is tried again once the delta has grown by another threshold; a large 
 
 `cepheus backup --config FILE DEST` copies every database of a running server ([production](production.md#backups)),
 `cepheus restore SRC DIR` restores one ([the restore drill](production.md#the-restore-drill)). What they rest on:
-segments are only appended to and never rewritten, and run files are written beside and renamed, so a consistent copy
+segments are only appended to (an erasure's compaction writes a sealed segment again, beside it, and renames it over:
+a copy takes the old one or the new one, whole), and run files are written beside and renamed, so a consistent copy
 needs no stop, in this order:
 
 1. `DIR/cepheus`, and `DIR/epochs` if there is one (a replica's history of promotions);

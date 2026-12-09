@@ -20,7 +20,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   l'écrivain. Un cycle qui passe par une telle arête est l'anomalie G2 d'Adya.
   [cas](case-seats.md#de-vrais-crashs-et-un-vérificateur-de-tout-lhistorique)
 - **append-only** — un fichier qu'on ne fait jamais qu'allonger, sans jamais le réécrire sur place : les segments du
-  journal. [architecture](architecture.md#le-journal--un-write-ahead-log)
+  journal (le compactage d'un effacement en réécrit un scellé à côté, et le renomme par-dessus). [architecture](architecture.md#le-journal--un-write-ahead-log)
 - **asserted fact** (un fait affirmé) — un fait qu'un programme a écrit (`Add`), par opposition à un fait qu'une règle
   a dérivé ; l'extensional database (EDB) de Datalog. Un fait peut être à la fois affirmé et dérivé.
   [règles](rules.md#ce-que-tient-la-base--le-least-model)

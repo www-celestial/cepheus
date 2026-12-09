@@ -802,7 +802,8 @@ Ok(191) Ok(missing)
 Un seul groupe a supprimé le brouillon et ses deux lignes (`cascade`) et retiré le lien de la note (`clear`), et
 l'écran l'a reçu comme un seul changement qui emporte les deux lignes. Eve n'avait alors plus de facture, et est
 supprimée. Une chose supprimée reste dans l'historique : le journal garde chaque groupe, celui-ci aussi, avec qui et
-pourquoi ([Cepheus depuis Cesia](cesia.md#supprimer-une-chose)).
+pourquoi ([Cepheus depuis Cesia](cesia.md#supprimer-une-chose)) ; `cepheus.Erase(eve, db, kind = Client)` la sortirait
+aussi de l'historique ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)).
 
 **PostgreSQL** déclare la même chose avec `REFERENCES … ON DELETE` :
 
@@ -872,7 +873,8 @@ chaque kind que sa suppression peut atteindre, et est refusé en entier sinon. U
 au-delà du budget de travail du groupe (un million de faits pour un seul `Delete`) elle est refusée en entier, rien de
 fait, là où PostgreSQL supprime n'importe quel nombre de lignes, dans une seule transaction qui tient leurs locks. Et un
 client supprimé reste dans l'historique de Cepheus, là où la ligne de PostgreSQL a disparu une fois `VACUUM` passé ;
-effacer une chose de l'historique est une autre opération, pas encore construite. Une chose cesse aussi d'être un
+effacer une chose de l'historique est une autre opération, `Erase`, dont les faits quittent le disque au compactage
+suivant comme ceux de PostgreSQL au `VACUUM` ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Une chose cesse aussi d'être un
 client quand son dernier fait de client est retiré, par `Retract` comme par `Delete`, et les liens vers elle suivent
 leur `onDelete` de la même façon. Mesuré : [plus bas](#ce-que-cela-coûte).
 

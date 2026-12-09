@@ -34,6 +34,19 @@ open in a program's own process (`Cepheus.open_`) after a clean close. Its creat
 directory's fsync). An open in a program's own process refuses a database that has `shared` and no `closed` (`Busy`):
 its newest confirmed frames may be in the server's `DATA/server.wal.1` or `.2` alone.
 
+## `DIR/erasures`
+
+The erasures recorded and not yet compacted ([erasing](api.md#erasing-the-right-to-be-forgotten)): present only while
+there are some.
+
+```text
+"cepheus erasures\n" | count int | each: group int | thing int | kind string | CRC-32C of the bytes before u32
+```
+
+Written whole once an erase group is durable (and by an open that replays one, before a run holds its group): beside
+(`DIR/erasures.tmp`), forced, renamed over, the directory forced. The compaction removes it once its erasures are done;
+a crash before leaves it, and the next open compacts again. A file that does not check is damage (the open refuses).
+
 ## Journal segment `DIR/journal/<first group, 20 digits>.seg`
 
 ```text
@@ -60,7 +73,17 @@ check, a trailer that checks would read as damage).
 
 A segment is created with its header, forced, and its directory forced, before any frame goes in. A new segment
 starts when the next frame would take the current one past 64 MiB (67,108,864 bytes); it is made before the old one
-is closed, so that a failure leaves the journal on the old segment.
+is closed, so that a failure leaves the journal on the old segment. An erasure's compaction starts one too, with
+nothing in flight, so that every segment before it is sealed.
+
+**An erasure's compaction** is the one time a segment is written again (beside the old one, `NAME.seg.tmp`, forced,
+renamed over it, the directory forced, as the conversion of format 1 below): each sealed segment that holds a change
+of an erased fact (a change of thing x, of a property of kind k, in a group up to the erasure's, of a fact not in the
+state now) is written with the same header and the same frames, each frame's groups coded again without those
+changes. Every group stays, with its number, time, `by`, `why` and new things; a group that lost changes holds the
+**trace** first (kind 6 on thing 0, kind `""`), which erases nothing. A segment with no such change is not written,
+so a compaction done again (after a crash) writes nothing more. The runs resume in the newest segment, after the
+rotation, whose offsets never move.
 
 ## A group
 
@@ -87,6 +110,8 @@ number varint | time int (ms) | by int | why string | first new thing varint | c
                      Text (tag 4): the text's place in the group's texts
 kind   = 0 an asserted fact retracted | 1 a fact asserted | 2 a fact derived by a rule | 3 a derived fact without a
          proof any more | 4 a derived fact now asserted too | 5 an asserted fact retracted that a rule still derives
+         | 6 an erasure's marker (not a fact): thing x, property 11 (cepheus/erase), the kind's name as a Text; first
+         in its group, replayed first (x's asserted facts of the kind removed)
 tag    = Value.encode's byte: 0 Int | 1 Float | 2 Bool | 4 Text | 5 Date | 6 Money | 7 Link (one column a
          property and tag: a property's values are all of its type, so one column a property in practice)
 string = length varint | bytes (UTF-8 by convention; Cepheus does not look inside)

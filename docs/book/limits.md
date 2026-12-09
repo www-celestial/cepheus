@@ -11,7 +11,7 @@ defaults, and the cache's size (`set_cache`).
 | thing numbers | from 65,536 up, dense, in the order things are made | `Schema.first_thing` |
 | thing numbers | at most 2,147,483,647 ($2^{31} - 1$): a run stores a row block's least thing in 4 bytes, a large group a thing in 4 bytes, and a part counts the things it holds in the high 32 bits of a rank table's 64-bit word, read back into OCaml's 63-bit `int` (31 bits). A group that would make a larger number is refused with `Invalid "thing numbers end at 2147483647: this group would make #N"`; nothing wraps | `Schema.last_thing`, `Resolve.resolve` |
 | property numbers | 16 to 65,535 (a thing block's entry stores its property in 2 bytes): 65,520 properties a database; `declare` takes the lowest free one | `Schema.first_prop`, `Snapshot.tblock_flush` |
-| system properties | 1 `cepheus/name`, 2 `cepheus/type`, 3 `cepheus/many`, 4 `cepheus/unique`, 5 `cepheus/rule`, 6 `cepheus/same`, 7 `cepheus/to`, 8 `cepheus/delete`, 9 `cepheus/within`, 10 `cepheus/search`; 0 and 11 to 15 reserved | `Schema.system` |
+| system properties | 1 `cepheus/name`, 2 `cepheus/type`, 3 `cepheus/many`, 4 `cepheus/unique`, 5 `cepheus/rule`, 6 `cepheus/same`, 7 `cepheus/to`, 8 `cepheus/delete`, 9 `cepheus/within`, 10 `cepheus/search`, 11 `cepheus/erase` (an erasure's marker, never a fact), 12 `cepheus/keep`; 0 and 13 to 15 reserved | `Schema.system` |
 | `Int`, `Date`, `Money` | 63-bit signed integers: $-2^{62}$ to $2^{62} - 1$ | OCaml's `int` |
 | `Money` digits | 0 to 18 (`Tmoney 19` is refused: unknown type code) | `Value.of_code` |
 | `Float` | any IEEE double; each distinct value takes a dictionary entry of 8 bytes | `Store.float_key` |

@@ -131,7 +131,8 @@ fichier de run échoue renvoie `Io` pour ce groupe seulement. Chaque message : [
 
 `cepheus backup --config FILE DEST` copie chaque base d'un serveur en marche ([production](production.md#les-sauvegardes)),
 `cepheus restore SRC DIR` en restaure une ([l'exercice de restauration](production.md#lexercice-de-restauration)). Ce
-sur quoi elles reposent : les segments ne reçoivent que des ajouts et ne sont jamais réécrits, et les fichiers de runs
+sur quoi elles reposent : les segments ne reçoivent que des ajouts (le compactage d'un effacement réécrit un segment
+scellé, à côté, et le renomme par-dessus : une copie prend l'ancien ou le nouveau, entier), et les fichiers de runs
 sont écrits à côté puis renommés, donc une copie cohérente n'a besoin d'aucun arrêt, dans cet ordre :
 
 1. `DIR/cepheus`, et `DIR/epochs` s'il existe (l'historique de promotions d'une replica) ;

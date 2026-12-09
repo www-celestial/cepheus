@@ -205,9 +205,11 @@ ever cites a chunk that is not on the disk ([G22](guarantees.md#g22-files-are-du
 `Erase(owner)` writes the keys' file again without the owner's key, and with a mark that the domain is erased (it is
 never made again: a new file of that owner is refused). Every chunk of the owner's files is then sealed by a key that
 exists nowhere: unreadable on this disk, in a replica, in a backup of the packs ("crypto-shredding"). What it does not
-erase: the files' facts (their names, sizes, types) stay in the journal as any fact does, until the journal's own
-erasure of personal values; and the old keys' file's blocks may stay on a flash disk or a copy-on-write file system
-until they are reused. What destroys those for sure is a new master key (the keys sealed again under it, the old one
+erase: the files' facts (their names, sizes, types) stay in the journal as any fact does, until the files are erased
+as things: an `Erase (file, kind)` of each, or of their owner when the file kind's `Owner` links to the owner's kind
+with `on_delete = cascade` ([erasing](api.md#erasing-the-right-to-be-forgotten)); a server destroys the key of every
+thing an `Erase` erases that owns files, so erasing the owner as a thing does both. The old keys' file's blocks may
+stay on a flash disk or a copy-on-write file system until they are reused. What destroys those for sure is a new master key (the keys sealed again under it, the old one
 destroyed): not built yet.
 
 ### Copies: what a replica lacks, by Merkle trees

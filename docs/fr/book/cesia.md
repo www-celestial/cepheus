@@ -1365,7 +1365,8 @@ faits sur le disque du serveur ; `cepheus.Read(Scans, id, db, from, len)` donne 
 (seuls les chunks, les morceaux du fichier, qui sont sous cet intervalle sont lus) ; `cepheus.List(Scans, db)` ses
 fichiers (un `Find`) ; `cepheus.Delete(Scans, id, db)` retire ses faits ([supprimer une chose](#supprimer-une-chose)) ;
 `cepheus.Erase(owner, db)` détruit la clé
-d'un propriétaire, après quoi chaque fichier qu'il possédait est illisible, partout où ses octets sont allés. Les droits
+d'un propriétaire, après quoi chaque fichier qu'il possédait est illisible, partout où ses octets sont allés (un
+`Erase` avec un kind le fait aussi, pour chaque chose effacée : [effacer une chose](#effacer-une-chose--le-droit-à-loubli)). Les droits
 d'un token sur le kind sont ses droits sur les fichiers. Comment les octets sont gardés (des chunks stockés une seule
 fois, compressés, scellés, vérifiés à chaque lecture) : [le vault](vault.md).
 
@@ -1440,6 +1441,32 @@ Il y a un seul `Delete`, pour chaque kind. Sur un kind de [fichiers](#fichiers),
 faits d'un fichier retirés, avec deux vérifications à lui : le groupe est refusé, Code `"conflict"`, si le fichier a
 changé entre-temps, et une chose qui n'est pas un fichier du kind est un `Err` de Code `"missing"` ; ses octets restent
 dans le vault tant que l'historique les cite.
+
+## Effacer une chose : le droit à l'oubli
+
+`cepheus.Erase(id, db, kind = K, by = 0, why = "")` fait ce que fait `Delete(K, id, db)`, et plus : la chose, et chaque
+chose qu'un `cascade` supprime avec elle, est effacée. Ses champs du kind quittent l'état tout de suite ; au compactage
+suivant (le merge suivant, dans les `erase_within` secondes, une heure par défaut, ou au démarrage suivant du serveur)
+ils quittent aussi l'historique sur le disque, dans chaque groupe jusqu'à celui-ci : le journal, les runs, la copie
+d'un replica, le log d'un cluster Raft. Le groupe garde qui, pourquoi et quand, et le serveur détruit la clé du vault
+de chaque chose effacée qui possède des fichiers. Un `Ok` du numéro du groupe ; un lien en `"refuse"` le refuse comme
+il refuse un `Delete`.
+
+```text
+Visit = cepheus.Kind("visit", {Page: cepheus.Text(), At: cepheus.Date()}, keep = 30)
+db = cepheus.Connect("cepheus://srv1:7400/shop", [Client, Order, Line, Visit], token = sys.Env("CEPHEUS_TOKEN"), ca = "/etc/cepheus/ca.pem")?
+g = cepheus.Erase(order, db, kind = Order, why = "a request to be forgotten")?   # its lines too (onDelete = "cascade")
+cepheus.Get(Order, order, db)?                                                     # missing, at once
+```
+
+Une sauvegarde prise avant le compactage tient encore les champs effacés : ce qui est effacé, quand, et ce qui reste
+(le `why` du groupe, les blocs libres du système de fichiers, les faits des autres kinds) :
+[effacer](api.md#effacer--le-droit-à-loubli).
+
+Un kind peut être **gardé** un nombre de jours, comme `Visit` plus haut : `Connect` le déclare (le fait
+`cepheus/keep` de chacune de ses propriétés), et toutes les heures le serveur efface les choses du kind faites il y a
+plus de 30 jours, comme le fait `Erase` : leurs champs quittent le disque au compactage qui suit, pas seulement les
+réponses. Il faut un serveur de protocole 12.
 
 ## Les forks
 
@@ -1740,7 +1767,10 @@ linearizable sans cela.
   `Float`.
 - Un changement du kind qu'un lien nomme, ou de son `onDelete`, sur une base qui l'a (une migration) ; `Delete` comme
   opération de `Write`, à côté d'autres dans un même groupe ; une valeur par défaut pour un lien (le `SET DEFAULT` de
-  SQL) ; l'effacement d'une chose supprimée de l'historique.
+  SQL).
+- `Erase` d'une chose supprimée avant, depuis Cesia (`Erase` d'un kind demande les champs du kind : le `Erase (thing,
+  kind)` d'OCaml prend n'importe quelle chose) ; une rétention de moins d'un jour ; `Connect` avec un kind qui n'est
+  plus gardé (le `Cepheus.keep db [ (kind, 0) ]` d'OCaml l'enlève).
 - La recherche : d'autres langues que le français et l'anglais (chacune est une liste de stop words et un stemmer à
   ajouter), les synonymes, un champ cherchable dans deux langues, un score qu'une écriture du champ met à jour dans un
   `Watch`.
