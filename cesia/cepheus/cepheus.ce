@@ -8,7 +8,6 @@ use std/fiber
 use std/list
 use std/result
 use std/sys
-use std/value
 
 (** A text property: a field of a kind. unique: no two things share a value; many: a list of values. search, a
     language ("fr", "en", or "simple": no stop word, no stemming): the database keeps an index of its words, so that
@@ -69,11 +68,19 @@ Kind(name, fields, keep = missing) = kind(name, fields, keep)
     Several servers of one cluster, separated by commas (cepheus://srv1:7400,srv2:7400,srv3:7400/shop): the
     connection goes to the one that takes writes (a primary, a Raft cluster's leader) and follows it when another
     takes over, each request not answered sent again (a write applied once). *)
+defn isNone(xs)
+  (** Has the list no element? *)
+  for x in xs
+    return false
+  end
+  true
+end
+
 defn Connect(url, kinds, token = missing, ca = missing, migrations = [])
   (** migrations: the changes of the schema that come before these kinds (Rename, Migrate, Drop, Alter), made by
       Change before the kinds are declared, so that a renamed field is not declared anew, empty. Give them at every
       start: each one done does nothing, and the program that starts first makes them while the others wait. *)
-  if value.Len(migrations) == 0
+  if isNone(migrations)
     return connect(url, kinds, token, ca)
   end
   first = connect(url, [], token, ca)
@@ -417,7 +424,7 @@ SparqlUpdate(update, db, why = "sparql update") = sparqlUpdate(db, update, why)
     nothing it writes goes anywhere: the database it started from doesn't change. *)
 defn Fork(from, kinds = [], migrations = [])
   (** migrations: as Connect's, made on the fork before its kinds are declared. *)
-  if value.Len(migrations) == 0
+  if isNone(migrations)
     return fork(from, kinds)
   end
   first = fork(from, [])
