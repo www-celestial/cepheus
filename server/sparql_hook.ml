@@ -13,7 +13,7 @@ type endpoint = { stop : unit -> unit }
 type start =
   Config.sparql ->
   tls:Tls.ctx option ->
-  dbs:db list ->
+  dbs:(unit -> db list) ->  (* the databases now: some are added and dropped while the server runs *)
   tokens:(unit -> Tokens.t) ->
   timeout:float ->
   reads:(unit -> string option) ->

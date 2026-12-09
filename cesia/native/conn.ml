@@ -546,14 +546,14 @@ let read park t req =
   end
 
 (* a write of the session: its serial, and the floor (the lowest serial not answered) the server may forget below *)
-let write park t ~db ~by ~why ops =
+let write park t ~db ~by ~why ?(expire = []) ops =
   t.serial <- t.serial + 1;
   let serial = t.serial in
   Mutex.lock t.m;
   Hashtbl.replace t.unanswered serial ();
   let floor = Hashtbl.fold (fun s () m -> min s m) t.unanswered serial in
   Mutex.unlock t.m;
-  call park t (Wire.Write { db; serial; floor; by; why; ops })
+  call park t (Wire.Write { db; serial; floor; by; why; ops; expire })
 
 (* a file of the session (Client.put): its serial and floor as a write's; its bytes go in frames of a MiB *)
 let put park t ~db ~kind ~name ~typ ~owner ~cold ~by ~why data =

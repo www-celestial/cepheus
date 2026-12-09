@@ -82,7 +82,7 @@ let catchup src =
   let id = Engine.read_meta Disk.real src in
   let frames = ref [] in
   Catchup.serve ~dbs:[ "main", src ] ~start:(fun () -> 7, 2) ~renew:ignore ~send:(fun b -> frames := Buffer.contents b :: !frames)
-    ~error:(fun c m -> C.fail "the source refused: %s %s" c m);
+    ~error:(fun c m -> C.fail "the source refused: %s %s" c m) ();
   let sent = List.rev !frames in
   let run ?(id_of = fun _ -> id) ?(published = fun _ -> 0) ?(decide = fun _ _ -> true) frames =
     let q = ref frames in

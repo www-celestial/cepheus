@@ -100,8 +100,31 @@ end
 Get(kind, id, db) = get(db, kind, id)
 
 (** A new thing with these fields, in one group: an Ok of its id. by is the id of who writes, why says why: both stay
-    with the group in the history. *)
-Insert(kind, fields, db, by = 0, why = "") = insert(db, kind, fields, by, why)
+    with the group in the history. expire, in a memory database: the thing's time to live in seconds, as Expire
+    gives it, set in the same write.
+
+      cepheus.Insert(Session, {User: ada, Token: t}, db, expire = 1800)? *)
+Insert(kind, fields, db, by = 0, why = "", expire = missing) = insert(db, kind, fields, by, why, expire)
+
+(** The time to live of a thing in a memory database (one declared memory = true, or added by cepheus db add
+    --memory), as Redis's EXPIRE: seconds from now, after which it is gone from every answer at once (a Get, a Find,
+    a Watch), deleted in each of its kinds as Delete deletes it; the server sweeps such things ten times a second as
+    well. A later Expire sets it again; a negative number of seconds takes it away (Redis's PERSIST). An Ok of
+    missing, or an Err: Code "invalid" for a database on the disk or a fork, "denied" for a token that may not write
+    the whole database. A memory database starts empty at each start of its server, its times to live with it.
+
+      cepheus.Expire(session, 600, db)? *)
+Expire(id, seconds, db) = expire(db, id, seconds)
+
+(** A database added to the server of db's connection while it runs (cepheus db add): on the disk, or held in memory
+    only (memory = true). An admin token. An Ok of missing, or an Err: Code "exists" for a name taken. In a Raft
+    cluster the change goes through its log; a primary's replicas follow it. *)
+AddDatabase(name, db, memory = false) = addDatabase(db, name, memory)
+
+(** A database dropped from the server of db's connection while it runs (cepheus db drop), its files removed. An
+    admin token. Refused, Code "busy", while other connections have it open, unless force = true (they are refused
+    from then on, Code "unknown_database"). An Ok of missing. *)
+DropDatabase(name, db, force = false) = dropDatabase(db, name, force)
 
 (** New values for these fields of a thing, in one group, each replacing the field's value: an Ok of the group's
     number. A field of many values changes with Write. *)

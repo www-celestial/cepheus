@@ -228,7 +228,7 @@ let backend (d : db) ~why_suffix : Cepheus_rdf.backend =
 
 type ctx = {
   cfg : config;
-  dbs : db list;
+  dbs : unit -> db list;  (* the server's databases now (some are added and dropped while it runs) *)
   tokens : unit -> Tokens.t;
   timeout : float;
   peer : string;
@@ -246,7 +246,7 @@ let handle ctx io (meth, target, headers, body) =
     | [ ""; db; "sparql" ] -> db
     | _ -> fail 404 "no endpoint here: a database's is /DB/sparql"
   in
-  let d = match List.find_opt (fun (d : db) -> d.name = db_name) ctx.dbs with Some d -> d | None -> fail 404 "no database %s on this server" db_name in
+  let d = match List.find_opt (fun (d : db) -> d.name = db_name) (ctx.dbs ()) with Some d -> d | None -> fail 404 "no database %s on this server" db_name in
   (* the parameters: the URL's, and a form's *)
   let ctype = match header headers "content-type" with Some c -> String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' c))) | None -> "" in
   let params = form qs @ if meth = "POST" && ctype = "application/x-www-form-urlencoded" then form body else [] in

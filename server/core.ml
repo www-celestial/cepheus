@@ -18,13 +18,20 @@ type db = {
   more : unit -> (string * string) list;  (* the transport's lines for status (its local readers) *)
   hub : unit -> Live.hub;  (* its live questions, made at the first Watch *)
   files : Files.cell;  (* its vault, opened at the first file *)
+  memory : bool;  (* held in memory only (Mem_disk): no file, no local reader, not replicated *)
+  expiry : Expiry.t;  (* a memory database's times to live (Expire) *)
+  gone : bool Atomic.t;  (* dropped while the server ran (cepheus db drop): its index names nothing from then on *)
 }
+
+(* the databases, by index: one added while the server runs takes the next index; one dropped leaves its index empty
+   (None), never given again until the server starts again, so that an index a program holds never names another
+   database. A new registry each change (they are rare): a request reads the one its connection last saw *)
+type registry = { arr : db option array; by_name : (string, db) Hashtbl.t }
 
 type t = {
   server_id : string;
   cluster_id : string;
-  dbs : db array;
-  by_name : (string, db) Hashtbl.t;
+  reg : registry Atomic.t;
   tokens : Tokens.t Atomic.t;
   stopping : bool Atomic.t;
   now : unit -> int;  (* ms *)
@@ -43,7 +50,11 @@ type t = {
   members : string list;  (* a Raft cluster: every member's address for programs, sent after Welcome's fields *)
   primary : unit -> string;  (* a replica: its primary's address for programs ("" if unknown) *)
   peers : string list;  (* the cluster's other servers' addresses for programs (Wire.place) *)
-  ops : string -> ((string * string) list, string * string) result option;  (* admin operations beyond status *)
+  ops : conn -> string -> ((string * string) list, string * string) result option;
+      (* admin operations beyond status, asked by the connection given *)
+  memory_gate : db -> (string * string * string) option;
+  sweep : db -> unit;  (* a memory database's things past their time to live deleted, at once (Net) *)
+      (* None: a memory database is served here now; else where to (as [lead]) *)
   started : int;
   served : int Atomic.t;  (* requests of closed connections *)
   conns : (int, conn) Hashtbl.t;  (* open connections, for status and stop *)
@@ -62,6 +73,8 @@ and conn = {
   cid : int;
   mutable token : Tokens.token option;
   mutable seen : Tokens.t;  (* the token table the rights below come from *)
+  mutable seen_reg : registry;  (* the databases the rights below are of *)
+  mutable opened : int list;  (* the databases it opened (Open): a drop without force waits for none to *)
   mutable rights : Tokens.right option array;  (* by database index *)
   mutable kinds : (Schema.t * Bytes.t) option array;  (* a token's rights per kind, by property, by database index *)
   mutable session : int;
@@ -102,13 +115,13 @@ and conn = {
 }
 
 let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight = 1024) ?(more = fun () -> [])
-    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?(raft = false) ?(members = []) ?(primary = fun () -> "") ?(peers = []) ?(ops = fun _ -> None)
+    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?(raft = false) ?(members = []) ?(primary = fun () -> "") ?(peers = []) ?(ops = fun _ _ -> None) ?(memory_gate = fun _ -> None) ?(sweep = fun _ -> ())
     ?(files_commit = fun _ ~domain:_ ~root:_ -> Ok ()) ?(files_erase = fun _ _ -> Error ("invalid", "no Raft cluster"))
     ?(question_timeout = 0.) ?(slow_ms = 0) () =
   let by_name = Hashtbl.create 8 in
   Array.iter (fun d -> Hashtbl.replace by_name d.name d) dbs;
-  { server_id; cluster_id; dbs; by_name; tokens = Atomic.make tokens; stopping = Atomic.make false; now; new_session;
-    max_inflight; more; read_only; lead; raft; files_commit; files_erase; members; primary; peers; ops; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
+  { server_id; cluster_id; reg = Atomic.make { arr = Array.map Option.some dbs; by_name }; tokens = Atomic.make tokens; stopping = Atomic.make false; now; new_session;
+    max_inflight; more; read_only; lead; raft; files_commit; files_erase; members; primary; peers; ops; memory_gate; sweep; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
     watches = Atomic.make 0; kept = Atomic.make 0; question_timeout; timed_out = Atomic.make 0; cancelled = Atomic.make 0;
     timings = Timings.create ~slow_ms (Array.map (fun d -> d.name) dbs) }
 
@@ -117,7 +130,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
       let cid = srv.next_conn in
       srv.next_conn <- cid + 1;
       let c =
-        { srv; cid; token = None; seen = Tokens.empty; rights = [||]; kinds = [||]; session = 0; om = Mutex.create (); oc = Condition.create ();
+        { srv; cid; token = None; seen = Tokens.empty; seen_reg = Atomic.get srv.reg; opened = []; rights = [||]; kinds = [||]; session = 0; om = Mutex.create (); oc = Condition.create ();
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
           inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
           closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; t0 = 0;
@@ -125,6 +138,32 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
       in
       Hashtbl.replace srv.conns cid c;
       c)
+
+(* the databases now, by index (None: dropped) *)
+let databases srv = (Atomic.get srv.reg).arr
+
+(* database [d] added while the server runs: its index must be the next one (Net gives it) *)
+let add srv (d : db) =
+  let r = Atomic.get srv.reg in
+  if d.index <> Array.length r.arr then invalid_arg "Core.add: not the next index";
+  let by_name = Hashtbl.copy r.by_name in
+  Hashtbl.replace by_name d.name d;
+  Timings.add_database srv.timings d.index d.name;
+  Atomic.set srv.reg { arr = Array.append r.arr [| Some d |]; by_name }
+
+(* database [d] dropped: its index names nothing from the next request on *)
+let remove srv (d : db) =
+  Atomic.set d.gone true;
+  let r = Atomic.get srv.reg in
+  let by_name = Hashtbl.copy r.by_name in
+  Hashtbl.remove by_name d.name;
+  let arr = Array.copy r.arr in
+  if d.index < Array.length arr then arr.(d.index) <- None;
+  Atomic.set srv.reg { arr; by_name }
+
+(* the connections that opened database [i], the asking one ([but]) left out *)
+let users srv ?(but = -1) i =
+  Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun _ c n -> if c.cid <> but && List.mem i c.opened then n + 1 else n) srv.conns 0)
 
 (* a watch no longer held by the connection: out of the server's counts *)
 let let_go c cells = ignore (Atomic.fetch_and_add c.srv.watches (-1)); ignore (Atomic.fetch_and_add c.srv.kept (-cells)); c.kept_cells <- c.kept_cells - cells
@@ -203,12 +242,33 @@ let read_only c ~id ~kind =
 (* the Raft gate, for a request that reads or writes *)
 let leads c ~id ~kind = match c.srv.lead () with None -> true | Some x -> not_here c ~id ~kind x; false
 
+(* the gates of a request on database [d]: Raft's, then a memory database's (Net: a replica sends its programs to
+   the primary, which holds it; a Raft cluster's leader holds it, emptied when a new term begins), then its things
+   past their time of expiry gone ([d.due]) *)
+let here c ~id ~kind d =
+  leads c ~id ~kind
+  && ((not d.memory)
+      ||
+      match c.srv.memory_gate d with
+      | None ->
+        (* Redis's lazy expiry: a thing past its time is gone before anything reads or writes the database *)
+        if Expiry.due d.expiry (c.srv.now ()) then c.srv.sweep d;
+        true
+      | Some x -> not_here c ~id ~kind x; false)
+
 (* ---- rights ---- *)
 
+let rights_of t reg = Array.map (function Some d -> Tokens.right t d.name | None -> None) reg.arr
+
+(* the token's rights again when tokens.toml changed, or when a database was added or dropped: the arrays of the
+   rights and of the kinds are as long as the registry the request reads ([seen_reg]) *)
 let refresh_rights c =
-  let cur = Atomic.get c.srv.tokens in
-  if cur != c.seen then begin
+  let cur = Atomic.get c.srv.tokens and reg = Atomic.get c.srv.reg in
+  if cur != c.seen || reg != c.seen_reg then begin
+    (* a change of the registry alone keeps the kinds' tables of the databases there before *)
+    let same_tokens = cur == c.seen in
     c.seen <- cur;
+    c.seen_reg <- reg;
     match c.token with
     | None -> ()
     | Some tok -> (
@@ -216,19 +276,26 @@ let refresh_rights c =
       | None -> c.token <- None; c.rights <- [||]
       | Some t ->
         c.token <- Some t;
-        c.rights <- Array.map (fun d -> Tokens.right t d.name) c.srv.dbs;
-        c.kinds <- Array.make (Array.length c.srv.dbs) None)
+        let rights = rights_of t reg in
+        let kinds = Array.make (Array.length rights) None in
+        if same_tokens then Array.blit c.kinds 0 kinds 0 (min (Array.length c.kinds) (Array.length kinds));
+        c.rights <- rights;
+        c.kinds <- kinds)
   end
 
 let db_of c ~id ~kind i =
-  if i < 0 || i >= Array.length c.srv.dbs then (err c ~id ~kind "unknown_database" "no database %d on this server" i; None)
-  else Some c.srv.dbs.(i)
+  let arr = c.seen_reg.arr in
+  if i < 0 || i >= Array.length arr then (err c ~id ~kind "unknown_database" "no database %d on this server" i; None)
+  else
+    match arr.(i) with
+    | Some d when not (Atomic.get d.gone) -> Some d
+    | _ -> err c ~id ~kind "unknown_database" "database %d was dropped" i; None
 
 let readable c ~id ~kind i =
   match db_of c ~id ~kind i with
   | None -> None
   | Some d when c.rights.(i) = None -> err c ~id ~kind "denied" "this token may not read %s" d.name; None
-  | Some d -> if leads c ~id ~kind then Some d else None
+  | Some d -> if here c ~id ~kind d then Some d else None
 
 let writable c ~id ~kind i =
   match db_of c ~id ~kind i with
@@ -236,7 +303,7 @@ let writable c ~id ~kind i =
   | Some _ when c.srv.read_only () <> None -> read_only c ~id ~kind; None
   | Some d -> (
     match c.rights.(i) with
-    | Some (Tokens.Write | Tokens.Kinds { add = _ :: _; _ }) -> if leads c ~id ~kind then Some d else None
+    | Some (Tokens.Write | Tokens.Kinds { add = _ :: _; _ }) -> if here c ~id ~kind d then Some d else None
     | _ -> err c ~id ~kind "denied" "this token may not write %s" d.name; None)
 
 (* ---- rights per kind ---- *)
@@ -662,10 +729,44 @@ let write_bounds (v : Store.view) ops =
       else None
     end
 
-let write c ~id ~kind d ~serial ~floor ~by ~why ops =
+(* the times to live of a write (Expire), from [now]: its new things by the receipt's numbers *)
+let set_expiry d ~now (things : (int * int) list) expire =
+  List.iter
+    (fun (x, s) ->
+      let x = if x < 0 then Option.value (List.assoc_opt x things) ~default:0 else x in
+      if x > 0 then if s < 0 then Expiry.persist d.expiry x else Expiry.set d.expiry x (now + (s * 1000)))
+    expire
+
+let max_expire_s = 100 * 366 * 86_400
+
+let expire_refusal d ops expire =
+  let mentions x = List.exists (function Resolve.Add (e, _, _) | Resolve.Incr (e, _, _, _) -> e = x | _ -> false) ops in
+  if expire = [] then None
+  else if not d.memory then
+    Some (Printf.sprintf "Expire is for a memory database ([[database]] memory = true, or cepheus db add --memory): %s is on the disk" d.name)
+  else
+    List.find_map
+      (fun (x, s) ->
+        if s > max_expire_s then Some (Printf.sprintf "Expire: %d seconds is more than a hundred years" s)
+        else if x < 0 && not (mentions x) then Some (Printf.sprintf "Expire: the new thing %d is in none of the write's Add" x)
+        else if x >= 0 && x < Schema.first_thing then Some (Printf.sprintf "Expire: #%d is no thing of the database" x)
+        else None)
+      expire
+
+let write c ~id ~kind d ?(expire = []) ~serial ~floor ~by ~why ops =
   let t0 = start c in
   if Origin.has_marker why then err c ~id ~kind "invalid" "a why may not start with the server's marker"
   else
+    match expire_refusal d ops expire with
+    | Some m -> err c ~id ~kind "invalid" "%s" m
+    | None when expire <> [] && c.rights.(d.index) <> Some Tokens.Write ->
+      (* a thing's time to live deletes it in every kind: the right to write all of the database *)
+      err c ~id ~kind "denied" "Expire needs a right to write all of %s" d.name
+    | None when ops = [] && expire <> [] ->
+      (* times to live alone: set at once, the answer the state they apply to *)
+      set_expiry d ~now:(c.srv.now ()) [] expire;
+      reply c ~id ~kind (Wire.Receipt { group = (d.view ()).group; things = [] })
+    | None ->
     (* the state the write is checked against, read once *)
     let v = d.view () in
     match write_bounds v ops with
@@ -735,7 +836,12 @@ let write c ~id ~kind d ~serial ~floor ~by ~why ops =
       let o = { Origin.token = tok.name; session = c.session; serial; floor } in
       (* a hand-off that fails (the transport could not make the thread of the replies) was never taken: the write
          leaves the connection's flight and its session's, which may send it again; the request then fails *)
-      match c.submit d ops by (Origin.wrap o why) (Sessions.finish d.sessions p) with
+      (* the times to live set once the write committed, before its answer: a read after it finds them *)
+      let finish res =
+        (match res with Ok (r : Engine.receipt) when expire <> [] -> set_expiry d ~now:(c.srv.now ()) r.things expire | _ -> ());
+        Sessions.finish d.sessions p res
+      in
+      match c.submit d ops by (Origin.wrap o why) finish with
       | () -> ()
       | exception e -> Sessions.abandon d.sessions p; not_in_flight (); raise e)
 
@@ -1016,7 +1122,7 @@ let status c =
         "database." ^ d.name ^ ".resent", string_of_int d.sessions.resent ]
       @ List.map (fun (k, x) -> "database." ^ d.name ^ "." ^ k, x) (d.more ())
       @ Timings.lines srv.timings d.index ~now)
-    (Array.to_list srv.dbs)
+    (List.filter_map Fun.id (Array.to_list (databases srv)))
 
 type action =
   | Continue
@@ -1059,8 +1165,10 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           | Some tok ->
             c.token <- Some tok;
             c.seen <- tokens;
-            c.rights <- Array.map (fun d -> Tokens.right tok d.name) c.srv.dbs;
-            c.kinds <- Array.make (Array.length c.srv.dbs) None;
+            let reg = Atomic.get c.srv.reg in
+            c.seen_reg <- reg;
+            c.rights <- rights_of tok reg;
+            c.kinds <- Array.make (Array.length c.rights) None;
             c.session <- (if h.session > 0 then h.session else c.srv.new_session ());
             Buffer.clear c.body;
             Wire.put_reply c.body
@@ -1087,17 +1195,25 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           if not tok.admin then err c ~id ~kind "denied" "this token is not an admin token"
           else if what = "status" then reply c ~id ~kind (Wire.Status (status c))
           else (
-            match c.srv.ops what with
+            match c.srv.ops c what with
             | Some (Ok l) -> reply c ~id ~kind (Wire.Status l)
+            | Some (Error ((("not_leader" | "no_leader") as code), m)) ->
+              (* a Raft cluster's member: the leader's address after the message, as for a write *)
+              not_here c ~id ~kind (match c.srv.lead () with Some x -> x | None -> code, m, "")
             | Some (Error (code, m)) -> err c ~id ~kind code "%s" m
             | None -> err c ~id ~kind "invalid" "unknown admin operation %S" what);
           Continue
         | _, Wire.Open name ->
-          (match Hashtbl.find_opt c.srv.by_name name with
+          (match Hashtbl.find_opt c.seen_reg.by_name name with
+           | None when c.srv.raft && c.srv.lead () <> None ->
+             (* a Raft cluster's member that does not lead: the leader answers (a database added a moment ago may
+                not be open here yet) *)
+             ignore (leads c ~id ~kind)
            | None -> err c ~id ~kind "unknown_database" "no database %S on this server" name
            | Some d when c.rights.(d.index) = None -> err c ~id ~kind "denied" "this token may not read %s" name
-           | Some _ when not (leads c ~id ~kind) -> ()
+           | Some d when not (here c ~id ~kind d) -> ()
            | Some d ->
+             if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened;
              let v = d.view () in
              let props = ref [] and size = ref 0 in
              for p = Schema.count v.schema - 1 downto 1 do
@@ -1120,7 +1236,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
         | _, Wire.Write w ->
           (match writable c ~id ~kind w.db with
            | None -> ()
-           | Some d -> write c ~id ~kind d ~serial:w.serial ~floor:w.floor ~by:w.by ~why:w.why w.ops);
+           | Some d -> write c ~id ~kind d ~expire:w.expire ~serial:w.serial ~floor:w.floor ~by:w.by ~why:w.why w.ops);
           Continue
         | _, Wire.Watch w ->
           (match readable c ~id ~kind w.db with
@@ -1132,6 +1248,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           let more = flags land Wire.f_more <> 0 in
           (match writable c ~id ~kind p.db with
            | None -> ()
+           | Some d when d.memory -> err c ~id ~kind "invalid" "%s is a memory database: its files would be lost at every start; put them in a database on the disk" d.name
            | Some d -> put_start c ~id ~more d req);
           Continue
         | _, Wire.Piece data ->
@@ -1150,6 +1267,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
            | None -> ()
            | Some d when c.rights.(e.db) <> Some Tokens.Write -> err c ~id ~kind "denied" "erasing an owner's files needs a right to write all of %s" d.name
            | Some _ when c.srv.read_only () <> None -> read_only c ~id ~kind
+           | Some d when d.memory -> err c ~id ~kind "invalid" "%s is a memory database: it holds no file" d.name
            | Some _ when e.owner <= 0 -> err c ~id ~kind "invalid" "an erasure names an owner, a thing: the database's own key (0) is never erased"
            | Some d when c.srv.raft -> (
              (* through the log: every server erases it once committed *)
@@ -1164,6 +1282,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
         | _, Wire.Load l ->
           (match readable c ~id ~kind l.db with
            | None -> ()
+           | Some d when d.memory -> err c ~id ~kind "invalid" "%s is a memory database: it holds no file" d.name
            | Some d -> load c ~id ~kind d ~thing:l.thing ~prop:l.prop ~from:l.from ~len:l.len);
           Continue
         | _, Wire.Follow i -> (
@@ -1172,6 +1291,9 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           | None -> Continue
           | Some d when c.srv.raft ->
             err c ~id ~kind "denied" "local reads of %s: not in a Raft cluster yet; this connection reads at the server" d.name;
+            Continue
+          | Some d when d.memory ->
+            err c ~id ~kind "denied" "local reads of %s: a memory database has no file to read; this connection reads at the server" d.name;
             Continue
           | Some d when (match c.rights.(i) with Some (Tokens.Kinds _) -> true | _ -> false) ->
             err c ~id ~kind "denied" "local reads need a right to read every kind of %s: this token reads at the server" d.name;

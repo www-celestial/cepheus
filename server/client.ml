@@ -700,10 +700,15 @@ let floor c = Hashtbl.fold (fun s () m -> min s m) c.waiting (c.serial + 1)
 
 (* A write in the session: sent, and sent again with the same serial after a broken connection, until it is answered
    or the budget is spent: then Error unreachable, and the write was applied once or not at all. *)
-let write c db ?(by = 0) ?(why = "") ops =
+let no_expire spoken = Printf.sprintf "this server speaks protocol %d: Expire needs a server of protocol 13" spoken
+
+(* [expire]: (thing, seconds) pairs, the times to live of a memory database's things (Expire: a new thing of [ops] by
+   its negative number; a negative number of seconds takes the time to live away) *)
+let write c db ?(by = 0) ?(why = "") ?(expire = []) ops =
   (* before the first try only: once sent, the write may be applied, and only the server's answer or the budget
      tells (a connection made again to an older server, which closes it on the operation, ends as unreachable) *)
-  if c.spoken < 4 && has_incr ops then Error { code = "invalid"; message = no_incr }
+  if c.spoken < 13 && expire <> [] then Error { code = "invalid"; message = no_expire c.spoken }
+  else if c.spoken < 4 && has_incr ops then Error { code = "invalid"; message = no_incr }
   else if c.spoken < 8 && needs_8 ops then Error { code = "invalid"; message = no_delete c.spoken }
   else if c.spoken < 12 && needs_12 ops then Error { code = "invalid"; message = no_erase c.spoken }
   else begin
@@ -712,7 +717,7 @@ let write c db ?(by = 0) ?(why = "") ops =
     Hashtbl.replace c.waiting serial ();
     with_retry c
       (fun () ->
-        let r = call c (Wire.Write { db = db.handle; serial; floor = floor c; by; why; ops }) in
+        let r = call c (Wire.Write { db = db.handle; serial; floor = floor c; by; why; ops; expire }) in
         Hashtbl.remove c.waiting serial;
         match r with
         | Wire.Receipt rc -> Ok rc
@@ -721,6 +726,10 @@ let write c db ?(by = 0) ?(why = "") ops =
         Hashtbl.remove c.waiting serial;
         Error { code = "unreachable"; message = "the server did not answer in time: the write was applied once or not at all" })
   end
+
+(* The time to live of [thing] in a memory database: gone [seconds] from now, from every answer at once (Redis's
+   EXPIRE); a negative number takes it away (Redis's PERSIST). *)
+let expire c db thing seconds = Result.map ignore (write c db ~expire:[ thing, seconds ] [])
 
 (* Changes of the schema (Migrate) made by a program at a server, as Cepheus.migrate makes them in a database it
    opened: read through questions (Migrate.remote), written as its writes. The server sweeps the retired properties'
@@ -789,7 +798,41 @@ let admin c what =
   match call c (Wire.Admin what) with
   | Wire.Status l -> Ok l
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Admin" })
+  | exception Moved (Some a) -> Error { code = "not_leader"; message = "this server does not lead its Raft cluster: its leader is at " ^ a }
+  | exception Moved None -> Error { code = "no_leader"; message = "the Raft cluster has no leader now: try again" }
   | exception Broken m -> Error { code = "unreachable"; message = m ^ ": the operation was done once or not at all (see cepheus status)" }
+
+(* An admin operation that a Raft cluster's leader alone does (db add, db drop): sent on to the leader that a member
+   names (it refused it: not done), never again after a lost connection (it may be done) *)
+let admin_leader c what =
+  let rec go tries =
+    match call c (Wire.Admin what) with
+    | Wire.Status l -> Ok l
+    | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Admin" })
+    | exception Moved (Some a) when tries > 0 -> (
+      match address_of_string a with
+      | exception Config.Bad m -> Error { code = "not_leader"; message = Printf.sprintf "the leader is at %s, an address this program cannot use: %s" a m }
+      | a' -> (
+        c.address <- a';
+        match reconnect c with
+        | Ok () -> go (tries - 1)
+        | Error (_, m) -> Error { code = "unreachable"; message = Printf.sprintf "the leader is at %s: %s" a m }))
+    | exception Moved (Some a) -> Error { code = "not_leader"; message = "no leader took the operation; the last named is at " ^ a }
+    | exception Moved None -> Error { code = "no_leader"; message = "the Raft cluster has no leader now: try again" }
+    | exception Broken m -> Error { code = "unreachable"; message = m ^ ": the operation was done once or not at all (cepheus db list)" }
+  in
+  go 3
+
+(* A database added while the server runs (an admin token): on the disk, or held in memory only ([memory]: no file,
+   empty at each start; Expire). In a Raft cluster, through its log; a primary's replicas follow. *)
+let add_database ?(memory = false) c name = admin_leader c ("db add " ^ name ^ if memory then " memory" else "")
+
+(* A database dropped while the server runs (an admin token): refused while other connections have it open, unless
+   [force] (they are refused from then on); its files go. *)
+let drop_database ?(force = false) c name = admin_leader c ("db drop " ^ name ^ if force then " force" else "")
+
+(* the databases the server holds now: ("db.NAME", "disk|memory, index I, group G, open on N connections") *)
+let databases c = admin c "db list"
 
 (* the kind a property of the database links to, from the facts of the property thing (a Get) *)
 let link_of c db p =

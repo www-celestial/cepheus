@@ -421,7 +421,8 @@ let backup (cfg : Config.t) dest =
       (fun db ->
         let src = Config.database_dir cfg db in
         db, src, if Sys.file_exists (src // "cepheus") then Some (state src) else None)
-      cfg.databases
+      (* a memory database has no file to copy *)
+      (Config.disk_databases cfg)
   in
   let partial = dest // (name ^ ".partial") in
   mkdir_private partial;

@@ -216,7 +216,7 @@ let start_server w =
           s.hub <- Some h;
           h
       in
-      let core_db = { Core.name = "main"; index = 0; dir; view = (fun () -> Follow.view follow); sessions;
+      let core_db = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "main"; index = 0; dir; view = (fun () -> Follow.view follow); sessions;
                       more = (fun () -> Follow.status follow); hub;
                       files = Files.cell ~disk:w.disk ~master:(fun () -> Ok (String.make 32 'k')) (Filename.concat dir "vault") } in
       let core =
@@ -435,7 +435,7 @@ let send (cl : client) sc req what =
 let floor (cl : client) = Hashtbl.fold (fun s _ m -> min s m) cl.unanswered (cl.serial + 1)
 
 let send_write cl sc serial ops =
-  send cl sc (Wire.Write { db = 0; serial; floor = floor cl; by = cl.cname; why = "sim"; ops }) (P_write serial)
+  send cl sc (Wire.Write { expire = []; db = 0; serial; floor = floor cl; by = cl.cname; why = "sim"; ops }) (P_write serial)
 
 let allowed_read = function Writer | Reader -> true | Stranger | Admin -> false
 

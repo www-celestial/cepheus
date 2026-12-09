@@ -18,6 +18,11 @@
      cepheus replicate PEER --config FILE         this server (stopped) becomes a replica of PEER at its next start
      cepheus promote [--force] --config FILE      the running replica becomes a primary (an admin token in
                                                   CEPHEUS_TOKEN); --force without its primary's handover
+     cepheus db add NAME [--memory] --config FILE a database added to the running server (an admin token in
+                                                  CEPHEUS_TOKEN), on the disk or held in memory only
+     cepheus db drop NAME [--force] --config FILE a database dropped from the running server, its files removed;
+                                                  refused while other connections have it open, unless --force
+     cepheus db list --config FILE                the databases the running server holds
      cepheus load DIR FILE... [options]           RDF files (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD) into
                                                   a database's directory, streaming, resumable (bin/rdf_cmd.ml)
      cepheus dump DIR [--format F] [--derived]    a database's RDF out
@@ -43,6 +48,7 @@ let usage () =
     \       cepheus cluster init|cert NAME --dir DIR [--host H]...\n\
     \       cepheus replicate PEER --config FILE\n\
     \       cepheus promote [--force] --config FILE\n\
+    \       cepheus db add NAME [--memory] | db drop NAME [--force] | db list --config FILE\n\
     \       cepheus import|export DB ... --config FILE (cepheus import --help)\n\
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
@@ -56,6 +62,7 @@ let usage () =
 
 let hosts = ref []
 let force = ref false
+let memory = ref false
 let format = ref "text"
 
 (* --config FILE, --database X (repeated), --admin, --dir DIR, --host H (repeated); the rest positional *)
@@ -67,6 +74,7 @@ let parse args =
     | "--database" :: d :: r -> dbs := d :: !dbs; go r
     | "--admin" :: r -> admin := true; go r
     | "--force" :: r -> force := true; go r
+    | "--memory" :: r -> memory := true; go r
     | "--format" :: f :: r -> format := f; go r
     | "--dir" :: d :: r -> dir := Some d; go r
     | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s" x
@@ -142,6 +150,24 @@ let promote cfg =
   | Error m -> die "%s" m
   | Ok c -> (
     match Client.admin c (if !force then "promote --force" else "promote") with
+    | Ok l -> List.iter (fun (k, v) -> Printf.printf "%s: %s\n" k v) l
+    | Error e -> die "%s: %s" e.code e.message)
+
+(* cepheus db add|drop|list: a database added to or dropped from the running server (Net, "the databases added and
+   dropped while the server runs"); a Raft cluster's member sends the operation on to its leader *)
+let db cfg what =
+  let token = match Sys.getenv_opt "CEPHEUS_TOKEN" with Some t -> t | None -> die "CEPHEUS_TOKEN must hold an admin token" in
+  match Client.connect ~program:"cepheus db" (client_address cfg) token with
+  | Error m -> die "%s" m
+  | Ok c -> (
+    let r =
+      match what with
+      | [ "add"; name ] -> Client.add_database ~memory:!memory c name
+      | [ "drop"; name ] -> Client.drop_database ~force:!force c name
+      | [ "list" ] -> Client.databases c
+      | _ -> usage ()
+    in
+    match r with
     | Ok l -> List.iter (fun (k, v) -> Printf.printf "%s: %s\n" k v) l
     | Error e -> die "%s: %s" e.code e.message)
 
@@ -525,6 +551,7 @@ let () =
     | "stop", [] -> stop (config_of config)
     | "status", [] -> status (config_of config)
     | "promote", [] -> promote (config_of config)
+    | "db", what -> db (config_of config) what
     | "replicate", [ peer ] -> replicate (config_of config) peer
     | "token", [ "add"; name ] -> token_add (config_of config) name dbs admin
     | "token", [ "list" ] -> token_list (config_of config)

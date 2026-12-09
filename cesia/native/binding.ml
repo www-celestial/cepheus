@@ -571,8 +571,10 @@ let get ctx a =
 
 let receipt_keys = C.keys [| "Group"; "Things" |]
 
-let commit ctx d ~by ~why ops =
+let commit ctx d ~by ~why ?(expire = []) ops =
   match d.src with
+  | Fork _ when expire <> [] ->
+    refuse "invalid" "a fork is no memory database of a server: Expire is for one (memory = true, or cepheus db add --memory)"
   | Fork f -> (
     let v = f.fv in
     match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
@@ -585,7 +587,8 @@ let commit ctx d ~by ~why ops =
     if s.conn.cl.spoken < 4 && Client.has_incr ops then refuse "invalid" "%s" Client.no_incr;
     if s.conn.cl.spoken < 8 && Client.needs_8 ops then refuse "invalid" "%s" (Client.no_delete s.conn.cl.spoken);
     if s.conn.cl.spoken < 12 && Client.needs_12 ops then refuse "invalid" "%s" (Client.no_erase s.conn.cl.spoken);
-    match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ops with
+    if s.conn.cl.spoken < 13 && expire <> [] then refuse "invalid" "%s" (Client.no_expire s.conn.cl.spoken);
+    match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ~expire ops with
     | Wire.Receipt r -> r.group, r.things
     | rep -> server_error rep "Write")
 
@@ -611,6 +614,12 @@ let field_ops ctx name d (k : kind) thing fields ~update =
     (C.names m);
   List.rev !ops
 
+(* a time to live in seconds: an Int, or missing for none *)
+let seconds ctx name = function
+  | C.Missing -> None
+  | v -> Some (int ctx name v)
+
+(* Insert(kind, fields, db, by, why[, expire]): [expire] seconds, the new thing's time to live (a memory database's) *)
 let insert ctx a =
   let name = "cepheus.Insert" in
   try
@@ -618,8 +627,48 @@ let insert ctx a =
     let k = kind_of ctx name a.(1) in
     let ops = field_ops ctx name d k (-1) a.(2) ~update:false in
     if ops = [] then refuse "invalid" "Insert needs at least one field of %s" k.kname;
-    let _, things = commit ctx d ~by:(int ctx name a.(3)) ~why:(text ctx name a.(4)) ops in
+    let expire = match seconds ctx name (if Array.length a > 5 then a.(5) else C.Missing) with Some s -> [ -1, s ] | None -> [] in
+    let _, things = commit ctx d ~by:(int ctx name a.(3)) ~why:(text ctx name a.(4)) ~expire ops in
     C.ok ctx (Int (List.assoc (-1) things))
+  with Refused (code, m) -> failure ctx code m
+
+(* Expire(db, id, seconds): the thing's time to live in a memory database (Redis's EXPIRE), gone from every answer
+   once it passed; a negative number takes it away (PERSIST). An Ok of missing. *)
+let expire ctx a =
+  let name = "cepheus.Expire" in
+  try
+    let d = db_of ctx name a.(0) in
+    let thing = int ctx name a.(1) in
+    if thing <= 0 then refuse "invalid" "Expire needs the id of a thing, not %d" thing;
+    let s = int ctx name a.(2) in
+    ignore (commit ctx d ~by:0 ~why:"" ~expire:[ thing, s ] []);
+    C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
+(* AddDatabase(db, name, memory), DropDatabase(db, name, force): a database added to or dropped from the server of
+   [db]'s connection while it runs (an admin token; Net's "db add", "db drop"). An Ok of missing. *)
+let admin_db ctx name what d =
+  let conn, _ = match d.src with Server s -> s.conn, s.cdb | Fork _ -> refuse "invalid" "%s: a fork is no server" name in
+  match Conn.call (park ctx) conn (Wire.Admin what) with
+  | Wire.Status _ -> C.ok ctx C.Missing
+  | rep -> server_error rep name
+
+let add_database ctx a =
+  let name = "cepheus.AddDatabase" in
+  try
+    let d = db_of ctx name a.(0) in
+    let n = text ctx name a.(1) in
+    if not (Config.valid_name n) then refuse "invalid" "a database's name is of lower-case letters, digits, '_' and '-', 64 at most";
+    admin_db ctx name ("db add " ^ n ^ if bool ctx name a.(2) then " memory" else "") d
+  with Refused (code, m) -> failure ctx code m
+
+let drop_database ctx a =
+  let name = "cepheus.DropDatabase" in
+  try
+    let d = db_of ctx name a.(0) in
+    let n = text ctx name a.(1) in
+    if not (Config.valid_name n) then refuse "invalid" "a database's name is of lower-case letters, digits, '_' and '-', 64 at most";
+    admin_db ctx name ("db drop " ^ n ^ if bool ctx name a.(2) then " force" else "") d
   with Refused (code, m) -> failure ctx code m
 
 let update ctx a =
@@ -1959,7 +2008,8 @@ let close ctx a =
 
 let () =
   C.register
-    [ "kind", 2, 3, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 5, insert; "update", 6, 6, update;
+    [ "kind", 2, 3, kind; "connect", 4, 4, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
+      "expire", 3, 3, expire; "addDatabase", 3, 3, add_database; "dropDatabase", 3, 3, drop_database;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;

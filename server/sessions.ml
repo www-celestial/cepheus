@@ -42,6 +42,10 @@ type t = {
 
 let create () = { m = Mutex.create (); sessions = Hashtbl.create 64; inflight = Hashtbl.create 64; resent = 0 }
 
+(* every receipt forgotten: a memory database emptied (a new Raft leader holds it empty), whose groups start again
+   from 1; the writes in flight are answered by their own outcome *)
+let clear t = Mutex.protect t.m (fun () -> Hashtbl.reset t.sessions)
+
 (* a session forgets its receipts after an hour without a write; at most this many receipts a session *)
 let expiry_ms = 3_600_000
 let max_receipts = 4096

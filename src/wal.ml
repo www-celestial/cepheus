@@ -366,6 +366,12 @@ let attach t id j =
   Mutex.protect t.m (fun () -> t.clients <- c :: t.clients);
   Journal.share j (commit t c) (own_done t)
 
+(* a database dropped while the server runs (closed: its journal forced): out of the buffer *)
+let detach t id =
+  Mutex.protect t.m (fun () ->
+      t.clients <- List.filter (fun c -> c.id <> id) t.clients;
+      Array.iter (fun f -> Hashtbl.remove f.held id) t.files)
+
 let rounder t () =
   let go = ref true in
   while !go do

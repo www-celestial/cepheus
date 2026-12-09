@@ -349,7 +349,7 @@ let () =
   (* G14: the last write sent again in its session gets its first receipt *)
   let last_v, last_g = List.hd !told in
   ignore last_v;
-  (match Client.call w (Wire.Write { db = mdb.handle; serial = w.serial; floor = w.serial; by = 0; why = ""; ops = [ Resolve.Add (-1, mp, Int last_v) ] }) with
+  (match Client.call w (Wire.Write { expire = []; db = mdb.handle; serial = w.serial; floor = w.serial; by = 0; why = ""; ops = [ Resolve.Add (-1, mp, Int last_v) ] }) with
    | Wire.Receipt rc -> C.check (rc.group = last_g) "a write sent again after the failover gets its first receipt (group %d)" rc.group
    | Wire.Err e -> C.check false "the write sent again: %s %s" e.code e.message
    | _ -> C.check false "the write sent again: an unexpected reply");

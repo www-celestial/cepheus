@@ -66,6 +66,24 @@ type entry =
   | Piece of { pid : string; total : int; off : int; data : Bytes.t }
   | Records of { rid : string; keys : string list; records : Bytes.t list }
   | Erase of { eid : string; domain : int }
+  | Catalog of catalog
+
+(* a database added or dropped while the cluster runs (5: 1 add or 2 drop, memory 0 or 1, its name): applied by every
+   server in the log's order (Net: opened or closed and removed, DATA/databases.toml written), as etcd adds a range
+   and CockroachDB splits one through their logs. A database added takes the id [added_id] of its name and its
+   entry's index: the same on every server, and never an id of a database of that name dropped before (whose
+   frames an older part of the log may hold) *)
+and catalog = Add of { cname : string; cmemory : bool } | Drop of string
+
+let added_id cluster name index = database_id cluster (name ^ "\000" ^ string_of_int index)
+
+let encode_catalog c =
+  let b = Buffer.create 32 in
+  Buffer.add_char b '\005';
+  (match c with
+   | Add { cname; cmemory } -> Buffer.add_char b '\001'; Buffer.add_char b (if cmemory then '\001' else '\000'); Codec.put_string b cname
+   | Drop n -> Buffer.add_char b '\002'; Buffer.add_char b '\000'; Codec.put_string b n);
+  Buffer.to_bytes b
 
 let encode_frame id frame =
   let b = Bytes.create (17 + Bytes.length frame) in
@@ -118,6 +136,14 @@ let decode_entry d =
     if total < 1 || total > max_total || off < 0 || off > total - (n - piece_head) then None
     else Some (Piece { pid = Bytes.sub_string d 1 16; total; off; data = Bytes.sub d piece_head (n - piece_head) })
   end
+  else if n > 3 && Bytes.get d 0 = '\005' then begin
+    let r = Codec.reader d 3 (n - 3) in
+    match Bytes.get d 1, Bytes.get d 2, Codec.get_string r with
+    | '\001', m, cname when r.pos = r.stop && (m = '\000' || m = '\001') && Config.valid_name cname -> Some (Catalog (Add { cname; cmemory = m = '\001' }))
+    | '\002', '\000', name when r.pos = r.stop && Config.valid_name name -> Some (Catalog (Drop name))
+    | _ -> None
+    | exception Codec.Short -> None
+  end
   else if n > 17 && (Bytes.get d 0 = '\003' || Bytes.get d 0 = '\004') then begin
     let id = Bytes.sub_string d 1 16 in
     let r = Codec.reader d 17 (n - 17) in
@@ -153,7 +179,7 @@ type seq = { sfirst : int; sterm : int; stotal : int; mutable snext : int }
 let track (open_ : (string, seq) Hashtbl.t) i tm (e : entry) =
   Hashtbl.filter_map_inplace (fun _ q -> if q.sterm < tm then None else Some q) open_;
   match e with
-  | Noop | Records _ | Erase _ -> None
+  | Noop | Records _ | Erase _ | Catalog _ -> None
   | Frame (id, _) -> Hashtbl.remove open_ id; None
   | Piece p ->
     let len = Bytes.length p.data in
@@ -306,8 +332,13 @@ type t = {
   m : Mutex.t;  (* the core *)
   core : Raft.t;
   rlog : Raftlog.t;
-  dbs : (string, db) Hashtbl.t;  (* by id *)
-  mutable db_list : db list;
+  dbs : (string, db) Hashtbl.t;  (* by id: the apply thread's (a database added or dropped there) *)
+  db_list : db list Atomic.t;
+  retired : (string, unit) Hashtbl.t;  (* the ids of the databases dropped: their entries still in the log skipped *)
+  term_a : int Atomic.t;  (* the term, read without the core's lock (a memory database's gate: Net) *)
+  mutable on_catalog : index:int -> catalog -> (bool, string) result;
+      (* a committed catalog entry applied (Net): the database opened or closed and removed here; Ok false: the
+         server stops meanwhile (the entry is applied again at its next start) *)
   (* proposals waiting for their commit: by index, with the term they were proposed in *)
   waiters : (int, int * (unit, Engine.error) result option ref) Hashtbl.t;
   wc : Condition.t;
@@ -368,7 +399,9 @@ let resolve_waiters t upto =
 let ready_locked t = Raft.ready t.core && Atomic.get t.applied >= t.core.noop
 
 (* under [t.m]: until when this server serves (a ready leader's lease), for [lead]'s fast path *)
-let refresh t = Atomic.set t.serve_until (if ready_locked t then Raft.lease_until t.core (now ()) else 0)
+let refresh t =
+  Atomic.set t.serve_until (if ready_locked t then Raft.lease_until t.core (now ()) else 0);
+  Atomic.set t.term_a t.core.term
 
 (* carries out Raft's effects, in order, under [t.m]; [msg]: the terms and bytes of the Append just received *)
 let rec run ?(msg = ([||], [||])) t =
@@ -434,7 +467,7 @@ and start_fetch t k =
                    Replica.timeouts l.fd 30.0;
                    let id_of name = database_id t.cfg.id name in
                    let published name =
-                     match List.find_opt (fun d -> d.name = name) t.db_list with Some d -> (Atomic.get d.live.e.published).group | None -> 0
+                     match List.find_opt (fun d -> d.name = name) (Atomic.get t.db_list) with Some d -> (Atomic.get d.live.e.published).group | None -> 0
                    in
                    let decide x term = Mutex.protect t.m (fun () -> let r = Raft.install t.core ~index:x ~term in run t; r) in
                    Catchup.fetch t.cfg ~source:peer.pname ~id_of ~published ~decide ~send:(fun b -> Replica.send l ~kind:Replica.k_copy b)
@@ -650,8 +683,8 @@ let serve_copy t name (l : Replica.link) =
     Replica.timeouts l.fd 30.0;
     log "Raft: %s takes a copy of the databases" name;
     (try
-       Catchup.serve ~dbs:(List.map (fun d -> d.name, d.live.e.dir) t.db_list) ~start ~renew:(fun () -> Mutex.protect t.m pin)
-         ~send:(fun b -> Replica.send l ~kind:Replica.k_copy b) ~error:(Replica.send_err l)
+       Catchup.serve ~catalog:(Catalog.path t.cfg.data) ~dbs:(List.map (fun d -> d.name, d.live.e.dir) (Atomic.get t.db_list)) ~start ~renew:(fun () -> Mutex.protect t.m pin)
+         ~send:(fun b -> Replica.send l ~kind:Replica.k_copy b) ~error:(Replica.send_err l) ()
      with Replica.Broken m -> log "Raft: the copy for %s stopped: %s" name m)
 
 (* ---- the ticker ---- *)
@@ -682,6 +715,7 @@ let frame_in_place b =
    whose bytes are this call's own ([own_bytes]) is checked in place *)
 let apply_frame ?(own_bytes = false) t id frame =
   match Hashtbl.find_opt t.dbs id with
+  | None when Hashtbl.mem t.retired id -> Ok ()
   | None -> Error (Printf.sprintf "a committed frame of database id %s, which this server's cluster.toml does not hold" id)
   | Some d -> (
     match if own_bytes then frame_in_place frame else Option.map (fun (f, c, b) -> f, c, b, Bytes.length b) (Journal.frame_parts frame) with
@@ -715,6 +749,7 @@ let vault_retry = ref 2.0
 
 let apply_vault t id what (f : Cepheus_vault.Vault.t -> (unit, Cepheus_vault.Vault.error) result) =
   match Hashtbl.find_opt t.dbs id with
+  | None when Hashtbl.mem t.retired id -> Ok true
   | None -> Error (Printf.sprintf "a committed vault entry of database id %s, which this server's cluster.toml does not hold" id)
   | Some d ->
     let said = ref neg_infinity in
@@ -766,7 +801,7 @@ let apply_loop t () =
     in
     let i = ref (Atomic.get t.applied + 1) in
     let stopped = ref false in
-    while !i <= upto && t.failed = None && not (Atomic.get t.stopping) do
+    while !i <= upto && t.failed = None && (not !stopped) && not (Atomic.get t.stopping) do
       (match entry t !i with
        | None -> fail t (Printf.sprintf "the Raft log lacks committed entry %d" !i)
        | Some (term, d) -> (
@@ -781,6 +816,7 @@ let apply_loop t () =
              match apply_records t ~rid ~keys ~records with Ok true -> () | Ok false -> stopped := true | Error m -> fail t m)
            | Erase { eid; domain }, _ -> (
              match apply_erase t ~eid ~domain with Ok true -> () | Ok false -> stopped := true | Error m -> fail t m)
+           | Catalog c, _ -> ( match t.on_catalog ~index:!i c with Ok true -> () | Ok false -> stopped := true | Error m -> fail t m)
            | Frame (id, frame), _ -> if own () then await_own t id frame else (match apply_frame t id frame with Ok () -> () | Error m -> fail t m)
            | Piece _, None -> ()
            | Piece p, Some q ->
@@ -796,7 +832,9 @@ let apply_loop t () =
       end;
       incr i
     done;
-    Mutex.protect t.m (fun () -> refresh t; Condition.broadcast t.wc)
+    Mutex.protect t.m (fun () -> refresh t; Condition.broadcast t.wc);
+    (* an entry left for the next start (the server stops): no busy loop meanwhile *)
+    if !stopped then Thread.delay 0.05
   done
 
 (* ---- what the server asks ---- *)
@@ -865,7 +903,7 @@ and propose_at t entries =
 (* the records of the file of [root] and its domain's key, through the log, before the facts that cite it: Ok once a
    majority holds them (entries of about a MiB, at most 16 MiB of them proposed before their commit) *)
 let files_commit t name ~domain ~root =
-  match List.find_opt (fun d -> d.name = name) t.db_list with
+  match List.find_opt (fun d -> d.name = name) (Atomic.get t.db_list) with
   | None -> Error ("invalid", "no such database")
   | Some d -> (
     match Files.vault d.files with
@@ -910,7 +948,7 @@ let files_commit t name ~domain ~root =
 
 (* an owner's files erased: through the log, applied by every server (this one too) once committed *)
 let files_erase t name domain =
-  match List.find_opt (fun d -> d.name = name) t.db_list with
+  match List.find_opt (fun d -> d.name = name) (Atomic.get t.db_list) with
   | None -> Error ("invalid", "no such database")
   | Some d -> (
     match propose_at t [ encode_erase d.id domain ] with
@@ -920,6 +958,32 @@ let files_erase t name domain =
       Mutex.protect t.m (fun () ->
           while Atomic.get t.applied < i && t.failed = None && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done);
       if Atomic.get t.applied >= i then Ok () else Error ("no_leader", "the server stops: the erasure is committed, applied at its next start"))
+
+(* ---- the databases added and dropped (entries of kind 5) ---- *)
+
+(* a database of this cluster opened here (the apply thread, at a catalog entry): its frames are applied from here on,
+   and its writer proposes them *)
+let add_db t (d : db) =
+  Hashtbl.replace t.dbs d.id d;
+  d.live.propose <- propose t d.id;
+  Atomic.set t.db_list (List.filter (fun x -> x.id <> d.id) (Atomic.get t.db_list) @ [ d ])
+
+let remove_db t id =
+  Hashtbl.replace t.retired id ();
+  Hashtbl.remove t.dbs id;
+  Atomic.set t.db_list (List.filter (fun x -> x.id <> id) (Atomic.get t.db_list))
+
+let term t = Atomic.get t.term_a
+
+(* a change of the databases through the log: Ok once committed and applied here (the leader answers its program
+   then: an Open after the answer finds the database) *)
+let propose_catalog t c =
+  match propose_at t [ encode_catalog c ] with
+  | Error e -> Error (Wire.code_of_error e)
+  | Ok i ->
+    Mutex.protect t.m (fun () ->
+        while Atomic.get t.applied < i && t.failed = None && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done);
+    if Atomic.get t.applied >= i then Ok i else Error ("no_leader", "the server stops: the change is committed, applied at its next start")
 
 (* ---- start, recovery, stop ---- *)
 
@@ -953,6 +1017,13 @@ let frames_for rlog ~hint id ~snapshot =
 
 type opened = { rlog : Raftlog.t; rec_ : Raftlog.recovered }
 
+(* the catalog entries of a recovered log up to its commit hint, in order (index, change): applied to DATA/databases.toml
+   before the databases open, since a crash may have come between their commit and their apply here (Net) *)
+let catalog_entries (o : opened) =
+  let l = ref [] in
+  Raftlog.iter o.rlog ~from:1 ~upto:o.rec_.commit (fun i _ d -> match decode_entry d with Some (Catalog c) -> l := (i, c) :: !l | _ -> ());
+  List.rev !l
+
 (* the Raft log and state of a data directory, recovered (before the databases open) *)
 let recover (cfg : Config.t) =
   let dir = Filename.concat cfg.data "raft" in
@@ -970,7 +1041,7 @@ let recover (cfg : Config.t) =
   | exception Raftlog.Damaged m -> Error m
   | exception Disk.Io m -> Error m
 
-let create (cfg : Config.t) (o : opened) (dbs : db list) =
+let create ?(retired = []) (cfg : Config.t) (o : opened) (dbs : db list) =
   let names = Array.of_list (List.map (fun (p : Config.peer) -> p.pname) cfg.peers) in
   let me = Option.get (Array.find_index (( = ) cfg.me) names) in
   let r = o.rec_ in
@@ -981,7 +1052,8 @@ let create (cfg : Config.t) (o : opened) (dbs : db list) =
       ~term:r.st.term ~vote ~repair:r.st.repair ~fresh:r.fresh ~start:r.start ~prev_term:r.prev_term ~terms:r.terms ~sizes:r.sizes ~commit:r.commit
   in
   let t =
-    { cfg; names; me; m = Mutex.create (); core; rlog = o.rlog; dbs = Hashtbl.create 8; db_list = dbs; waiters = Hashtbl.create 64;
+    { cfg; names; me; m = Mutex.create (); core; rlog = o.rlog; dbs = Hashtbl.create 8; db_list = Atomic.make dbs; retired = (let h = Hashtbl.create 8 in List.iter (fun i -> Hashtbl.replace h i ()) retired; h); term_a = Atomic.make 0;
+      on_catalog = (fun ~index:_ _ -> Error "no catalog here"); waiters = Hashtbl.create 64;
       wc = Condition.create (); dq = Queue.create (); dm = Mutex.create (); dc = Condition.create (); pend = Hashtbl.create 64;
       pm = Mutex.create (); applied = Atomic.make (core.start - 1); ac = Condition.create ();
       serve_until = Atomic.make 0;
@@ -1013,7 +1085,7 @@ let start t =
 let checkpoint t =
   if t.failed = None then begin
     let a = Atomic.get t.applied in
-    match List.iter (fun d -> Journal.checkpoint d.live.e.journal) t.db_list with
+    match List.iter (fun d -> Journal.checkpoint d.live.e.journal) (Atomic.get t.db_list) with
     | exception Disk.Io m -> fail t ("a journal could not be forced: " ^ m)
     | () ->
       let upto =

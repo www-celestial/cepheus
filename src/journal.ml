@@ -1261,6 +1261,16 @@ let rotate j =
 
 let current_segment j = j.seg
 
+(* The sealed segments whose groups are all at most [upto] removed: a memory database's journal, which keeps no
+   history (its runs are its only state, and nothing ever opens it again: Engine.install) *)
+let forget j upto =
+  Mutex.protect j.lock (fun () ->
+      let rec go = function
+        | s :: (s' :: _ as rest) -> if s < j.seg && s' <= upto + 1 then j.disk.Disk.remove (path j.dir s); go rest
+        | _ -> ()
+      in
+      go (List.sort compare (segments j.disk j.dir)))
+
 (* every frame of a sealed segment, in order: [f first count groups]; a frame that does not check is damage (a
    sealed segment was forced whole). Returns the segment's header. *)
 let sealed_frames disk dir id s f =

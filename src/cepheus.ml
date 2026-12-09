@@ -23,6 +23,7 @@ module Rules = Rules
 module Rng = Rng
 module Schema = Schema
 module Sim_disk = Sim_disk
+module Mem_disk = Mem_disk
 module Snapshot = Snapshot
 module Store = Store
 module Value = Value

@@ -34,7 +34,9 @@ type t = {
   idle_timeout : int;  (* seconds a connection may go without a whole request (from its accept); 0: no limit *)
   question_timeout : int;  (* seconds a question may take (a Find, a Watch's first answer); 0: no limit *)
   slow_ms : int;  (* a question or a write that takes this many milliseconds or more is logged (Timings); 0: none *)
-  databases : string list;
+  databases : string list;  (* every database: cluster.toml's less those dropped, then those added while the server ran (Catalog) *)
+  memory : string list;  (* those held in memory only ([[database]] memory = true): no file, empty at each start *)
+  declared : string list * string list;  (* cluster.toml's own: its databases, and those of them held in memory *)
   sparql : sparql option;
 }
 
@@ -68,9 +70,7 @@ let tokens_path c = Filename.concat (Filename.dirname c.file) "tokens.toml"
 let vault_key_path c = Filename.concat (Filename.dirname c.file) "vault.key"
 let database_dir c name = Filename.concat c.data name
 
-let valid_name s =
-  s <> "" && String.length s <= 64
-  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '_' || c = '-') s
+let valid_name = Catalog.valid_name
 
 let valid_id s =
   String.length s = 22 && String.sub s 0 6 = "cph-c-"
@@ -249,15 +249,17 @@ let of_toml file (doc : (string * Toml.value) list) =
     | Some _ -> bad "[log] slow_ms must be a number of milliseconds from 0 (no log of slow questions and writes) to %d (an hour)" max_slow_ms
     | None -> default_slow_ms
   in
-  let databases =
+  let declared =
     List.map
       (fun t ->
-        known "database" t [ "name" ];
+        known "database" t [ "name"; "memory" ];
         let n = need "database" t "name" in
         if not (valid_name n) then bad "[[database]] name %S: lower-case letters, digits, '_' and '-', at most 64" n;
-        n)
+        let memory = match List.assoc_opt "memory" t with Some (Toml.Bool b) -> b | Some _ -> bad "[[database]] %s: memory = true or false" n | None -> false in
+        n, memory)
       (tables "database")
   in
+  let databases = List.map fst declared and memory = List.filter_map (fun (n, m) -> if m then Some n else None) declared in
   if databases = [] then bad "[[database]] is missing: the server holds the databases this file declares";
   if List.length (List.sort_uniq compare databases) <> List.length databases then bad "two [[database]] have the same name";
   let port = match listen with Some (_, p) -> p | None -> default_port in
@@ -285,10 +287,33 @@ let of_toml file (doc : (string * Toml.value) list) =
           rate = int "rate" 0 1_000_000 0; max_connections = int "max_connections" 1 65536 256 }
   in
   { file; name; id; me; peers; listen; socket; port; tls; data; cache; erase_within; domains; max_connections; idle_timeout;
-    question_timeout; slow_ms; databases; sparql }
+    question_timeout; slow_ms; databases; memory; declared = databases, memory; sparql }
+
+(* the databases the server holds: cluster.toml's less those dropped while it ran, then those added (Catalog, the
+   server's DATA/databases.toml) *)
+let with_catalog c (cat : Catalog.t) =
+  let declared, declared_memory = c.declared in
+  let dropped n = List.mem n cat.dropped in
+  match List.find_opt (fun (e : Catalog.entry) -> List.mem e.name declared && List.mem e.name declared_memory <> e.memory) cat.added with
+  | Some e ->
+    Error
+      (Printf.sprintf "database %s: %s declares it %s, and it was added while the server ran %s (%s): make them agree" e.name c.file
+         (if List.mem e.name declared_memory then "with memory = true" else "on the disk")
+         (if e.memory then "in memory" else "on the disk") (Catalog.path c.data))
+  | None ->
+    let fresh = List.filter (fun (e : Catalog.entry) -> not (List.mem e.name declared)) cat.added in
+    let databases = List.filter (fun n -> not (dropped n)) declared @ List.map (fun (e : Catalog.entry) -> e.name) fresh in
+    let memory = List.filter (fun n -> not (dropped n)) declared_memory @ List.filter_map (fun (e : Catalog.entry) -> if e.memory then Some e.name else None) fresh in
+    Ok { c with databases; memory }
+
+(* the databases on the disk (those that have a folder) *)
+let disk_databases c = List.filter (fun n -> not (List.mem n c.memory)) c.databases
 
 let load file =
   match Toml.parse_file file with
-  | doc -> ( try Ok (of_toml file doc) with Bad m -> Error (Printf.sprintf "%s: %s" file m))
+  | doc -> (
+    match of_toml file doc with
+    | exception Bad m -> Error (Printf.sprintf "%s: %s" file m)
+    | c -> ( match Catalog.load c.data with Error m -> Error m | Ok cat -> with_catalog c cat))
   | exception Toml.Error (line, m) -> Error (Printf.sprintf "%s, line %d: %s" file line m)
   | exception Sys_error m -> Error m

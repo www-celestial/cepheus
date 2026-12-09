@@ -65,10 +65,10 @@ type ring = int array
 
 let head = 4
 
-type shard = { q : ring array; w : ring array }  (* questions and writes, by database index *)
+type shard = { mutable q : ring array; mutable w : ring array }  (* questions and writes, by database index *)
 
 type t = {
-  names : string array;  (* the databases, by index *)
+  names : string array Atomic.t;  (* the databases, by index: grown when one is added while the server runs *)
   shards : shard option array Atomic.t;  (* by Domain.self_index *)
   slow_us : int;  (* 0: no log *)
   log : string -> unit;
@@ -84,7 +84,7 @@ let max_line = 2000
 let stderr_line s = try prerr_endline ("cepheus: " ^ s) with _ -> ()
 
 let create ?(slow_ms = 0) ?(log = stderr_line) names =
-  { names; shards = Atomic.make [||]; slow_us = 1000 * max 0 slow_ms; log; lm = Mutex.create (); second = -1; written = 0;
+  { names = Atomic.make names; shards = Atomic.make [||]; slow_us = 1000 * max 0 slow_ms; log; lm = Mutex.create (); second = -1; written = 0;
     left_out = 0 }
 
 let slow_ms t = t.slow_us / 1000
@@ -102,7 +102,7 @@ let rec shard t =
   if i < Array.length a then match Array.unsafe_get a i with Some s -> s | None -> add t i a else add t i a
 
 and add t i a =
-  let n = Array.length t.names in
+  let n = Array.length (Atomic.get t.names) in
   let s = { q = Array.make n [||]; w = Array.make n [||] } in
   let b = Array.make (max (i + 1) (Array.length a)) None in
   Array.blit a 0 b 0 (Array.length a);
@@ -141,10 +141,28 @@ let record (d : ring) ~now us =
   let slow = Array.unsafe_get d 3 in
   if slow > 0 && us >= slow then (Array.unsafe_set d 2 (Array.unsafe_get d 2 + 1); true) else false
 
+(* a shard made before database [db] was added: its tables grown (a ring lost to another thread of the domain
+   meanwhile is a lost measure, never a wrong one) *)
+let grow (s : shard) db =
+  if db >= Array.length s.q then begin
+    let n = max (db + 1) (2 * Array.length s.q) in
+    let ext a = let b = Array.make n [||] in Array.blit a 0 b 0 (Array.length a); b in
+    s.q <- ext s.q;
+    s.w <- ext s.w
+  end
+
+(* a database added while the server runs: its name at its index *)
+let add_database t db name =
+  let a = Atomic.get t.names in
+  let b = Array.make (max (db + 1) (Array.length a)) "" in
+  Array.blit a 0 b 0 (Array.length a);
+  b.(db) <- name;
+  Atomic.set t.names b
+
 (* the calling domain's ring of a database's questions: a connection keeps it (Core), with the domain it is of *)
-let question_ring t db = ring_of t (shard t).q db
+let question_ring t db = let s = shard t in grow s db; ring_of t s.q db
 let question t db ~now us = record (question_ring t db) ~now us
-let write t db ~now us = record (ring_of t (shard t).w db) ~now us
+let write t db ~now us = let s = shard t in grow s db; record (ring_of t s.w db) ~now us
 
 (* ---- the log ---- *)
 
@@ -282,7 +300,8 @@ let lines t db ~now =
       (function
         | None -> ()
         | Some s ->
-          let r = (kind s).(db) in
+          let a = kind s in
+          let r = if db < Array.length a then a.(db) else [||] in
           if Array.length r > 0 then begin
             count := !count + r.(0);
             sum := !sum + r.(1);
@@ -299,7 +318,7 @@ let lines t db ~now =
             done
           end)
       (Atomic.get t.shards);
-    let k x = "database." ^ t.names.(db) ^ "." ^ x in
+    let k x = "database." ^ (Atomic.get t.names).(db) ^ "." ^ x in
     [ k many, string_of_int !count; k (many ^ "_slow"), string_of_int !slow; k (one_ ^ "_us_sum"), string_of_int !sum;
       k (one_ ^ "_us_p50"), string_of_int (Histogram.percentile acc 0.5); k (one_ ^ "_us_p99"), string_of_int (Histogram.percentile acc 0.99);
       k (one_ ^ "_us_max"), string_of_int (Histogram.max acc); k (one_ ^ "_samples"), string_of_int (Histogram.total acc) ]

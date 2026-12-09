@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 12. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 13. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -8,8 +8,9 @@
    Quantile, Variance and Stddev: tags 4 to 9 of put_select's aggregates) and Trunc (tag 9 of put_item), version 10
    the windows and Each (Over, tag 2 of put_select), version 11 the searches (Match, tag 10 of put_item) and the
    searchable properties (the facts of cepheus/search, property 10, in a Write), version 12 the operation Erase (tag 6
-   of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), and nothing else: a
-   server speaks all twelve, a program says in
+   of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), version 13 the times
+   to live of a memory database's things (a Write's expire list, after its operations: Expire), and nothing else: a
+   server speaks all thirteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -24,7 +25,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 12
+let version = 13
 
 (* the oldest version a server still speaks *)
 let oldest = 1
@@ -104,7 +105,10 @@ type request =
       (** [extra]: Not, Or and In; [order]: Sort, Limit and After; with neither, the request is coded as before them;
           [timeout]: the milliseconds the program gives the question (version 6; 0: the server's question_timeout),
           coded after the extension when not 0 *)
-  | Write of { db : int; serial : int; floor : int; by : int; why : string; ops : Resolve.op list }
+  | Write of { db : int; serial : int; floor : int; by : int; why : string; ops : Resolve.op list; expire : (int * int) list }
+      (* [expire] (version 13): (thing, seconds) pairs, a thing of the write's operations (a new one by its negative
+         number) or one that exists; its time to live from the write's commit, taken away by a negative number of
+         seconds. A memory database's only (Expiry). *)
   | Ping of string
   | Admin of string
   | Follow of int  (** a database: this connection becomes its follow stream *)
@@ -481,7 +485,12 @@ let put_request b = function
     Codec.put_int b w.by;
     Codec.put_string b w.why;
     Codec.put_varint b (List.length w.ops);
-    List.iter (put_op b) w.ops
+    List.iter (put_op b) w.ops;
+    (* version 13: the times to live, after the operations, when there are some (an older server reads none) *)
+    if w.expire <> [] then begin
+      Codec.put_varint b (List.length w.expire);
+      List.iter (fun (x, s) -> Codec.put_int b x; Codec.put_int b s) w.expire
+    end
   | Ping s -> Buffer.add_string b s
   | Admin what -> Codec.put_string b what
   | Follow db -> Codec.put_varint b db
@@ -536,7 +545,8 @@ let get_request kind (r : Codec.reader) =
       let by = Codec.get_int r in
       let why = Codec.get_string r in
       let ops = List.init (count r) (fun _ -> get_op r) in
-      Write { db; serial; floor; by; why; ops }
+      let expire = if r.pos < r.stop then List.init (count r) (fun _ -> let x = Codec.get_int r in x, Codec.get_int r) else [] in
+      Write { db; serial; floor; by; why; ops; expire }
     else if kind = k_ping then (
       let s = Bytes.sub_string r.buf r.pos (r.stop - r.pos) in
       r.pos <- r.stop;

@@ -93,6 +93,8 @@ type t = {
       (* the things (and kinds) a durable group erased, once recorded: a server erases their vault keys *)
   mutable on_compacted : unit -> unit;
       (* after a compaction took erased facts out of the journal: a server cuts its other copies (Raft log, buffer) *)
+  forget : bool;
+      (* a memory database (Mem_disk): its journal keeps no history, each merge removes the segments its run holds *)
 }
 
 type batch = {
@@ -584,6 +586,8 @@ let journal_busy () =
 
 (* The switch, with nothing in flight: [w]'s file takes its name, and [v] (w's view with the groups written since)
    becomes the working and the published view; the runs it replaces leave the cache. *)
+let forget_segment = 1 lsl 20
+
 let install t (w : Snapshot.written) (v : Store.view) =
   if t.stopped <> None || (Atomic.get t.published).group < w.group then invalid_arg "Engine.install: not durable";
   (* a run holds the groups up to its position in the journal, which the next open reads from: a shared journal is
@@ -594,7 +598,13 @@ let install t (w : Snapshot.written) (v : Store.view) =
   t.working <- v;
   Atomic.set t.published v;
   drop_runs w.replaced;
-  sweep t
+  sweep t;
+  (* a memory database keeps only its newest groups: its journal starts a segment of its own past a MiB, and the
+     segments the run holds go (the next merge takes the one just sealed) *)
+  if t.forget then begin
+    if (Journal.position t.journal).offset > forget_segment then (Journal.rotate t.journal; Atomic.set t.at (Journal.position t.journal));
+    Journal.forget t.journal w.group
+  end
 
 (* A merge now of every run and the delta, with nothing in flight (working = published). *)
 (* a merge installed, for cepheus status: its time, its run's bytes *)
@@ -736,7 +746,7 @@ let read_meta disk dir =
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
    id, the frames the buffer holds for it, which recovery writes again into the journal. [bootstrap] false: a new
    database stays empty, at group 0 (a replica's copy, whose groups all come from its primary, the first included). *)
-let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) ?(on_compacted = ignore) disk dir =
+let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) ?(on_compacted = ignore) ?(forget = false) disk dir =
   (* a Raft cluster's database: its journal is shared with the Raft log as with a commit buffer (the marker), and
      [raft id g] gives, for the newest run's group g, the frames to write again and the group to cut the journal at *)
   let buffer = match raft with Some _ -> Some (fun _ -> []) | None -> buffer in
@@ -847,7 +857,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; on_erase = ignore;
-            on_compacted }
+            on_compacted; forget }
         in
         if !v.group = 0 && bootstrap then begin
           (* a new database: the first group describes the system properties (a replica's copy takes its primary's) *)

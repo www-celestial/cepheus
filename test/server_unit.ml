@@ -164,7 +164,7 @@ let rand_request r =
       | 3 -> Resolve.Expect (Rng.int r 100, Rng.int r 40, None)
       | 4 -> Resolve.Incr (Rng.int r 100 - 50, Rng.int r 40, (if Rng.bool r then max_int - Rng.int r 3 else min_int + Rng.int r 3), None)
       | _ -> Resolve.Incr (Rng.int r 100 - 50, Rng.int r 40, Rng.int r 21 - 10, Some (Rng.int r 100 - 50, Rng.int r 40)) in
-    Wire.Write { db = 0; serial = Rng.int r 100; floor = Rng.int r 100; by = Rng.int r 10 - 5; why = "why"; ops = List.init (Rng.int r 5) (fun _ -> op ()) }
+    Wire.Write { expire = []; db = 0; serial = Rng.int r 100; floor = Rng.int r 100; by = Rng.int r 10 - 5; why = "why"; ops = List.init (Rng.int r 5) (fun _ -> op ()) }
   | 5 -> Wire.Ping (String.make (Rng.int r 30) 'p')
   | 6 -> Wire.Follow (Rng.int r 300)
   | 7 when Rng.bool r ->
@@ -262,7 +262,7 @@ let wire () =
       | 1 -> Resolve.Incr (Rng.int r 200 - 100, Rng.int r 40, (if Rng.bool r then max_int else min_int), Some (Rng.int r 200 - 100, Rng.int r 40))
       | _ -> Resolve.Add (Rng.int r 100, Rng.int r 40, rand_value r)
     in
-    let req = Wire.Write { db = 0; serial = Rng.int r 9; floor = 0; by = 0; why = "w"; ops = List.init (1 + Rng.int r 3) (fun _ -> op ()) } in
+    let req = Wire.Write { expire = []; db = 0; serial = Rng.int r 9; floor = 0; by = 0; why = "w"; ops = List.init (1 + Rng.int r 3) (fun _ -> op ()) } in
     let b = Buffer.create 64 in
     Wire.put_request b req;
     let bytes = Buffer.to_bytes b in
@@ -388,7 +388,7 @@ let rights () =
   disk.mkdir "/d";
   let open_db name =
     let e = Result.get_ok (Engine.open_ disk ("/d/" ^ name)) in
-    e, { Core.name; index = (if name = "shop" then 0 else 1); dir = "/d/" ^ name; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+    e, { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name; index = (if name = "shop" then 0 else 1); dir = "/d/" ^ name; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
          more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
          files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) ("/d/" ^ name ^ "/vault") }
   in
@@ -431,7 +431,7 @@ let rights () =
   let requests db =
     [ "Open", Wire.Open (if db = 0 then "shop" else "stock"), `Read; "Get", Wire.Get { db; thing = 1 }, `Read;
       "Find", Wire.Find { db; query = q; select = Wire.Give [||]; extra = []; order = Top.none; timeout = 0 }, `Read;
-      "Write", Wire.Write { db; serial = 0; floor = 0; by = 0; why = "t"; ops = [] }, `Write ]
+      "Write", Wire.Write { expire = []; db; serial = 0; floor = 0; by = 0; why = "t"; ops = [] }, `Write ]
   in
   let right tok db = match tok, db with "w", 0 -> `Write | "r", 0 -> `Read | "o", 1 -> `Write | _ -> `None in
   List.iter
@@ -490,12 +490,12 @@ let rights () =
   Atomic.set srv.tokens toks;
   let ask = session "w" in
   Atomic.set srv.tokens (Tokens.with_tokens Tokens.empty (mk "w" [ "shop", Tokens.Read ] false :: toks.tokens |> List.filteri (fun i _ -> i <> 1)));
-  check (match ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [] }) with Some (Wire.Err { code = "denied"; _ }) -> true | _ -> false)
+  check (match ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [] }) with Some (Wire.Err { code = "denied"; _ }) -> true | _ -> false)
     "rights: narrowed at the next request";
   (* a why with the server's marker is refused: a program cannot write another's origin *)
   Atomic.set srv.tokens toks;
   let ask = session "w" in
-  check (match ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = Origin.marker ^ "x"; ops = [] }) with Some (Wire.Err { code = "invalid"; _ }) -> true | _ -> false)
+  check (match ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = Origin.marker ^ "x"; ops = [] }) with Some (Wire.Err { code = "invalid"; _ }) -> true | _ -> false)
     "rights: a forged origin is refused";
   (* a frame over the limit closes the connection before its body is read *)
   let c = Core.connect srv ~flush:(fun () -> ()) ~submit in
@@ -544,7 +544,7 @@ let rights_kinds () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/k";
   let e = Result.get_ok (Engine.open_ disk "/k/compta") in
-  let d = { Core.name = "compta"; index = 0; dir = "/k/compta"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "compta"; index = 0; dir = "/k/compta"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/k/compta/vault" } in
   let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
@@ -573,7 +573,7 @@ let rights_kinds () =
     ask
   in
   let declare p name typ = List.map (fun (e, p, v) -> Resolve.Add (e, p, v)) (Schema.facts p { Schema.name; typ; many = false; unique = false }) in
-  let write ask ops = ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }) in
+  let write ask ops = ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }) in
   let ok = function Some (Wire.Receipt _) -> true | _ -> false in
   let denied = function Some (Wire.Err { code = "denied"; _ }) -> true | _ -> false in
   let w = session "w" and k = session "k" and a = session "add" in
@@ -727,7 +727,7 @@ let rights_derived () =
     let disk = Sim_disk.disk sim in
     disk.mkdir "/r";
     let e = Result.get_ok (Engine.open_ disk "/r/db") in
-    let d = { Core.name = "db"; index = 0; dir = "/r/db"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+    let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "db"; index = 0; dir = "/r/db"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
               more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
               files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/db/vault" } in
     let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
@@ -754,7 +754,7 @@ let rights_derived () =
     let hello ask tok = ignore (ask (Wire.Hello { version = Wire.version; token = "cph_" ^ tok; program = "t"; session = 0 })); ask in
     let w = hello (session ()) "w" in
     let ks = List.mapi (fun i k -> k, hello (session ()) (Printf.sprintf "k%d" i)) readers in
-    let write ask ops = ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }) in
+    let write ask ops = ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }) in
     let decl = List.concat (List.init 5 (fun i -> List.map (fun (e, p, v) -> Resolve.Add (e, p, v)) (Schema.facts (16 + i) { Schema.name = names.(i); typ = types.(i); many = true; unique = false }))) in
     ignore (write w decl);
     let things = match write w (List.init 6 (fun i -> Resolve.Add (-(i + 1), 17, Value.Int i))) with
@@ -1076,7 +1076,7 @@ let versions () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/v";
   let e = Result.get_ok (Engine.open_ disk "/v/shop") in
-  let d = { Core.name = "shop"; index = 0; dir = "/v/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/v/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/v/shop/vault" } in
   let toks = Tokens.with_tokens Tokens.empty [ { Tokens.name = "r"; hash = Tokens.hash_of_text "cph_r"; databases = [ "shop", Tokens.Read ]; admin = false } ] in
@@ -1204,7 +1204,7 @@ let files () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/f";
   let e = Result.get_ok (Engine.open_ disk "/f/shop") in
-  let d = { Core.name = "shop"; index = 0; dir = "/f/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/f/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/f/shop/vault" } in
   let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
@@ -1456,7 +1456,7 @@ let watch_window () =
   let e = Result.get_ok (Engine.open_ disk "/w/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.name = "shop"; index = 0; dir = "/w/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/w/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/w/shop/vault" } in
   (* the writer, each group given to the hub at once (durable at once) *)
   let submit (_ : Core.db) ops by why k =
@@ -1511,7 +1511,7 @@ let watch_window () =
     send, take
   in
   let wsend, wtake = conn "w" in
-  let write ops = ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops })); ignore (wtake ()) in
+  let write ops = ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops })); ignore (wtake ()) in
   (* six people, scores 10 to 60 *)
   let b = Engine.prepare e [| List.init 6 (fun i -> Resolve.Add (-(i + 1), pscore, Int (10 * (i + 1)))), 0, "seed" |] in
   let r = (Engine.commit e b).(0) in
@@ -1527,15 +1527,15 @@ let watch_window () =
   check (match watch top3 with [ Ok (Wire.Answer a) ] -> a.rows = [ row p.(5) 60; row p.(4) 50; row p.(3) 40 ] | _ -> false)
     "window: the first answer is Find's 3 rows, in the order";
   let change () = match wtake () with [ Ok (Wire.Change c) ] -> Some (c.added, c.removed) | [] -> None | _ -> Some ([], []) in
-  ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (-1, pscore, Int 55) ] }));
+  ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (-1, pscore, Int 55) ] }));
   let p7 = match change () with Some ([ [| Value.Link x; Int 55 |] ], [ r ]) when r = row p.(3) 40 -> x | _ -> check false "window: a row comes in, the third goes"; 0 in
-  ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Retract (p.(5), pscore, Int 60) ] }));
+  ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Retract (p.(5), pscore, Int 60) ] }));
   check (change () = Some ([ row p.(3) 40 ], [ row p.(5) 60 ])) "window: the first goes, the window refilled after its last";
-  ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (-1, pscore, Int 5) ] }));
+  ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (-1, pscore, Int 5) ] }));
   check (change () = None) "window: a row after the window: no message";
-  ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (p7, pscore, Int 45) ] }));
+  ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Add (p7, pscore, Int 45) ] }));
   check (change () = Some ([ row p7 45 ], [ row p7 55 ])) "window: a row that changes inside it: its old row out, its new one in";
-  ignore (wsend (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Retract (p.(4), pscore, Int 50); Retract (p.(3), pscore, Int 40); Add (-1, pscore, Int 47) ] }));
+  ignore (wsend (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Retract (p.(4), pscore, Int 50); Retract (p.(3), pscore, Int 40); Add (-1, pscore, Int 47) ] }));
   check (match change () with Some ([ a; b ], [ c; d ]) -> a.(1) = Int 47 && b = row p.(2) 30 && c = row p.(4) 50 && d = row p.(3) 40 | _ -> false)
     "window: two go, one comes before the last, one refilled: each list in the order";
   (* what a watch refuses, and its bounds *)
@@ -1593,7 +1593,7 @@ let sums_wire () =
   let e = Result.get_ok (Engine.open_ disk "/s/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.name = "shop"; index = 0; dir = "/s/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/s/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/s/shop/vault" } in
   let submit (_ : Core.db) ops by why k =
     let b = Engine.prepare e [| ops, by, why |] in
@@ -1640,7 +1640,7 @@ let sums_wire () =
     send, take
   in
   let send, take = conn Wire.version in
-  let write ops = send (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }); ignore (take ()) in
+  let write ops = send (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops }); ignore (take ()) in
   let of_status st = { Query.vars = 2; where = [ { Query.e = Var 0; p = pstatus; v = Val (Text st) }; { e = Var 0; p = ptotal; v = Var 1 } ]; ranges = [] } in
   let sums = Wire.Group ([||], [| Wire.Count; Wire.Sum 1 |]) in
   let message = "Sum of bill/total passed the 63 bits of an Int: group by a key, or ask its Avg and Count (exact)" in
@@ -1649,7 +1649,7 @@ let sums_wire () =
   send (Wire.Watch { db = 0; query = of_status "unpaid"; select = sums; from = 0; wextra = []; worder = Top.none; wtimeout = 0 });
   send (Wire.Watch { db = 0; query = of_status "paid"; select = sums; from = 0; wextra = []; worder = Top.none; wtimeout = 0 });
   check (List.length (List.filter (function `Push (Wire.Answer _) -> true | _ -> false) (take ())) = 2) "sums: two watches answered";
-  send (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Resolve.Add (-1, pstatus, Text "unpaid"); Add (-1, ptotal, Int 1); Add (-2, pstatus, Text "paid"); Add (-2, ptotal, Int 6) ] });
+  send (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Resolve.Add (-1, pstatus, Text "unpaid"); Add (-1, ptotal, Int 1); Add (-2, pstatus, Text "paid"); Add (-2, ptotal, Int 6) ] });
   let got = take () in
   check (List.exists (function `Reply (Wire.Err { code = "invalid"; message = m }) -> m = message | _ -> false) got) "sums: the watch past 63 bits ends invalid, naming it";
   check (List.exists (function `Push (Wire.Change c) -> c.added = [ [| Value.Int 2; Int 11 |] ] | _ -> false) got) "sums: the watch beside it goes on";
@@ -1674,7 +1674,7 @@ let answer_bounds () =
   let e = Result.get_ok (Engine.open_ disk "/b/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.name = "shop"; index = 0; dir = "/b/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/b/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/b/shop/vault" } in
   let commit ops =
     let b = Engine.prepare e [| ops, 0, "t" |] in
@@ -1815,7 +1815,7 @@ let timeouts () =
   let e = Result.get_ok (Engine.open_ disk "/t/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.name = "shop"; index = 0; dir = "/t/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/t/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/t/shop/vault" } in
   let commit ops =
     let b = Engine.prepare e [| ops, 0, "t" |] in
@@ -1909,7 +1909,7 @@ let reply_bounds () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/r";
   let e = Result.get_ok (Engine.open_ disk "/r/shop") in
-  let d = { Core.name = "shop"; index = 0; dir = "/r/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/r/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/shop/vault" } in
   let commit ops = let b = Engine.prepare e [| ops, 0, "t" |] in (Engine.commit e b).(0) in
@@ -1939,7 +1939,7 @@ let reply_bounds () =
     ask
   in
   let w = session "w" and k = session "k" in
-  let write ask ops = snd (ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops })) in
+  let write ask ops = snd (ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops })) in
   let code = function Some (Wire.Err e) -> e.code | Some _ -> "ok" | None -> "none" in
   let within fs = List.for_all (fun (_, _, _, b) -> Bytes.length b + 6 <= Wire.max_frame) fs in
   let mores fs = List.length (List.filter (fun (_, _, fl, _) -> fl land Wire.f_more <> 0) fs) in
@@ -1985,7 +1985,7 @@ let hello_once () =
   disk.mkdir "/h";
   let e = Result.get_ok (Engine.open_ disk "/h/shop") in
   let secret = "/srv/secret-place/cluster/vault.key" in
-  let d = { Core.name = "shop"; index = 0; dir = "/h/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/h/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Error (secret ^ " is readable by others (mode 644): chmod 600 it")) "/h/shop/vault" } in
   let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
@@ -2013,7 +2013,7 @@ let hello_once () =
   let hello tok = Wire.Hello { version = Wire.version; token = "cph_" ^ tok; program = "t"; session = 0 } in
   check (match ask (hello "r") with _, Some (Wire.Welcome _) -> true | _ -> false) "hello: the first Hello, a read token";
   check (match ask (hello "w") with Core.Need, Some (Wire.Err { code = "invalid"; _ }) -> true | _ -> false) "hello: a second Hello is invalid, the connection kept";
-  check (match ask (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Resolve.Add (-1, 16, Value.Text "x") ] }) with
+  check (match ask (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "t"; ops = [ Resolve.Add (-1, 16, Value.Text "x") ] }) with
          | _, Some (Wire.Err { code = "denied"; _ }) -> true | _ -> false)
     "hello: its token is still the first's: a write is denied";
   (* the vault's key refused: the program gets io and no path, the log the path *)
@@ -2051,7 +2051,7 @@ let guard () =
   let view () = (match !boom with Some x -> raise x | None -> ()); Atomic.get e.published in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.name = "shop"; index = 0; dir = "/g/shop"; view; sessions = Sessions.create (); more = (fun () -> []); hub = (fun () -> hub);
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/g/shop"; view; sessions = Sessions.create (); more = (fun () -> []); hub = (fun () -> hub);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/g/shop/vault" } in
   (* the writer, its groups given to the hub at once; [handoff] makes the next hand-off fail before the write is taken *)
   let handoff = ref None in
@@ -2163,7 +2163,7 @@ let guard () =
      again on a new connection applied once *)
   let a = conn () in
   let session = a.gc.session in
-  let w = Wire.Write { db = 0; serial = 1; floor = 1; by = 0; why = "once"; ops = [ Resolve.Add (-1, pname, Value.Text "once") ] } in
+  let w = Wire.Write { expire = []; db = 0; serial = 1; floor = 1; by = 0; why = "once"; ops = [ Resolve.Add (-1, pname, Value.Text "once") ] } in
   handoff := Some (Sys_error "Thread.create: Resource temporarily unavailable");
   let id, why = a.send w in
   handoff := None;
@@ -2183,7 +2183,7 @@ let guard () =
      flight empty; the thread goes on *)
   let a = conn () in
   a.bad_flush := true;
-  let id, why = a.send (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "reply"; ops = [ Resolve.Add (-1, pscore, Value.Int 7) ] }) in
+  let id, why = a.send (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "reply"; ops = [ Resolve.Add (-1, pscore, Value.Int 7) ] }) in
   Core.ending a.gc;
   (match a.take () with
    | Some [ r; f ] ->
@@ -2205,7 +2205,7 @@ let guard () =
     | Some fs -> List.length (List.filter (fun (_, kind, flags, _) -> kind = Wire.k_watch && flags land Wire.f_error = 0) fs)
     | None -> -1
   in
-  let write v = ignore (wr.send (Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "push"; ops = [ Resolve.Add (-1, pscore, Value.Int v) ] })) in
+  let write v = ignore (wr.send (Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "push"; ops = [ Resolve.Add (-1, pscore, Value.Int v) ] })) in
   write 8;
   check (!(a.closed) = 1) "guard: a push that failed closes its connection (%d)" !(a.closed);
   Core.ending a.gc;

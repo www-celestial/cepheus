@@ -308,7 +308,7 @@ let () =
   C.check (mode (Filename.concat (Config.database_dir c2 "main") "epochs") = 0o600) "the epochs file is 0600";
   (* G14 across the promotion: the last write, sent again in its session, gets its first receipt *)
   let w2 = Result.get_ok (Client.connect ~session:4242 (Client.Unix_socket (sock "srv2")) wtext) in
-  (match Client.call w2 (Wire.Write { db = mdb.handle; serial = last_serial; floor = last_serial; by = 0; why = ""; ops = [ Resolve.Add (-1, mp, Int 999_999) ] }) with
+  (match Client.call w2 (Wire.Write { expire = []; db = mdb.handle; serial = last_serial; floor = last_serial; by = 0; why = ""; ops = [ Resolve.Add (-1, mp, Int 999_999) ] }) with
    | Wire.Receipt rc -> C.check (rc.group = last_receipt.group) "a write sent again after the promotion gets its first receipt (group %d)" rc.group
    | Wire.Err e -> C.check false "the write sent again: %s %s" e.code e.message
    | _ -> C.check false "the write sent again: an unexpected reply");

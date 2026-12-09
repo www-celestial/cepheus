@@ -197,7 +197,8 @@ let apply_promoted role ~dir_of =
    later version adds (a connector refused with version tries again announcing one less: an older peer, during a
    rolling upgrade). *)
 
-let version = 4
+(* 5: Catalog, the databases added and dropped while the primary ran (its DATA/databases.toml) *)
+let version = 5
 let oldest = 2
 
 (* the version a connection announces (the tests: an older peer) *)
@@ -216,6 +217,7 @@ let k_files = 30
 let k_records = 31
 let k_key = 32
 let k_erased = 33
+let k_catalog = 34
 let piece = 1 lsl 20
 
 (* the time a peer has for its handshake and Hello, and the stream for a frame or a beat *)
@@ -332,12 +334,13 @@ type db = {
   mutable files_note : string;  (* why a file cannot be taken yet (no vault.key, another one), for cepheus status *)
   mutable files_copied : int;  (* records taken *)
   mutable files_skipped : int;  (* files the primary could not give (a text that is no file, damage there, erased) *)
+  mutable dropped : bool;  (* dropped while the server runs: its follower ends *)
 }
 
 type t = {
   cfg : Config.t;
   mutable role : role;
-  dbs : db array;
+  mutable dbs : db array;  (* replaced whole when a database is added or dropped (Net, under its lock of changes) *)
   stopping : bool Atomic.t;  (* the server stops: followers end *)
   final : bool Atomic.t;  (* the databases are closed: senders send their last groups and Stopped *)
   rm : Mutex.t;
@@ -345,6 +348,10 @@ type t = {
   promoting : bool Atomic.t;  (* one promotion at a time *)
   mutable on_raft : (string -> link -> unit) option;  (* a Raft cluster: a peer's stream of Raft messages *)
   mutable on_copy : (string -> link -> unit) option;  (* a Raft cluster: a peer's copy of the databases (Catchup) *)
+  mutable on_catalog : string -> unit;
+      (* a replica: its primary's catalog (DATA/databases.toml, "" for none) when it differs from this server's: Net
+         writes it and opens or drops the databases it adds or drops *)
+  mutable catalog_thread : Thread.t option;
   mutable on_promote : db -> unit -> unit;
       (* the transport's part of a promotion (the visibility page): prepared before the commit point (Failure if it
          cannot be), done after *)
@@ -361,11 +368,11 @@ let make_db ~name ~dir ~live ~follow ~sessions ~files =
   in
   { name; dir; live; follow; sessions; files; epochs = load_epochs dir; dm = Mutex.create (); senders = []; connected = false;
     connections = 0; primary_group = 0; handover; last_error = ""; link = None; thread = None; flink = None; files_note = "";
-    files_copied = 0; files_skipped = 0 }
+    files_copied = 0; files_skipped = 0; dropped = false }
 
 let create cfg role dbs =
   { cfg; role; dbs; stopping = Atomic.make false; final = Atomic.make false; rm = Mutex.create (); peers_open = 0;
-    promoting = Atomic.make false; on_raft = None; on_copy = None; on_promote = (fun _ () -> ()) }
+    promoting = Atomic.make false; on_raft = None; on_copy = None; on_catalog = ignore; catalog_thread = None; on_promote = (fun _ () -> ()) }
 
 let is_replica t = match t.role with Replica_of _ -> true | _ -> false
 
@@ -567,7 +574,7 @@ let stream t (d : db) l ~peer ~next =
      let c = Journal.cursor Disk.real (Filename.concat e.dir "journal") e.id ~next in
      cur := Some c;
      let go = ref true in
-     while !go && not s.gone do
+     while !go && not (s.gone || d.dropped) do
        let fin = Atomic.get t.final in
        if Unix.gettimeofday () -. !erasures_seen >= beat_s then (push_erased d l told; erasures_seen := Unix.gettimeofday ());
        let v = Mutex.protect d.follow.fm (fun () -> d.follow.vseq) in
@@ -691,12 +698,17 @@ let serve_peer t ctx fd =
                match t.on_copy with
                | Some f -> f name l
                | None -> send_err l "invalid" "this server is not a member of a Raft cluster")
+             | k, _, _ when k = k_catalog && v >= 5 ->
+               (* the primary's catalog of the databases added and dropped while it ran: "" for none *)
+               let b = Buffer.create 256 in
+               Codec.put_string b (match read_file (Catalog.path t.cfg.data) with s -> s | exception Sys_error _ -> "");
+               send l ~kind:k_catalog b
              | k, _, r when k = k_files && v >= 4 -> (
                let db = Codec.get_string r in
                match Array.find_opt (fun d -> d.name = db) t.dbs with
                | None -> send_err l "unknown_database" (Printf.sprintf "no database %S on this server" db)
                | Some d -> serve_files d l)
-             | _ -> send_err l "invalid" "Replicate, Epochs, Raft, Copy or Files was expected");
+             | _ -> send_err l "invalid" "Replicate, Epochs, Raft, Copy, Files or Catalog was expected");
             close_link l
           end
       with Broken _ | Codec.Short -> close_link l)
@@ -1089,7 +1101,7 @@ let follow_loop t d (p : Config.peer) () =
     d.last_error <- m;
     if m <> !said then (said := m; log "database %s: following %s: %s" d.name p.pname m)
   in
-  while not (Atomic.get t.stopping) do
+  while not (Atomic.get t.stopping || d.dropped) do
     (match connect t.cfg p with
      | Error m -> note m
      | Ok l -> (
@@ -1128,25 +1140,82 @@ let follow_loop t d (p : Config.peer) () =
            let r = receive t d l p in
            Mutex.protect d.dm (fun () -> d.link <- None; d.connected <- false);
            match r with Ok () -> () | Error m -> note m))));
-    if not (Atomic.get t.stopping) then begin
+    if not (Atomic.get t.stopping || d.dropped) then begin
       let t0 = Unix.gettimeofday () in
-      while (not (Atomic.get t.stopping)) && Unix.gettimeofday () -. t0 < !pause do Thread.delay 0.05 done;
+      while (not (Atomic.get t.stopping || d.dropped)) && Unix.gettimeofday () -. t0 < !pause do Thread.delay 0.05 done;
       pause := min 5. (!pause *. 2.)
     end
   done
 
+(* ---- the databases added and dropped while the primary runs ----
+   A replica asks its primary for its catalog (Catalog, peer protocol 5) every [catalog_s] seconds; when it differs
+   from its own, Net writes it here and opens the databases it adds (their groups then follow as any database's), and
+   drops those it drops. A primary of peer protocol 4 has none: asked no more. *)
+let catalog_s = ref 1.0
+
+let fetch_catalog cfg p =
+  match connect cfg p with
+  | Error m -> Error m
+  | Ok l ->
+    Fun.protect ~finally:(fun () -> close_link l) (fun () ->
+        if l.pv < 5 then Ok None
+        else
+          match send l ~kind:k_catalog (Buffer.create 0); Result.map Codec.get_string (expect l k_catalog) with
+          | Ok s -> Ok (Some s)
+          | Error (c, m) -> Error (c ^ ": " ^ m)
+          | exception Broken m -> Error m
+          | exception Codec.Short -> Error "a bad reply")
+
+let catalog_loop t (p : Config.peer) () =
+  let said = ref "" and old = ref false in
+  while not (Atomic.get t.stopping || !old) do
+    (match fetch_catalog t.cfg p with
+     | Ok None -> old := true; log "%s speaks peer protocol 4: the databases it adds or drops while it runs are not followed here (upgrade it)" p.pname
+     | Ok (Some s) ->
+       said := "";
+       let mine = match read_file (Catalog.path t.cfg.data) with x -> x | exception Sys_error _ -> "" in
+       if s <> mine then (try t.on_catalog s with e -> log "the catalog of %s's databases could not be applied: %s" p.pname (Printexc.to_string e))
+     | Error m -> if m <> !said then (said := m; log "the catalog of %s's databases: %s" p.pname m));
+    let t0 = Unix.gettimeofday () in
+    while (not (Atomic.get t.stopping)) && Unix.gettimeofday () -. t0 < !catalog_s do Thread.delay 0.05 done
+  done
+
+let follower_of t =
+  match t.role with Replica_of name -> peer_of t.cfg name | _ -> None
+
+(* database [d] added (Net, under its lock of changes): followed at once on a replica *)
+let add_db t d =
+  t.dbs <- Array.append t.dbs [| d |];
+  match follower_of t with Some p when not (Atomic.get t.stopping) -> d.thread <- Some (Thread.create (follow_loop t d p) ()) | _ -> ()
+
+(* database [name] dropped: its follower ends (its stream shut), then it leaves the table *)
+let remove_db t name =
+  match Array.find_opt (fun d -> d.name = name) t.dbs with
+  | None -> ()
+  | Some d ->
+    d.dropped <- true;
+    (* its streams to replicas end (a primary), its follower ends (a replica) *)
+    Follow.wake d.follow;
+    Option.iter shut (Mutex.protect d.dm (fun () -> d.link));
+    Option.iter shut d.flink;
+    Option.iter Thread.join d.thread;
+    d.thread <- None;
+    drop_flink d;
+    t.dbs <- Array.of_list (List.filter (fun x -> x != d) (Array.to_list t.dbs))
+
 let start_followers t =
-  match t.role with
-  | Replica_of name -> (
-    match peer_of t.cfg name with
-    | None -> ()
-    | Some p -> Array.iter (fun d -> d.thread <- Some (Thread.create (follow_loop t d p) ())) t.dbs)
-  | _ -> ()
+  match follower_of t with
+  | None -> ()
+  | Some p ->
+    Array.iter (fun d -> d.thread <- Some (Thread.create (follow_loop t d p) ())) t.dbs;
+    t.catalog_thread <- Some (Thread.create (catalog_loop t p) ())
 
 let stop_followers t =
   Atomic.set t.stopping true;
   Array.iter (fun d -> Option.iter shut (Mutex.protect d.dm (fun () -> d.link)); Option.iter shut d.flink) t.dbs;
-  Array.iter (fun d -> Option.iter Thread.join d.thread; d.thread <- None; drop_flink d) t.dbs
+  Array.iter (fun d -> Option.iter Thread.join d.thread; d.thread <- None; drop_flink d) t.dbs;
+  Option.iter Thread.join t.catalog_thread;
+  t.catalog_thread <- None
 
 (* ---- promotion ---- *)
 
@@ -1177,9 +1246,10 @@ and promote_once t ~force =
                Printf.sprintf "%s did not hand over %s: groups it confirmed after these may be missing here. Stop it cleanly (cepheus stop) and promote, or, once it cannot write any more (stopped, cut off, powered off), cepheus promote --force"
                  p (String.concat ", " (missing ())))
       else begin
-        let before = Array.map (fun d -> d.connections) t.dbs in
+        (* by database: one its primary added meanwhile (the catalog's follower) counts if its stream began *)
+        let before = List.map (fun d -> d, d.connections) (Array.to_list t.dbs) in
         stop_followers t;
-        if Array.exists2 (fun d n -> d.connections <> n) t.dbs before then begin
+        if List.exists (fun (d, n) -> d.connections <> n) before || Array.exists (fun d -> (not (List.mem_assq d before)) && d.connections > 0) t.dbs then begin
           Atomic.set t.stopping false;
           start_followers t;
           Error ("invalid", p ^ " came back while the promotion began: it is alive; stop it first")

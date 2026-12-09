@@ -210,6 +210,10 @@ val rotate : t -> unit
     [Disk.Io], after which the journal refuses every append. *)
 
 val current_segment : t -> int
+
+val forget : t -> int -> unit
+(** [forget j upto]: the sealed segments whose groups are all at most [upto] removed (a memory database's journal,
+    which keeps no history). Raises [Disk.Io]. *)
 (** The first group of the segment the journal appends to. *)
 
 val erasable :

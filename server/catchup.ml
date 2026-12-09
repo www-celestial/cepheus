@@ -4,6 +4,7 @@
 
      Copy (empty)
        <- Begin   index X | its term T | bytes | databases      X: the source's applied index when it began
+       <- Catalog its DATA/databases.toml, when it has one (the databases added and dropped while the cluster ran)
        <- File    database | path | size, then Bytes frames (1 MiB each) holding exactly [size] bytes
        <- ...
        <- End
@@ -15,8 +16,8 @@
    (Raft.pin) while it sends and a minute after, so that the entries after X stay in its log for this follower.
 
    The follower writes DATA/raft/copy.partial/<database>/ (folders 0700, files 0600, each forced), and refuses: a
-   path outside those a database holds, a file of more bytes than it said, a database its cluster.toml does not
-   name or names twice, a copy larger than the free space. Then each database is checked as cepheus verify checks
+   path outside those a database holds, a file of more bytes than it said, a database its cluster.toml (and the
+   source's catalog of the databases added and dropped, server/catalog.ml) does not name or names twice, a copy larger than the free space. Then each database is checked as cepheus verify checks
    it (every frame's CRCs and its groups numbered from 1, every run's pages, the runs against the journal, the
    vault's records): its id must be the cluster's, its newest group at least the one this server holds (a copy
    behind this server is a peer that lies or lost data); the frame being written when it was copied is cut. A copy
@@ -38,6 +39,7 @@ let t_begin = 1
 let t_file = 2
 let t_bytes = 3
 let t_end = 4
+let t_catalog = 5
 
 (* the free space a copy leaves at least, beyond its own bytes *)
 let margin = 64 lsl 20
@@ -58,10 +60,12 @@ let frame send tag f =
 
 (* ---- the source ---- *)
 
-(* The databases [dbs] (name, folder) sent: [start ()] gives X and its term, pinned; [renew ()] pins X again;
-   [error code m] refuses the copy *)
-let serve ~dbs ~start ~renew ~send ~error =
+(* The databases [dbs] (name, folder) sent, with the catalog [catalog] (the file DATA/databases.toml, when there is
+   one: a follower that predates it never gets one from a cluster that never added or dropped a database): [start ()]
+   gives X and its term, pinned; [renew ()] pins X again; [error code m] refuses the copy *)
+let serve ?catalog ~dbs ~start ~renew ~send ~error () =
   let x, term = start () in
+  let cat = match catalog with Some p when Sys.file_exists p -> Some (In_channel.with_open_bin p In_channel.input_all) | _ -> None in
   match List.map (fun (name, dir) -> name, Ops.plan_database ~sessions:true dir) dbs with
   | exception Unix.Unix_error (e, _, p) ->
     log "a copy of the databases could not be made: %s: %s" p (Unix.error_message e);
@@ -70,6 +74,7 @@ let serve ~dbs ~start ~renew ~send ~error =
     Fun.protect ~finally:(fun () -> List.iter (fun (_, p) -> Ops.close_plan p) plans) (fun () ->
         let total = List.fold_left (fun a (_, p) -> List.fold_left (fun a (i : Ops.item) -> a + i.size) a p) 0 plans in
         frame send t_begin (fun b -> Codec.put_varint b x; Codec.put_varint b term; Codec.put_varint b total; Codec.put_varint b (List.length dbs));
+        Option.iter (fun c -> frame send t_catalog (fun b -> Codec.put_string b c)) cat;
         let buf = Bytes.create piece in
         let last = ref (Unix.gettimeofday ()) in
         List.iter
@@ -154,7 +159,24 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
       | _ -> raise Codec.Short
     in
     if x < 1 then refuse "a copy at index %d" x;
-    if n <> List.length cfg.databases then refuse "a copy of %d databases, where this server has %d" n (List.length cfg.databases);
+    (* the databases the copy holds: those of the source's catalog when it sent one (on the disk: a memory database
+       is the leader's alone), those of this server's else *)
+    let first = next_copy next in
+    let catalog, first =
+      match first with
+      | tag, r when tag = t_catalog -> (
+        let text = Codec.get_string r in
+        match Catalog.of_string "the copy's catalog" text with
+        | Error m -> refuse "%s" m
+        | Ok cat -> Some (text, cat), next_copy next)
+      | f -> None, f
+    in
+    let databases =
+      match catalog with
+      | None -> Config.disk_databases cfg
+      | Some (_, cat) -> ( match Config.with_catalog cfg cat with Ok c -> Config.disk_databases c | Error m -> refuse "%s" m)
+    in
+    if n <> List.length databases then refuse "a copy of %d databases, where this server has %d" n (List.length databases);
     (* the bytes free for this server's user on the file system of its Raft folder (statvfs, server/space.ml) *)
     let free = try fst (Space.statvfs raft) with Unix.Unix_error _ -> max_int in
     if total > free - margin then
@@ -167,14 +189,15 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
       Option.iter (fun f -> Unix.fsync f) !fd;
       close ()
     in
+    let pending = ref (Some first) in
     let rec loop () =
-      match next_copy next with
+      match (match !pending with Some f -> pending := None; f | None -> next_copy next) with
       | tag, r when tag = t_file ->
         finish_file ();
         let name = Codec.get_string r in
         let rel = Codec.get_string r in
         let size = Codec.get_varint r in
-        if not (List.mem name cfg.databases) then refuse "a database %S, which this server's %s does not name" name cfg.file;
+        if not (List.mem name databases) then refuse "a database %S, which this server's %s and the catalog do not name" name cfg.file;
         if not (valid_path rel) then refuse "%s: a path %S that no database holds" name rel;
         if !got + size > total then refuse "more bytes than the copy said (%d)" total;
         let dir = partial // name in
@@ -220,7 +243,8 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
         if r.group < published name then refuse "database %s is at group %d, where this server holds %d" name r.group (published name);
         Option.iter (Ops.cut_copy dir) r.tail;
         Ops.mark_closed dir)
-      cfg.databases;
+      databases;
+    Option.iter (fun (text, _) -> Catalog.write_file (partial // "databases.toml") text) catalog;
     Ops.sync_dir partial;
     x, term
   with
@@ -258,15 +282,20 @@ let at_start (cfg : Config.t) =
         Ops.sync_dir raft;
         log "removed a copy of the databases whose index does not check"
       | Some (x, term, source) ->
-        List.iter
+        (* the source's catalog first (its databases are those of the copy), then every database the copy holds *)
+        if Sys.file_exists (dir // "databases.toml") then begin
+          Unix.rename (dir // "databases.toml") (Catalog.path cfg.data);
+          Ops.sync_dir cfg.data
+        end;
+        Array.iter
           (fun name ->
-            if is_dir (dir // name) then begin
+            if Config.valid_name name && is_dir (dir // name) then begin
               let d = Config.database_dir cfg name in
               Ops.rmrf d;
               Unix.rename (dir // name) d;
               Ops.sync_dir cfg.data
             end)
-          cfg.databases;
+          (Sys.readdir dir);
         Raftlog.install ~secure Disk.real raft ~cluster:cfg.id ~first:(x + 1) ~prev_term:term;
         Ops.rmrf dir;
         Ops.sync_dir raft;

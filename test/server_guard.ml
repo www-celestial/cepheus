@@ -117,7 +117,7 @@ let () =
   let word = ref 0 in
   let follow = Follow.create e { Follow.get = (fun () -> !word); set = (fun v -> word := v) } in
   let core =
-    { Core.name = "shop"; index = 0; dir = Filename.concat dir "shop"; view; sessions = Sessions.create (); more = (fun () -> []);
+    { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = Filename.concat dir "shop"; view; sessions = Sessions.create (); more = (fun () -> []);
       hub = (fun () -> Watch.hub watch); files = Files.cell ~master:(fun () -> Ok (String.make 32 'k')) (Filename.concat dir "shop/vault") }
   in
   let page = Unix.openfile "/dev/null" [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 in
@@ -160,7 +160,7 @@ let () =
   let welcomed p = match hello p with Some f -> (match reply f with Some (Wire.Welcome _) -> true | _ -> false) | None -> false in
   let scores = { Query.vars = 2; where = [ { Query.e = Var 0; p = pscore; v = Var 1 } ]; ranges = [] } in
   let get = Wire.Get { db = 0; thing = Schema.first_thing } in
-  let write v = Wire.Write { db = 0; serial = 0; floor = 0; by = 0; why = "guard"; ops = [ Resolve.Add (-1, pscore, Value.Int v) ] } in
+  let write v = Wire.Write { expire = []; db = 0; serial = 0; floor = 0; by = 0; why = "guard"; ops = [ Resolve.Add (-1, pscore, Value.Int v) ] } in
   (* a connection served whole: Hello, Ping, Pong, closed by the client *)
   let served name =
     let p, ended = pair () in

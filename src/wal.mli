@@ -44,6 +44,10 @@ val start : t -> unit
 val attach : t -> string -> Journal.t -> unit
 (** [attach t id j]: the journal of database [id] shares the buffer from now on ([Journal.share]). *)
 
+val detach : t -> string -> unit
+(** [detach t id]: database [id], closed (its journal forced), dropped while the server runs: out of the buffer. Its
+    frames still in the files, if any, are the next recovery's: taken with {!frames} and left. *)
+
 val alone : bool ref
 (** A frame that comes when the buffer is idle (no round written or waiting) and no journal is forcing one of its own
     is forced in its own journal (true by default; the tests draw it): a database written alone pays no second

@@ -13,14 +13,23 @@ let log fmt = Printf.ksprintf (fun s -> try prerr_endline ("cepheus: " ^ s) with
 
 type database = {
   core : Core.db;
-  live : Engine.live;
-  follow : Follow.t;
-  watch : Watch.t;  (* its live questions over the wire *)
+  mutable live : Engine.live;
+  mutable follow : Follow.t;
+  mutable watch : Watch.t;  (* its live questions over the wire *)
   mutable page : Unix.file_descr option;
       (* the visibility page, read-only: what every local reader is passed (never closed); none on a replica *)
   mutable checkpointed : int;
   replica : bool ref;  (* its groups come from a primary (Replica): its session table follows them *)
+  mutable mem : Mem_disk.t option;  (* a memory database's files *)
+  mutable term : int;  (* a Raft cluster's memory database: the term whose leader holds it (-1: none yet) *)
+  rm : Mutex.t;  (* its emptying (a memory database of a Raft cluster: a new term) *)
 }
+
+(* the databases, by index (None: dropped while the server ran): Core's registry's, with the server's own parts *)
+type registry = database option array Atomic.t
+
+let database_at (reg : registry) i = match (Atomic.get reg).(i) with Some d -> d | None -> failwith "a dropped database"
+let databases (reg : registry) = List.filter_map Fun.id (Array.to_list (Atomic.get reg))
 
 (* ---- one connection ---- *)
 
@@ -193,7 +202,7 @@ let follow_stream (c : Core.conn) (d : database) fd ~id ~stopping =
         Follow.wake fol)
       ()
   in
-  let allowed () = Core.refresh_rights c; c.token <> None && c.rights.(d.core.index) <> None in
+  let allowed () = Core.refresh_rights c; c.token <> None && (not (Atomic.get d.core.gone)) && c.rights.(d.core.index) <> None in
   (* the stream ends when the program closes it, the server stops, or the token no longer may read (G16: the ticker
      wakes the stream every second, as the token file is read again) *)
   let stop () = Atomic.get gone || Atomic.get stopping || not (allowed ()) in
@@ -259,7 +268,7 @@ let stop_reading () = Mutex.protect reading.rm (fun () -> reading.closing <- tru
 
 (* a connection: its socket is closed here, whatever ends it (its TLS handshake failing, its end, what nothing else
    expected: the thread's end logs that, io_domain) *)
-let rec connection (srv : Core.t) (dbs : database array) socks ~idle tls fd =
+let rec connection (srv : Core.t) (dbs : registry) socks ~idle tls fd =
   Mutex.protect socks.sm (fun () -> Hashtbl.replace socks.open_ fd ());
   Fun.protect ~finally:(fun () ->
       shown fd;
@@ -279,7 +288,7 @@ let rec connection (srv : Core.t) (dbs : database array) socks ~idle tls fd =
     | Ok t -> serve_conn ~tls:t srv dbs ~idle ~t0 ~before fd (over_tls t)
     | Error _ -> ())
 
-and serve_conn ?tls (srv : Core.t) (dbs : database array) ~idle ~t0 ~before fd make_io =
+and serve_conn ?tls (srv : Core.t) (dbs : registry) ~idle ~t0 ~before fd make_io =
   (* the time of the accept, then of each whole request answered, and of the last read; whether a token was shown *)
   let last = ref t0 and arrived = ref t0 and authed = ref false in
   (* the clock: before Hello, [before] from the accept; then the idle limit from the last request *)
@@ -322,7 +331,8 @@ and serve_conn ?tls (srv : Core.t) (dbs : database array) ~idle ~t0 ~before fd m
   let close () = try Unix.shutdown fd Unix.SHUTDOWN_RECEIVE with Unix.Unix_error _ -> () in
   let w = { wm = Mutex.create (); wc = Condition.create (); q = Queue.create (); thread = None; closing = false } in
   let submit (d : Core.db) ops by why k =
-    let live = dbs.(d.index).live in
+    (* a database dropped since the request was checked: its writer is stopped, the write answered closed *)
+    let live = match (Atomic.get dbs).(d.index) with Some x -> Some x.live | None -> None in
     let r = { Engine.w = (ops, by, why); res = None; rm = w.wm; rc = w.wc } in
     (* the thread of the replies made before the write is queued: when it cannot be (the system's limit), nothing was
        taken (Core.write undoes the rest) *)
@@ -330,7 +340,7 @@ and serve_conn ?tls (srv : Core.t) (dbs : database array) ~idle ~t0 ~before fd m
         if w.thread = None then w.thread <- Some (Thread.create (wait_loop w) ());
         Queue.push (r, k) w.q;
         Condition.broadcast w.wc);
-    if not (Engine.submit live (Engine.Write r)) then Engine.deliver r (Error Engine.Closed)
+    if not (match live with Some live -> Engine.submit live (Engine.Write r) | None -> false) then Engine.deliver r (Error Engine.Closed)
   in
   (* the watches' pushes: a thread of the connection's sends them as they come, made at the first; the hubs only append
      to the connection's pushes and wake it, so that a slow program never holds a hub *)
@@ -414,12 +424,12 @@ and serve_conn ?tls (srv : Core.t) (dbs : database array) ~idle ~t0 ~before fd m
            Core.err c ~id ~kind:Wire.k_follow "denied" "local reads are for programs on the server's machine, over its Unix socket";
            flush ()
          end
-         else if dbs.(d.index).page = None then begin
+         else if (match (Atomic.get dbs).(d.index) with Some x -> x.page = None | None -> true) then begin
            (* a replica's state is behind its primary's: a local read there would not see every confirmed write *)
            Core.err c ~id ~kind:Wire.k_follow "denied" "this server is a replica: its reads go through the socket";
            flush ()
          end
-         else follow_stream c dbs.(d.index) fd ~id ~stopping:srv.stopping;
+         else follow_stream c (database_at dbs d.index) fd ~id ~stopping:srv.stopping;
          go := false
        | Core.Full -> Core.wait_room c
        | Core.Flush -> ()  (* the output was sent above: the frames left are given again *)
@@ -588,22 +598,120 @@ let erase_keys name dir files things =
             | Error e -> log "database %s: the vault key of erased thing %d was not erased: %s" name x (Cepheus_vault.Vault.message e))
         (List.sort_uniq compare things)
 
-let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
-  let one i name =
+(* A memory database's engine (Mem_disk: its journal keeps no history, Engine ~forget), its follow stream (no local
+   reader: its number in memory) and its live questions *)
+let memory_engine dir =
+  let md = Mem_disk.with_dir dir in
+  match Engine.open_ ~forget:true (Mem_disk.disk md) dir with
+  | Error e -> Error (Engine.message e)
+  | Ok e ->
+    let follow = Follow.create e (Follow.memory_word ()) and watch = Watch.create e in
+    let hooks = { Engine.before = (fun b -> Follow.before follow b; Watch.before watch b); after = (fun () -> Follow.after follow; Watch.after watch) } in
+    Ok (md, Engine.start ~follow:hooks e, follow, watch)
+
+let memory_lines (d : database) =
+  let e = d.live.e in
+  [ "memory", "true"; "memory_bytes", string_of_int (match d.mem with Some m -> Mem_disk.bytes m | None -> 0);
+    "expiring", string_of_int (Expiry.size d.core.expiry);
+    "merges", string_of_int (Atomic.get e.merged_runs); "merge_us_sum", string_of_int (Atomic.get e.merged_us);
+    "merge_bytes", string_of_int (Atomic.get e.merged_bytes) ]
+
+let open_memory (cfg : Config.t) i name =
+  let dir = Config.database_dir cfg name in
+  match memory_engine dir with
+  | Error m -> Error (Printf.sprintf "database %s: %s" name m)
+  | Ok (md, live, follow, watch) ->
+    let sessions = Sessions.create () in
+    let rec d =
+      { core =
+          { Core.name; index = i; dir; view = (fun () -> Follow.view d.follow); sessions; more = (fun () -> Follow.status d.follow @ Watch.status d.watch @ memory_lines d);
+            hub = (fun () -> Watch.hub d.watch);
+            files = Files.cell ~master:(fun () -> Error "a memory database holds no file") (Filename.concat dir "vault");
+            memory = true; expiry = Expiry.create (); gone = Atomic.make false };
+        live; follow; watch; page = None; checkpointed = 0; replica = ref false; mem = Some md; term = -1; rm = Mutex.create () }
+    in
+    Ok (d, ref (fun () -> []))
+
+(* A memory database emptied (a Raft cluster's new leader holds it empty, as a restart does): a new engine in its
+   place; its watches end, a write in flight on the old one is answered closed *)
+let empty_memory (d : database) =
+  match memory_engine d.core.dir with
+  | Error m -> log "database %s: the memory database could not be emptied: %s" d.core.name m
+  | Ok (md, live, follow, watch) ->
+    let old_live = d.live and old_watch = d.watch and old_follow = d.follow in
+    d.live <- live;
+    d.follow <- follow;
+    d.watch <- watch;
+    d.mem <- Some md;
+    Sessions.clear d.core.sessions;
+    Expiry.clear d.core.expiry;
+    Watch.stop old_watch "moved" (Printf.sprintf "the memory database %s was emptied: a new leader holds it" d.core.name);
+    Follow.wake old_follow;
+    Engine.stop old_live
+
+(* ---- a memory database's things past their time to live (Expiry) ----
+   Swept by a read that finds one (Core: Redis's lazy expiry) and by the server's sweeper ten times a second (Redis's
+   active expiry, at its default hz): each thing deleted in each kind it has facts in (Resolve.Delete, its links doing
+   what their on_delete says), a thousand at most a group, whose why is "cepheus: expire". A thing a link refuses to
+   lose (on_delete refuse) keeps its facts and loses its time to live (the log says so). *)
+let sweep_batch = 1000
+let expire_why = "cepheus: expire"
+
+let deletes (v : Store.view) x =
+  let ix = Schema.index v.schema in
+  let ks = ref [] in
+  Store.iter_facts v x (fun p _ ->
+      if p < Array.length ix.pkind then
+        let k = ix.pkind.(p) in
+        if k >= 0 && not (List.mem k !ks) then ks := k :: !ks);
+  List.rev_map (fun k -> Resolve.Delete (x, ix.kinds.(k))) !ks
+
+let sweep_memory (d : database) =
+  Mutex.protect d.rm (fun () ->
+      let x = d.core.expiry in
+      let rec go () =
+        match Expiry.past ~limit:sweep_batch x (Disk.real.now ()) with
+        | [] -> ()
+        | things -> (
+          let live = d.live in
+          let ops = List.concat_map (deletes (Atomic.get live.e.published)) things in
+          match if ops = [] then Ok () else Result.map ignore (Engine.write live ops 0 expire_why) with
+          | Ok () -> Expiry.forget x things; if List.length things = sweep_batch then go ()
+          | Error (Engine.Invalid _) ->
+            List.iter
+              (fun t ->
+                match deletes (Atomic.get live.e.published) t with
+                | [] -> ()
+                | ops -> (
+                  match Engine.write live ops 0 expire_why with
+                  | Ok _ -> ()
+                  | Error e -> log "database %s: #%d is past its time to live and kept: %s" d.core.name t (Engine.message e)))
+              things;
+            Expiry.forget x things
+          | Error e -> log "database %s: the things past their time to live were not deleted: %s" d.core.name (Engine.message e))
+      in
+      go ())
+
+(* One database opened, [i] its index: on the disk (its journal shared with the commit buffer [wal] or the Raft log),
+   or in memory. [raft_id]: its id in a Raft cluster; [fresh]: added while the server runs, so that the Raft log holds
+   no frame of it yet. *)
+let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~raft_id i name =
+  if List.mem name cfg.memory then open_memory cfg i name
+  else
     let compacted () =
       Wal.purge wal;
       match raft with Some (o : Cluster.opened) -> (try Raftlog.rotate o.rlog with Disk.Io m -> log "the Raft log could not start a segment: %s" m) | None -> ()
     in
     let dir = Config.database_dir cfg name in
-    let raft_id = Cluster.database_id cfg.id name in
     (* a replica's database not copied yet takes its primary's id, and stays empty until its groups come *)
     let made =
-      match replica with
-      | Some p when not (Sys.file_exists (Filename.concat dir "cepheus")) -> (
+      match replica, id with
+      | _, Some x -> Ok (fun _ -> x)  (* added while the server runs: the id its catalog's entry gives *)
+      | Some p, None when not (Sys.file_exists (Filename.concat dir "cepheus")) -> (
         match Replica.primary_id cfg p name with
         | Ok id -> Ok (fun _ -> id)
         | Error m -> Error (Printf.sprintf "database %s: not copied here yet, and its primary does not give it: %s" name m))
-      | _ -> Ok (if raft <> None then fun _ -> raft_id else Engine.random_id)
+      | _, None -> Ok (if raft <> None then fun _ -> raft_id else Engine.random_id)
     in
     match made with
     | Error m -> Error m
@@ -613,8 +721,8 @@ let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
       | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted Disk.real dir
       | Some (o : Cluster.opened) ->
         (* a Raft cluster's: the same id and first group on every server; its journal written again from the Raft log *)
-        Engine.open_ ~id_source ~raft:(fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g) ~bootstrap_time:0
-          ~on_compacted:compacted Disk.real dir
+        let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g in
+        Engine.open_ ~id_source ~raft:frames ~bootstrap_time:0 ~on_compacted:compacted Disk.real dir
     in
     match opened with
     | Error e -> Error (Printf.sprintf "database %s: %s" name (Engine.message e))
@@ -654,20 +762,23 @@ let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
               hub = (fun () -> Watch.hub watch);
               files =
                 Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
-                  ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault") }
+                  ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault");
+              memory = false; expiry = Expiry.create (); gone = Atomic.make false }
           in
           (* the vault keys of erased things: those a crash left before their erase too (each erased once) *)
           e.on_erase <- erase_keys name dir core.files;
           erase_keys name dir core.files (List.map (fun (_, x, k) -> x, k) e.erasures);
-          Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica }, lines))
-  in
-  (* in parallel, a domain each, at most [domains] at once *)
+          Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica; mem = None; term = -1;
+                rm = Mutex.create () }, lines))
+
+(* every database of [cfg] (its catalog applied), in parallel, a domain each, at most [domains] at once *)
+let open_databases ?(replica = None) ?raft ~raft_id (cfg : Config.t) wal =
   let names = Array.of_list cfg.databases in
   let res = Array.make (Array.length names) (Error "not opened") in
   let i = ref 0 in
   while !i < Array.length names do
     let batch = List.init (min cfg.domains (Array.length names - !i)) (fun j -> !i + j) in
-    let ds = List.map (fun j -> j, Pool.spawn (fun () -> one j names.(j))) batch in
+    let ds = List.map (fun j -> j, Pool.spawn (fun () -> open_one ~replica ?raft cfg wal ~raft_id:(raft_id names.(j)) j names.(j))) batch in
     List.iter (fun (j, d) -> res.(j) <- Domain.join d) ds;
     i := !i + List.length batch
   done;
@@ -678,9 +789,313 @@ let open_databases ?(replica = None) ?raft (cfg : Config.t) wal =
   end
   else Ok (Array.map (function Ok d -> d | Error _ -> assert false) res)
 
+(* ---- the databases added and dropped while the server runs ----
+   cepheus db add NAME [--memory], cepheus db drop NAME [--force], cepheus db list (Wire's Admin "db add NAME
+   [memory]", "db drop NAME [force]", "db list"; an admin token). As PostgreSQL's CREATE DATABASE and DROP DATABASE
+   [WITH (FORCE)]: each change is written into the server's catalog (Catalog: DATA/databases.toml, its commit point)
+   before anything sees it; a drop is refused while other connections have the database open, unless forced (they
+   are refused from then on), and its files go. A primary's replicas take its catalog (Replica, peer protocol 5)
+   and do the same; a Raft cluster's change is an entry of its log (Cluster, kind 5), applied by every server in the
+   log's order, as etcd and CockroachDB change their ranges through their logs. *)
+
+type changes = {
+  ch_cfg : Config.t ref;  (* the databases now *)
+  ch_base : Config.t;  (* as the server started (cluster.toml's own: [declared]) *)
+  ch_cat : Catalog.t ref;
+  ch_m : Mutex.t;  (* one change at a time *)
+  ch_reg : registry;
+  ch_srv : Core.t;
+  ch_wal : Wal.t;
+  ch_rep : Replica.t;
+  ch_cluster : Cluster.t option;
+  ch_raft : Cluster.opened option;
+  ch_primary : Config.peer option;  (* a replica's primary *)
+  mutable ch_stopped : bool;  (* the server stops: no change from then on *)
+}
+
+(* a Raft cluster's change of the databases, entry [i] of its log, into the catalog [cat] (at start: Net applies those
+   of the log up to its commit hint that the catalog does not hold yet) *)
+let catalog_step (cfg : Config.t) (cat : Catalog.t) i (c : Cluster.catalog) =
+  if i <= cat.applied then cat
+  else
+    let held n = List.mem n (Result.fold ~ok:(fun (c : Config.t) -> c.databases) ~error:(fun _ -> []) (Config.with_catalog cfg cat)) in
+    let cat =
+      match c with
+      | Cluster.Add { cname; _ } when held cname -> cat
+      | Cluster.Add { cname; cmemory } -> Catalog.add cat { name = cname; memory = cmemory; id = (if cmemory then "" else Cluster.added_id cfg.id cname i) }
+      | Cluster.Drop name when not (held name) -> cat
+      | Cluster.Drop name ->
+        let declared, declared_memory = cfg.declared in
+        let id =
+          match Catalog.find cat name with
+          | Some e -> if e.id = "" then None else Some e.id
+          | None -> if List.mem name declared_memory then None else if List.mem name declared then Some (Cluster.database_id cfg.id name) else None
+        in
+        Catalog.drop ?id cat name
+    in
+    { cat with applied = i }
+
+let io_message = function
+  | Unix.Unix_error (e, call, p) -> Printf.sprintf "%s %s: %s" call p (Unix.error_message e)
+  | Disk.Io m | Failure m | Sys_error m -> m
+  | e -> Printexc.to_string e
+
+(* At start: the catalog (a copy from a Raft peer may have brought its own), a Raft cluster's changes up to its
+   commit hint applied to it, the configuration made from it, the folders of the databases dropped that a crash left
+   removed *)
+let start_catalog (cfg : Config.t) raft_o =
+  match Catalog.load cfg.data with
+  | Error m -> Error m
+  | Ok cat0 -> (
+    let cat = match raft_o with Some o -> List.fold_left (fun c (i, x) -> catalog_step cfg c i x) cat0 (Cluster.catalog_entries o) | None -> cat0 in
+    match if cat != cat0 then Catalog.save cfg.data cat with
+    | exception e -> Error (Printf.sprintf "%s: %s" (Catalog.path cfg.data) (io_message e))
+    | () -> (
+      match Config.with_catalog cfg cat with
+      | Error m -> Error m
+      | Ok now -> (
+        match
+          List.iter
+            (fun n ->
+              let d = Config.database_dir cfg n in
+              if (not (List.mem n now.databases)) && Sys.file_exists d then begin
+                log "database %s was dropped: its folder %s, which a stop or a crash left, is removed" n d;
+                Ops.rmrf d
+              end)
+            cat.dropped
+        with
+        | () -> Ok (now, cat)
+        | exception e -> Error (io_message e))))
+
+(* database [name] opened and registered, its catalog's entry written already (under [ch_m]) *)
+let install ch ?id ~raft_id ~fresh name memory =
+  let cur = !(ch.ch_cfg) in
+  let cfg = { cur with databases = cur.databases @ [ name ]; memory = (if memory then cur.memory @ [ name ] else cur.memory) } in
+  let i = Array.length (Atomic.get ch.ch_reg) in
+  match open_one ~replica:ch.ch_primary ?raft:ch.ch_raft ~fresh ?id cfg ch.ch_wal ~raft_id i name with
+  | Error m -> Error m
+  | Ok (d, lines) -> (
+    match
+      if not memory then begin
+        let rd = Replica.make_db ~name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files in
+        (match ch.ch_cluster with
+         | Some _ -> Journal.share d.live.e.journal (fun _ -> true) ignore
+         | None -> Wal.attach ch.ch_wal d.live.e.id d.live.e.journal; lines := (fun () -> Replica.status_lines ch.ch_rep rd));
+        Replica.add_db ch.ch_rep rd;
+        Option.iter (fun c -> Cluster.add_db c { Cluster.name; id = d.live.e.id; live = d.live; files = d.core.files }) ch.ch_cluster
+      end
+    with
+    | exception e -> Engine.stop d.live; Error (io_message e)
+    | () ->
+      ch.ch_cfg := cfg;
+      Atomic.set ch.ch_reg (Array.append (Atomic.get ch.ch_reg) [| Some d |]);
+      Core.add ch.ch_srv d.core;
+      log "database %s added%s, index %d" name (if memory then " (in memory)" else "") i;
+      Ok d)
+
+(* database [cd] closed and its files removed, its catalog's entry written already (under [ch_m]): its index names
+   nothing from then on; the requests on it are refused, its watches and local readers end, a write in flight is
+   answered closed *)
+let uninstall ch (cd : Core.db) =
+  match (Atomic.get ch.ch_reg).(cd.index) with
+  | None -> ()
+  | Some d ->
+    Core.remove ch.ch_srv cd;
+    let arr = Array.copy (Atomic.get ch.ch_reg) in
+    arr.(cd.index) <- None;
+    Atomic.set ch.ch_reg arr;
+    let cur = !(ch.ch_cfg) in
+    ch.ch_cfg := { cur with databases = List.filter (( <> ) cd.name) cur.databases; memory = List.filter (( <> ) cd.name) cur.memory };
+    Watch.stop d.watch "unknown_database" (Printf.sprintf "database %s was dropped" cd.name);
+    Follow.wake d.follow;
+    if not cd.memory then begin
+      Replica.remove_db ch.ch_rep cd.name;
+      Option.iter (fun c -> Cluster.remove_db c d.live.e.id) ch.ch_cluster
+    end;
+    Engine.stop d.live;
+    if not cd.memory then begin
+      if ch.ch_cluster = None then Wal.detach ch.ch_wal d.live.e.id;
+      Files.close cd.files;
+      Option.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) d.page;
+      d.page <- None;
+      (try Unix.unlink (Follow.page_path d.live.e.id) with Unix.Unix_error _ -> ());
+      try Ops.rmrf cd.dir
+      with e -> log "database %s: its folder could not be removed (it is at the next start): %s" cd.name (io_message e)
+    end;
+    log "database %s dropped" cd.name
+
+let save_catalog ch cat =
+  match Catalog.save ch.ch_base.data cat with
+  | () -> ch.ch_cat := cat; Ok ()
+  | exception e ->
+    log "%s could not be written: %s" (Catalog.path ch.ch_base.data) (io_message e);
+    Error ("io", Core.own_files)
+
+let find ch name = Hashtbl.find_opt (Atomic.get ch.ch_srv.reg).by_name name
+
+let check_add ch name memory =
+  let declared, declared_memory = ch.ch_base.declared in
+  let dir = Config.database_dir ch.ch_base name in
+  if not (Config.valid_name name) then Error ("invalid", "a database's name is of lower-case letters, digits, '_' and '-', 64 at most")
+  else if find ch name <> None then Error ("exists", Printf.sprintf "database %s exists" name)
+  else if List.mem name declared && List.mem name declared_memory <> memory then
+    Error ("invalid", Printf.sprintf "cluster.toml declares %s %s: add it so" name (if memory then "on the disk" else "with memory = true"))
+  else if (not memory) && Sys.file_exists dir then begin
+    log "database %s: the folder %s is there, and this server holds no database of that name: move it away first" name dir;
+    Error ("exists", Printf.sprintf "the data folder holds a folder %s, and this server holds no database of that name (its log says where): move it away first" name)
+  end
+  else Ok ()
+
+let check_drop ch (c : Core.conn) name ~force =
+  match find ch name with
+  | None -> Error ("unknown_database", Printf.sprintf "no database %S on this server" name)
+  | Some cd ->
+    let n = Core.users ch.ch_srv ~but:c.cid cd.index in
+    if n > 0 && not force then
+      Error ("busy", Printf.sprintf "database %s is open on %d other connection%s: close them, or drop it with --force (they are refused from then on)" name n (if n = 1 then "" else "s"))
+    else if List.length (databases ch.ch_reg) = 1 then Error ("invalid", Printf.sprintf "%s is the server's last database: add another first" name)
+    else Ok (cd, n)
+
+let not_replica ch = match Replica.read_only ch.ch_rep with
+  | Some _ -> Error ("read_only", Printf.sprintf "a replica's databases are its primary's: add and drop them there (%s)" (Replica.primary_address ch.ch_rep))
+  | None -> Ok ()
+
+(* a Raft cluster's change: its leader's (the Core sends the program on to it) *)
+let leads ch = match ch.ch_srv.lead () with Some (code, m, _) -> Error (code, m) | None -> Ok ()
+
+let add_database ch name memory =
+  let ( let* ) = Result.bind in
+  match ch.ch_cluster with
+  | Some c -> (
+    (* a Raft cluster: through the log, applied here before the answer (an Open after it finds the database) *)
+    let* () = leads ch in
+    let* () = Mutex.protect ch.ch_m (fun () -> check_add ch name memory) in
+    let* i = Cluster.propose_catalog c (Cluster.Add { cname = name; cmemory = memory }) in
+    match find ch name with
+    | Some cd when cd.memory || (database_at ch.ch_reg cd.index).live.e.id = Cluster.added_id ch.ch_base.id name i ->
+      Ok [ "database", name; "index", string_of_int cd.index; "memory", string_of_bool memory; "raft.index", string_of_int i ]
+    | _ -> Error ("exists", Printf.sprintf "database %s was added by another request meanwhile" name))
+  | None ->
+    let* () = not_replica ch in
+    Mutex.protect ch.ch_m (fun () ->
+        let* () = if ch.ch_stopped then Error ("stopping", "the server is stopping") else Ok () in
+        let* () = check_add ch name memory in
+        let old = !(ch.ch_cat) in
+        (* the id first, in the catalog: a replica tells this database from an earlier one of the same name by it *)
+        let id = if memory then "" else Engine.random_id Disk.real in
+        let* () = save_catalog ch (Catalog.add old { name; memory; id }) in
+        match install ch ?id:(if memory then None else Some id) ~raft_id:"" ~fresh:false name memory with
+        | Ok d -> Ok [ "database", name; "index", string_of_int d.core.index; "memory", string_of_bool memory ]
+        | Error m ->
+          log "database %s could not be added: %s" name m;
+          (try Ops.rmrf (Config.database_dir ch.ch_base name) with _ -> ());
+          ignore (save_catalog ch old);
+          Error ("io", "the database could not be made (the server's log says why)"))
+
+let drop_database ch (c : Core.conn) name ~force =
+  let ( let* ) = Result.bind in
+  match ch.ch_cluster with
+  | Some cl -> (
+    let* () = leads ch in
+    let* _, n = Mutex.protect ch.ch_m (fun () -> check_drop ch c name ~force) in
+    let* i = Cluster.propose_catalog cl (Cluster.Drop name) in
+    Ok [ "database", name; "dropped", "true"; "connections", string_of_int n; "raft.index", string_of_int i ])
+  | None ->
+    let* () = not_replica ch in
+    Mutex.protect ch.ch_m (fun () ->
+        let* () = if ch.ch_stopped then Error ("stopping", "the server is stopping") else Ok () in
+        let* cd, n = check_drop ch c name ~force in
+        let id = if cd.memory then None else Some (database_at ch.ch_reg cd.index).live.e.id in
+        let* () = save_catalog ch (Catalog.drop ?id !(ch.ch_cat) name) in
+        uninstall ch cd;
+        Ok [ "database", name; "dropped", "true"; "connections", string_of_int n ])
+
+let list_databases ch =
+  List.map
+    (fun d ->
+      ( "db." ^ d.core.name,
+        Printf.sprintf "%s, index %d, group %d, open on %d connections" (if d.core.memory then "memory" else "disk") d.core.index
+          (Atomic.get d.live.e.published).group (Core.users ch.ch_srv d.core.index) ))
+    (databases ch.ch_reg)
+
+(* the Admin operations "db ..." *)
+let admin_changes ch (c : Core.conn) = function
+  | [ "list" ] -> Some (Ok (list_databases ch))
+  | [ "add"; name ] -> Some (add_database ch name false)
+  | [ "add"; name; "memory" ] -> Some (add_database ch name true)
+  | [ "drop"; name ] -> Some (drop_database ch c name ~force:false)
+  | [ "drop"; name; "force" ] -> Some (drop_database ch c name ~force:true)
+  | _ -> Some (Error ("invalid", "db list, db add NAME [memory] or db drop NAME [force]"))
+
+(* a Raft cluster's committed change, in its apply thread, on every server *)
+let apply_catalog ch ~index (c : Cluster.catalog) =
+  Mutex.protect ch.ch_m (fun () ->
+      let cat0 = !(ch.ch_cat) in
+      if ch.ch_stopped then Ok false
+      else if index <= cat0.applied then Ok true
+      else
+        let bump () = match save_catalog ch { cat0 with applied = index } with Ok () -> Ok true | Error _ -> Error "the catalog could not be written (the log says why)" in
+        match c with
+        | Cluster.Add { cname; _ } when find ch cname <> None -> bump ()
+        | Cluster.Add { cname; cmemory } -> (
+          let dir = Config.database_dir ch.ch_base cname in
+          if (not cmemory) && Sys.file_exists dir then begin
+            log "database %s: its folder %s, left by an earlier database of that name, is removed" cname dir;
+            try Ops.rmrf dir with _ -> ()
+          end;
+          let id = if cmemory then "" else Cluster.added_id ch.ch_base.id cname index in
+          match save_catalog ch { (Catalog.add cat0 { name = cname; memory = cmemory; id }) with applied = index } with
+          | Error _ -> Error "the catalog could not be written (the log says why)"
+          | Ok () -> (
+            match install ch ~raft_id:id ~fresh:true cname cmemory with
+            | Ok _ -> Ok true
+            | Error m -> Error (Printf.sprintf "database %s could not be added: %s" cname m)))
+        | Cluster.Drop name -> (
+          match find ch name with
+          | None -> bump ()
+          | Some cd -> (
+            let id = if cd.memory then None else Some (database_at ch.ch_reg cd.index).live.e.id in
+            match save_catalog ch { (Catalog.drop ?id cat0 name) with applied = index } with
+            | Error _ -> Error "the catalog could not be written (the log says why)"
+            | Ok () -> uninstall ch cd; Ok true)))
+
+(* a replica: its primary's catalog, when it differs from its own: written here first (a crash after it opens the
+   databases at the next start), then the databases it drops (or made again: another id) dropped here, those it adds
+   opened (their groups come as any database's) *)
+let follow_catalog ch text =
+  Mutex.protect ch.ch_m (fun () ->
+      if not ch.ch_stopped then
+        match Catalog.of_string "the primary's catalog" text with
+        | Error m -> log "the primary's catalog of its databases is refused: %s" m
+        | Ok cat -> (
+          match Config.with_catalog ch.ch_base cat with
+          | Error m -> log "the primary's catalog of its databases is refused: %s" m
+          | Ok want -> (
+            let p = Catalog.path ch.ch_base.data in
+            match if text = "" then (try Unix.unlink p with Unix.Unix_error (Unix.ENOENT, _, _) -> ()) else Catalog.write_file p text with
+            | exception e -> log "%s could not be written: %s" p (io_message e)
+            | () ->
+              ch.ch_cat := cat;
+              let other (d : database) =
+                (not (List.mem d.core.name want.databases))
+                || List.mem d.core.name want.memory <> d.core.memory
+                || match Catalog.find cat d.core.name with Some e -> e.id <> "" && e.id <> d.live.e.id | None -> false
+              in
+              List.iter (fun d -> if other d then uninstall ch d.core) (databases ch.ch_reg);
+              List.iter
+                (fun name ->
+                  if find ch name = None then
+                    let memory = List.mem name want.memory in
+                    let id = match Catalog.find cat name with Some e when e.id <> "" -> Some e.id | _ -> None in
+                    match install ch ?id ~raft_id:"" ~fresh:false name memory with
+                    | Ok _ -> ()
+                    | Error m -> log "database %s, which the primary added: %s" name m)
+                want.databases)))
+
 let checkpoint d =
   let g = (Atomic.get d.live.e.published).group in
-  if g <> d.checkpointed then begin
+  (* a memory database's sessions are lost with it at a stop: never saved *)
+  if g <> d.checkpointed && not d.core.memory then begin
     (match Sessions.save Disk.real d.core.dir d.core.sessions ~published:g ~now:(Disk.real.now ()) with
      | () -> ()
      | exception Disk.Io m -> log "database %s: the sessions could not be saved: %s" d.core.name m);
@@ -764,50 +1179,65 @@ let serve (cfg : Config.t) =
         | Some (Error m) -> Error m
         | _ -> (
         let raft_o = match raft_log with Some (Ok o) -> Some o | _ -> None in
+        (* the databases added and dropped while the server ran (Catalog; a copy from a Raft peer may have brought
+           its own) *)
+        match start_catalog cfg raft_o with
+        | Error m -> Error m
+        | Ok (cfg, cat) -> (
         match Wal.recover Disk.real cfg.data with
         | exception Journal.Damaged m -> Error m
         | exception Disk.Io m -> Error m
         | wal -> (
-          match open_databases ~replica:primary ?raft:raft_o cfg wal with
+          (* the frames of databases dropped (a crash after the drop, before the buffer was emptied): left *)
+          List.iter (fun id -> ignore (Wal.frames wal id)) cat.retired;
+          let raft_id name = match Catalog.find cat name with Some e when e.id <> "" -> e.id | _ -> Cluster.database_id cfg.id name in
+          match open_databases ~replica:primary ?raft:raft_o ~raft_id cfg wal with
           | Error m -> Error m
           | Ok opened -> (
             let dbs = Array.map fst opened in
             match join_checker (), Wal.start wal with
             | Error m, () -> Array.iter (fun d -> Engine.stop d.live) dbs; Wal.stop wal; Error m
             | Ok (), () ->
-              (* a Raft cluster's journals: forced by the Raft log (a committed frame is written without an fsync) *)
-              Array.iter (fun d -> if raft then Journal.share d.live.e.journal (fun _ -> true) ignore else Wal.attach wal d.live.e.id d.live.e.journal) dbs;
-              Ok (wal, opened)
-            | exception (Journal.Damaged m | Disk.Io m) -> Array.iter (fun d -> Engine.stop d.live) dbs; Error m)))
+              (* a Raft cluster's journals: forced by the Raft log (a committed frame is written without an fsync);
+                 a memory database's: by nothing *)
+              Array.iter
+                (fun d ->
+                  if d.core.memory then ()
+                  else if raft then Journal.share d.live.e.journal (fun _ -> true) ignore
+                  else Wal.attach wal d.live.e.id d.live.e.journal)
+                dbs;
+              Ok (cfg, cat, wal, opened)
+            | exception (Journal.Damaged m | Disk.Io m) -> Array.iter (fun d -> Engine.stop d.live) dbs; Error m))))
       in
       match opened with
       | Error m -> ignore (join_checker ()); Unix.close lockfd; Error m
-      | Ok (wal, opened) -> (
+      | Ok (cfg, cat, wal, opened) -> (
         let dbs = Array.map fst opened in
-        match
-          Array.map
-            (fun (d, _) -> Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files)
-            opened
-        with
+        (* a replica follows, a primary sends, the databases on the disk *)
+        let make_rdb d = Replica.make_db ~name:d.core.name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files in
+        match Array.map (fun (d, lines) -> if d.core.memory then None else Some (make_rdb d, lines)) opened with
         | exception Journal.Damaged m -> Array.iter (fun d -> Engine.stop d.live) dbs; Wal.stop wal; Unix.close lockfd; Error m
         | rdbs -> (
-        let rep = Replica.create cfg role rdbs in
+        let rep = Replica.create cfg role (Array.of_list (List.filter_map (Option.map fst) (Array.to_list rdbs))) in
+        let cluster_db d = { Cluster.name = d.core.name; id = d.live.e.id; live = d.live; files = d.core.files } in
         let cluster =
           match raft_log with
           | Some (Ok o) ->
-            let c = Cluster.create cfg o (Array.to_list (Array.map (fun d -> { Cluster.name = d.core.name; id = d.live.e.id; live = d.live; files = d.core.files }) dbs)) in
+            let c = Cluster.create ~retired:cat.retired cfg o (List.filter_map (fun d -> if d.core.memory then None else Some (cluster_db d)) (Array.to_list dbs)) in
             rep.on_raft <- Some (Cluster.serve_stream c);
             rep.on_copy <- Some (Cluster.serve_copy c);
             Some c
           | _ -> None
         in
         let raft_status () = match cluster with Some c -> Cluster.status c | None -> [] in
-        if not raft then Array.iteri (fun i (_, lines) -> lines := fun () -> Replica.status_lines rep rdbs.(i)) opened;
+        if not raft then Array.iter (function Some (rd, lines) -> lines := fun () -> Replica.status_lines rep rd | None -> ()) rdbs;
+        (* the databases now, by index: those added while the server runs take the next indexes *)
+        let reg : registry = Atomic.make (Array.map Option.some dbs) in
         (* a promotion opens each database's visibility page (refused if another server on this machine holds it), then
            lets local readers in *)
         rep.on_promote <-
           (fun rd ->
-            let d = Array.to_list dbs |> List.find (fun d -> d.core.name = rd.Replica.name) in
+            let d = databases reg |> List.find (fun d -> d.core.name = rd.Replica.name) in
             match Follow.open_page (Follow.page_path d.live.e.id) with
             | exception Unix.Unix_error (err, _, p) -> failwith (Printf.sprintf "database %s: %s: %s" d.core.name p (Unix.error_message err))
             | word, page -> fun () -> Follow.use_page d.follow word; d.page <- Some page; d.replica := false);
@@ -817,15 +1247,41 @@ let serve (cfg : Config.t) =
            cite), closed after it *)
         let stop_all ?(files = true) () =
           Option.iter Cluster.stop cluster;
-          Array.iter (fun d -> if files then Files.close d.core.files; Engine.stop d.live) dbs;
+          List.iter (fun d -> if files then Files.close d.core.files; Engine.stop d.live) (databases reg);
           Wal.stop wal
         in
-        let ops = function
+        (* the databases added and dropped while the server runs (cepheus db add, db drop): set once the core is made *)
+        let changes = ref (fun (_ : Core.conn) (_ : string list) -> None) in
+        let ops c what =
+          match what with
           | ("promote" | "promote --force") when raft ->
             Some (Error ("invalid", "a Raft cluster elects its leader by itself: promote is for a primary and its replica"))
           | "promote" -> Some (Replica.promote rep ~force:false)
           | "promote --force" -> Some (Replica.promote rep ~force:true)
-          | _ -> None
+          | _ -> (
+            match List.filter (( <> ) "") (String.split_on_char ' ' what) with
+            | "db" :: rest -> !changes c rest
+            | _ -> None)
+        in
+        (* a memory database: served by a replica's primary; by a Raft cluster's leader, emptied when a new term
+           begins (what an earlier leader held is not here) *)
+        let memory_gate (cd : Core.db) =
+          match cluster with
+          | Some c -> (
+            match (Atomic.get reg).(cd.index) with
+            | Some d ->
+              Mutex.protect d.rm (fun () ->
+                  let term = Cluster.term c in
+                  if d.term <> term then begin
+                    if d.term >= 0 then empty_memory d;
+                    d.term <- term
+                  end);
+              None
+            | None -> None)
+          | None ->
+            if Replica.is_replica rep then
+              Some ("not_leader", Printf.sprintf "database %s is held in memory by the primary" cd.name, Replica.primary_address rep)
+            else None
         in
         let srv =
           Core.create ~server_id:sid ~cluster_id:cfg.id ~dbs:(Array.map (fun d -> d.core) dbs) ~tokens ~now:Disk.real.now
@@ -835,9 +1291,17 @@ let serve (cfg : Config.t) =
             ~peers:(List.filter_map (fun (p : Config.peer) -> if p.pname = cfg.me then None else Some (Config.client_address cfg p)) cfg.peers)
             ?lead:(Option.map Cluster.lead cluster) ~raft
             ?files_commit:(Option.map Cluster.files_commit cluster) ?files_erase:(Option.map Cluster.files_erase cluster)
-            ~members:(if raft then List.map (Config.client_address cfg) cfg.peers else []) ~ops
+            ~members:(if raft then List.map (Config.client_address cfg) cfg.peers else []) ~ops ~memory_gate
+            ~sweep:(fun cd -> match (Atomic.get reg).(cd.index) with Some d -> sweep_memory d | None -> ())
             ~question_timeout:(float_of_int cfg.question_timeout) ~slow_ms:cfg.slow_ms ()
         in
+        let ch =
+          { ch_cfg = ref cfg; ch_base = cfg; ch_cat = ref cat; ch_m = Mutex.create (); ch_reg = reg; ch_srv = srv; ch_wal = wal; ch_rep = rep;
+            ch_cluster = cluster; ch_raft = (match raft_log with Some (Ok o) -> Some o | _ -> None); ch_primary = primary; ch_stopped = false }
+        in
+        changes := admin_changes ch;
+        Option.iter (fun c -> c.Cluster.on_catalog <- apply_catalog ch) cluster;
+        rep.on_catalog <- follow_catalog ch;
         (* TLS for TCP: the server's certificate and key; programs show no certificate (a token) *)
         match
           Option.map
@@ -879,7 +1343,7 @@ let serve (cfg : Config.t) =
           let ios = Array.init cfg.domains (fun _ -> { m = Mutex.create (); cv = Condition.create (); fds = Queue.create (); stop = false; nconn = 0 }) in
           let socks = { sm = Mutex.create (); open_ = Hashtbl.create 64 } in
           let opened = Atomic.make 0 in
-          let doms = Array.map (fun io -> Pool.spawn (io_domain srv dbs socks ~idle:cfg.idle_timeout ~opened io)) ios in
+          let doms = Array.map (fun io -> Pool.spawn (io_domain srv reg socks ~idle:cfg.idle_timeout ~opened io)) ios in
           (* the domains that help large questions: the cores less one, within what the runtime's cap leaves once the
              databases' writers, the connections' domains and room for the merges are counted (Pool) *)
           Pool.limit := max 0 (min !Pool.limit (Pool.budget () - Atomic.get Pool.live - 4));
@@ -940,7 +1404,7 @@ let serve (cfg : Config.t) =
               let lead_why () = match srv.lead () with None -> None | Some (_, why, _) -> Some why in
               Some
                 (start sc ~tls:tls_ctx ~timeout:(Float.of_int cfg.question_timeout)
-                   ~dbs:(Array.to_list (Array.map (fun d -> { Sparql_hook.name = d.core.name; view = d.core.view; live = d.live }) dbs))
+                   ~dbs:(fun () -> List.map (fun d -> { Sparql_hook.name = d.core.name; view = d.core.view; live = d.live }) (databases reg))
                    ~tokens:(fun () -> Atomic.get srv.tokens) ~reads:lead_why
                    ~writes:(fun () -> match srv.read_only () with Some m -> Some m | None -> lead_why ()))
             | _ -> None
@@ -962,7 +1426,9 @@ let serve (cfg : Config.t) =
                 | Ok t -> Atomic.set srv.tokens t; log "%s reloaded: %d tokens" tokens_file (List.length t.tokens)
                 | Error m -> log "%s not reloaded: %s" tokens_file m
               end;
-              Array.iter checkpoint dbs;
+              (* the databases now; one dropped meanwhile is left (its files go) *)
+              let dbs = databases reg in
+              List.iter (fun d -> if not (Atomic.get d.core.gone) then try checkpoint d with _ when Atomic.get d.core.gone -> ()) dbs;
               Option.iter
                 (fun c ->
                   Cluster.checkpoint c;
@@ -970,8 +1436,8 @@ let serve (cfg : Config.t) =
                   | Some m when Atomic.get failed = None -> Atomic.set failed (Some ("Raft: " ^ m)); Unix.kill (Unix.getpid ()) Sys.sigterm
                   | _ -> ())
                 cluster;
-              Array.iter (fun d -> Follow.tick d.follow) dbs;
-              Array.iter (fun d -> Engine.tidy d.live) dbs;
+              List.iter (fun d -> Follow.tick d.follow) dbs;
+              List.iter (fun d -> Engine.tidy d.live) dbs;
               (* every hour, the kinds kept so many days lose their older things (Engine.expire), in a thread of its
                  own: its writes wait for the writer as any; a replica's and a Raft follower's are refused *)
               incr ticks;
@@ -979,7 +1445,7 @@ let serve (cfg : Config.t) =
                 ignore
                   (Thread.create
                      (fun () ->
-                       Array.iter
+                       List.iter
                          (fun d ->
                            if not !(d.replica) || d.live.raft then
                              match Engine.expire d.live with
@@ -995,7 +1461,7 @@ let serve (cfg : Config.t) =
                 let todo =
                   List.filter
                     (fun d -> ((not !(d.replica)) || d.live.raft) && Migrate.sweepable (Atomic.get d.live.e.published))
-                    (Array.to_list dbs)
+                    dbs
                 in
                 if todo <> [] then begin
                   Atomic.set sweeping true;
@@ -1014,8 +1480,9 @@ let serve (cfg : Config.t) =
                        ())
                 end
               end;
-              Array.iter
+              List.iter
                 (fun d -> match d.live.e.stopped with
+                   | Some _ when Atomic.get d.core.gone -> ()  (* dropped meanwhile *)
                    | Some e when Atomic.get failed = None ->
                      Atomic.set failed (Some (Printf.sprintf "database %s stopped: %s" d.core.name (Engine.message e)));
                      Unix.kill (Unix.getpid ()) Sys.sigterm
@@ -1024,8 +1491,22 @@ let serve (cfg : Config.t) =
             done
           in
           let tk = Thread.create ticker () in
+          (* ten times a second, the memory databases' things past their time to live (Redis's active expiry), where
+             they are served: a primary, a Raft cluster's leader *)
+          let sweeper () =
+            while Atomic.get ticking do
+              Thread.delay 0.1;
+              if srv.lead () = None && srv.read_only () = None then
+                List.iter
+                  (fun d ->
+                    if d.core.memory && (not (Atomic.get d.core.gone)) && Expiry.due d.core.expiry (Disk.real.now ()) then
+                      try sweep_memory d with e -> log "database %s: the sweep of the times to live: %s" d.core.name (Printexc.to_string e))
+                  (databases reg)
+            done
+          in
+          let sw = Thread.create sweeper () in
           log "ready in %.1f ms: %s; %s%s; %d I/O domains, at most %d connections; server %s, cluster %s" opened_ms
-            (String.concat ", " (Array.to_list (Array.map (fun d -> Printf.sprintf "%s at group %d" d.core.name (d.core.view ()).group) dbs)))
+            (String.concat ", " (List.map (fun d -> Printf.sprintf "%s%s at group %d" d.core.name (if d.core.memory then " (memory)" else "") (d.core.view ()).group) (databases reg)))
             (match Config.socket_path cfg with Some p -> "socket " ^ p | None -> "no socket")
             ((match cfg.listen with Some (h, p) -> Printf.sprintf ", tcp %s:%d" h p | None -> "")
              ^ match cfg.sparql with Some { listen = h, p; _ } -> Printf.sprintf ", SPARQL http%s://%s:%d/DB/sparql" (if Sparql_hook.loopback h then "" else "s") h p | None -> "")
@@ -1060,21 +1541,25 @@ let serve (cfg : Config.t) =
           Option.iter Unix.close sock;
           Option.iter Unix.close tcp;
           Option.iter (fun p -> try Unix.unlink p with Unix.Unix_error _ -> ()) (Config.socket_path cfg);
-          Array.iter (fun d -> Follow.wake d.follow; Watch.stop d.watch "stopping" "the server is stopping") dbs;
+          (* no database added or dropped from here on (one under way ends first) *)
+          Mutex.protect ch.ch_m (fun () -> ch.ch_stopped <- true);
+          let dbs = databases reg in
+          List.iter (fun d -> Follow.wake d.follow; Watch.stop d.watch "stopping" "the server is stopping") dbs;
           stop_reading ();
           let conns = Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun _ c acc -> c :: acc) srv.conns []) in
           List.iter Core.drain conns;
           Atomic.set ticking false;
           Thread.join tk;
+          Thread.join sw;
           stop_all ~files:false ();
           (* a primary's replicas get its last groups and its word that it stopped (at most 10 s), and the files they
              cite *)
           Replica.handover rep;
-          Array.iter (fun d -> Files.close d.core.files) dbs;
+          List.iter (fun d -> Files.close d.core.files) dbs;
           Option.iter (fun s -> try Unix.shutdown s Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) peer;
           Option.iter Thread.join peer_acceptor;
           Option.iter Unix.close peer;
-          Array.iter (fun d -> d.checkpointed <- -1; checkpoint d) dbs;
+          List.iter (fun d -> d.checkpointed <- -1; checkpoint d) dbs;
           (* the connections' threads wake from their reads and end *)
           Mutex.protect socks.sm (fun () ->
               Hashtbl.iter (fun fd () -> try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) socks.open_);
