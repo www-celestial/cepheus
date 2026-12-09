@@ -1100,7 +1100,10 @@ let pairs_out o ~at ~size (ps : (int * int * prows) array) =
    name, forced first. On a failure of the disk, the file is removed and the failure raised. *)
 let no_bulk = Bulk.empty
 
-let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk dir id (v : Store.view) ~take ~level
+(* [blank]: texts (and floats) of a full merge's dictionary written empty and left out of its hash table: those of
+   erased facts that no fact of [v] uses and no rule names (Engine's compaction decides; their numbers are never read
+   again, and a write of the same text later takes a new number), so that the run holds no byte of them. *)
+let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(blank = fun (_ : int) -> false) disk dir id (v : Store.view) ~take ~level
     (pos : Journal.position) =
   if pos.next > v.group + 1 then invalid_arg "Snapshot.merge: the journal position is after the view";
   let rs = v.runs in
@@ -1126,6 +1129,9 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
   let sblob = ref 0 in
   Array.iter (fun (r : Store.run) -> sblob := !sblob + r.a.sblob) src;
   for i = v.dict.chunks.c0 to s1 - 1 do sblob := !sblob + String.length (Store.text v i) done;
+  (* the texts written empty: their bytes taken back (each at most once) *)
+  let blanks = Hashtbl.create 1 and empty = Store.word v (Value.Text "") in
+  for i = s0 to s1 - 1 do if blank i then (Hashtbl.replace blanks i (); sblob := !sblob - String.length (Store.text v i)) done;
   let sum f = Array.fold_left (fun n r -> n + f r) 0 src in
   let a_ncap = sum (fun r -> r.a.n) + !da + bulk.n and a_kcap = min ne (sum (fun r -> r.a.k) + dthings + bulk.n) in
   let t_ncap = if bottom then 0 else sum (fun r -> r.t.n) + !dt
@@ -1499,12 +1505,17 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file disk 
     let off = ref 0 in
     for i = s0 to s1 - 1 do
       mono_add soff !off;
-      let t = Store.text v i in
-      put_string sb t;
-      off := !off + String.length t;
-      let k = ref (Store.hash t land hm) in
-      while u32 table (4 * !k) <> 0 do k := (!k + 1) land hm done;
-      Bytes.set_int32_le table (4 * !k) (Int32.of_int (i - s0 + 1))
+      if not (Hashtbl.mem blanks i) then begin
+        let t = Store.text v i in
+        put_string sb t;
+        off := !off + String.length t;
+        (* a text an earlier compaction wrote empty stays out of the table: only the empty text's own number is in it *)
+        if t <> "" || Some i = empty then begin
+          let k = ref (Store.hash t land hm) in
+          while u32 table (4 * !k) <> 0 do k := (!k + 1) land hm done;
+          Bytes.set_int32_le table (4 * !k) (Int32.of_int (i - s0 + 1))
+        end
+      end
     done;
     mono_add soff !off;
     mono_cut soff;

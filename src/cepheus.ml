@@ -141,6 +141,40 @@ let rec search db props =
 
 let snippet ?width lang q text = (Fulltext.get ()).snippet ?width lang q text
 
+(* [keep db [ ("visit", 30) ]]: each property of each kind holds [p cepheus/keep days] (0: none), in one group (those
+   already so are left; a race lost is read again) *)
+let retention (v : view) = Engine.retention v
+
+let rec keep db kinds =
+  let v = view db in
+  let ix = Schema.index v.schema in
+  match List.find_opt (fun (k, d) -> d < 0 || Schema.kind_id ix k < 0) kinds with
+  | Some (k, d) when d < 0 -> Error (Invalid (Printf.sprintf "keep %s: %d days; a retention is 1 day or more (0: none)" k d))
+  | Some (k, _) -> Error (Invalid (Printf.sprintf "keep: the kind %s has no property in this database" k))
+  | None -> (
+    let ops =
+      List.concat_map
+        (fun (k, d) ->
+          List.concat_map
+            (fun p ->
+              let old = ref [] in
+              Store.iter_values v p Schema.p_keep (fun w -> old := Store.value v Value.Tint w :: !old);
+              match !old, d with
+              | [ Int o ], d when o = d -> []
+              | [], 0 -> []
+              | old, 0 -> List.map (fun x -> Retract (p, Schema.p_keep, x)) old
+              | [], d -> [ Add (p, Schema.p_keep, Int d); Expect (p, Schema.p_keep, None) ]
+              | old, d -> Add (p, Schema.p_keep, Int d) :: List.map (fun x -> Expect (p, Schema.p_keep, Some x)) old)
+            (Array.to_list ix.members.(Schema.kind_id ix k)))
+        kinds
+    in
+    if ops = [] then Ok ()
+    else
+      match write db ~why:"cepheus: keep" ops with
+      | Ok _ -> Ok ()
+      | Error (Conflict _) -> keep db kinds (* another writer changed one meanwhile: read again *)
+      | Error e -> Error e)
+
 let rec declare db props =
   match Resolve.declare (view db) props with
   | Error m -> Error (Invalid m)
@@ -458,6 +492,12 @@ let set_cache = Pages.set_capacity
 let snapshot = function
   | Durable l -> Result.map (fun _ -> ()) (Engine.snapshot_live l)
   | Temporary _ -> Error (Invalid "a fork has no files")
+
+let expire = function Durable l -> Engine.expire l | Temporary _ -> Error (Invalid "a fork has no files")
+
+let compact db = match expire db with Error e -> Error e | Ok _ -> snapshot db
+
+let erasures = function Durable l -> List.length l.e.erasures | Temporary _ -> 0
 
 let verify dir =
   try

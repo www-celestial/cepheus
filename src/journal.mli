@@ -221,7 +221,12 @@ val erasable :
 val erase_segments : Disk.t -> string -> string -> int list -> drop:(Group.t -> Group.change -> bool) -> int
 (** Each segment written again without the changes [drop] says (called as {!erasable} calls it): beside, forced, renamed
     over the old one, the directory forced; a segment where nothing is dropped is left. Every group stays (its number,
-    time, by, why, new things), in its frame. The number of segments written. Raises {!Damaged}, [Disk.Io]. *)
+    time, by, why, new things), in its frame; one that lost changes holds the {!trace} first. The number of segments
+    written. Raises {!Damaged}, [Disk.Io]. *)
+
+val trace : Group.change
+(** The marker of no thing (thing 0, kind [""]) a group holds once an erasure took changes out of it: it erases nothing;
+    a replay that meets it knows the history lost facts ([Store.view.erased]). *)
 
 val made_before : Disk.t -> string -> string -> int -> int
 (** [made_before disk dir id time]: the next thing id after the groups written at or before [time] (the database's

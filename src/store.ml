@@ -1522,6 +1522,9 @@ type view = {
   group : int;  (* the last group applied *)
   next_e : int;  (* the next thing id *)
   writer : bool;  (* only the writer's views append to the shared dictionary *)
+  erased : bool;
+      (* an erasure's marker was replayed into it (Resolve.replay): a fact derived from erased facts may have no proof
+         left in a view of the history (Reason.why says so) *)
 }
 
 let new_chunks c0 = { c0; arr = [||]; count = c0 }
@@ -1533,7 +1536,7 @@ let of_runs ?(schema = Schema.initial) ~group ~next_e runs =
   let c0 = texts_end runs in
   { runs; delta = empty_delta; touched = { bits = Bytes.make 64 '\000' }; ftouched = Bytes.empty;
     dict = { chunks = new_chunks c0; dcount = c0; smap = SM.empty; extra = IM.empty; dnext = c0 };
-    schema; group; next_e; writer = true }
+    schema; group; next_e; writer = true; erased = false }
 
 let empty () = of_runs ~group:0 ~next_e:Schema.first_thing [||]
 

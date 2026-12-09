@@ -1306,6 +1306,8 @@ let erasable disk dir id ~before ~upto ~drop =
     segs;
   List.rev !hit, !values
 
+let trace = { Group.kind = Erased; e = 0; p = Schema.p_erase; v = Value.Text "" }
+
 (* Segments [segs] written again without the changes [drop] says (called on every change, in order, as [erasable]
    calls it); a segment where it drops nothing is left as it is. Returns the segments written. *)
 let erase_segments disk dir id segs ~drop =
@@ -1321,6 +1323,9 @@ let erase_segments disk dir id segs ~drop =
                   let kept = List.filter (fun c -> not (drop g c)) (Array.to_list g.changes) in
                   if List.compare_length_with kept (Array.length g.changes) <> 0 then begin
                     changed := true;
+                    (* a trace that changes left: a replay of the history knows that a fact derived here may have
+                       lost its proof (Store.view.erased); a marker of no thing, which erases nothing *)
+                    let kept = if List.exists (fun c -> c = trace) kept then kept else trace :: kept in
                     { g with changes = Array.of_list kept }
                   end
                   else g)

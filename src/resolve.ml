@@ -613,7 +613,7 @@ let replay (v : Store.view) (g : Group.t) =
   let v = ref { v with next_e = max v.next_e (g.first_new + g.count_new) } in
   Array.iter
     (fun (c : Group.change) ->
-      if c.kind = Erased then (match c.v with Value.Text k -> v := erase_asserted !v c.e k | _ -> ()))
+      if c.kind = Erased then (match c.v with Value.Text k -> v := { (erase_asserted !v c.e k) with erased = true } | _ -> ()))
     g.changes;
   Array.iter
     (fun (c : Group.change) ->

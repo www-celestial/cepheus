@@ -62,6 +62,14 @@ type t = {
   merged_runs : int Atomic.t;  (* merges installed since the open (cepheus status) *)
   merged_us : int Atomic.t;  (* their time together, in microseconds: a background one's from its start to its catch-up *)
   merged_bytes : int Atomic.t;  (* the bytes of the runs they wrote *)
+  mutable erasures : (int * int * string) list;
+      (* the erasures not yet compacted, (group, thing, kind), oldest first: the file DIR/erasures holds them *)
+  mutable erase_since : int;  (* the clock (ms) when the oldest of them was recorded *)
+  mutable erase_merges : int;  (* [merged_runs] then: the first merge after them compacts them *)
+  mutable on_erase : (int * string) list -> unit;
+      (* the things (and kinds) a durable group erased, once recorded: a server erases their vault keys *)
+  mutable on_compacted : unit -> unit;
+      (* after a compaction took erased facts out of the journal: a server cuts its other copies (Raft log, buffer) *)
 }
 
 type batch = {
@@ -422,6 +430,66 @@ let sweep t =
   in
   List.iter (fun ((r : Store.run), f) -> Pages.drop r.a.pg; try t.disk.remove f with Disk.Io _ -> ()) gone
 
+(* ---- Erasures: those not yet compacted, in DIR/erasures ----
+   An Erase's group holds a marker (thing, kind) for each thing it erases (Resolve). Once the group is durable, the
+   erasure is recorded in DIR/erasures (at open, from the groups replayed, before a run holds them): "cepheus
+   erasures\n", their count, each (group, thing, kind), a CRC-32C of what is before it, written whole, beside, forced,
+   renamed over, the directory forced (Disk.write_file); removed once none is left. The compaction ([compact_erasures])
+   takes their facts out of the runs and the journal, then out of the file. *)
+let erasures_magic = "cepheus erasures\n"
+let erasures_file dir = Filename.concat dir "erasures"
+
+let write_erasures disk dir l =
+  let f = erasures_file dir in
+  if l = [] then (if disk.Disk.exists f then (disk.remove f; disk.sync_dir dir))
+  else begin
+    let b = Buffer.create 64 in
+    Buffer.add_string b erasures_magic;
+    Codec.put_int b (List.length l);
+    List.iter (fun (g, x, k) -> Codec.put_int b g; Codec.put_int b x; Codec.put_string b k) l;
+    Buffer.add_int32_le b (Int32.of_int (Crc32c.string (Buffer.contents b)));
+    Disk.write_file disk f (Buffer.to_bytes b)
+  end
+
+let read_erasures disk dir =
+  let f = erasures_file dir in
+  if not (disk.Disk.exists f) then []
+  else begin
+    let b = Disk.read_all disk f in
+    let n = Bytes.length b and m = String.length erasures_magic in
+    let bad () = raise (Journal.Damaged (f ^ " does not check")) in
+    if n < m + 4 || Bytes.sub_string b 0 m <> erasures_magic
+       || Int32.to_int (Bytes.get_int32_le b (n - 4)) land 0xFFFFFFFF <> Crc32c.bytes b 0 (n - 4)
+    then bad ();
+    let r = Codec.reader b m (n - 4 - m) in
+    let one _ = let g = Codec.get_int r in let x = Codec.get_int r in let k = Codec.get_string r in g, x, k in
+    match List.init (Codec.get_int r) one with
+    | l -> if Codec.at_end r then l else bad ()
+    | exception Codec.Short -> bad ()
+  end
+
+(* the erasures of a group: its markers of a thing, first among its changes (a journal's trace, of no thing, aside) *)
+let markers (g : Group.t) =
+  let rec go i acc =
+    if i >= Array.length g.changes || g.changes.(i).kind <> Group.Erased then List.rev acc
+    else
+      let c = g.changes.(i) in
+      go (i + 1) (match c.v with Value.Text k when c.e >= Schema.first_thing && k <> "" -> (g.n, c.e, k) :: acc | _ -> acc)
+  in
+  go 0 []
+
+(* erasures of durable groups recorded (the file first), then told ([on_erase]: the vault keys) *)
+let record t l =
+  if l <> [] then begin
+    let fresh = List.filter (fun m -> not (List.mem m t.erasures)) l in
+    if fresh <> [] then begin
+      write_erasures t.disk t.dir (t.erasures @ fresh);
+      if t.erasures = [] then (t.erase_since <- t.disk.now (); t.erase_merges <- Atomic.get t.merged_runs);
+      t.erasures <- t.erasures @ fresh
+    end;
+    t.on_erase (List.map (fun (_, x, k) -> x, k) l)
+  end
+
 (* Writes and forces the frame; on failure the database stops, and the batch's writes fail. A large group's run is
    forced beside its frame (two fsyncs at once, on two files), and named once both are done (G12); if only the run's
    fsync fails, the group is durable and confirmed, and the database stops (the next open replays it). *)
@@ -442,6 +510,11 @@ let commit t b =
     with
     | () ->
       if b.count > 0 then Atomic.set t.at (Journal.position t.journal);
+      (* its erasures recorded before a run may hold its groups; a failure stops the database (the next open finds
+         them again in the journal) *)
+      (match record t (List.concat_map markers (List.rev b.groups)) with
+       | () -> ()
+       | exception Disk.Io m -> prerr_endline ("cepheus: the erasures could not be recorded: " ^ m); t.stopped <- Some (Io m));
       (* the runs of its large groups take their names: their groups are durable now. A failure stops the database
          (the groups are durable; the next open replays them from the journal) *)
       Option.iter (fun m -> prerr_endline ("cepheus: the run of a large group could not be forced: " ^ m); t.stopped <- Some (Io m)) !runs_failed;
@@ -507,24 +580,108 @@ let count_merge t (w : Snapshot.written) us =
   ignore (Atomic.fetch_and_add t.merged_us us);
   ignore (Atomic.fetch_and_add t.merged_bytes w.bytes)
 
-let compact t =
+let compact ?blank t =
   let t0 = Histogram.now_us () in
-  let w = merge_begin ~all:true t t.working (Atomic.get t.at) in
+  let take, level = plan_all t.working in
+  let w = Snapshot.merge ?blank t.disk (sdir t) t.id t.working ~take ~level (Atomic.get t.at) in
   match install t w w.view with
   | () -> count_merge t w (Histogram.now_us () - t0)
   | exception (Disk.Io _ as e) -> Snapshot.abandon t.disk w; raise e
+
+(* ---- Erasure: the compaction ----
+   The facts of the erasures recorded leave the disk, with nothing in flight (working = published):
+   1. the journal starts a new segment (Journal.rotate): every segment that holds an erased fact's change is sealed,
+      and the run of step 2 resumes in the new one, whose offsets step 3 never moves;
+   2. a full merge, every run and the delta into one bottom run (Snapshot.merge), its dictionary without the texts
+      and floats that only erased facts held (written empty, left out of its hash table), installed as any merge;
+   3. the sealed segments written again without the changes of erased facts (Journal.erase_segments): a change of
+      thing x, of a property of kind k, in a group up to the erasure's, unless the fact is in the state now (written
+      again after the erasure, or derived);
+   4. the erasures done leave DIR/erasures, and the server is told ([on_compacted]: its Raft log, its commit buffer).
+   A crash at any point leaves the old runs or the new one, each segment old or new, whole (Journal.convert removes
+   a .seg.tmp), and DIR/erasures as it was: the next open does it again, and a segment already clean is not written.
+   As in RocksDB's compaction filter (Apache-2.0: a compaction drops the entries a filter says, and only a
+   compaction makes a delete reach the disk), in Lethe (Sarkar, Papon, Staratzis, Athanassoulis, SIGMOD 2020: a
+   delete persists within a bound of time, [erase_within], by a compaction the bound triggers), as Datomic's
+   excision and XTDB 1.x's evict (MIT) take the history of an entity out of the log and the indexes, and as
+   PostgreSQL's DELETE then VACUUM: the delete hides, the compaction takes the bytes away. *)
+
+(* seconds an erasure waits, at most, for a merge before the writer compacts at the next tick (Lethe's
+   delete-persistence threshold) *)
+let erase_within = ref 3600
+
+let compact_erasures t =
+  match t.erasures with
+  | [] -> ()
+  | pending ->
+    let jdir = Filename.concat t.dir "journal" in
+    Journal.rotate t.journal;
+    Atomic.set t.at (Journal.position t.journal);
+    let v = t.working in
+    let upto = List.fold_left (fun a (g, _, _) -> max a g) 0 pending
+    and low = List.fold_left (fun a (g, _, _) -> min a g) max_int pending in
+    (* the erasures the journal holds: a group replaced since (a Raft take-back) holds no such marker *)
+    let held = Hashtbl.create 8 in
+    Journal.read_after t.disk jdir t.id (low - 1) (fun g -> if g.n <= upto then List.iter (fun m -> Hashtbl.replace held m ()) (markers g));
+    let ix = Schema.index v.schema in
+    let by_thing = Hashtbl.create 8 in
+    List.iter
+      (fun ((g, x, k) as m) ->
+        let ki = Schema.kind_id ix k in
+        if Hashtbl.mem held m && ki >= 0 then
+          Hashtbl.replace by_thing x ((g, ix.members.(ki)) :: Option.value (Hashtbl.find_opt by_thing x) ~default:[]))
+      pending;
+    (* in the state now: read in the working view, before the merge and after it *)
+    let absent (c : Group.change) =
+      let v = t.working in
+      match Store.word v c.v with None -> true | Some w -> not (Store.mem v c.e c.p w)
+    in
+    let drop (g : Group.t) (c : Group.change) =
+      c.kind <> Group.Erased
+      && match Hashtbl.find_opt by_thing c.e with
+         | Some l -> List.exists (fun (n, ps) -> g.n <= n && Array.mem c.p ps) l && absent c
+         | None -> false
+    in
+    let before = Journal.current_segment t.journal in
+    let segs, values = Journal.erasable t.disk jdir t.id ~before ~upto ~drop in
+    (* the texts and floats only erased facts held: no fact uses them, no rule names them *)
+    let constants = Reason.constants v and np = Schema.count v.schema in
+    let blanks = Hashtbl.create 8 in
+    List.iter
+      (fun (x : Value.t) ->
+        let typ = match x with Text s when s <> "" -> Some Value.Ttext | Float _ -> Some Tfloat | _ -> None in
+        match typ, Store.word v x with
+        | Some typ, Some w when (not (Hashtbl.mem blanks w)) && not (List.exists (Value.equal x) constants) ->
+          let used = ref false and p = ref 0 in
+          while (not !used) && !p < np do
+            (match Schema.find v.schema !p with Some d when d.typ = typ -> used := Store.count_things v !p w > 0 | _ -> ());
+            incr p
+          done;
+          if not !used then Hashtbl.replace blanks w ()
+        | _ -> ())
+      values;
+    compact ~blank:(Hashtbl.mem blanks) t;
+    ignore (Journal.erase_segments t.disk jdir t.id segs ~drop);
+    let left = List.filter (fun m -> not (List.mem m pending)) t.erasures in
+    write_erasures t.disk t.dir left;
+    t.erasures <- left;
+    t.on_compacted ()
 
 let snapshot t =
   match t.stopped with
   | Some e -> Error e
   | None -> (
     (* a page of the base that cannot be read, or a failed disk: no snapshot, an error, and the writer goes on *)
-    match if t.working.group > t.merged || Array.length t.working.runs > 1 then compact t with
+    match
+      if t.erasures <> [] then compact_erasures t
+      else if t.working.group > t.merged || Array.length t.working.runs > 1 then compact t
+    with
     | () -> Ok ()
     | exception Disk.Io m -> Error (Io m)
     | exception Pages.Unreadable m -> Error (Damaged m)
     (* a database with a searchable property, in a program without full-text search's plugin: no merge *)
-    | exception Search_hook.Unavailable m -> Error (Invalid m))
+    | exception Search_hook.Unavailable m -> Error (Invalid m)
+    | exception Journal.Damaged m -> Error (Damaged m))
 
 let random_id disk =
   (* 16 bytes from the kernel; on a simulated disk, from its clock (a test's databases differ by directory) *)
@@ -556,7 +713,7 @@ let read_meta disk dir =
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
    id, the frames the buffer holds for it, which recovery writes again into the journal. [bootstrap] false: a new
    database stays empty, at group 0 (a replica's copy, whose groups all come from its primary, the first included). *)
-let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) disk dir =
+let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) ?(on_compacted = ignore) disk dir =
   (* a Raft cluster's database: its journal is shared with the Raft log as with a commit buffer (the marker), and
      [raft id g] gives, for the newest run's group g, the frames to write again and the group to cut the journal at *)
   let buffer = match raft with Some _ -> Some (fun _ -> []) | None -> buffer in
@@ -614,17 +771,29 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let loaded, notes = Snapshot.load disk sdir id in
         let start, from = match loaded with Some (v, pos) -> v, Some pos | None -> Store.empty (), None in
         let v = ref start and merged = ref start.group in
+        (* the erasures not compacted: those of the file, and those of the groups replayed, recorded before a run
+           holds their groups *)
+        let pending = ref (read_erasures disk dir) and found = ref [] in
+        let flush () =
+          if !found <> [] then begin
+            let fresh = List.filter (fun m -> not (List.mem m !pending)) (List.rev !found) in
+            found := [];
+            if fresh <> [] then (pending := !pending @ fresh; write_erasures disk dir !pending)
+          end
+        in
         (* a long tail is merged as it is replayed, into files, as the writer would have: the newest segment is
            forced before the replay (Journal.recover), so each group replayed is durable *)
         let at = ref None in
         let frame pos = at := Some pos in
         let replay (g : Group.t) =
-          if g.n > !v.group then
+          if g.n > !v.group then begin
+            found := List.rev_append (markers g) !found;
             match Resolve.replay_large !v g with
             | Some (v', facts) ->
               (* a large group: merged at once, as the writer did *)
               let take, level = plan_large ~extra:facts.n v' in
               let w = Snapshot.merge ~bulk:facts disk sdir id v' ~take ~level (Option.get !at) in
+              flush ();
               Snapshot.install disk sdir w;
               v := w.view;
               merged := w.group;
@@ -634,11 +803,13 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
             if needs_compaction !v then begin
               let take, level = plan !v in
               let w = Snapshot.merge disk sdir id !v ~take ~level (Option.get !at) in
+              flush ();
               Snapshot.install disk sdir w;
               v := w.view;
               merged := w.group;
               drop_runs w.replaced
             end
+          end
         in
         let copy, cut = match raft, buffer with Some f, _ -> f id start.group | None, Some f -> f id, None | None, None -> [], None in
         let journal = Journal.recover ~frame ~after:start.group ~copy ?cut ~force:(not clean) disk jdir id from replay in
@@ -647,11 +818,13 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         if Journal.next_group journal <= start.group then
           raise (Journal.Damaged (Printf.sprintf "the journal ends at group %d, before the snapshot of group %d"
                                     (Journal.next_group journal - 1) start.group));
+        flush ();
         let t =
           { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
-            provisional = [] }
+            provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; on_erase = ignore;
+            on_compacted }
         in
         if !v.group = 0 && bootstrap then begin
           (* a new database: the first group describes the system properties (a replica's copy takes its primary's) *)
@@ -667,6 +840,8 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
             Atomic.set t.published v'
           | Error e -> failwith ("bootstrap: " ^ Resolve.error_message e)
         end;
+        (* erasures recorded and not compacted (a crash during a compaction, or before one): compacted now *)
+        compact_erasures t;
         Ok t
       with
       | Journal.Damaged m | Pages.Unreadable m -> release (); Error (Damaged m)
@@ -1241,6 +1416,29 @@ let settle l =
   wait_idle l;
   if l.rollback then (match l.merging with Some _ -> finish_merge l | None -> roll_back l)
 
+(* The erasures recorded are compacted after the first merge that follows them, or once they waited [erase_within]
+   seconds (at a tick): with nothing in flight, no change of the rules in the background, nothing waiting for one. A
+   failure leaves them recorded, for the next merge or the next open; a journal that could not start its new segment
+   stops the database. *)
+let erase_if_due l =
+  let t = l.e in
+  if t.erasures <> [] && t.stopped = None && l.change = None && l.waiting = [] && (not l.rollback)
+     && (Atomic.get t.merged_runs > t.erase_merges || t.disk.now () - t.erase_since >= !erase_within * 1000)
+  then begin
+    finish_merge l;
+    wait_idle l;
+    if l.raft then settle l;
+    if t.stopped = None && not l.rollback then
+      let later m =
+        prerr_endline ("cepheus: the erasures could not be compacted, they wait for the next merge: " ^ m);
+        t.erase_since <- t.disk.now ();
+        t.erase_merges <- Atomic.get t.merged_runs
+      in
+      match compact_erasures t with
+      | () -> ()
+      | exception (Disk.Io m | Journal.Damaged m | Pages.Unreadable m | Search_hook.Unavailable m) -> later m
+  end
+
 let max_batch = 4096
 let max_frame = 8 lsl 20
 
@@ -1539,6 +1737,7 @@ let writer l () =
       | Wake :: rest ->
         (match l.merging with Some m when Atomic.get m.ready <> None -> finish_merge l | _ -> ());
         poll_change l;
+        if l.merging = None then erase_if_due l;
         handle rest
       | Tidy :: rest ->
         (* no group since the last tick: a tier of runs a load left is merged now, in the background, as a merge of
@@ -1549,6 +1748,7 @@ let writer l () =
            && (l.retry = 0 || l.e.working.delta.dn > l.retry) && plan_tier l.e.working <> None
         then l.merging <- Some (start_merge ~wake:(fun () -> ignore (submit l Wake)) ~tier:true l.e l.e.working);
         l.quiet <- g;
+        if l.merging = None then erase_if_due l;
         handle rest
       | Stop :: rest ->
         (* a change in the background is cancelled: nothing of it was written *)
@@ -1615,3 +1815,76 @@ let snapshot_live l = call l (fun r -> Snapshot r)
 let stop l =
   if submit l Stop then Option.iter (fun join -> join ()) l.joins;
   close l.e
+
+(* ---- Retention: a kind's things kept so many days ----
+   [p cepheus/keep days] on each property of a kind (Cepheus.keep): a thing of the kind made (its id given) more than
+   [days] days ago is erased with its facts of the kind, by groups of Erase the writer resolves as any (who: 0, why:
+   "cepheus: keep KIND"); the compaction that follows takes them off the disk. The things made before a time come
+   from the journal's group times (Journal.made_before), as RocksDB's TTL compaction filter (Apache-2.0) drops the
+   entries older than their time to live. *)
+
+(* the kinds kept a number of days: the fewest days any of their properties says *)
+let retention (v : Store.view) =
+  let ix = Schema.index v.schema in
+  let out = ref [] in
+  Array.iteri
+    (fun ki k ->
+      let days = ref max_int in
+      Array.iter
+        (fun p -> Store.iter_values v p Schema.p_keep (fun w -> match Store.value v Value.Tint w with Int d -> days := min !days d | _ -> ()))
+        ix.Schema.members.(ki);
+      if !days < max_int then out := (k, !days) :: !out)
+    ix.kinds;
+  List.rev !out
+
+let expire_batch = 1000
+
+(* the things of each kept kind made before its days, erased; the number erased. A thing a link refuses to lose
+   (on_delete refuse) is left, and the others of its batch erased one at a time *)
+let expire l =
+  let t = l.e in
+  let v = Atomic.get t.published in
+  let now = t.disk.now () and jdir = Filename.concat t.dir "journal" in
+  let ix = Schema.index v.schema in
+  let erase k xs =
+    match write l (List.map (fun x -> Resolve.Erase (x, k)) xs) 0 ("cepheus: keep " ^ k) with
+    | Ok _ -> Ok (List.length xs)
+    | Error (Invalid _) ->
+      List.fold_left
+        (fun acc x ->
+          match acc with
+          | Error _ -> acc
+          | Ok n -> (
+            match write l [ Resolve.Erase (x, k) ] 0 ("cepheus: keep " ^ k) with
+            | Ok _ -> Ok (n + 1)
+            | Error (Invalid _) -> Ok n
+            | Error e -> Error e))
+        (Ok 0) xs
+    | Error e -> Error e
+  in
+  match
+    List.fold_left
+      (fun acc (k, days) ->
+        match acc with
+        | Error _ -> acc
+        | Ok n ->
+          let bound = Journal.made_before t.disk jdir t.id (now - (days * 86_400_000)) in
+          let things = Hashtbl.create 64 in
+          let ki = Schema.kind_id ix k in
+          if ki >= 0 && bound > Schema.first_thing then
+            Array.iter
+              (fun p -> Store.iter_holders v p (fun x -> if x >= Schema.first_thing && x < bound then Hashtbl.replace things x ()))
+              ix.members.(ki);
+          let xs = List.sort compare (Hashtbl.fold (fun x () l -> x :: l) things []) in
+          let rec go n xs =
+            if xs = [] then Ok n
+            else
+              let now = List.filteri (fun i _ -> i < expire_batch) xs and rest = List.filteri (fun i _ -> i >= expire_batch) xs in
+              match erase k now with Ok m -> go (n + m) rest | Error e -> Error e
+          in
+          go n xs)
+      (Ok 0) (retention v)
+  with
+  | r -> r
+  | exception Journal.Damaged m -> Error (Damaged m)
+  | exception Disk.Io m -> Error (Io m)

@@ -185,6 +185,25 @@ val search : db -> (int * string) list -> (unit, error) result
     system one or not a text, or the language is unknown, or the property is searchable in another language already
     (a change is a migration: write [Retract (p, Schema.p_search, Text lang)] first, then declare it again). *)
 
+(** {2 Retention: a kind kept so many days}
+
+    A kind declared kept [days] days ([keep db [ ("visit", 30) ]]: the fact [p cepheus/keep days] of each of its
+    properties' things) loses, at each {!expire}, every thing of the kind made (its id given) more than [days] days ago:
+    each is erased ({!Erase}) with its facts of the kind, and the compaction that follows takes them off the disk, as
+    an erasure's. The age is the time of the group that made the thing (the database's clock). *)
+
+val keep : db -> (string * int) list -> (unit, error) result
+(** [keep db [ (kind, days) ]]: each kind kept [days] days (1 or more; 0 takes the retention away), in one group
+    (those so already are left). {!Invalid} for a kind with no property, or fewer than 0 days. *)
+
+val retention : view -> (string * int) list
+(** The kinds kept a number of days, and the days (the fewest any property of the kind says). *)
+
+val expire : db -> (int, error) result
+(** Erases every thing of a kept kind made more than its days ago (groups of at most 1000 [Erase], by 0, why
+    ["cepheus: keep KIND"]); a thing a link with [on_delete = Refuse] names is left. The number of things erased. A
+    server runs it every hour; {!compact} runs it first. *)
+
 val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int) list
 (** [snippet lang query text]: the window of at most [width] bytes of [text] (200; the whole text when it is shorter),
     cut at words, that holds the most words the query matches in the language ([Lang.of_name "en"]), and their byte
@@ -369,7 +388,9 @@ type proof = Reason.proof =
 val why : view -> int -> int -> value -> proof option
 (** [why v thing property value]: a well-founded proof of a fact of the view, its leaves asserted facts of the view
     (G20); [None] when the triple is not a fact of the view. Computed when asked: nothing is stored at write time. A
-    thing (and a thing as the value) is read as its class's representative, as {!get} reads it. *)
+    thing (and a thing as the value) is read as its class's representative, as {!get} reads it. In a view of the
+    history replayed from a journal an erasure rewrote, a fact derived from erased facts has no proof left: its proof
+    is [By { rule = "cepheus/erased"; from = []; _ }], saying so. *)
 
 val sources : view -> int -> int list option
 (** [sources v p]: the properties whose facts the derived facts of property [p] can come from through the rules,
@@ -451,7 +472,18 @@ val decode : view -> query -> int -> int -> value
 val snapshot : db -> (unit, error) result
 (** Merges now: the changes since the last merge and every run into one run, one base (merges also run on their own,
     in the background, as changes accumulate, into the levels), so that the next open replays nothing and the base is
-    the fastest to read. *)
+    the fastest to read. With erasures recorded, it is their compaction ({!compact}). *)
+
+val compact : db -> (unit, error) result
+(** {!expire}, then {!snapshot}: the erasures recorded leave the disk now. Each erased thing's facts of its kind, in
+    every group up to the erasure's, leave the journal (its sealed segments are written again without them, each
+    group kept: its number, time, who and why, and the erasure's marker), and the runs (one run written again, whose
+    dictionary holds no text that only erased facts held). Otherwise an erasure waits for the next merge, the next
+    open, or (on a server) [erase_within] seconds. A copy taken before (a backup, a file system's free blocks) still
+    holds them. *)
+
+val erasures : db -> int
+(** The erasures recorded and not yet compacted. *)
 
 val verify : string -> (int, error) result
 (** Reads the whole journal of a closed database and checks every frame: the number of groups. *)

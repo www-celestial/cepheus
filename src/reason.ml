@@ -4883,6 +4883,10 @@ type proof =
   | Given of { e : int; p : int; v : Value.t }
   | By of { rule : string; e : int; p : int; v : Value.t; from : proof list }
 
+(* a fact derived, in a view of the history, from facts an erasure took out of the journal since (Store.view.erased):
+   its proof says so, a leaf of the rule cepheus/erased, instead of failing *)
+let erased_rule = "cepheus/erased"
+
 (* a proof of (e p w) in view v, or None when it is not a fact: by the rules as written *)
 let [@inline never] rec why (v : Store.view) e p w =
   match S.state v e p w with
@@ -4894,7 +4898,11 @@ let [@inline never] rec why (v : Store.view) e p w =
     let impl = match El_hook.get () with i -> i | exception El_hook.Refused m -> failwith m in
     let from =
       List.map
-        (fun (e', p', w') -> match why v e' p' w' with Some pr -> pr | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e' p' w')))
+        (fun (e', p', w') ->
+          match why v e' p' w' with
+          | Some pr -> pr
+          | None when v.erased -> By { rule = erased_rule; e = e'; p = p'; v = value_of v p' w'; from = [] }
+          | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e' p' w')))
         (impl.justification v e p w)
     in
     Some (By { rule = "dl/el"; e; p; v = value_of v p w; from })
@@ -4928,9 +4936,11 @@ let [@inline never] rec why (v : Store.view) e p w =
             | (-2 | -3), ids ->
               (* the rewriting of an equality: the asserted fact of a member, and the facts of the classes *)
               By { rule = "cepheus/same"; e; p; v = value_of v p w; from = Array.to_list (Array.map tree ids) }
+            | _ when v.erased -> By { rule = erased_rule; e; p; v = value_of v p w; from = [] }
             | _ -> failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w))
         in
         if has ws x 2 then Some (tree x)
+        else if v.erased then Some (By { rule = erased_rule; e; p; v = value_of v p w; from = [] })
         else failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w)))
 
 (* the message of a retraction of a fact only derived (choice 10.4 of the design) *)
