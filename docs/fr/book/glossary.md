@@ -14,7 +14,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [théorie](theory.md#4-generic-join)
 - **analyzer** — ce qui change un texte en termes que garde un index de recherche : ses mots (les limites d'Unicode),
   passés par le folding (en minuscules), les stop words retirés, réduits à leur stem, les accents retirés ; `fr`, `en`
-  ou `simple`. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  ou `simple`. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **anti-dependency** (rw edge) — dans une history (un historique de transactions), une arête d'une transaction qui a
   lu une version d'une donnée vers la transaction qui a écrit la version suivante : le lecteur a vu l'état d'avant
   l'écrivain. Un cycle qui passe par une telle arête est l'anomalie G2 d'Adya.
@@ -86,7 +86,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **BM25**, **BM25F** — le classement d'une recherche : un mot pèse plus quand il est rare parmi les documents (son idf)
   et fréquent dans la chose (son tf, avec moins pour chaque répétition), moins dans un long texte ; BM25F ajoute
   plusieurs champs avec leurs poids (Robertson et Zaragoza 2009). Celui de Lucene, de Tantivy et du `Match` de Cepheus.
-  [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **body** (d'une règle ; le corps) — ses patterns et ses intervalles : la question dont les réponses donnent la tête.
   [règles](rules.md#une-règle-est-une-question-avec-une-conclusion)
 - **bottom run** — un run qui ne repose sur rien (son nom commence par 20 zéros) : il contient tout l'état à son
@@ -432,7 +432,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   chose pour un kind sous la forme d'une map. [Cesia](cesia.md#les-kinds-et-les-valeurs-quils-tiennent)
 - **Levenshtein automaton** (un automate de Levenshtein) — un automate qui accepte exactement les mots à d
   modifications près d'un mot (Schulz et Mihov 2002) : parcouru sur les mots de l'index, il trouve les candidats d'un
-  mot mal écrit sans les comparer un par un. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  mot mal écrit sans les comparer un par un. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **link that names a kind**, **of a kind** (un lien qui nomme un kind, d'un kind) — une propriété de lien avec un
   kind (`cepheus/to`) : ses valeurs sont des choses de ce kind. Une chose est d'un kind tant qu'elle a un fait d'une
   des propriétés du kind qu'une écriture a affirmé. [API](api.md#les-liens-qui-nomment-un-kind--les-foreign-keys)
@@ -775,9 +775,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [Cesia](cesia.md#les-rapports--avg-countx-values-quantile-variance-stddev-trunc)
 - **stem**, **stemmer** (la racine) — la racine commune qu'un stemmer donne aux formes d'un mot (« delayed »,
   « delays » : « delay »), pour qu'une recherche les trouve toutes ; Cepheus fait tourner les stemmers français et
-  anglais de Snowball (Porter 1980). [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  anglais de Snowball (Porter 1980). [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **stop word** — un mot trop courant pour qu'on cherche par lui (« the », « le ») : pas indexé, sa place comptée, pour
-  qu'une phrase garde ses trous. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  qu'une phrase garde ses trous. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **strict serializability** — serializable dans un ordre qui respecte le temps réel.
   [garanties](guarantees.md#g4-strict-serializability)
 - **strong component** (une composante fortement connexe) — un plus grand ensemble de choses qui s'atteignent toutes
@@ -804,7 +804,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   serveur force son term et son vote avant de répondre. [serveur](server.md#les-élections)
 - **tf**, **df**, **idf**, **dl** — le compte d'un mot dans un document (term frequency), les documents qui le tiennent
   (document frequency), son poids selon sa rareté ($\log(1 + (N - \mathit{df} + 0{,}5) / (\mathit{df} + 0{,}5))$),
-  la longueur du document en mots. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sbuild-search)
+  la longueur du document en mots. [internals](internals.md#la-recherche-plein-texte-analyze-postings-sread-sbuild-search--le-plugin-cepheus_search)
 - **thing** (une chose) — l'entité d'un fait : un numéro, à partir de 65 536.
   [concepts](concepts.md#les-faits--le-modèle-entityattributevalue)
 - **threat to validity** (une menace sur la validité) — une façon dont la preuve ou la mesure pourrait être fausse, à
