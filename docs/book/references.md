@@ -1,11 +1,9 @@
 # References
 
-The works Cepheus follows or measures itself against, and those behind what it does not build yet, by subject. Each
+The works Cepheus follows, and those behind what it does not build yet, by subject. Each
 entry gives the authors, the title, the venue and the year, a link (a DOI where there is one, else the publisher's or
 the authors' page), and what Cepheus took from it. Every entry was checked against the publisher's record or DBLP
-(authors in order, exact title, venue, volume and year); a work that could not be checked is not listed. The design
-documentation of other databases (PostgreSQL, SQLite, Oracle, Datomic, RocksDB, Neo4j, FoundationDB, CockroachDB) is
-cited on the [comparison](comparison.md) page.
+(authors in order, exact title, venue, volume and year); a work that could not be checked is not listed.
 
 ## Storage: log-structured merge-trees
 
@@ -166,7 +164,7 @@ cited on the [comparison](comparison.md) page.
   https://docs.kernel.org/admin-guide/cgroup-v2.html
   — A page of the page cache stays charged to the control group that brought it in; `POSIX_FADV_DONTNEED` gives it
   up. Why the measures larger than memory drop the files' pages before each side
-  ([benchmarks](benchmarks.md#compressed-runs-and-journal-2026-11-09-at-10-million-facts)).
+ .
 
 ## Indexes and compression
 
@@ -831,62 +829,6 @@ cited on the [comparison](comparison.md) page.
   https://llvm.org/docs/LibFuzzer.html
   — The fuzzer of `test/fuzz_crc32c.c` and `test/fuzz_tls.c`: inputs mutated toward new paths of the code, every
   one checked against the CRC computed bit by bit, or against what the other side of a TLS conversation wrote.
-
-## Method: solving and measuring
-
-- **[Pólya 1945]** G. Pólya. *How to Solve It: A New Aspect of Mathematical Method*. Princeton University Press, 1945.
-  https://press.princeton.edu/books/paperback/9780691164076/how-to-solve-it
-  — "Understanding the problem" first: the unknown, the data, the condition; the first step of the
-  [case of the seats](case-seats.md).
-- **\[Heilmeier]** G. H. Heilmeier. The Heilmeier Catechism, the questions DARPA asks of every proposed research
-  program. https://www.darpa.mil/about/heilmeier-catechism
-  — What are you trying to do, how is it done today, what is new, how will you know you succeeded: the frame of the
-  problem's statement.
-- **[Jain 1991]** R. Jain. *The Art of Computer Systems Performance Analysis: Techniques for Experimental Design,
-  Measurement, Simulation, and Modeling*. Wiley, 1991. ISBN 0-471-50336-3.
-  — An experiment states its workload, metric and factors before it runs; the baseline of the case.
-- **[Georges 2007]** A. Georges, D. Buytaert, L. Eeckhout. Statistically Rigorous Java Performance Evaluation.
-  *OOPSLA* 2007, 57–76. https://doi.org/10.1145/1297027.1297033
-  — Several runs and a confidence interval rather than one number or the best of N.
-- **[Kalibera 2013]** T. Kalibera, R. Jones. Rigorous Benchmarking in Reasonable Time. *ISMM* 2013, 63–74.
-  https://doi.org/10.1145/2464157.2464160
-  — How many runs a measure needs, and where the variation comes from.
-- **[Zeller 2002]** A. Zeller, R. Hildebrandt. Simplifying and Isolating Failure-Inducing Input. *IEEE Transactions on
-  Software Engineering* 28(2), 183–200, 2002. https://doi.org/10.1109/32.988498
-  — Delta debugging: shrink a failing case until every part of it is needed; the double sale shrunk to two buyers,
-  one seat and one view.
-- **[Mytkowicz 2009]** T. Mytkowicz, A. Diwan, M. Hauswirth, P. F. Sweeney. Producing Wrong Data Without Doing
-  Anything Obviously Wrong! *ASPLOS* 2009, 265–276. https://doi.org/10.1145/1508244.1508275
-  — Measurement bias from an innocent change of the set-up: the threats to validity of the case.
-
-## Benchmarking and statistics
-
-- **[Raasveldt 2018]** M. Raasveldt, P. Holanda, T. Gubner, H. Mühleisen. Fair Benchmarking Considered Difficult:
-  Common Pitfalls in Database Performance Testing. *DBTest* 2018, 1–6. https://doi.org/10.1145/3209950.3209955
-  — The fairness rules of the comparison: the same data, the same answers, each side set up as an expert would.
-- **[Hoefler 2015]** T. Hoefler, R. Belli. Scientific Benchmarking of Parallel Computing Systems: Twelve Ways to Tell
-  the Masses when Reporting Performance Results. *SC* 2015, article 73. https://doi.org/10.1145/2807591.2807644
-  — Medians with distribution-free confidence intervals, the number of runs stated.
-- **[Le Boudec 2010]** J.-Y. Le Boudec. Performance Evaluation of Computer and Communication Systems. EPFL Press, 2010.
-  https://leboudec.github.io/perfeval/
-  — Theorem 2.1: the confidence interval of a median from two order statistics, used by `bench/stats.ml`.
-- **[Tene 2015]** G. Tene. How NOT to Measure Latency. Talk, Strange Loop 2015, St. Louis.
-  https://www.youtube.com/watch?v=lJ8ydIuPFeU ; HdrHistogram, http://hdrhistogram.org/ ; wrk2,
-  https://github.com/giltene/wrk2
-  — Coordinated omission and open-loop loads; log-linear histograms of every latency (`Histogram`).
-- **[Little 1961]** J. D. C. Little. A Proof for the Queuing Formula: L = λW. *Operations Research* 9(3), 383–387,
-  1961. https://doi.org/10.1287/opre.9.3.383
-  — The throughput of group commit, $\lambda = N / W$.
-- **[Gray 1994]** J. Gray, P. Sundaresan, S. Englert, K. Baclawski, P. J. Weinberger. Quickly Generating
-  Billion-Record Synthetic Databases. *SIGMOD* 1994, 243–252. https://doi.org/10.1145/191839.191886
-  — Zipf-distributed keys for the traces of the cache study.
-- **[Cooper 2010]** B. F. Cooper, A. Silberstein, E. Tam, R. Ramakrishnan, R. Sears. Benchmarking Cloud Serving
-  Systems with YCSB. *SoCC* 2010, 143–154. https://doi.org/10.1145/1807128.1807152
-  — The Zipf exponent 0.99 of YCSB, used for the traces.
-- **[Mann 1947]** H. B. Mann, D. R. Whitney. On a Test of Whether one of Two Random Variables is Stochastically Larger
-  than the Other. *The Annals of Mathematical Statistics* 18(1), 50–60, 1947. https://doi.org/10.1214/aoms/1177730491
-  — The U test of two sides' rounds: does one side's time tend to be smaller, with no assumption on its distribution;
-  two-sided, by its normal approximation with the correction for ties.
 
 ## RDF and its syntaxes
 

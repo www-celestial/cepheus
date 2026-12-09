@@ -17,7 +17,7 @@ DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes
 DIR/snapshots/LO-HI.run.tmp       a merge being written (removed at open if a crash interrupted it)
 ```
 
-The journal is the truth: runs are caches that can always be rebuilt. Byte layouts: [formats](formats.md). Every file
+The journal is the truth: runs are caches that can always be rebuilt. Byte layouts. Every file
 is made 0600 and every folder 0700, whatever the process's umask: they hold the facts in the clear (`Disk.real`).
 
 ## Opening and recovery
@@ -211,12 +211,12 @@ every page checked; a larger one is read page by page as questions need it, each
 arrives. Pages in memory stay under 1.25 times the cache: a full collection runs after each quarter of the cache has
 been evicted, so that the evicted pages go back to the system. Measured at 10 M facts (one run of 245 MB, the one-level
 format of milestone 2; the levels' format holds the same rows): with the whole base in the cache, 278 MB resident after open; with a 32 MB cache under a 128 MB cap, 64 MB after open and a
-peak of 79 to 105 MB through Q1 to Q5 (benchmarks, Larger than memory). With format 7 the same base is a run of 54.4 MB
-and the process holds 66 MB after its open with the 1 GiB cache ([benchmarks](benchmarks.md#compressed-runs-and-journal-2026-11-09-at-10-million-facts)).
+peak of 79 to 105 MB through the questions of a test load. With format 7 the same base is a run of 54.4 MB
+and the process holds 66 MB after its open with the 1 GiB cache.
 
 Besides the runs: about 170 bytes for each change since the last merge. A merge starts in the background when the
 changes pass 200,000; it streams the new run into its file and needs only the cache, a few page buffers and 21 bytes a
-page of the new run (theory, section 8): with everything in the cache, the cache holds the runs a merge reads and the
+page of the new run: with everything in the cache, the cache holds the runs a merge reads and the
 one it writes, and the replaced ones leave it at the switch; a full merge (`snapshot`) holds the base twice for a
 while. Measured at 10 M facts: write runs at 256 clients with their merges peak at 762 MB [723, 1,300] (1,040 MB with
 the one level, 2,095 MB when merges were built in memory); with a 32 MB cache, a merge of the whole 245 MB base runs in
@@ -239,7 +239,7 @@ same passages peak at 1.19 GB for a million.
 
 ## Disk space and merges
 
-The runs are the levels of an LSM tree (theory, section 9): the delta is merged once it holds 200,000 changes, and
+The runs are the levels of an LSM tree: the delta is merged once it holds 200,000 changes, and
 level $l$ holds at most $200{,}000 \times 4^l$ rows (800,000, 3.2 M, 12.8 M, ...). A merge takes the delta and the newest runs
 down to the first level that can hold them all, writes one run there (about 5 bytes a fact), forces it, renames it,
 and then removes the runs it replaced, and any other run outside the chain. No run is kept aside: should the newest run
@@ -261,7 +261,7 @@ into groups below it (9.4 M additions encode to about 94 MB). Several large grou
 within the limit ([limits](limits.md#writes)). Its
 receipt lists every new thing; read `receipt.things` once into a table rather than calling `thing` for each (a walk of
 the list each time). A load leaves a few runs (at 10 M facts in two groups: the clients' run and the follows' run);
-questions that join across them read both (Q3 and Q4 about 40 % slower than on one run, benchmarks): after a load,
+questions that join across them read both (slower than on one run): after a load,
 `snapshot` puts the base in one run (1.3 to 6.5 s at 10 M facts).
 
 ## Disks
@@ -447,7 +447,7 @@ SQLite loads fastest: one process writes one file, and it checks nothing of the 
 the amounts and the dates stay texts). Cepheus reads the file twice, and the first pass, every row checked and every
 link found, takes 3.57 s [3.15, 6.37] of the invoices' time; the rest is the server writing ten large groups, which
 varied from 11.7 to 38.1 s on this disk (7.8 s in a quiet run of the same build the hour before), where the library
-writes the same facts in its own process, in two large groups, in 5.13 s ([benchmarks](benchmarks.md)): each group crosses the
+writes the same facts in its own process, in two large groups, in 5.13 s: each group crosses the
 socket, coded and decoded (one of 960,000 facts, 0.72 s through the server, 0.41 s in the process). PostgreSQL loses
 the invoices: its join and its foreign key check each row after the copy. An invoice whose e-mail no client has is
 dropped in silence by the join of PostgreSQL and SQLite; Cepheus refuses the file, naming the line, before it
@@ -483,11 +483,7 @@ own process: a database a server holds is busy. The mapping, the options, the li
 |---|---|---|
 | `dune build`, `dune test` | builds; runs the unit and property tests, the exhaustive enumeration, 200 seeds of the simulation, and every example of the documentation | [testing](testing.md) |
 | `tools/test.sh` | every test in the release build, the slow ones too: `CEPHEUS_TMP` (scratch directory), `SEEDS` (300), `KILLS` (20), `BANK_SECONDS` (2), `SEAT_KILLS` (20), `SERVER_SEEDS` (200), `SERVER_KILLS` (20) | [testing](testing.md) |
-| `tools/tlc.sh` | model-checks `spec/Journal.tla`, `spec/Merge.tla` and `spec/Seats.tla` with TLC, and checks that the naive sale breaks an invariant; `TLA2TOOLS` names `tla2tools.jar` | [testing](testing.md#model-checking) |
+| `tools/tlc.sh` | model-checks `spec/Journal.tla`, `spec/Merge.tla` and `spec/Seats.tla` with TLC, and checks that the naive sale breaks an invariant; `TLA2TOOLS` names `tla2tools.jar` | testing |
 | `cepheus` (`bin/main.exe`) | the server and its commands: `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert`, `db add/drop/list` | [server](server.md#commands) |
-| `sbench.exe` | the server's benchmarks: `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | [server](server.md#speed-beside-postgresql) |
-| `bench.exe` | the benchmarks: `load`, `read`, `write`, `merge`, `fsync`, `trace`, `cachesim`, `stats`, `cpu` | [benchmarks](benchmarks.md#commands) |
-| `bench/pg/pg.sh` | PostgreSQL's side: `init`, `start`, `load`, `read`, `write`, `stop` | [benchmarks](benchmarks.md#commands) |
-| `bench/sqlite/sqlite.sh` | SQLite's side: `load`, `read` | [benchmarks](benchmarks.md#commands) |
-| `bench/sqlite/seats.py`, `bench/pg/pg.sh seats` | SQLite's and PostgreSQL's sides of the sale of seats | [case](case-seats.md#speed-beside-the-giants) |
+| `sbench.exe` | the server's benchmarks: `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | server |
 | `bench/transfer.sh` | `cepheus import` and `export` beside PostgreSQL's `COPY` and SQLite's `.import` | [import and export](#memory-and-speed) |

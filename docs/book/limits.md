@@ -96,8 +96,8 @@ defaults, and the cache's size (`set_cache`).
 | the heap during a search build | a full collection when the major heap has grown 256 MiB past its size after the last one, checked after each chunk of analysis, every 1,024 terms of a copy and at the build's end; then malloc's free pages go back to the system | `Sbuild.tidy` |
 | a run read whole at open | when its pages fit in the cache | `Snapshot.check_and_build` |
 | a larger run's tables read at open | when their pages fit in the room the cache has left; read in the file's order, up to 64 file pages (1 MiB) a read, by up to 4 domains from 64 pages | `Snapshot.check_and_build` |
-| a merge | the cache, at most 2 page buffers for each of the 18 streams of the pass by property (11 measured), 25 bytes a page of the new run's layout, the block being coded, and the new run's text hash table (8 bytes a text) | [theory](theory.md#8-merges-written-to-a-file) |
-| a large group | the caller's list of operations (72 bytes an `Add` and its value: 883 MB for 9.4 M), 18 bytes a fact in the group's order and 16 by property (Bigarrays; 14 and 12 when the peak below was measured, before the things took 8 bytes), the radix sort's room for its largest property on each of 2 domains, and the receipt (a pair a new thing), the group's journal coding (21.6 MB at 9.4 M facts, built in memory, then written by pieces of 1 MiB): about 1.5 GB at the peak of a load of 10 M facts in two groups, of which 0.88 GB is the caller's list | measured ([benchmarks](benchmarks.md#the-load-in-parallel-and-without-copies-2026-11-08-at-10-million-facts)) |
+| a merge | the cache, at most 2 page buffers for each of the 18 streams of the pass by property (11 measured), 25 bytes a page of the new run's layout, the block being coded, and the new run's text hash table (8 bytes a text) | theory |
+| a large group | the caller's list of operations (72 bytes an `Add` and its value: 883 MB for 9.4 M), 18 bytes a fact in the group's order and 16 by property (Bigarrays; 14 and 12 when the peak below was measured, before the things took 8 bytes), the radix sort's room for its largest property on each of 2 domains, and the receipt (a pair a new thing), the group's journal coding (21.6 MB at 9.4 M facts, built in memory, then written by pieces of 1 MiB): about 1.5 GB at the peak of a load of 10 M facts in two groups, of which 0.88 GB is the caller's list | measured |
 | the delta | about 170 bytes a change, until the next merge | measured |
 | the runs | about 5.4 bytes a fact at 10 M facts (the bench's data), read through the cache; 17 bytes a page of a run's layout for the cache's tables | measured |
 | recovery | each segment through a window of 4 MiB; a frame longer than the window is checked by pieces and read whole only to replay its groups; a frame that does not check is read whole from its offset to the segment's end, to decide torn or damaged | `Journal.window`, `Journal.scan` |
@@ -143,7 +143,7 @@ defaults, and the cache's size (`set_cache`).
 | processes | one engine per database: an exclusive `lockf` lock on `DIR/lock`, kept until close or death; inside one process, a table of the held locks keyed by the lock file's device and inode, so every path to the directory is one database | `Disk.real.lock` |
 | `DIR/cepheus` | 37 bytes: 17 of magic, 16 of id, 4 of CRC | `Engine.read_meta` |
 | file descriptors | one for the journal's current segment, one for each run file a live view holds (closed when no view holds the run any longer and the garbage collector frees it) | `Snapshot.check_and_build` |
-| run files | 64-bit little-endian machines (the in-memory layout); the journal is portable | [formats](formats.md) |
+| run files | 64-bit little-endian machines (the in-memory layout); the journal is portable | formats |
 | durability | relies on `fsync` meaning durable, for files and for directories (Linux and its usual file systems) | [operations](operations.md#disks) |
 | OCaml | 5 (domains), with `unix` and `threads`, and its C compiler for `src/crc32c_stubs.c` and `src/clock_stubs.c` | `src/dune` |
 | domains a process | the runtime's cap, 128 in OCaml 5.5 (`OCAMLRUNPARAM=d=N` raises it, read when the program starts; Cepheus reads the same variable): Cepheus spawns at most the cap less 16 (left to the program's own domains); a domain it may do without (a merge, a change of the rules, the parts of a snapshot's reads, a helper of a question) is not spawned past it, and its work runs on a thread of the domain that asked, or on fewer domains. Each domain costs every minor collection a little (it stops them all): Cepheus keeps few | `Pool.cap`, `Pool.margin`, `Pool.try_spawn`, `Writers.background` |
@@ -255,11 +255,3 @@ defaults, and the cache's size (`set_cache`).
 | SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `sparql/plugin/sparql_http.ml` |
 | a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference | `Sparql_regex` |
 | SPARQL's engine | a plugin, `cepheus_sparql.cmxs`, carried inside the `cepheus` command as the reasoner's (above), loaded only by `cepheus sparql` and by a server with `[sparql]` (before its databases open: one that cannot load it does not start, saying why) | `Sparql_hook.load`, `Plugin.ensure` |
-
-## Measurement tools
-
-| what | value | where |
-|---|---|---|
-| `Histogram` | exact below 2 × 2^bits µs, then 2^bits buckets per power of two up to 2^34 µs: every percentile within 1/2^bits; 7 bits by default (1/128, 0.8 %; 3,584 counters), 5 for the server's times (1/32, 3.1 %; 960 counters) | `src/histogram.ml` |
-| the simulated disk's sector | 512 bytes, the unit of loss and of tearing | `Sim_disk.sector` |
-| benchmark runs | 21 (`RUNS`), median and its 95 % interval $[x(6), x(16)]$, coverage 97.3 % | `bench/stats.ml` |

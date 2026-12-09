@@ -250,8 +250,7 @@ surveillez-la comme le serveur. Copiez le dossier de chaque nuit sur une autre m
 jamais dans les données, et une sauvegarde d'un vault n'ouvre aucun fichier sans elle ([le vault](vault.md)). Rien ne
 retire les anciennes sauvegardes : retirez-les vous-même
 (`find /backup/cepheus -maxdepth 1 -name '20*' -mtime +30 -exec rm -r {} +` garde un mois). Le temps d'une
-sauvegarde et d'une restauration à 10 M de faits, à côté de `pg_basebackup` de PostgreSQL et de `.backup` de SQLite :
-[mesures](benchmarks.md#la-sauvegarde-et-la-restauration-2026-11-24-à-10-millions-de-faits).
+sauvegarde et d'une restauration à 10 M de faits, à côté de `pg_basebackup` de PostgreSQL et de `.backup` de SQLite.
 
 ### L'exercice de restauration
 
@@ -471,7 +470,7 @@ database.shop.write_samples: 571
 | `database.NAME.epoch` | l'epoch de la base (son époque : un numéro qui compte ses primaries) : 1, et un de plus à chaque promotion d'une replica ([ce que sert une replica](server.md#ce-que-sert-une-replica)) et à chaque restauration ([restaurer jusqu'à un groupe](#restaurer-jusquà-un-groupe--défaire-une-mauvaise-écriture)) | un changement que vous n'avez pas fait |
 | `slow_ms`, `latency_window_s` | `[log] slow_ms` de `cluster.toml` (0 : aucune ligne), et la fenêtre des percentiles ci-dessous : les 60 dernières secondes (six tranches de 10 s, l'actuelle et les cinq d'avant : entre 50 et 60 s de valeurs) | |
 | `cache.capacity_bytes`, `.resident_bytes` | la place du cache de pages (`[storage] cache`) et les pages qu'il tient en ce moment, toutes bases ensemble | `resident` à la place pendant que `misses` monte : le cache est trop petit pour ce que lisent les questions |
-| `cache.hits`, `cache.misses` | depuis le démarrage : les lectures d'une page en mémoire que la politique du cache a comptées (un hit, une page trouvée), et les pages lues sur le disque (un miss, chacune vérifiée par son CRC). Une page relue sans cesse pendant que la politique ne l'a pas regardée de nouveau compte une fois : la lecture d'une telle page est une lecture de tableau, comptée nulle part, donc `hits` n'est pas chaque lecture, et leur rapport est celui des lectures que la politique a vues ([le cache](theory.md)) | un rythme de `misses` qui croît alors que les questions restent les mêmes |
+| `cache.hits`, `cache.misses` | depuis le démarrage : les lectures d'une page en mémoire que la politique du cache a comptées (un hit, une page trouvée), et les pages lues sur le disque (un miss, chacune vérifiée par son CRC). Une page relue sans cesse pendant que la politique ne l'a pas regardée de nouveau compte une fois : la lecture d'une telle page est une lecture de tableau, comptée nulle part, donc `hits` n'est pas chaque lecture, et leur rapport est celui des lectures que la politique a vues | un rythme de `misses` qui croît alors que les questions restent les mêmes |
 | `disk.free_bytes`, `.size_bytes` | le système de fichiers du dossier des données : les octets libres pour l'utilisateur du serveur (le `f_bavail` de statvfs), et sa taille | sous les `runs_bytes` de la plus grande base plus un jour de journal : un merge complet tient ses runs en double pendant qu'il tourne ([espace disque](operations.md#lespace-disque-et-les-merges)) |
 | `database.NAME.journal_bytes`, `.runs_bytes` | les octets des segments de son journal et de ses runs, lus sur le disque à chaque status (un stat par fichier) | le journal grandit pour toujours ; les runs à peu près une fois les données |
 | `database.NAME.merges`, `.merge_us_sum`, `.merge_bytes` | depuis le démarrage : les merges installés, leur temps ensemble en microsecondes (celui d'un merge en arrière-plan, de son début à son rattrapage), et les octets des runs qu'ils ont écrits | un temps moyen par merge qui ne cesse de grandir à `merge_bytes` égal par merge : le disque |
@@ -573,61 +572,9 @@ Des alertes utiles : `rate(cepheus_database_questions_slow_total[5m]) > 0`, un
 sous le plus grand `cepheus_database_runs_bytes`, et `time() - node_textfile_mtime_seconds{file="cepheus.prom"}`
 au-dessus de quelques minutes (le cron s'est arrêté, ou le serveur ne répond pas).
 
-### Ce que coûte le chronométrage
-
-Chaque question et chaque écriture est chronométrée au serveur par deux lectures de l'horloge monotone
-(`clock_gettime` par le vDSO, la petite bibliothèque que le noyau place dans chaque processus pour lire l'heure sans
-appel système : 17 ns seule sur [la machine des benchmarks](benchmarks.md)) et une inscription dans trois cache lines
-(les blocs de 64 octets que le processeur lit d'un coup) des tranches de son domain (4 ns). Le début est la lecture que
-la connexion fait de toute façon après l'arrivée de ses octets, pour sa limite d'inactivité, et la fin donne à cette
-limite sa dernière requête : un programme qui attend chaque réponse ne fait pas lire l'horloge au serveur plus souvent
-qu'avant. Mesuré avec les compteurs du processeur (`perf_event_open`, espace utilisateur : les instructions du thread
-qui sert, les cycles de tout le serveur), deux serveurs lancés à la fois, chacun sur une base de 100 000 choses
-(échangées à chaque tour), leurs salves demandées dans l'ordre ABBA, 21 tours, les serveurs sur un cœur et le client
-sur un autre :
-
-| une question ponctuelle (une valeur unique) | instructions | cycles |
-|---|---|---|
-| une à la fois (chaque réponse attendue) | +215 par question, +0,85 % (25 220 avant, à chaque tour) | pas mesurable : ±15 % d'un tour à l'autre (le réveil du thread) |
-| 32 en vol | +86 par question (médiane), moyenne géométrique +0,9 % (95 % : de 0,1 à 1,75 %) | +4,1 % (95 % : de 2,5 à 5,7 %) |
-
-Avec 32 en vol, les questions lues ensemble ont besoin chacune d'une lecture de l'horloge à leur fin, au milieu de
-leurs lectures de la mémoire, que cette lecture attend (le vDSO ordonne sa lecture du TSC, le compteur de cycles du
-processeur) : environ 2,5 % des 4,1 % (le même serveur sans ses lectures d'horloge ni son inscription : +1,6 %,
-intervalle de -0,04 à 3,3 %). Un témoin au même code (une fonction ajoutée, jamais appelée) donne 1,0014 (de 0,987 à
-1,016) : le plancher de la méthode. Une écriture attend son fsync, environ 4 ms sur ce disque : son chronométrage s'y
-perd (B/A 0,96, intervalle de 0,94 à 1,17). `cepheus status` coûte un readdir et un stat par fichier de chaque base,
-un statvfs et une copie des tranches, sans tenir aucun verrou du serveur.
-
-### À côté des géants
-
-- **PostgreSQL** écrit dans son log une instruction qui a pris au moins `log_min_duration_statement` (« Causes the
-  duration of each completed statement to be logged if the statement ran for at least the specified amount of
-  time », désactivé par défaut), son texte avec ses valeurs, ce qui peut mettre des données personnelles dans le log ;
-  Cepheus écrit la forme, jamais les valeurs. `pg_stat_statements`, un module contrib chargé par
-  `shared_preload_libraries`, garde la forme de chaque instruction (ses constantes remplacées) avec ses appels, son
-  temps total et moyen, ses lignes et ses blocs : mieux que Cepheus, qui ne garde pas de table des formes, seulement
-  les lignes des lentes et un histogramme par base. Ses statistiques sont des vues SQL (`pg_stat_database`,
-  `pg_stat_bgwriter`...), lues par un exporter à part ; son `blks_hit` compte chaque lecture d'un buffer, là où
-  `cache.hits` de Cepheus compte celles de la politique. Son `auto_explain` écrit aussi le plan d'une instruction lente ;
-  Cepheus n'écrit aucun plan. Aucun des deux n'a de percentiles : pg_stat_statements a la moyenne, le minimum, le
-  maximum et l'écart type.
-- **Le coût du chronométrage lui-même** : PostgreSQL laisse `track_io_timing` désactivé par défaut (« as it will
-  repeatedly query the operating system for the current time, which may cause significant overhead on some
-  platforms ») et fournit `pg_test_timing` pour mesurer cette horloge ; `pg_stat_statements` lit l'horloge autour de
-  chaque instruction, comme Cepheus autour de chaque question.
-- **SQLite** n'a rien de cela : un programme chronomètre ses propres instructions (`sqlite3_trace_v2`,
-  `sqlite3_profile`).
-- **Datomic** Pro appelle une fonction de l'exploitant chaque minute avec ses métriques (`datomic.metricsCallback` :
-  pour chacune, comme le temps d'une transaction ou d'une lecture du stockage, son compte, sa somme, son minimum et son
-  maximum), et Datomic Cloud les envoie à CloudWatch ; pas de percentile non plus.
-- **Les exporters de Prometheus** pour PostgreSQL et MySQL sont d'autres processus qui se connectent avec un
-  utilisateur à eux ; `cepheus status --format prometheus` est cet exporter, avec le token admin, et aucun processus
-  qui tourne entre deux relevés.
-
 ## Les mises à jour
 
-1. Lisez ce que la nouvelle version change dans [les formats de fichiers](formats.md) et dans [le serveur](server.md),
+1. Lisez ce que la nouvelle version change dans les formats de fichiers et dans [le serveur](server.md),
    et faites l'[exercice de restauration](#lexercice-de-restauration) sur la sauvegarde la plus récente.
 2. Construisez-la, et installez-la par-dessus l'ancien binaire (le serveur qui tourne garde sa propre copie ouverte,
    avec les plugins qu'elle porte) : `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus`.
@@ -644,7 +591,7 @@ Ce qu'une nouvelle version peut faire à son premier démarrage, une seule fois 
 
 - **Des runs d'un format antérieur** sont mis de côté et leurs groupes rejoués depuis le journal, qui les tient tous :
   une ouverture plus lente (5,2 s pour 10 M faits depuis le format 7), et le premier merge écrit le nouveau format
-  ([runs](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)). Le format de run 9 (l'ordre des textes de
+ . Le format de run 9 (l'ordre des textes de
   `Prefix`) est venu de cette façon après le format 8 ; une version antérieure met à son tour de côté les runs de
   format 9 et rejoue le journal : revenir en arrière coûte une ouverture lente, et ne perd rien.
 
@@ -652,7 +599,7 @@ Ce qui ne va que dans un sens, de sorte que revenir à une version antérieure d
 à jour :
 
 - **Le format du journal.** Un journal de format 1 est converti au format 2 à la première ouverture, segment par
-  segment ([formats](formats.md#un-groupe)) ; une version qui ne lit que le format 1 ne peut plus le lire ensuite.
+  segment ; une version qui ne lit que le format 1 ne peut plus le lire ensuite.
 - **Le commit buffer.** Les versions d'avant lui ne lisent pas `DATA/server.wal.1` et `.2`. Ne revenez en arrière
   qu'après un arrêt propre, qui les supprime ; après un crash, démarrez d'abord cette version une fois et arrêtez-la
   ([une base d'un serveur](operations.md#une-base-dun-serveur)). Fait ici : la version antérieure, démarrée après un
@@ -671,7 +618,7 @@ Une base donne ses numéros de chose à partir de 65 536, et jamais deux fois le
 (2 147 483 647), elle est **étroite** : ses fichiers sont ceux que lit toute version. Le groupe qui crée un numéro
 plus grand la rend **large**, une fois pour toutes : son fichier meta `DIR/cepheus` passe au format 2 (forcé avant la
 frame de ce groupe), et ses runs sont écrits au format 12 à partir du merge suivant, leurs rank tables gardées par
-morceaux des numéros qui tiennent une chose ([formats](formats.md#dircepheus)). Une base large crée des numéros
+morceaux des numéros qui tiennent une chose. Une base large crée des numéros
 jusqu'à $2^{46} - 1$ ; un groupe au-delà est refusé ([limites](limits.md#choses-propriétés-valeurs)). Rien ne change
 pour un programme : les numéros sont des `int` OCaml, des entiers de 64 bits en JSON et sur le réseau, comme le rowid
 de SQLite et les ids d'entité de Datomic font 64 bits.

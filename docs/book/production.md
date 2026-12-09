@@ -227,7 +227,7 @@ disk does not survive the disk. And keep a copy of `/etc/cepheus/vault.key` apar
 by it, it is never in the data, and a backup of a vault opens no file without it ([the vault](vault.md)). Nothing
 removes old backups: remove them yourself (`find /backup/cepheus -maxdepth 1 -name '20*' -mtime +30 -exec rm -r {} +`
 keeps a month). How long a backup and a restore take at 10 M facts, beside PostgreSQL's `pg_basebackup` and
-SQLite's `.backup`: [benchmarks](benchmarks.md#backup-and-restore-2026-11-24-at-10-million-facts).
+SQLite's `.backup`.
 
 ### The restore drill
 
@@ -439,7 +439,7 @@ database.shop.write_samples: 571
 | `database.NAME.epoch` | the database's epoch: 1, and one more at each promotion of a replica ([what a replica serves](server.md#what-a-replica-serves)) and at each restore ([restoring to a group](#restoring-to-a-group-undoing-a-bad-write)) | a change you did not make |
 | `slow_ms`, `latency_window_s` | `[log] slow_ms` of `cluster.toml` (0: no line), and the window of the percentiles below: the last 60 s (six slices of 10 s, the current one and the five before it: between 50 and 60 s of values) | |
 | `cache.capacity_bytes`, `.resident_bytes` | the page cache's room (`[storage] cache`) and the pages it holds now, every database's together | `resident` at the room while `misses` rise: the cache is too small for what the questions read |
-| `cache.hits`, `cache.misses` | since the start: reads of a page in memory that the cache's policy counted, and pages read from the disk (each checked by its CRC). A page read again and again while the policy has not looked at it again counts once: a read of such a page is one array read, counted nowhere, so `hits` is not every read, and their ratio is that of the reads the policy saw ([the cache](theory.md)) | a rate of `misses` that grows while the questions stay the same |
+| `cache.hits`, `cache.misses` | since the start: reads of a page in memory that the cache's policy counted, and pages read from the disk (each checked by its CRC). A page read again and again while the policy has not looked at it again counts once: a read of such a page is one array read, counted nowhere, so `hits` is not every read, and their ratio is that of the reads the policy saw | a rate of `misses` that grows while the questions stay the same |
 | `disk.free_bytes`, `.size_bytes` | the file system of the data folder: the bytes free for the server's user (statvfs's `f_bavail`), and its size | under the largest database's `runs_bytes` plus a day of journal: a full merge holds its runs twice while it runs ([disk space](operations.md#disk-space-and-merges)) |
 | `database.NAME.journal_bytes`, `.runs_bytes` | the bytes of its journal's segments and of its runs, read from the disk at each status (a stat a file) | the journal grows for ever; the runs about once the data |
 | `database.NAME.merges`, `.merge_us_sum`, `.merge_bytes` | since the start: merges installed, their time together in microseconds (a background merge's from its start to its catch-up), and the bytes of the runs they wrote | a mean time a merge that keeps growing at the same `merge_bytes` a merge: the disk |
@@ -534,56 +534,9 @@ Alerts worth having: `rate(cepheus_database_questions_slow_total[5m]) > 0`, a
 largest `cepheus_database_runs_bytes`, and `time() - node_textfile_mtime_seconds{file="cepheus.prom"}` above a few
 minutes (the cron stopped, or the server does not answer).
 
-### What timing costs
-
-Each question and write is timed at the server by two reads of the monotonic clock (`clock_gettime` through the
-vDSO, 17 ns alone on the [benchmarks' machine](benchmarks.md)) and a record into three cache lines of its domain's
-slices (4 ns). The start is the read the connection makes anyway after its bytes come, for its idle limit, and the
-end gives the idle limit its last request, so a program that waits for each answer makes the server read the clock
-no more often than before. Measured with the processor's counters (`perf_event_open`, user space: the serving
-thread's instructions, the whole server's cycles), two servers up at once, each on a database of 100,000 things
-(swapped at each round), their bursts asked in ABBA order, 21 rounds, the servers on one core and the client on
-another:
-
-| a point question (a unique value) | instructions | cycles |
-|---|---|---|
-| one in flight (each answer awaited) | +215 a question, +0.85 % (25,220 before, every round) | not measurable: ±15 % from round to round (the thread's wake-up) |
-| 32 in flight | +86 a question (median), geometric mean +0.9 % (95 %: 0.1 to 1.75 %) | +4.1 % (95 %: 2.5 to 5.7 %) |
-
-With 32 in flight, questions read together need a read of the clock each at their end, amid their reads of memory,
-which that read waits for (the vDSO orders its read of the TSC): about 2.5 % of the 4.1 % (the same server without
-its clock reads and record: +1.6 %, interval -0.04 to 3.3 %). A same-code control (one function added, never run)
-gives 1.0014 (0.987 to 1.016): the floor of the method. A write waits for its fsync, about 4 ms on this disk: its
-time is lost in it (B/A 0.96, interval 0.94 to 1.17). `cepheus status` costs a readdir and a stat a file of each
-database, a statvfs and a copy of the slices, with no lock of the server held.
-
-### Beside the giants
-
-- **PostgreSQL** logs a statement that took at least `log_min_duration_statement` ("Causes the duration of each
-  completed statement to be logged if the statement ran for at least the specified amount of time", off by default),
-  its text with its values, which may put personal data in the log; Cepheus writes the shape, never the values.
-  `pg_stat_statements`, a contrib module loaded by `shared_preload_libraries`, keeps every statement's shape (its
-  constants replaced) with its calls, total and mean time, rows and blocks: better than Cepheus, which keeps no
-  table of shapes, only the slow ones' lines and a histogram a database. Its statistics are SQL views
-  (`pg_stat_database`, `pg_stat_bgwriter`...), read by an exporter of its own; its `blks_hit` counts every read of a
-  buffer, where Cepheus's `cache.hits` counts the policy's. Its `auto_explain` logs a slow statement's plan too;
-  Cepheus logs no plan. Neither has percentiles: pg_stat_statements has the mean, the minimum, the maximum and the
-  standard deviation.
-- **Timing's own cost**: PostgreSQL leaves `track_io_timing` off by default "as it will repeatedly query the operating
-  system for the current time, which may cause significant overhead on some platforms", and ships `pg_test_timing`
-  to measure that clock; `pg_stat_statements` reads the clock around every statement, as Cepheus does around every
-  question.
-- **SQLite** has none of this: a program times its own statements (`sqlite3_trace_v2`, `sqlite3_profile`).
-- **Datomic** Pro calls a function of the operator's every minute with its metrics (`datomic.metricsCallback`: for
-  each, such as a transaction's or a storage read's time, its count, sum, minimum and maximum), and Datomic Cloud
-  sends them to CloudWatch; no percentile either.
-- **Prometheus's exporters** for PostgreSQL and MySQL are other processes that connect with a user of their own;
-  `cepheus status --format prometheus` is that exporter, with the admin token, and no process that runs between two
-  polls.
-
 ## Upgrades
 
-1. Read what the new version changes in [the file formats](formats.md) and [the server](server.md), and run the
+1. Read what the new version changes in the file formats and [the server](server.md), and run the
    [restore drill](#the-restore-drill) on the newest backup.
 2. Build it, and install it over the old binary (the running server keeps its own copy open, the plugins it carries
    with it): `sudo install -m 755 _build/default/bin/main.exe /usr/local/bin/cepheus`.
@@ -599,14 +552,14 @@ What a new version may do at its first start, once:
 
 - **Runs of an earlier format** are set aside and their groups replayed from the journal, which holds them all: a
   slower open (5.2 s for 10 M facts from format 7), and the first merge writes the new format
-  ([runs](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)). Run format 9 (the text order of `Prefix`) came
+ . Run format 9 (the text order of `Prefix`) came
   this way after format 8; an earlier version sets runs of format 9 aside in turn and replays the journal: going back
   costs one slow open, and loses nothing.
 
 What goes one way only, so that going back to an earlier version needs a backup taken before the upgrade:
 
 - **The journal's format.** A journal of format 1 is converted to format 2 at the first open, segment by segment
-  ([formats](formats.md#a-group)); a version that reads only format 1 cannot read it afterwards.
+ ; a version that reads only format 1 cannot read it afterwards.
 - **The commit buffer.** Versions before it do not read `DATA/server.wal.1` and `.2`. Go back only after a clean stop,
   which removes them; after a crash, start this version once and stop it first
   ([a database of a server](operations.md#a-database-of-a-server)). Done here: the earlier version, started after a
@@ -625,7 +578,7 @@ A database gives its thing numbers from 65,536 up, and never twice. Until $2^{31
 **narrow**: its files are those every version reads. The group that makes a larger number makes it **wide**, once
 and for good: its meta file `DIR/cepheus` goes to format 2 (forced before that group's frame), and its runs are
 written in format 12 from the next merge on, their rank tables kept in chunks of the numbers that hold a thing
-([formats](formats.md#dircepheus)). A wide database makes numbers up to $2^{46} - 1$; a group past that is refused
+. A wide database makes numbers up to $2^{46} - 1$; a group past that is refused
 ([limits](limits.md#things-properties-values)). Nothing changes for a program: the numbers are OCaml `int`s, 64-bit
 integers in JSON and on the wire, as SQLite's rowid and Datomic's entity ids are 64 bits.
 

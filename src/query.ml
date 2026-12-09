@@ -3,7 +3,7 @@
    the pattern that offers the fewest candidates (exact counts, read from the indexes for the bindings so far) gives
    them, and every other pattern on that variable keeps or drops each one with an index lookup. The work stays within
    the AGM bound of the question (Atserias, Grohe, Marx 2008) up to the cost of a lookup; on a chain of patterns it
-   is the plain nested index lookup. Each binding comes out once (G11; proof in docs/book/theory.md). *)
+   is the plain nested index lookup. Each binding comes out once (G11; proof in docs/book/theory.md in git history). *)
 
 (* min and max of ints: Stdlib's are polymorphic, a call to the C comparison each time *)
 let[@inline] min (a : int) b = if a <= b then a else b
@@ -212,7 +212,7 @@ let intervals nvars ranges =
    where it costs 1 and multiplies nothing; a variable whose only pattern gives it as the one value of a thing's
    one-valued property, of 2 or more values in all (an invoice's status, its total), comes right after that thing: it
    multiplies nothing then (1 candidate); exact when the thing's count does not depend on it, within a factor 2
-   otherwise (docs/book/theory.md, section 4). So a star of fields (a row's columns) is a program of one variable.
+   otherwise (docs/book/theory.md in git history, section 4). So a star of fields (a row's columns) is a program of one variable.
    The program runs over the others, at most [dp_max] of them ([dp_max] 2^([dp_max] - 1) steps); beyond, the
    variable of fewest candidates next (greedy). The counts are read once a question, at most one entry a pair of variables however many
    patterns the question has. *)

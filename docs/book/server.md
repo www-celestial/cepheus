@@ -4,8 +4,7 @@ Cepheus runs as a server, as PostgreSQL does: one process on a machine holds its
 it. This page is the whole of it: what the server is and why it is built this way, how to run it (`cluster.toml`,
 tokens, the commands, start, stop, crash), one fsync for the writes of all its databases (the commit buffer), the
 wire protocol byte by byte, reads in a program's own memory on the
-server's machine, security, the three guarantees the server adds (G14, G15 and G16), and its speed beside
-PostgreSQL 18.6, server against server, on one machine.
+server's machine, security, and the three guarantees the server adds (G14, G15 and G16).
 
 Terms are explained at their first use and in the [glossary](glossary.md). The engine inside the server is the one
 the other pages describe ([architecture](architecture.md)); its guarantees G1 to G13 hold through the server
@@ -46,7 +45,7 @@ lock, which a system call releases, and decoding, reading the indexes and coding
 **domain** is an OCaml unit of parallelism with its own runtime lock and minor heap, mapped to a system thread. The
 server spreads its connections over k I/O domains (round robin), so k requests run at once on k cores; within a
 domain, a **thread a connection** blocks in its read and needs no event loop. Reads take no lock between them: a view
-is a persistent value ([concepts](concepts.md#views)). The measured effect is in [the benchmarks](#speed-beside-postgresql).
+is a persistent value ([concepts](concepts.md#views)).
 
 ## Running a server
 
@@ -103,8 +102,7 @@ name = "stock"
   which is closed without a word (a connection that has shown its token is never taken: peers that connect and send
   nothing cannot keep programs out); when every connection has shown one, the new one is closed at once: over the
   Unix socket after an error frame `too_many_connections`, over TCP without a word and before its TLS handshake, so that a refused connection costs the
-  server no handshake (its key exchange and signature: a whole new TLS connection costs 2.6 ms, both sides,
-  [measured below](#speed-beside-postgresql)). The log says how many were refused, at most once a second. The
+  server no handshake. The log says how many were refused, at most once a second. The
   default, 512, leaves room under systemd's default limit of 1,024 descriptors a service (`LimitNOFILE`), which the
   databases' files share (a journal segment, a run file a level); raise both together. A server out of descriptors
   says so in its log and keeps accepting once some close (`accept` fails with `EMFILE`; the connection waits in the
@@ -191,6 +189,19 @@ cepheus token add NAME --database DB=read|write|read:KIND,...;add:KIND,... ... [
                                          to tokens.toml
 cepheus token list --config FILE         names and rights (never the tokens)
 cepheus token remove NAME --config FILE  removed: its connections are refused at their next request
+cepheus cluster init --config FILE       the running single server grows into a Raft cluster of one: it stops
+                                         cleanly and starts again as its leader; an admin token in CEPHEUS_TOKEN
+                                         ([members changed while it runs](#members-changed-while-it-runs))
+cepheus cluster join --config FILE       this server, stopped, with no database of its own, waits to join a Raft
+                                         cluster from its next start
+cepheus cluster add HOST:PORT [--wait S] --config FILE
+                                         the server at that peer address (made ready by cluster join) joins as a
+                                         learner, then becomes a voter once it caught up; waits for it S seconds at
+                                         most (3600 by default, 0: not); an admin token
+cepheus cluster remove NAME --config FILE
+                                         member NAME leaves the cluster, the leader too (it hands its leadership
+                                         over); an admin token
+cepheus cluster status --config FILE     the members, their roles and addresses, the change under way; an admin token
 cepheus replicate PEER --config FILE     this server, stopped, becomes a replica of PEER at its next start
                                          (DATA/cepheus.role; [a replica](#a-replica))
 cepheus promote [--force] --config FILE  the running replica becomes a primary; an admin token in CEPHEUS_TOKEN;
@@ -375,12 +386,10 @@ NAME [force]` and `db list`; `Client.add_database`, `Client.drop_database` and `
 that returns once the disk holds what was written to a file: from 3 ms on this machine's SSD). Within one database the
 writes that arrive while an fsync runs share the next one (group commit, [architecture](architecture.md#the-journal-a-write-ahead-log)).
 Across databases they did not while each database forced its own journal: 64 databases written at once made 64
-fsyncs of 64 files, and a write waited 24.1 ms at the median against 3.07 ms with one database written (`sbench.exe
-mwrite`, $n = 5$, before the buffer). PostgreSQL's databases share one **WAL** (write-ahead log: the file where every
+fsyncs of 64 files, and each write waited for many of them. PostgreSQL's databases share one **WAL** (write-ahead log: the file where every
 change is made durable before it counts), so the commits of all of them group.
 
-**What it does.** The server keeps one log of its own, the **commit buffer** (`DATA/server.wal.1` and `.2`,
-`src/wal.ml`; byte layout in [formats](formats.md#the-servers-files)):
+**What it does.** The server keeps one log of its own, the **commit buffer**:
 
 ```text
 database d1: frame -> d1's journal (written, no fsync) --+
@@ -426,55 +435,6 @@ above. A database opened by a server is refused by a program's own process after
 started on it once: [operations](operations.md#a-database-of-a-server), where going back to an earlier version is
 explained too.
 
-**What it gains and costs** (2026-11-12, the machine of the other benchmarks, release builds; `sbench.exe mwrite`: a
-server of 64 empty databases started on a fresh copy of them, D databases written at once for 5 s, W writers each;
-this version against main 1b12c35, the one before the buffer, alternated in each round, each run under the
-benchmarks' lock and on a quiet machine; $n = 7$ rounds; medians, the ratio with / before within each round, and
-intervals between the smallest and the largest value, 98.4 %):
-
-| written | groups a second, before / with | ratio by round | wait at the median, before / with |
-|---|---|---|---|
-| 64 databases, 1 writer each | 2,637 / 5,870 | 2.20 [1.70, 3.82], higher in 7 rounds of 7 | 22.5 / 8.0 ms |
-| 16 databases, 1 writer each | 1,423 / 1,498 | 0.98 [0.88, 1.46] | 9.98 / 6.75 ms (lower in 7 of 7); p99 27.0 / 35.6 ms |
-| 1 database, 1 writer | 308 / 263 | 0.86 [0.66, 1.21] | 2.86 / 2.99 ms |
-| 1 database, 16 writers | 2,447 / 2,083 | 0.88 [0.27, 1.08] | 5.73 / 6.01 ms |
-
-- At 64 databases one fsync confirms the frames of many: 2.2 times the writes, a write waiting a third as long.
-- At 16, the median wait falls by a third, but the writes a second do not rise: the slowest writes wait longer (p99
-  27.0 / 35.6 ms), and the ratio's interval holds 1. A round then holds 8 frames on average (`cepheus status` after
-  2 s: 441 rounds, 3,526 frames, 1 frame alone). These 16 databases ran right after the 64: the measure below,
-  in the other order, finds 1.55 times the writes.
-- A database written alone has its frames forced in its own journal (the rule above; `cepheus status`: no round).
-  The first version of the buffer, without that rule, made one database's 16 writers 18 % slower (2,240 / 1,843
-  groups a second, the median wait higher in 7 rounds of 7); with it, the difference is within the noise (each
-  ratio's interval holds 1), and so on one database of 1 M facts (`sbench.exe write`, $n = 5$, intervals of 93.8 %): one client 305 / 287 groups a
-  second (ratio 0.95 [0.83, 1.28]), 16 clients 2,296 / 2,145 (0.94 [0.56, 1.43]). The median wait is 4 to 7 % higher
-  in each of these four measures, though: a small cost may remain that these rounds cannot tell from the noise.
-- A start after a clean stop (64 databases, $n = 7$): 215 / 199 ms (ratio 1.10 [0.23, 1.62]). The first start of
-  this version on databases made before it writes a `shared` marker in each, with an fsync of its directory: at 64
-  databases 849 / 1,250 ms, once.
-
-**Measured again** with the chunked loads and the open's reads in the file's order (537d03a against main 1b12c35,
-the same method), the cases in the other order: one database first, then 16, then 64, so that no case starts while
-the disk still writes back what a run of 64 databases left. $n = 8$ rounds (21 were planned; a power loss cut the
-9th, and only whole rounds are kept), intervals between the smallest and the largest value, 99.2 %:
-
-| written | groups a second, before / with | ratio by round | wait at the median, before / with |
-|---|---|---|---|
-| 1 database, 1 writer | 261 / 277 | 1.10 [0.59, 1.73], higher in 5 rounds of 8 | 3.17 / 2.94 ms |
-| 1 database, 16 writers | 2,283 / 2,374 | 1.03 [0.80, 1.22], higher in 5 of 8 | 5.94 / 5.76 ms |
-| 16 databases, 1 writer each | 1,284 / 2,049 | 1.55 [1.17, 2.10], higher in 8 of 8 | 10.4 / 6.48 ms (lower in 8 of 8); p99 29.7 / 23.9 ms |
-| 64 databases, 1 writer each | 2,841 / 6,356 | 2.25 [1.64, 4.17], higher in 8 of 8 | 21.9 / 7.56 ms; p99 47.0 / 29.6 ms |
-
-- The order makes the difference at 16 databases. The buffer writes each frame twice: once in the buffer, forced to
-  the disk, and once in its database's journal, left in the system's memory until the system writes it out (these
-  pages in memory not yet on the disk are the dirty pages, `Dirty` in `/proc/meminfo`). After a run of 64 databases
-  the next run starts with 3.4 to 10.3 MB of dirty pages, against 0.3 to 0.9 MB before the buffer, and the file
-  system writes them out during that run (a btrfs commit of 814 ms fell in one). Run first, 16 databases get 1.55
-  times the writes and a lower p99, in 8 rounds of 8 (sign test: p = 0.008).
-- A database written alone: no cost in either order (16 writers right after 64 databases, $n = 7$: ratio 0.97
-  [0.82, 1.19]; first, above: 1.10 and 1.03). A cost smaller than the noise of these rounds is not ruled out.
-
 **Tested by** `test/wal_sim.ml` (three databases sharing one buffer whose files alternate after 300 to 3,300 bytes:
 writes, rounds, cleanings, merges, large groups and long frames, process deaths, power losses, crashes inside any disk
 call, recovery's too, failed fsyncs of the buffer and of the journals, a version without the buffer opening a
@@ -482,7 +442,7 @@ database after a crash; after every recovery each database holds every confirmed
 in order; `BUFFER_SEEDS`, 300 in `tools/test.sh`), `test/exhaustive.ml` part 6 (every crash point of a fixed run of two
 databases, every fsync of it failing in turn, with a reopen in the same boot), and `test/server_crash.ml` (a real
 server of two databases, killed 20 times under writing clients: every receipt's write is there, once).
-**Model-checked**: `spec/CommitBuffer.tla` ([testing](testing.md#model-checking)).
+**Model-checked**: `spec/CommitBuffer.tla`.
 
 ## The protocol
 
@@ -502,7 +462,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
   server allocate it. Before Hello the limit is 4 KiB: a peer that has shown no token holds 64 KiB of the server's
   memory at most. A count inside a body (of facts, of rows, of operations) larger than the bytes that remain is
   refused before anything is allocated.
-- **Values** are coded as in the journal ([formats](formats.md)): a tag byte (0 int, 1 float, 2 false, 3 true, 4 text,
+- **Values** are coded as in the journal: a tag byte (0 int, 1 float, 2 false, 3 true, 4 text,
   5 date, 6 money, 7 link), then a zigzag varint, 8 bytes of a float, or a length and the bytes of a text. A
   **varint** is an integer in 7-bit groups, low first, the high bit of each byte saying "more" (LEB128); **zigzag**
   maps 0, -1, 1, -2... to 0, 1, 2, 3... so small negatives stay short. One coding of values everywhere: journal, wire,
@@ -631,16 +591,6 @@ On a follow stream the server pushes (request id 0):
   by frame: the next frame is coded once the socket took the previous one (its answer's index words are gathered
   first, 8 bytes a value, so a very large answer costs its words in the server's memory until it is sent).
 
-### Beside the protocols of the giants (by their documentation)
-
-| | framing | many requests in flight | replies | pushes | errors | flow control |
-|---|---|---|---|---|---|---|
-| PostgreSQL (protocol 3.0; 3.2 since 18) | "The first byte of a message identifies the message type, and the next four bytes specify the length of the rest of the message" | pipelining with the extended protocol (Parse, Bind, Execute, Sync) | in order | `LISTEN`/`NOTIFY` | `ErrorResponse`; in a pipeline "the backend will skip command messages until it finds Sync" | TCP |
-| Redis RESP2/RESP3 | "The first byte in an RESP-serialized payload always identifies its type"; CRLF-terminated parts, length-prefixed bulk strings | pipelining | in order | RESP3 push type | error type `-` | TCP; slow clients closed |
-| etcd | gRPC ("All etcd APIs are defined in gRPC services") | many calls | each call its own | Watch streams | gRPC status | gRPC's; requests at most 1.5 MiB by default |
-| FoundationDB | the client library is the protocol: programs call its C library (futures) | futures | per future | watches (10,000 a connection by default) | error codes | the library's |
-| Cepheus | length, id, kind, flags; the journal's coding of values | up to the limit Welcome states | **by id, out of order** | `Watch`: a question's answer, then its exact changes, on the Watch's id | `{code, message}` values | TCP, and the server stops reading at the limit; a watch whose connection holds 8 MiB unsent ends `lagging` |
-
 ### Live questions (Watch)
 
 A `Watch` keeps a question answered. Its pushes come on the Watch's id, kind 11, each a message:
@@ -687,37 +637,6 @@ same   = 2 | group                                                 nothing the q
   model-checked in `spec/Watch.tla` (no gap, no repeat, the rows never older than the last message: 1,015,657 states;
   without the touch test or the ring's bound, TLC finds a counterexample).
 
-### What a watch costs
-
-Measured on the machine of the other benchmarks (4 cores, 8 threads, SATA SSD, Linux), release builds, the database of
-1 M facts (`bench.exe load`), each side of a comparison on a server started from the same copy of it, every run under
-the lock that keeps the machine's other benchmarks out; medians with their distribution-free 95 % interval.
-`sbench.exe`'s commands `wlat`, `stall`, `write ... W` and `livecpu`.
-
-| | measured | beside |
-|---|---|---|
-| a change after its write's receipt, at the server, over its Unix socket ($n = 7$, 200 writes each) | p50 16.0 µs [11.0, 26.9], p99 68 | PostgreSQL `NOTIFY` with a Go server, from the commit to the screen, its WebSocket included: 137 µs [128, 148] (measured on the same machine on 2026-11-11 with PostgreSQL 18.6 and Go 1.26.3, a harness outside this repository) |
-| the same, in the program's follower on the server's machine | p50 −6.9 µs [−14.8, −1.0]: before the receipt; p99 19.8 | |
-| the write itself (its fsync) | p50 3,409 µs [2,970, 5,879] | PostgreSQL's insert with its fsync: 3,317 µs [3,122, 3,438] (the same harness) |
-| 100 watches, each on a connection read by a thread, one writer of 20-invoice groups for 10 s, without / with a connection that watches and never reads ($n = 7$) | delivered 100 % / 100 %; after the receipt p50 1,314 µs [1,259, 1,348] / 1,341 [1,186, 1,582], p99 4,880 [3,862, 7,126] / 5,747 [4,852, 96,319]; the server's peak memory 111 / 107 MB | the same harness, a stalled screen among 100: Node `ws` and Go `gorilla` 100 % (p99 113 ms and 4.3 ms); a hub of one fiber that waits on each socket, 50.6 % |
-| the hub alone (`livecpu`, in one process, $n = 5$): S screens, each watching the unpaid invoices of its client, and a dashboard (the unpaid sum and count), then 20,000 random groups (new invoices, payments, changed totals) | a group, the dashboard included, at 100 / 1,000 / 10,000 screens: p50 16.0 µs [16.0, 21.0] / 13.1 [12.2, 19.1] / 12.2 [12.2, 12.9], mean 17.2 / 14.6 / 14.5; every screen and the dashboard equal to `Find`'s at the end | asking again instead: the dashboard's sum 10.0 ms [9.7, 11.6] a group at 10,000 screens; the screen a group touches 8.1 µs |
-| 16 writers for 5 s without / with 100 watches of what they write, the watches read by another process ($n = 7$) | 1,844 groups a second [568, 2,058] / 1,598 [977, 1,981]; the ratio within each round 1.20 [0.29, 2.09] | PostgreSQL, 16 writers with a trigger's `NOTIFY`: 8.6 times fewer inserts [6.1, 22.2] (its committers queue on `NOTIFY`'s lock, `async.c`) |
-
-- A change leaves about 16 µs after its write's receipt, which itself leaves about 5 µs after the group is durable
-  (half the empty round trip): about 20 µs after durable at the server, a few µs in the follower, which computes it
-  during the fsync. The design's bound was 50 µs after durable.
-- A group's changes cost the hub about the same for 100 or 10,000 watches (one evaluation a question's template, its
-  rows routed by the client's value), and 12 µs at 10,000 against 10 ms to ask the dashboard again: the design's bound
-  was 20 µs a group at 10,000 screens. Asking again only the screen a group touches costs about as much as the
-  difference (8.1 µs); the difference wins on aggregates, and it knows which screens changed without asking any.
-- A connection that never reads costs the others nothing measurable, and its unsent messages stop at 8 MiB (its watch
-  then ends `lagging`); its intervals' upper ends are the disk's noise (one round of each side had a slow fsync).
-- What the 100 watches cost the 16 writers is not measurable here (the ratio's interval holds 1): the writer and the
-  syncer hand each frame to a queue. PostgreSQL's `NOTIFY` serializes its committers.
-- Where PostgreSQL + Go win: their fan-out to many screens uses every core (at 1,000 screens 2,822 µs from the commit to
-  a screen, the median, its WebSocket included, against 3,756 µs to a fiber of one Cesia program before any WebSocket,
-  [Cesia](cesia.md#what-it-costs)).
-
 ### Errors
 
 Every reply is a value or an error `{code, message}`. The engine's codes: `conflict`, `invalid`, `unique`, `damaged`,
@@ -762,7 +681,7 @@ be applied twice (two clients made by one signup). Sessions remove the doubt.
   server's state machine maintains a session for each client ... latest serial number processed ... along with the
   associated response"), with the floor so that many writes of a session may be in flight.
 - Each group the server writes carries its **origin**: the token's name, the session, the serial and the floor, in the
-  group's `why` before the program's own text (`"\000cph1\000"`, three varints, the name; [formats](formats.md)). So
+  group's `why` before the program's own text. So
   the history says which program wrote each group, and the journal is the truth of the table.
 - The table is saved to `DATA/NAME/sessions` every second while writes come and at stop (written beside, forced,
   renamed). At start: the checkpoint, then the journal after its group (`Journal.read_after`). A checkpoint that does
@@ -795,7 +714,7 @@ acknowledged missing); `server_unit` (the table: in flight, done, floors, the ch
 ## Local reads (G15)
 
 A program on the server's machine can read a database in its own memory, with no round trip: a **local read**. It
-costs 0.22 µs where a read through the Unix socket costs 10.2 µs and one of PostgreSQL's 25.5 µs, and it sees
+costs 0.22 µs where a read through the Unix socket costs 10.2 µs, and it sees
 every write confirmed before it started, exactly as a read at the server does (G15). The program's code is the
 same: the OCaml client follows a database it opens over the Unix socket by itself, and reads through the server
 when it cannot (over TCP, or while its follower is being made again).
@@ -927,92 +846,13 @@ length). A reader on another machine has no shared page: its local reads would n
 (quorum leases), which Cepheus does not have yet; in a Raft cluster the leader serves the reads, under a lease of its
 own ([reads](#reads-and-what-a-program-sees)).
 
-### What it costs
-
-On the machine of [the benchmarks](benchmarks.md) (i7-4720HQ, 4 cores and 8 threads, 11 GB, a SATA SSD), 2026-11-08,
-the release build of this version with 4 I/O domains, PostgreSQL 18.6 on a cluster of our own (`bench/pg/pg.sh`, port
-5548), the same 1 M facts on both sides (`bench.exe load`, loaded again before these runs); each side alternated with
-the others in every round, every round under the lock that keeps the machine's other heavy jobs away, every process
-under a 3 GB cap; medians and their distribution-free 95 % interval (order statistics), n rounds as given. The same
-answers everywhere: Q3 for city-7, 396 rows; Q4, 45,064 unpaid invoices summing to 2,248,567,111 cents, in a local
-reader, through the socket and in PostgreSQL. A local read is `Client.get` (or `find`) in a program that follows the
-database (`bench/sbench.ml`, `local` and `localq`); through the socket, the same request answered by the server.
-
-| | local read | through the Unix socket | PostgreSQL 18.6, Unix socket |
-|---|---:|---:|---:|
-| point read (an invoice's 4 facts), $n = 11$ | **0.221 µs** [0.210, 0.293] | 10.17 µs [9.22, 13.83] | 25.48 µs [23.76, 29.19] |
-| Q3, the unpaid invoices of a city (396 rows), $n = 11$ | **0.461 ms** [0.429, 0.522] | 0.500 ms [0.480, 0.580] | 0.708 ms [0.684, 0.803] |
-| Q4, the unpaid sum and count by city (100 rows), $n = 11$ | **11.6 ms** [10.2, 16.6] | 12.7 ms [11.7, 15.9] | 22.2 ms [21.4, 23.3] |
-
-- **A point read** in the program's memory is 115 times PostgreSQL's and 46 times a read through the socket: what is
-  left is the engine's own read (the design measured 0.42 µs in the process on another day's build; the load of the
-  number and the choice of the state add a few nanoseconds). The design's target was 0.5 µs. Measured again after the
-  rules came in (run format 6, a flag in each value word), on the same database grown by the write measurements below
-  to 1.56 M groups, $n = 11$: 0.245 µs [0.231, 0.251] in the program, 9.93 µs [9.49, 11.27] through the socket,
-  PostgreSQL 24.49 µs [24.11, 28.89].
-- **Questions** gain less: Q3 and Q4 do their work in the reader as they do in the server; the round trip they skip
-  is small beside it (Q3 loses 39 µs, Q4 about 1 ms of coding and decoding 100 rows).
-
-**What a write pays for its readers.** No write waits for a reader. The writer's whole extra work is the follow
-stream's two hooks a frame: the frame queued for each reader before its write, the number stored and the view moved
-after its fsync. Measured inside the server (the hooks' own clock, $n = 11$ rounds of 3 s of one client writing):
-
-| | the hooks, a frame | a durable write, one client: median latency |
-|---|---:|---:|
-| no local reader | 1.42 µs [1.10, 1.78] | 3.06 ms [2.88, 3.18] |
-| 8 local readers | 14.97 µs [13.09, 16.90] | 3.13 ms [2.94, 3.50] |
-
-The design's target was 20 µs for 8 readers; the hooks cost 0.5 % of an fsync of this disk, and the two latencies are
-equal within the disk's noise. The cost grows with the readers (1.4 µs with none): each frame is queued for each
-reader and wakes the thread that sends it.
-
-**What following costs a reader.** One local reader while 256 clients write invoices of 4 facts through the socket
-($n = 7$ rounds, its CPU time over 4 s): **32.3 % of a core** [23.3, 38.8] at 17,942 groups a second [12,269,
-22,027], about 4.5 µs a change applied. The design's target, 20 % of a core at 18,000 groups a second, is **missed**:
-the design measured 1.72 µs a change to replay a journal alone on a quiet machine; here the reader shares the
-machine's 4 cores and 8 hardware threads with the server and the 256 writers, and each merge of the server makes it
-apply again, onto the new runs, the groups written during the merge. Under that load its memory (Pss) was 273 MB
-[202, 325]: its delta of the groups since the newest run, larger while the writes outrun the merges.
-
-**What eight readers cost the machine.** Eight local readers of the 1 M facts, each having read every invoice of the
-sample once ($n = 7$): **250 MB of Pss** in all [249, 250], 31 MB each, most of it its own copy of the run pages (the
-database's runs are 24 MB). PostgreSQL's backends serving 8 clients of point reads: 43 MB [43, 44] of Pss in all (12
-processes), because they share one buffer pool. Each reader keeping its own cache was the design's first choice (the
-engine's code as it is, every page checked); one copy shared by all readers is not built. With run format 7 (2026-11-09)
-the same eight readers take **106.5 MB of Pss** [105.6, 107.1] against 252.4 [251.5, 253.0] on main 0ecc09e, alternated
-in 7 rounds: each reader's copy of the run pages shrank with the runs
-([benchmarks](benchmarks.md#compressed-runs-and-journal-2026-11-09-at-10-million-facts)).
-
-**Against the server before local reads** (the same server without them, its binaries and ours in turn in every
-round, $n = 11$; the ratio new / old by round): empty round trip 1.05 [0.90, 1.18], point read through the socket
-0.99 [0.79, 1.34], durable writes of one client 1.21 [0.90, 2.26] times the old rate, of 64 clients 0.97 [0.66,
-1.52]: no difference the measures can see (every interval holds 1).
-
-### Beside the giants (by their documentation)
-
-| | what a plain read sees | its cost |
-|---|---|---|
-| PostgreSQL primary, Read Committed | "a snapshot of the database as of the instant the query begins to run": each statement sees every commit before it | a round trip (25.5 µs over the Unix socket here) |
-| PostgreSQL hot standby | "data on the standby is eventually consistent with the primary"; with `synchronous_commit = remote_apply` the commit waits until the standby "applied it, so that it has become visible to queries on the standby(s)" | a round trip to the standby; each commit waits for its standbys |
-| etcd | linearizable by default ("linearized requests must go through the Raft consensus process"); serializable reads "may access stale data" | a quorum round, or staleness |
-| FoundationDB | "Each transaction will get a read version": a version no less than any committed | a round trip at each transaction's start |
-| Datomic peer | "application processes have their own copy of the query engine and database in local memory"; `sync` gives "a database value guaranteed to include all transactions that were complete at the time sync was called" | local reads; linearizable only after `sync` (a round trip to the transactor) |
-| Cepheus local reader | linearizable, always (G15) | 0.22 µs, no round trip; no write waits for it |
-
-PostgreSQL's standby with `remote_apply` makes the primary's commit wait for the standby; Cepheus's readers make no
-write wait. Datomic's peers read in their own memory but see the newest writes only after `sync`; Cepheus's readers
-always do. What Cepheus does not have here: local readers on other machines (a replica serves its reads through its
-socket; a Raft cluster's member serves them so too, each one confirmed by the leader's read index; quorum leases are
-not built), and PostgreSQL's SQL.
-
 ## A replica
 
 A **replica** is a second server, on another machine, that keeps a copy of every database of a **primary** (the
 server that takes the writes), group for group, in its own journal, forced by its own fsyncs. It gives a second copy
 that survives the loss of the primary's machine, a place to take backups from without touching the primary, and, by
 hand, a new primary when the old one is gone (`cepheus promote`). It is **asynchronous**: the primary confirms a write
-once its own fsync returns and never waits for a replica, so a replica is behind by its lag (measured
-[below](#what-a-replica-costs)), and a write confirmed during that lag is on the primary alone. A Raft cluster
+once its own fsync returns and never waits for a replica, so a replica is behind by its lag, and a write confirmed during that lag is on the primary alone. A Raft cluster
 ([below](#a-cluster-of-three-raft)) waits for a majority before it confirms.
 
 ### Setting one up
@@ -1197,71 +1037,6 @@ them; back up the replica's `vault.key` (the primary's) apart, as for any server
 replica held (a few behind the primary at most, its lag in `cepheus status`), and `epochs` too: a copy without it
 would start again at epoch 1, and a promoted history would refuse it as a replica. The backup script of earlier
 versions copies them the same way.
-
-### What a replica costs
-
-On the machine of [the benchmarks](benchmarks.md) (i7-4720HQ, 4 cores and 8 threads, 11 GB, a SATA SSD), 2026-11-13,
-the release build; every round under the lock that keeps the machine's other heavy jobs away, every server under a 2
-GB cap; $n = 21$ rounds; medians over the rounds, and for a ratio the median of its round-by-round values with their
-distribution-free 95 % interval (order statistics). The primary `srv1` and its replica `srv2` run on this one machine
-and talk over loopback. The writes are `sbench.exe rate`: a steady rate of groups of one fact each for 4 s, over 16
-connections at 1,000 groups/s and 200 at 10,000 (an open loop: a write that is late goes at once, so that a slow
-server is not given time to breathe). The replica first catches up the groups it missed, then starts again, so that
-its lag counts the measured groups only. **The lag** is the primary's own (`replica.srv2.lag_us_*` in `cepheus
-status`): from the moment its sender sees a group durable to the replica's `Applied` for it, so it holds the frame's
-way over TLS, its checks and replay on the replica, the replica's write and fsync, and the way back.
-
-The replica's data in two places: **in memory** (`/dev/shm`: its fsync costs nothing and it does not share the
-primary's disk, the nearest this one machine comes to a replica on a machine of its own, less that machine's fsync and
-the network), and **on the primary's SSD** (two servers forcing one disk). The last two columns compare the primary's
-write latency, round by round, with the same rate written to a server without a replica.
-
-| | lag p50 | lag p99 | lag max | primary's write p50 / without | its write p99 / without |
-|---|---:|---:|---:|---:|---:|
-| 1,000 groups/s, replica in memory | **0.22 ms** | 1.37 ms | 3.52 ms | 1.13 [0.94, 1.40] | 1.47 [1.19, 2.15] |
-| 10,000 groups/s, replica in memory | **0.67 ms** | 3.50 ms | 7.20 ms | 0.99 [0.94, 1.31] | 1.62 [1.06, 4.27] |
-| 1,000 groups/s, replica on the primary's SSD | 9.21 ms | 34.3 ms | 469 ms | 2.21 [1.99, 2.54] | 1.52 [0.73, 2.51] |
-| 10,000 groups/s, replica on the primary's SSD | 11.1 ms | 40.5 ms | 467 ms | 1.73 [1.62, 2.04] | 1.83 [1.11, 2.69] |
-
-Without a replica the server wrote 998.5 and 9,965 groups/s, its write p50 5.82 and 8.77 ms, its p99 35.1 and 40.2
-ms; with the replica in memory 998.7 and 9,963 groups/s; with the replica on its SSD 908 and 9,350 groups/s (behind
-the rate asked).
-
-- **The lag.** A replica that does not share its primary's disk is less than a millisecond behind at the median, at
-  1,000 as at 10,000 groups/s, and a few milliseconds at its p99: that is how much a `--force` promotion can lose (the
-  writes confirmed during the lag). On a machine of its own, its own fsync adds to it (from 3 ms on this SSD's kind:
-  frames that arrive while one is forced share the next), and so does the network's round trip; not measured here.
-- **The primary's writes** keep their median; their p99 grows by about half (1.47 and 1.62 times), as the sender, its
-  TLS and the whole replica ran on the same 4 cores. How much of that is left when the replica has its own machine is
-  not measured here.
-- **Never on the primary's disk.** Two journals forced on one SSD make the primary's median write 1.7 to 2.2 times
-  longer, put the replica half a second behind once in most runs (its max lag: over 0.4 s in 14 runs of 21 at 1,000
-  groups/s), which the replica in memory never shows, and keep nothing that the loss of that disk would not take with
-  both.
-- **Catch-up.** A new replica in memory took its primary's 648,571 groups in 10 s, about 65,000 groups a second, its
-  databases rebuilt by replay (one run, $n = 1$).
-
-**A server without replicas** (a `cluster.toml` of one peer, as every one before replicas) pays nothing that can be
-seen. Main's binary (923da1b) against this version's, alternated in each round and their order from round to round,
-main's `sbench.exe` the client of both:
-
-| | main | this version | this version / main |
-|---|---:|---:|---:|
-| start of the binary (`cepheus` with no argument, 100 spawns a round): median | 4.864 ms | 4.898 ms | 1.017 [0.976, 1.029] |
-| the same, the minimum of each round | 4.300 ms | 4.399 ms | 1.020 [1.003, 1.053] |
-| the server ready (its `ready in`: the opens of a data directory grown by these runs) | 262 ms | 243 ms | 1.002 [0.946, 1.089] |
-| an empty round trip (`ping`) | 9.35 µs | 10.54 µs | 1.117 [0.969, 1.266] |
-| durable writes, 1 writer, right after the start: p50 | 3.06 ms | 3.12 ms | 1.010 [0.964, 1.106] |
-| the same, 3 s later: p50 | 3.09 ms | 3.13 ms | 0.984 [0.920, 1.189] |
-| durable writes, 16 writers: groups/s | 1,828 | 1,467 | 1.014 [0.655, 1.225] |
-| the same: p50 | 6.08 ms | 7.62 ms | 0.978 [0.689, 1.408] |
-
-The binary grew from 15.09 to 15.46 MB (2.5 %, the replica's code): its fastest start is 2 % (0.1 ms) later, within
-the noise at the median. The one writer was measured twice: first in rounds that alternated with the rate runs
-above, where both sides stalled at times (a p50 over 6 ms: 8 runs of this version, 2 of main) and the ratio came out
-at 1.128 [1.010, 2.990]; then on its own, 21 rounds more, the two rows above, where nothing separates them (stalls: 4
-runs of this version, 3 of main). Nothing on a primary's write path changed beyond a few tests a write and a frame (is
-the server a replica, does a batch hold a large group's run).
 
 ### How it is tested
 
@@ -1503,7 +1278,7 @@ of the writer, not the path of large groups (which writes a frame into the journ
 committed).
 
 The log is `DATA/raft/` (0700): segments `log.<first index>` (0600), each a header and **rounds**, a round being the
-entries of one fsync, checked by CRC-32C as a journal's frames are ([formats](formats.md#the-servers-files)); and
+entries of one fsync, checked by CRC-32C as a journal's frames are; and
 `DATA/raft/state` (0600), the server's term, its vote, and its repair mark, written beside, forced and renamed. Each
 second, once every database's journal is forced, the log's whole segments that every journal holds and every server
 holds (the **floor**, as far as the leader knows) are removed. The floor waits for no server silent for five minutes,
@@ -1578,7 +1353,7 @@ hears from no majority within an election timeout steps down (**CheckQuorum**, t
 Why these times: heartbeats go every 50 ms; a follower answers a heartbeat at once, whatever its disk does (its
 acknowledgement of entries waits for their fsync, a heartbeat's does not), so the timeout covers the network and a
 pause of the process, not a slow fsync. A failover takes the timeout (0.5 to 1 s), a pre-vote and a vote round (one
-fsync for the vote), and the new leader's no-op (one fsync): measured [below](#what-a-cluster-costs). etcd waits
+fsync for the vote), and the new leader's no-op (one fsync): measured below. etcd waits
 longer by default ("By default, etcd uses a 100ms heartbeat interval", "By default, etcd uses a 1000ms election
 timeout", its tuning guide for v3.5), and asks that "Election timeouts must be at least 10 times the round-trip time":
 on a LAN (0.1 to 0.5 ms) 500 ms is a thousand round trips.
@@ -1769,84 +1544,6 @@ and on the leader how far it holds the log: `match M of N`).
   0600, never made by a follower.
 - **What it does not stop.** A peer whose key is stolen can disturb elections (a high term) or, elected, write
   entries: keep the peers' keys as the CA's, readable by the server's user only.
-
-### What a cluster costs
-
-On the machine of [the benchmarks](benchmarks.md) (i7-4720HQ, 4 cores and 8 threads, 11 GB, a SATA SSD), 2026-11-14,
-the release build; every round under the lock that keeps the machine's other heavy jobs away, every server under a 2
-GB cap; $n = 21$ rounds, the sides alternated in a rotating order; medians over the rounds, and for a ratio the median
-of its round-by-round values with its distribution-free 95 % interval. The three servers run on this one machine and
-talk over loopback with mutual TLS, so this is an indication of the protocol's cost, not of three machines: one CPU,
-one disk. **Where the data is matters**: with three servers, a commit waits for the second fastest of three fsyncs.
-
-Durable writes of one fact a group (`sbench mwrite`, 2 s each), by 1 connection and by 16, at the server whose data
-is on the SSD; against a primary and its asynchronous replica (the previous release's way, the primary on the SSD,
-the replica in `/dev/shm`, its writes never waiting for the replica):
-
-| | primary and replica | cluster A: followers in `/dev/shm` | cluster B: one follower on the SSD too |
-|---|---:|---:|---:|
-| 1 connection: a write, median | 3.41 ms | **0.29 ms** (0.085 [0.055, 0.097]) | 6.53 ms (1.81 [1.36, 2.06]) |
-| 1 connection: a write, p99 | 19.8 ms | 6.2 ms | 25.6 ms |
-| 16 connections: groups a second | 1,653 | **18,489** (11.2 [8.6, 12.0]) | 536 (0.28 [0.22, 0.48]) |
-| 16 connections: a write, median | 8.5 ms | 0.80 ms | 23.7 ms |
-
-What they say:
-- **A** shows what Raft itself costs: two followers in memory make a majority by themselves, so a commit waits for no
-  SSD at all: a round trip over loopback with TLS, a follower's fsync in memory, and the hand-offs between the
-  threads: 0.29 ms. It is not a durable commit on three disks.
-- **B** is the pessimistic case of one machine: a commit waits for the second fastest of three fsyncs, two of them on
-  the same SSD at once, which slows both (the replica's primary has that SSD to itself). On three machines, each its
-  own disk, a commit costs the leader's fsync and a follower's (a network round trip later), in parallel: about the
-  primary's figure here plus the round trip.
-- **Throughput.** A leader's database has one frame in flight (its next writes wait, in one frame, until it is
-  committed): so a commit's latency bounds a database's frames a second. Several frames in flight are not built.
-
-A server without peers is unchanged (this release against the previous one, alternated, $n = 21$): ready 1.03 [0.96,
-1.07] of before (median 129 ms here, the machine loaded), an empty round trip 0.97 [0.87, 1.16], writes by 1
-connection 1.03 [0.95, 1.48] at the median and by 16 0.94 [0.61, 1.76]: no difference. The binary's own start (`cepheus` with no
-argument, 100 spawns a round): 5.28 ms against 5.13, **1.031 [1.020, 1.047]**: 0.15 ms more, for 0.59 MB more of
-code (16.05 MB): the Raft core, its log and its server part.
-
-**Failover** (21 times: three servers on the SSD, a program writing without pause through TCP and TLS, the leader
-killed with `kill -9`): a new leader ready (its no-op committed, every entry before it applied) 893 ms after the kill
-(median; 557 to 1,395 ms); the program's first write committed by it 910 ms after (595 to 1,385). The election
-timeout's draw (500 to 1,000 ms after the last heartbeat) is most of it; then a pre-vote round, a vote (one fsync),
-the no-op (one fsync). With the library's former pause (doubling up to 1 s), the program waited 1,290 ms at the
-median for a leader ready at 772: in a cluster its pause now stops at 50 ms.
-
-**A clean stop of the leader** ($n = 21$: three servers on the SSD, a program writing without pause, `cepheus stop` on
-the leader): its writes paused 350 ms at the longest (median; 96 to 469 ms; the longest of the 21: 1,080 ms), none lost, the
-leadership handed over each time (in 56 ms at the median, 19 to 733), the machine loaded (3.3 to 4.6 on 8 cores: other
-work ran); against 910 ms for a leader killed (above). The pause is the leader's last writes committed, the new
-leader's vote round (one fsync) and its no-op (one fsync), then the library's 50 ms. Its tail is a slow handover or the
-old leader's own stop, the three servers sharing one disk here (a series before it, on the same machine, had three
-pauses of 2.3 to 4.3 s): to be measured again on three machines. etcd does
-the same at a leader's stop ("When stopping leader, Stop transfers its leadership to one of its peers before
-stopping the server": its server's `Stop`, [server.go](https://github.com/etcd-io/etcd/blob/main/server/etcdserver/server.go));
-PostgreSQL has no failover of its own ("PostgreSQL does not provide the system software required to identify a
-failure on the primary and notify the standby database server",
-[failover](https://www.postgresql.org/docs/current/warm-standby-failover.html)): a switchover there is a promotion
-by a tool beside it. Not measured here.
-
-**A follower that lost its data** (one run, not a series: three servers on the SSD of one machine; 10 M facts loaded
-through the leader in 81.3 s, then 40,000 texts of 400 bytes so that the log's start passes a segment; 79.0 MB of
-databases on the leader; a follower killed, its data directory removed, started again): it held every group 4.7 s
-after its start (4,706 ms; the machine's load 1.6 when the run began, 5.9 at its end, its own servers included): its
-copy of the databases taken over TLS, checked as `cepheus verify` checks one, installed, the server started again on
-it, the log's tail applied. Beside the giants: a new PostgreSQL standby starts from `pg_basebackup`, 22.53 s at the
-median for the same 10 M facts on this machine ([backups](benchmarks.md), measured on 2026-11-24, not beside this
-run), before it replays the WAL written since; etcd sends a follower behind its log a snapshot that "contains: raft
-status (term, conf), a snapshot of v2 store inside raft.Snapshot as []byte, a snapshot of v3 KV in the top level
-message as ReadCloser" (its whole backend database,
-[snapshot_merge.go](https://github.com/etcd-io/etcd/blob/main/server/etcdserver/snapshot_merge.go)); not measured
-here. One run gives no interval: a series of 21 is still to be made.
-
-**A group of 100 MiB** (one run, on a new cluster, the machine's load 1.6: a rule whose consequences copy 25,600
-texts of 4 KiB): from the write to its receipt 3.2 s (3,208 ms): about 100 pieces of 1 MiB through the log, each
-forced on a majority, then the frame put together, checked and applied; a series of 21 is still to be made. etcd refuses it: "By default, the maximum size of any request is 1.5
-MiB" ("etcd is designed to handle small key value pairs typical for metadata",
-[limits](https://etcd.io/docs/v3.5/dev-guide/limit/)); PostgreSQL streams such a transaction's WAL to its
-synchronous standby as it is written: not measured here.
 
 ### How it is proved
 
@@ -2045,9 +1742,8 @@ A token with **rights per kind** (`{ read = ["client", "invoice"], add = ["invoi
   `test/server_unit.ml` ("rules and kinds": 25 seeds of random rules across three kinds and random facts, five
   tokens reading some kinds, every `Get` and question after every group against the oracle's reckoning from the rules).
 
-The check costs 21.95 ns [21.85, 22.07] a group of 4 facts (`sbench rights`: the median of 21 rounds of a million
-groups, with its 95 % interval; a schema of 40 properties of 10 kinds), beside the tens of microseconds of a write
-through the server; a token `read` or `write` pays one comparison more a request.
+The check costs next to nothing beside a write through the server; a token `read` or `write` pays one comparison more a
+request.
 
 ### A request that makes the server fail
 
@@ -2175,92 +1871,6 @@ without the runtime lock.
 The other way, ocaml-tls (Kaloper-Meršinjak et al., USENIX Security 2015), writes the protocol in OCaml but its ciphers
 are C too (mirage-crypto), needs fourteen opam packages, and is not an OSS-Fuzz project; OpenSSL is (design choice 3).
 
-## Speed beside PostgreSQL
-
-Server against server, on the machine of [benchmarks](benchmarks.md) (i7-4720HQ, 4 cores and 8 threads, 11 GB, a
-consumer SATA SSD), 2026-11-08, Cepheus at a980df9 (release build) with 4 I/O domains, PostgreSQL 18.6 on a cluster of
-our own (`bench/pg/pg.sh`, port 5547, `fsync` and `synchronous_commit` on, TLS 1.3 only for TCP). The same data on both
-sides: `bench.exe load` of 1 M facts (11,363 clients, 227,260 invoices; PostgreSQL: the same rows by COPY, indexes,
-`VACUUM ANALYZE`). Each side alternated with the other in every round, each round under a lock that keeps the
-machine's other heavy jobs away, every process under a 3 GB cap; medians and their distribution-free 95 % interval
-(order statistics, [benchmarks](benchmarks.md#method)), n rounds as given. Cepheus's client is `bench/sbench.ml`
-(OCaml, every reply decoded); PostgreSQL's is `pgbench -M prepared` (prepared statements, the extended protocol). A
-point read is an invoice by its id: `Get` of its 4 facts against `SELECT * FROM invoice WHERE id = :k`.
-
-The five rows at $n = 101$ were measured again for the first version, 2026-11-19: Cepheus' server at 19cb5ac (release
-build, 4 I/O domains), PostgreSQL 18.6 on a new cluster of its own (port 5548) with the same rows, 101 rounds each under
-the lock alone, the two sides' order swapped every round (`sbench.exe` `ping`, `get` at depths 1 and 16 and `clients` 8,
-against `pgbench -M prepared -T 1`); their ratio is PostgreSQL's time over Cepheus' in each round, its median and
-interval the same way. The machine's load over the minute before a round (the job that held the lock just before) had a
-median of 4.8; in the 19 rounds begun below 2, a point read took 8.87 µs and 8 clients 3.51 µs a read.
-
-| | Cepheus | PostgreSQL 18.6 | ratio |
-|---|---:|---:|---:|
-| empty round trip, Unix socket (Ping; `SELECT 1`), $n = 101$ | 8.86 µs [8.79, 9.03] | 15.24 µs [15.00, 15.60] | 1.73× [1.69, 1.77] |
-| point read, 1 client, Unix socket, $n = 101$ | **9.68 µs** [9.17, 10.09] | 24.91 µs [24.41, 25.26] | 2.62× [2.51, 2.75] |
-| point read, 1 client, TCP + TLS 1.3, $n = 101$ | **41.33 µs** [40.49, 42.12] | 52.31 µs [51.53, 52.92] | 1.27× [1.22, 1.31] |
-| point read, TCP without TLS (PostgreSQL), $n = 21$ | (no plain TCP: TLS always) | 35.81 µs [34.54, 37.71] | |
-| point reads, 16 in flight on one connection (a pipeline of 16), per read, $n = 101$ | **1.30 µs** [1.29, 1.32] | 9.05 µs [9.00, 9.13] | 6.95× [6.88, 7.01] |
-| point reads, 128 in flight, per read, $n = 11$ | 1.31 µs [1.29, 1.36] | | |
-| 8 clients, one read in flight each: wall time per read, $n = 101$ | **3.71 µs** [3.64, 3.78] | 6.27 µs [6.25, 6.29] | 1.71× [1.68, 1.74] |
-| 64 clients, $n = 11$ | 3.14 µs [2.99, 3.71] | 7.00 µs [6.78, 7.68] | 2.2× |
-| 256 clients, $n = 11$ | 2.88 µs [2.73, 3.94] | 12.83 µs [11.96, 13.75] | 4.5× |
-| Q3, the unpaid invoices of a city (city-7: 396 rows of 2 values), $n = 11$ | 0.487 ms [0.474, 0.526] | 0.662 ms [0.656, 0.699] | 1.4× |
-| Q4, the unpaid sum and count by city (100 rows, aggregated in the server), $n = 11$ | 12.37 ms [11.35, 13.87] | 18.47 ms [18.36, 19.23] | 1.5× |
-| a new connection with TLS and its first request, $n = 7$ | 2.60 ms [2.53, 2.76] | 4.28 ms [4.24, 4.56] | 1.6× |
-| a new connection, Unix socket (PostgreSQL's fork of a backend), $n = 7$ | | 2.03 ms [2.01, 2.04] | |
-
-![One bar a measure, on a log scale of how many times faster Cepheus's server is than PostgreSQL's; every bar is on Cepheus's side: 1.73 times on an empty round trip, 2.62 on a point read through the Unix socket, 1.27 through TCP and TLS, 6.95 with 16 reads in flight, 1.71, 2.2 and 4.5 with 8, 64 and 256 clients, 1.4 and 1.5 on Q3 and Q4, 1.6 on a new TLS connection.](images/bench-server.svg)
-
-What it says:
-
-- **One client**: a point read costs the kernel's round trip (two system calls a side and two wake-ups: the 8.86 µs of
-  Ping) and the server's work (decoding, the read of the view, coding), small beside it: the read took 0.65 µs more than
-  Ping, paired by round [0.04, 1.03], and less in 38 rounds of 101 (the server sends Ping's 16 bytes back; 1.5 µs more
-  on 2026-11-08). PostgreSQL's own floor, `SELECT 1`, is 15.2 µs: its work a statement is larger than our whole read.
-  The design's target was 10 µs: 9.68 now (10.81 on 2026-11-08, when the empty round trip took 9.32; 8.46 when the design
-  measured it). Only not making the round trip goes below it ([local reads](#local-reads-g15): 0.22 µs).
-- **Many clients**: the design's main target, 8 clients at most 4 µs a read (PostgreSQL 6.2 µs when the design measured
-  it, 6.27 now), holds: 3.71 µs (3.51 in the rounds begun below a load of 2; 3.22 on 2026-11-08, $n = 11$). With one I/O
-  domain the server answered every 9.6 µs (the prototype): the I/O domains are what wins it (3 rounds at each
-  $k = 1, 2, 4, 8$: 9.1-10.0, 5.3-5.5, 2.9-4.0 and 2.1-3.1 µs; 4, the default, keeps 16 in flight at 1.3-1.5 µs where 8
-  domains gave 1.5-2.1). PostgreSQL's process a connection pays more as connections grow (12.8 µs at 256); our threads
-  in 4 domains do not.
-- **Pipelining** (several requests in flight on one connection, the replies matched by id): 1.30 µs a read with 16 in
-  flight, 6.95 times PostgreSQL's pipeline of 16 (9.05 µs), where the backend still answers in order and parses each
-  statement.
-- **TLS** costs us 31.9 µs more than the Unix socket (41.3 against 9.7; paired by round [30.9, 32.8]); OpenSSL's own TLS
-  round trip in C on this machine (64 bytes each way, the design's prototype) costs 27.06 µs against 16.04 in plain TCP:
-  11.0 µs of TLS. Ours adds about 18 µs over plain TCP (23.2 µs, the server's first version, $n = 11$): the memory
-  buffers through which OpenSSL works here (a copy into them and one out, and more OpenSSL calls a read) cost the rest.
-  Both sides use OpenSSL's default TLS 1.3 cipher (AES-256-GCM); the C prototype, AES-128-GCM. The design's target was
-  36 µs: missed by 5 µs; still 1.27 times PostgreSQL with TLS (52.3 µs). A new TLS connection costs 2.6 ms (one ECDSA
-  signature by the server, the client's checks; no client certificate), 1.6 times less than PostgreSQL's.
-- **Q3 and Q4** go through the socket as rows (Q3) and as aggregates computed in the server (Q4: 100 rows sent,
-  not 45,064): 1.4 and 1.5 times faster than PostgreSQL's plans. Both sides give the same answers: 396 rows for
-  city-7, and 45,064 unpaid invoices summing to 2,248,567,111 cents (a fresh load of the same seeded data,
-  `bench.exe read`; PostgreSQL on its rows), and the same 100 invoices (`sbench.exe check` against `psql`).
-
-**Durable writes** (a new invoice of 4 facts a write, each answered after its fsync; groups a second, $n = 7$, 3 s a
-run; PostgreSQL: `INSERT` of a row, `synchronous_commit = on`):
-
-| clients | Cepheus through the server | PostgreSQL 18.6 | Cepheus in the process (`bench.exe write`) |
-|---:|---:|---:|---:|
-| 1 | 166 [3, 297] | 240 [3, 302] | 155 [66, 310] |
-| 16 | 1,234 [47, 2,438] | 1,616 [90, 2,482] | 1,737 [951, 2,269] |
-| 64 | 7,110 [3,937, 9,549] | 6,059 [4,385, 9,488] | 3,555 [2,211, 9,113] |
-| 256 | 17,850 [14,450, 24,870] | 17,417 [6,770, 22,737] | 13,103 [1,364, 21,513] |
-
-Both sides wait for the disk: a write is one fsync's share (group commit), and this SSD's fsync took from 3 ms to
-several hundred ms while other jobs used the disk between the rounds (the minimum of 3 writes a second is a stall of
-the disk itself). The intervals overlap at every count: the server adds a round trip (10 µs) to a write that waits
-for an fsync of milliseconds, and the two databases are equal here within the disk's noise. The quiet-machine
-comparison of the engine's writes is in [benchmarks](benchmarks.md#writes-at-256-clients-with-their-merges).
-
-Raw numbers and scripts: the job's measurement files (not in the repository) were made with `sbench.exe` and the
-`pgbench` commands above; `sbench.exe` prints one number a run (`ping`, `get ADDR FACTS DEPTH N`, `clients`, `write`,
-`q`, `hs`).
-
 ## Memory databases and Expire
 
 A database held in memory only: `memory = true` in its `[[database]]` of `cluster.toml`, or `cepheus db add NAME
@@ -2300,8 +1910,7 @@ memory = true
 - Find gathers its answer's index words before it sends them (above); forks are not on the wire yet.
 - Local readers on other machines (a replica serves its reads through its socket; a Raft cluster's member serves
   them so too, each one confirmed by the leader's read index; reads on followers under leases of their own, with no round
-  trip, are not built), and one shared copy of the pages for many readers of one machine (each reader keeps its own
-  cache: [what it costs](#what-it-costs)).
+  trip, are not built), and one shared copy of the pages for many readers of one machine.
 - A replica's promotion is made by hand ([why](#a-replica)); for failover without an operator, a Raft cluster.
 - In a Raft cluster ([above](#a-cluster-of-three-raft)): local reads; several members changed in one step (joint
   consensus: one server at a time instead); a learner kept as a learner for good (a non-voting copy in another

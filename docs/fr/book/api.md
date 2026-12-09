@@ -2,7 +2,7 @@
 
 La bibliothèque est `cepheus` (dune) ; son interface est `src/cepheus.mli`, et chaque nom ci-dessous s'y trouve. Les
 modules qu'elle exporte aussi (`Cepheus.Journal`, `Cepheus.Store`, ...) sont des internals pour les tests, les outils et
-les benchmarks ; ils peuvent changer : [internals](internals.md). Chaque message d'erreur, d'où il vient et que faire :
+les benchmarks ; ils peuvent changer. Chaque message d'erreur, d'où il vient et que faire :
 [erreurs](errors.md). Chaque limite et chaque valeur par défaut : [limites](limits.md). Les exemples sont des programmes
 entiers ; `dune test` lance chacun et vérifie la sortie montrée sous lui.
 
@@ -183,7 +183,7 @@ propriété à une seule valeur pour une même nouvelle chose, une valeur unique
 le chemin ordinaire, qui décide comme toujours. Écrivez un chargement en quelques grands groupes (chacun confirmé une
 fois, avec un seul fsync), pas en millions de petits : 10 millions de faits en deux groupes se chargent en 4,1 à 5,6 s
 (la médiane d'une série, selon le disque), en 113 636 groupes d'un client chacun en 112 s
-([benchmarks](benchmarks.md#le-chargement-en-parallèle-et-sans-copies-2026-11-08-à-10-millions-de-faits)). Un grand
+. Un grand
 groupe tient le writer pendant son merge (environ une seconde à 10 millions de faits, surtout le disque), et a besoin à
 la fois de ses opérations et de 26 octets par fait de tableaux compacts en mémoire (1,46 GB au pic pour 9,4 millions
 d'additions, dont 0,88 pour la liste de l'appelant, que `write` relâche une fois le groupe traité) ; sa frame est écrite
@@ -194,7 +194,7 @@ atomique (G2 tient pour un groupe, pas pour le chargement), les runs des groupes
 d'entre eux fusionnent en une seule passe ([architecture](architecture.md#les-merges--un-log-structured-merge-tree-à-leveling)),
 et `snapshot` à la fin laisse un seul run. À 10 millions de faits en groupes de 5 000 clients (environ 415 000 faits)
 par deux threads : 9,8 s pour confirmer tous les groupes, 3,2 s pour le snapshot (le merge de toute la base en un seul
-run), un pic de 292 MB avec un cache de 64 MB ([benchmarks](benchmarks.md#les-chargements-par-morceaux-2026-11-12-à-10-millions-de-faits)) ;
+run), un pic de 292 MB avec un cache de 64 MB ;
 jusqu'au snapshot, une lecture visite chaque run (à 1 million de faits, un client par e-mail sur 8 runs 1,40 µs, sur
 2 runs 0,73).
 
@@ -329,9 +329,9 @@ erased now: 0
 
 ```ocaml signature
 type change =
-  | Rename of string * string                 (* ancien nom, nouveau nom : un groupe, l'id et les faits gardés *)
-  | Migrate of prop * (value -> value option) (* la propriété devient cette déclaration, chaque valeur par la fonction *)
-  | Drop of string                            (* retirée tout de suite, ses faits retirés par le balayage *)
+  | Rename of string * string                 (* old name, new name: one group, the id and the facts kept *)
+  | Migrate of prop * (value -> value option) (* the property becomes this declaration, each value by the function *)
+  | Drop of string                            (* retired at once, its facts retracted by the sweep *)
   | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
 val migrate : db -> change list -> (unit, error) result
 val sweep : db -> (int, error) result
@@ -455,7 +455,7 @@ val within : db -> (int * int) list -> (unit, error) result
 `within db [ (p2, p1) ]` range chaque propriété p2 dans la propriété p1, en un groupe (`~why:"cepheus: within"`),
 comme le fait `[p2 cepheus/within p1]` de la chose propriété de p2, un lien vers celle de p1 (la propriété 9, que
 toute base connaît) : les runs gardent alors, pour chaque valeur de p1, ses choses dans l'ordre de leurs valeurs de p2
-(le format de run 10, [les pairs](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), un index de deux
+, un index de deux
 propriétés comme l'index de PostgreSQL sur `(client, date)`. Un p2 déjà dans son p1 n'écrit rien. `Invalid` : p1 ou p2
 n'est pas une propriété ou en est une du système, prend plusieurs valeurs, ils ne sont pas d'une même kind (le nom
 avant `'/'`), p2 est un texte ou un float (ses mots ne gardent pas l'ordre de ses valeurs), p2 est nommé dans deux
@@ -469,7 +469,7 @@ filtres ont laissé à moins de k lignes lisant plus loin), et une page d'une va
 constante]` et `[i, p2, d]`, d la première clé de Sort, avec ou sans After : ses choses à partir du curseur, la question
 posée sur elles). Chacune répond les mêmes lignes que sans la paire ; les runs écrits avant la déclaration n'en tiennent
 aucune jusqu'à ce qu'un merge les réécrive (`snapshot` les réécrit tous), et jusque-là les questions lisent le join
-ordinaire. Une écriture de p1 ou p2 tient à jour les paires du delta (0,5 à 0,9 µs par fait, [les benchmarks](benchmarks.md#un-index-de-deux-propriétés-2026-11-26-à-1-million-de-faits)) ; une écriture de toute
+ordinaire. Une écriture de p1 ou p2 tient à jour les paires du delta ; une écriture de toute
 autre propriété ne paie rien. Défait par `Retract (p2, Schema.p_within, Link p1)` : rien à écrire que le fait, les
 paires des runs inutilisées dès lors, et parties de chaque run à son merge suivant.
 
@@ -520,8 +520,7 @@ que chaque base connaît) : `"fr"` et `"en"` (les limites de mots d'Unicode, le 
 stop words et le stemmer Snowball de la langue, les accents retirés) ou `"simple"` (ni stop word ni stemmer : des noms,
 des codes). Les stop words sont les mots trop courants pour qu'on les cherche (« the », « le ») ; un stemmer ramène les
 formes d'un mot à leur **stem**, leur racine commune. Chaque run garde alors, pour chaque mot de ses valeurs (son stem),
-les choses qui le tiennent, combien de fois et où (le format de run 11, [les entrées de
-recherche](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), et le delta garde la même chose pour ses
+les choses qui le tiennent, combien de fois et où, et le delta garde la même chose pour ses
 changements. Une propriété déjà cherchable dans sa langue n'écrit rien. `Invalid` : une propriété qui n'existe pas, une
 propriété du système ou qui n'est pas un texte, une langue inconnue, ou une propriété cherchable dans une autre langue
 (un changement est une migration : retirer le fait, puis la déclarer de nouveau). `Schema.search v.schema p` est la
@@ -893,8 +892,7 @@ let () =
 "Nice" 5.50
 ```
 
-Comment on répond à une question, et ce que cela coûte : [architecture](architecture.md#questions),
-[théorie](theory.md#4-generic-join).
+Comment on répond à une question, et ce que cela coûte : [architecture](architecture.md#questions).
 
 ## Des questions avec des opérateurs, un ordre et des pages
 

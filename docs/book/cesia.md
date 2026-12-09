@@ -55,7 +55,7 @@ does not offer: with `native=cepheus` the program may reach any server.
 
 **Start-up.** Nothing of the engine loads before the package's first call: a program that uses the package pays at
 its start only the reading of the package's Cesia code, as for any package, and Cesia's own start-up does not change
-([measured](#what-it-costs)). The first call loads the engine: the check of its fingerprint, the dynamic linking of the
+. The first call loads the engine: the check of its fingerprint, the dynamic linking of the
 engine and of OpenSSL's libraries, once a process.
 
 ## Connect
@@ -419,7 +419,7 @@ function how many parameters it has, so the program says it.
 Ré and Rudra 2013): for each variable, the pattern that gives it the fewest candidates (exact counts read in the
 indexes) gives them, and every other pattern of that variable checks each one by one lookup. Its work never exceeds
 the largest answer the patterns could have (the **AGM bound**), where a plan of joins two by two, as a SQL database
-makes, can do much more on a graph ([theory](theory.md#4-generic-join)). Each answer comes once: answers are a set
+makes, can do much more on a graph. Each answer comes once: answers are a set
 (G11).
 
 **Conditions.** `cepheus.Above(x, v)` ($x > v$), `cepheus.Below(x, v)` ($x < v$) and `cepheus.Between(x, lo, hi)`
@@ -484,7 +484,7 @@ The north's total, $2^{62}$, is one past the largest Int; the south's passes it 
 bits (its sum has as many parts as it needs, [reports](#reports-avg-countx-values-quantile-variance-stddev-trunc)), so
 its mean times `Count()` gives such a total in floats. PostgreSQL's `sum` of a `bigint` is a `numeric` there, exact;
 SQLite's `sum` fails with "integer overflow" as soon as a partial sum passes its 64 bits, even when the total would
-not ([comparison](comparison.md#sums-past-63-bits)).
+not.
 
 **Its time.** `timeout = seconds` bounds a question: past it, `Find` is an `Err` of Code `"timeout"`, whose message
 names the time, and the work stops (within milliseconds: it is looked at every 1,024 candidates). At the server, the
@@ -588,8 +588,7 @@ Ok([{Client: 65539, Name: "Bo Lind"}])
   own in the form it searches (the name in lower case, written with the name).
 - x is a text variable that a pattern gives as its value; the prefix has 1 to 1,024 bytes.
 
-**How it is answered.** Each run holds, for each text property, its distinct texts in the order of their bytes (run
-format 9, [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)): the texts that start with the prefix
+**How it is answered.** Each run holds, for each text property, its distinct texts in the order of their bytes: the texts that start with the prefix
 are one stretch of it, found by two binary searches; with the few texts written since the last merge, they are the
 candidates of x, as an `In` of them. The work is that of the matching texts and their things, not of every text of
 the database; and it reads the texts of x's property only.
@@ -659,7 +658,7 @@ The query, as a search engine reads one:
 
 **How it is answered.** Each run holds, for each searchable field, its words (stems, folded, accents removed), each
 with the things that hold it, how often and where; the recent changes hold the same for theirs. A word's things are
-read from each run and merged, the newest place deciding ([formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)); a
+read from each run and merged, the newest place deciding; a
 phrase checks the positions; a prefix or a misspelt word reads the stretch of the index's words that can match (a
 Levenshtein automaton walks it for the misspelt one). Each matching thing is scored once, then the question runs on
 x as on an `In` of those things.
@@ -707,7 +706,7 @@ place, if that place is after the cursor.
 
 ![Two lists of invoices sorted by total, the largest first. Left, page 1 at its group: 300.00, 280.00 and 270.00, the last one the cursor. Right, the order after a new invoice of 1,000.00 written between the pages, in green at the top: After the cursor gives 250.00, 240.00 and 220.00; OFFSET 3 gives 270.00, 250.00 and 240.00, and shows 270.00 twice.](images/pages-after.svg)
 
-**How it is answered.** Two ways give the same rows ([theory](theory.md#4-generic-join)):
+**How it is answered.** Two ways give the same rows:
 
 - by a **heap**: every answer of the question, kept in a buffer of about twice k rows, sorted and cut back to its
   first k each time it fills: the work of the question itself plus $O(N \log k)$ comparisons, with $k$ rows held,
@@ -725,9 +724,7 @@ place, if that place is after the cursor.
   [Garwood 1936](references.md#joins), by the approximation of [Wilson 1931](references.md#joins)), the missing rows
   would need more facts than the budget has left; a next window holds at least the facts the missing rows need at that
   yield. It loses when the rows the page wants lie far in the order: the clients whose name starts with "ma", sorted
-  by name, sit after every "A" to "L"; the walk then gives up after 2 windows instead of 5 (in OCaml, 396 µs against
-  657 when it walked to its budget, and 322 for the heap alone, on the app's data of
-  [the guide](app.md#14-what-it-costs));
+  by name, sit after every "A" to "L"; the walk then gives up after 2 windows instead of 5;
 - **in the order of the things' ids**, when the first key is the thing of a pattern: a list of a kind by its
   ids (`Sort: [c]` over `[c, Client.Name, n]`), or the things of one value of a field (a tenant's clients,
   `[c, Client.Tenant, t]`), within the question's `Above`, `Below` and `Between` on that thing. A window is the next
@@ -739,7 +736,7 @@ place, if that place is after the cursor.
   depth and whatever the kind's size. This is PostgreSQL's keyset query on its primary key, `WHERE id > $1 ORDER BY id
   LIMIT 50`, with no index to choose: a page of 51 of 10,000, 100,000 or 1,000,000 things takes 24 to 27 µs, where the
   heap read the whole kind (2.1 to 2.8, 8.5 to 11 and 81 to 99 ms), and PostgreSQL's engine 36 to 62 µs
-  ([the benchmarks](benchmarks.md#pages-of-a-kind-by-its-things-ids-2026-11-26-at-10000-to-1000000-things)).
+ .
 
 A sort of a whole answer (no `Limit`, or the rows a window reads) of 4,096 rows or more whose first keys are ints,
 dates, money, links or bools makes no comparison: each row's key is the words of those columns one after the other,
@@ -829,8 +826,7 @@ rows (a row where B gave the variable a value that C then refuses is lost in one
 other); their *well-designed* patterns are those where the two agree. The items of `Where` have no order, so such a
 question would have no one meaning: it is refused.
 
-What they cost beside PostgreSQL, on the benchmarks' data: [benchmarks](benchmarks.md#less-optional-and-one-shared-counter-2026-11-25-at-1-million-facts)
-(`Optional` costs what the join costs; `Less` what filtering the rows in the program costs).
+`Optional` costs what the join costs; `Less` what filtering the rows in the program costs.
 
 ## Reports: Avg, Count(x), Values, Quantile, Variance, Stddev, Trunc
 
@@ -1145,7 +1141,7 @@ Joglekar (2018), run by the same Generic Join as `Find`. Removed facts give the 
 database before the group. `Sum` and `Count` follow by difference; `Min` and `Max` are asked again for the key whose
 extremum went. Questions that differ only by their constants (the unpaid invoices of each client) share one
 **template**: a fact's change is computed once and its rows sent to the watches whose constants they match, so a
-group costs the same with 10 watches or 10,000 ([what it costs](#what-it-costs)).
+group costs the same with 10 watches or 10,000.
 
 ![Left, group 15 adds the unpaid invoice 65546 of Ada, of total 45, and group 16 marks it paid. Middle, the template unpaidOf(c) with its three patterns computes each change once (the delta query). Right, the watch of c = ada, shared by fibers A and B, gets the rows; the watch of c = bo gets nothing. Below, the three messages fiber A receives: the answer at group 14, then invoice 65546 added at group 15, then removed at group 16.](images/watch-flow.svg)
 
@@ -1198,7 +1194,7 @@ Ok({Group: 18, Rows: missing, Added: [{Invoice: 65538, Total: 80.5}], Removed: [
   window. On the app of [the guide](app.md#9-the-live-dashboard), its dashboard's ten latest payments: the first answer
   97 µs against 6,299 µs for the payments of the last day that the page sorted (3,410 rows held instead of 10), and a
   group at the hub 11.9 µs at the median against 10.0, 18.7 on the mean against 13.5 (a payment taken back refills the
-  window: one page `Find`) ([what it costs](app.md#14-what-it-costs)).
+  window: one page `Find`).
 
 **How the window is kept.** The watch holds its window W (the rows of `Find` with `Limit` k) and L, its last row. A
 row of the answer is in W exactly when it comes at or before L in the order (every row before the k-th, and every copy
@@ -1420,8 +1416,7 @@ whatever did it, a `Delete` or the `Retract` of its last field; the links follow
 and its links read and retract are at most the work budget of the group, a million for one `Delete` (10 x (100,000 +
 100 per operation), the rules' budget): past it, the group is refused whole, Code `"invalid"`, and nothing is done;
 delete the linking things first, in groups of their own. The things that link to a thing are found by the index by
-value, which holds every fact: one lookup a link property, whatever their number (a refusal takes 6 µs whether
-10 or 10,000 invoices link to the client, a cascade about 1.4 µs a line: [measured](benchmarks.md#deletes-and-links-that-name-a-kind-2026-11-25)).
+value, which holds every fact: one lookup a link property, whatever their number.
 Rules see a `Delete` as the
 retractions it makes: what they derive follows, and a `Never` is checked on the state after it. `Watch` sees them as
 any change: the rows they take away. A deleted thing stays in the history, as every group does. To delete things of a
@@ -1584,7 +1579,7 @@ written since the database's newest run (its catch-up), and later ones only, now
 frame on its way. What it costs: a domain of the program applies every group the server writes, by any program (1.7 µs
 a change alone, about 4.5 µs under 18,000 groups a second, measured at the server), and the program holds a
 cache of the pages of the database's newest runs (256 MB at most: the runs a merge replaced leave it at once) and the
-changes since the last merge ([server](server.md#what-it-costs)).
+changes since the last merge.
 
 If the follow stream ends (the server restarted), the package reads at the server meanwhile and follows again, at most
 every 100 ms, without the program noticing.
@@ -1596,7 +1591,7 @@ fiber that sent it waits, the others run; a domain of the package reads the repl
 by their number, and wakes each fiber when its reply came. So:
 
 - 200 fibers that each insert a thing send 200 writes at once, which the server groups into a few fsyncs: they end
-  together, in about the time of a few writes, not of 200 ([measured](#what-it-costs)).
+  together, in about the time of a few writes, not of 200.
 - A long `Find` at the server holds no `Get` of another fiber.
 - A fiber's own calls keep its order: it waits for each answer before its next call, so it reads what it wrote
   ("read your writes"), and its writes reach the database in the order it made them ("monotonic writes", Terry et al.
@@ -1620,158 +1615,6 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
 | `unreachable` | no server answered (at `Connect`), or none for 30 s (a call after), or, given several servers, none took writes for 30 s | start the server, promote the replica; a write was applied once or not at all |
 | `unknown_database` | the server has no database of this name | add it to `cluster.toml` |
 | `too_large`, `stopping`, `too_many_connections`, `version` | the server's limits and state ([errors](errors.md)) | as the message says |
-
-## What it costs
-
-Measured on one machine (Intel Core i7-4720HQ, 4 cores and 8 threads, SATA SSD, Linux), release builds, every process
-capped at 3 GB, each round under a lock that keeps the machine's other benchmarks out, the sides alternated in each
-round; each number is a median with its distribution-free 95 % interval (order statistics). The database is the
-benchmarks' (`bench.exe load`, 1 M facts, [benchmarks](benchmarks.md)); a read is `cepheus.Get` of an invoice, a kind of
-4 fields (`client`, `total`, `status`, `date`), over the invoices of the server benchmark's sample in the same order
-(`bench/cesia/get.ce`, `sbench.exe ids`); the OCaml client is `sbench.exe`, PostgreSQL 18.6 is driven by `pgbench -M
-prepared` (C, libpq) reading `SELECT * FROM invoice WHERE id = $1`, the same rows.
-
-**A point read**, µs ($n = 11$ rounds):
-
-| | Cesia client | OCaml client | PostgreSQL 18.6 |
-|---|---:|---:|---:|
-| on the server's machine: a local read | **0.77** [0.76, 0.82] | 0.24 [0.22, 0.36] | 26.4 [23.9, 32.3] through its Unix socket |
-| over TCP and TLS 1.3 (loopback) | 51.6 [44.1, 63.4] | 37.1 [31.3, 46.8] | 52.3, in other rounds ([server](server.md#speed-beside-postgresql)) |
-| at the server through its Unix socket | (not a path of the Cesia client: it reads locally there) | 8.9 [8.0, 9.6] | |
-
-- The local read is 34 times faster than PostgreSQL's through its socket, and 3.2 times slower than the OCaml
-  client's: the 0.53 µs between
-  them are Cesia's side of the call, measured apart on a fork: the call of a package's native (a Cesia function, the
-  native's stub, its 3 arguments converted) about 0.10 µs; finding the database and the kind, 0.05; making the map of
-  4 fields and its `Ok` through Cesia's native interface, about 0.17; the loop of the benchmark itself, 0.08 (in the
-  number above: a loop that calls a Cesia function of the same arguments). The target set before it was built, 1 µs, is met.
-- Over TLS a read pays the round trip, the encryption (about 11 µs a round trip in C with OpenSSL here) and the
-  server's work. The Cesia client reads its reply itself when nothing else is in flight (the window of three round
-  trips, [many fibers](#many-fibers-one-connection)): without it, a reply crossed from the package's reader domain to
-  Cesia's through a pipe, and a read cost 74.1 µs [51.2, 101.7] in the same rounds (the fast path: 0.67 times that, the
-  median of the rounds' ratios). The 14 µs left over the OCaml client is the wake-up of Cesia's scheduler and the
-  values made for Cesia; the target of 11 µs at the server through its Unix socket is for the OCaml client's path,
-  which a Cesia program on the server's machine does not take (it reads locally).
-
-**Durable writes**, $n = 7$ rounds of 3 s (each write an invoice of 4 facts, its group forced to the disk):
-
-| | Cesia client, one connection | OCaml client |
-|---|---:|---:|
-| one writer | 189 a second [94, 296], 3.45 ms [3.01, 7.81] the median latency | 229 [155, 286], one connection |
-| 64 writers | 7,021 a second [1,799, 8,604]: 64 fibers on one connection | 4,828 [335, 7,288]: 64 connections |
-
-The intervals are wide: the disk's fsync takes 2 to 3 times as long from one run to the next (the server's
-[benchmarks](server.md#speed-beside-postgresql) saw the same). What they show: 64 fibers on one connection write as fast as 64
-connections, since their writes leave pipelined and share the server's fsyncs.
-
-**Start-up and the first call**, ms a whole process (`cesia run`, $n = 101$ runs of each, alternated): `io.Print(1)`
-alone 3.09 [3.04, 3.13]; the same with the package used but not called 3.51 [3.49, 3.54]; with one call 18.7 [18.6,
-18.8].
-
-- Nothing of the engine loads before the first call: the 0.42 ms of a program that uses the package are its Cesia code
-  read and compiled, as for any package (`std/csv`, 40 lines, about 0.2 ms; `std/sql` about 3 ms, measured the same
-  way but without the lock). `Watch` made the package's code 41 lines longer: 0.13 ms more (3.66 ms [3.60, 3.75]
-  against 3.53 [3.48, 3.59] before it, $n = 51$ alternated).
-- The first call costs 13 ms more (the engine stripped of its symbol table, as built now: 17.8 ms [17.6, 18.0] against
-  20.3 [20.2, 20.5] before, $n = 55$; that run's process with the package unused: 4.5): checking the engine's
-  fingerprint (BLAKE2 of 2.3 MB, 3.9 ms), loading the system's OpenSSL (1.3 ms), and linking 1.4 MB of machine code
-  into the process. Once a process: a program connects once, at its start.
-
-**OWL 2 RL** (`bench/reason.ml owlprep 1`: LUBM-1, 150,477 facts with the univ-bench ontology in OWL 2 RL's
-vocabulary and no rule, a copy for each run; `Define(owl.Rl())` timed in the program, `reason.exe owldefine` for
-OCaml's `define db (Owl.rl o)`; $n = 21$ rounds alternated, each the same 75,560 facts of `owl/Type` after): at the
-server through its Unix socket 1.26 s [1.20, 1.44] against 0.93 [0.90, 1.01] for OCaml on the database in its own
-process, 1.32× [1.22, 1.53] by the rounds' ratios; in a fork 0.82 s [0.81, 0.84] against 0.78 [0.76, 0.81], 1.06×
-[0.99, 1.10].
-
-- The server reasons as OCaml does: over TLS, where the program keeps no copy, `Define` takes 0.84 to 0.94 s (5
-  rounds). The 0.3 s more through the socket are the program's local copy applying the change's 75,560 derived
-  facts, so that its reads see them (a `Define` again, which writes nothing, waits that long for it there, 2 ms over
-  TLS): the price of local reads for a write that large, paid once.
-- In a fork the engine is the same code in the program's process: the 6 % are Cesia's process around it.
-- Start-up does not grow: the package `owl` is read only by a program that uses it. `io.Print(1)` with the package
-  `cepheus` used, not called, 3.64 ms against 3.62 before OWL (1.005 [0.98, 1.04], $n = 21$ rounds of 30 runs,
-  alternated); the first call, which loads the engine, 18.87 ms against 18.78 (1.007 [0.98, 1.02]); `io.Print(1)`
-  alone, the same program in both folders, 1.013 [1.00, 1.05]: the noise. The engine holds OWL 2 RL's rules, 58 KB
-  more to check at its load (4.58 MB); the binding's own code is 14 KB smaller than before.
-- SPARQL (`Sparql`, `SparqlUpdate`) is in the engine, and the engine is now linked with only the symbols Cesia's
-  loader asks for exported (on Linux: `plugins/plugin.map`), every other reference bound inside the file, so that its
-  load looks up no symbol (10,148 relocations to about 450). The first call, four engines in turn ($n = 21$, pinned,
-  a load of 2.6 to 4.5): the engine before SPARQL 32.5 ms (5.12 MB), the same linked so 28.1 (4.57 MB), with SPARQL
-  linked so 32.6 (5.29 MB), with SPARQL linked as before 36.4 (6.00 MB). SPARQL costs a first call 4.5 ms: its
-  0.72 MB, which Cesia reads whole and fingerprints twice (the lock's check, the engine's), and its 14 units' header
-  and frame tables. Against the engine before SPARQL, $n = 41$ alternated: 31.5 ms against 30.9 (+2.1 %), 20.5 MB
-  against 20.9.
-
-**The rest of the program.** The package's reader and, on the server's machine, its follower are domains of the
-program's process, and OCaml 5 stops every domain at each minor collection, while the follower's state lives in the
-program's heap. A loop that makes 2 million maps (`bench/cesia/gc.ce`, the best of three, $n = 7$): 125.8 ms [124.8,
-131.7] alone, 126.9 [125.1, 129.0] with a local connection open; over TLS 124.9 and 128.2 with it; while 64 writers
-write and the follower applies their groups, 140.7 ms alone and 149.4 with it (the intervals overlap; the writers'
-server and the benchmark share the machine's cores). Idle, a connection costs the program nothing measurable.
-
-**A live question's fan-out**, µs from a write's receipt to a fiber's change (`bench/cesia/watch.ce`: N fibers watch
-the unpaid invoices of one client, one shared watch, while the program writes 50 invoices of that client one after the
-other, each its own group; the program on the server's machine, so its follower computes the changes; $n = 5$ rounds,
-a server started from the same database for each):
-
-| fibers watching | a delivery, p50 | the last fiber of each group, p50 | its p99 |
-|---:|---:|---:|---:|
-| 1 | 19 [7, 21] | 19 | 68 |
-| 100 | 359 [300, 556] | 475 [390, 790] | 2,505 |
-| 1,000 | 3,756 [3,262, 4,325] | 5,420 [4,206, 7,141] | 15,204 |
-| 2,500 | 12,901 [11,846, 16,575] | 17,597 [16,626, 21,970] | 35,810 |
-| 10,000 | 66,073 [63,702, 71,294] | 90,119 [86,154, 101,859] | 129,904 |
-
-- One fiber gets its change 19 µs after the write's receipt: the follower computed it during the fsync. The changes of
-  one group cost the same for 1 or 10,000 watches of a question (one evaluation, [server](server.md#what-a-watch-costs));
-  what grows is the delivery to each fiber, about 9 µs a fiber at 10,000: a wake from the follower's domain, the
-  package's fiber that feeds the channel, and the channel to the watching fiber. Cesia's own channels alone (one
-  sender, 10,000 fibers each reading its channel) take 57 ms to reach the last fiber: the package's path costs about
-  twice that.
-- Beside PostgreSQL's `LISTEN`/`NOTIFY` with a Go server (measured on the same machine on 2026-11-11 with PostgreSQL 18.6 and Go 1.26.3, a harness outside this repository; from the commit to the
-  screen, its WebSocket included): 137 µs at 1 screen, 538 at 100, 2,822 at 1,000. At 1 and 100 the Cesia program has
-  its change sooner, before any WebSocket; at 1,000 Go is ahead, its fan-out on 4 cores against one Cesia domain.
-- 10,000 screens of one program: 90 ms to the last fiber, before their WebSockets. A server program with
-  `cesia run --workers 4` holds 2,500 screens a process, each process its own connection and watch: 17.6 ms to the
-  last fiber.
-
-**Under sustained writes.** TechEmpower's updates (a request: 20 local reads, then one write of 20 facts; 32
-connections; the database merges its delta every few seconds), on 2026-11-25, the machine shared with other work
-(load 3.6 to 11.8), each side a process of its own on the same database, served in turn, beside a Go server on
-PostgreSQL 18.6 as the control (`net/http` and `pgx`, the same tests):
-
-| | plaintext, the first third of the rounds, then the last | RSS after about 20 minutes of writes: a program that only follows; one that reads and writes |
-|---|---:|---:|
-| Cesia before 1.3 and the client before these fixes | 29,950 then **14,852** a second | **322 MB**; **196 MB** |
-| Cesia 1.3 and this version | 29,075 then 35,690 | 51 MB; 64 MB |
-| Go and PostgreSQL | 42,247 then 65,086 | its process 25 to 28 MB; PostgreSQL 109 to 199 |
-
-- The throughput (12 rounds of 15 s of updates and 5 s of plaintext, 19 minutes): before, a program halved after a few
-  minutes and never came back, plaintext included, while Go rose as the machine grew freer. The cause was Cesia's: once
-  a quarter of its memory limit had been reserved, it checked the limit at every large allocation, each time asking
-  OCaml for the size of its heap; a `std/http` program with no database fell the same (29,294 then 14,918). Cesia 1.3
-  looks once a quarter. (These rounds ran with the first of the two fixes below, which change only the pages kept.)
-- The memory (20 minutes, two writers in turn, 10 of writes each, a program that only follows beside them): the local
-  copy kept the pages of every run that a merge had replaced until its cache, 256 MB, was full, a base's worth at
-  each merge; and the reads made while the copy moved its states onto the new base read the old one back, for good
-  (with the first fix alone, the writer still grew to 119 MB). Now the replaced runs leave once the new states are
-  published, and the pages read back leave at the next merge. The writer's rate stayed level: 1,430 then 1,384 a
-  second.
-- Where Go wins: plaintext, 1.8 times; and its process holds less than half the memory (28 against 64 MB), its pool
-  holding no copy of the data, though with its database the two sides weigh about the same (PostgreSQL 109 to 199 MB,
-  the Cepheus server 115 to 130). Cesia's updates are ahead here: 1,870 against 1,662 a second in the last third.
-
-**Beside the giants.** No Cesia client of PostgreSQL exists (Cesia's `std/sql` speaks SQLite), so PostgreSQL is
-measured through its C library, the fastest client it has: a Cesia program on the server's machine reads a row 34
-times faster than any client of PostgreSQL can, since it makes no round trip, and over the network the Cesia client is
-within the giant's own cost (51.6 against 52.3 µs, PostgreSQL's figure from other rounds, [server](server.md#speed-beside-postgresql)). Where PostgreSQL wins:
-its client connects in 2 ms (Unix socket) or 4.3 ms (TLS), where the Cesia client's first call alone costs 13 ms;
-and a program that holds no copy of the data uses less memory than a local reader (31 MB of a database of 1 M facts,
-[server](server.md#what-it-costs)). Datomic's peers read in their own process too ("application processes
-have their own copy of the query engine and database in local memory"), but see writes asynchronously unless they
-call `sync`, a round trip ([server](server.md#beside-the-giants-by-their-documentation)); a local read of Cepheus is
-linearizable without it.
 
 ## What is not built yet
 

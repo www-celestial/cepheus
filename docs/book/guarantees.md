@@ -2,8 +2,7 @@
 
 Each guarantee states what is promised, under which faults, its exact conditions, why it holds (a proof sketch), and
 the test that checks it. The tests are in `test/`; `tools/test.sh` runs them all. The words are explained in
-[concepts](concepts.md), [architecture](architecture.md) and the [glossary](glossary.md); the mathematics is in
-[theory](theory.md). Everything here is as of this version: one machine, runs on disk in levels (leveling, ratio 4), an asynchronous replica ([server](server.md#a-replica): its journal a prefix of the primary's durable groups, its promotion by hand), and a Raft cluster of three servers or more, whose own invariants and their proof are in [its section](server.md#how-it-is-proved); rules as [rules](rules.md) tells.
+[concepts](concepts.md), [under the hood](architecture.md) and the [glossary](glossary.md). Everything here is as of this version: one machine, runs on disk in levels (leveling, ratio 4), an asynchronous replica ([server](server.md#a-replica): its journal a prefix of the primary's durable groups, its promotion by hand), and a Raft cluster of three servers or more, whose own invariants and their proof are in [its section](server.md#how-it-is-proved); rules as [rules](rules.md) tells.
 G14, G15 and G16 belong to the server: their statements, proofs and tests are in [the server's page](server.md#writes-applied-once-sessions-g14)
 ([G15](server.md#local-reads-g15): reads in a program's own memory on the server's machine). Through the server, G1 to G13 keep
 their statements: a group is confirmed when its receipt is sent, after its fsync, and every read names the durable group
@@ -127,7 +126,7 @@ that order respects real time: if `write a` returned before `write b` started, a
 then a group) is serializable only for the facts and absences its group states with `Expect`: a fact read and not
 stated can be overwritten by another group meanwhile (a lost update), and a set read through a question can gain a
 member meanwhile (a phantom), unless a fact standing for the set is expected and changed by every writer of it
-([concepts](concepts.md#isolation-exactly-what-a-reader-and-a-writer-see), [theory](theory.md#5-serializability-and-isolation)).
+([concepts](concepts.md#isolation-exactly-what-a-reader-and-a-writer-see)).
 
 *Proof.* There is one writer per database (G9), and it resolves group $n$ on the working state $S(n-1)$, producing $S(n)$:
 the execution is serial by construction (Papadimitriou 1979). A number is given when the writer takes a group, which
@@ -241,7 +240,7 @@ Herrmann 1993).
 *Several runs read as one state.* A fact is in a view iff the newest entry for it (the delta's, or the newest run's
 that has one) adds it; a count is the sum of each run's rows minus its retractions, plus the delta's net count (the
 runs are net, so nothing is counted twice); an iteration shows a row of a run only if no newer run has an entry for the
-same fact ([theory](theory.md#9-levels-on-disk-and-large-groups), section 9).
+same fact.
 
 *Tested by* the simulation (merges at random moments, crashes inside their writing, flips in run files) and
 `test/unit.ml` (round trip; a run of another database is refused; a flipped run is set aside; a run three times larger
@@ -320,7 +319,7 @@ the pages clean without writing them, as Linux does, and a later fsync does not 
 
 *Promise.* A question returns exactly the bindings that make all its patterns facts of the view, each once.
 
-*Proof.* See [theory](theory.md), Generic Join: every binding is built variable by variable from candidates that
+*Proof.* Every binding is built variable by variable from candidates that
 satisfy every pattern on the variables bound so far, so every output is an answer; every answer's values are
 candidates at each level (they satisfy the pattern used as a source and are accepted by the others), so every answer
 is output; candidates at one level are distinct, so no answer comes twice.
@@ -334,7 +333,7 @@ exact count $c$ against 1 for it). Either way the level enumerates at most the s
 no value, it gives nothing, and if another offers none, that one is taken. So the bound is unchanged, and the unit
 tests' exact bound still holds. A check left to the next level (a pattern whose other side is the next variable)
 changes no count: a binding that fails it reaches the next level, where that pattern offers nothing and is the
-source. The leapfrog (run format 8, [theory](theory.md#4-generic-join)) reads, at a level whose source is a slice
+source. The leapfrog reads, at a level whose source is a slice
 of $m \ge 2$, every other slice of at most $8m$: the tested bound adds those slices' sizes, at most $1 + 8 (k - 1)$ times
 Generic Join's for $k$ slices.
 
@@ -372,7 +371,7 @@ the order: the same values, exact (a mean of ints within a rounding, the oracle 
 *Promise.* After a crash at any point of a merge (F1, F2, F4), the database opens on the runs before it or on the
 runs after it, each whole, never a mix; its state is the replay of the journal to the recovered group (G7); no run has
 to be set aside and no merge's file is left. A merge needs no more memory than the cache, a few page buffers and 21
-bytes a page of the new run (see [theory](theory.md), section 8).
+bytes a page of the new run.
 
 *Proof.* (a) A merge writes its file under a temporary name and forces it before the rename: a name, durable or not,
 never points at bytes that are not on the disk (a large group's run is forced in its commit, at the same time as its

@@ -1,12 +1,11 @@
 # Références
 
-Les travaux que Cepheus suit ou auxquels il se mesure, et ceux qui sont derrière ce qu'il ne construit pas encore, par
+Les travaux que Cepheus suit, et ceux qui sont derrière ce qu'il ne construit pas encore, par
 sujet. Chaque entrée donne les auteurs, le titre, le lieu de publication et l'année, un lien (un DOI quand il y en a un,
 sinon la page de l'éditeur ou celle des auteurs), et ce que Cepheus en a pris. Chaque entrée a été vérifiée dans la
 notice de l'éditeur ou dans DBLP (les auteurs dans l'ordre, le titre exact, le lieu, le volume et l'année) ; un travail
 qui n'a pas pu être vérifié n'est pas listé. Les citations restent dans leur langue ; ce que Cepheus en a pris est en
-français. La documentation de conception des autres bases de données (PostgreSQL, SQLite, Oracle, Datomic, RocksDB,
-Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparison.md).
+français.
 
 ## Le stockage : les log-structured merge-trees
 
@@ -183,7 +182,7 @@ Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparis
   https://docs.kernel.org/admin-guide/cgroup-v2.html
   — Une page du page cache reste comptée au control group qui l'a amenée ; `POSIX_FADV_DONTNEED` la rend. Pourquoi les
   mesures plus grandes que la mémoire retirent les pages des fichiers avant chaque côté
-  ([benchmarks](benchmarks.md#runs-et-journal-compressés-2026-11-09-à-10-millions-de-faits)).
+ .
 
 ## Les index et la compression
 
@@ -924,65 +923,6 @@ Neo4j, FoundationDB, CockroachDB) est citée dans la page [comparaison](comparis
   https://llvm.org/docs/LibFuzzer.html
   — Le fuzzer de `test/fuzz_crc32c.c` et de `test/fuzz_tls.c` : des entrées modifiées vers de nouveaux chemins du code,
   chacune vérifiée contre le CRC calculé bit par bit, ou contre ce qu'a écrit l'autre côté d'une conversation TLS.
-
-## La méthode : résoudre et mesurer
-
-- **[Pólya 1945]** G. Pólya. *How to Solve It: A New Aspect of Mathematical Method*. Princeton University Press, 1945.
-  https://press.princeton.edu/books/paperback/9780691164076/how-to-solve-it
-  — "Understanding the problem" (comprendre le problème) d'abord : l'inconnue, les données, la condition ; le premier
-  pas du [cas des places](case-seats.md).
-- **\[Heilmeier]** G. H. Heilmeier. The Heilmeier Catechism, the questions DARPA asks of every proposed research
-  program. https://www.darpa.mil/about/heilmeier-catechism
-  — Qu'essayez-vous de faire, comment est-ce fait aujourd'hui, qu'est-ce qui est nouveau, comment saurez-vous que vous
-  avez réussi : le cadre de l'énoncé du problème.
-- **[Jain 1991]** R. Jain. *The Art of Computer Systems Performance Analysis: Techniques for Experimental Design,
-  Measurement, Simulation, and Modeling*. Wiley, 1991. ISBN 0-471-50336-3.
-  — Une expérience énonce sa charge, sa métrique et ses facteurs avant de tourner ; la baseline du cas.
-- **[Georges 2007]** A. Georges, D. Buytaert, L. Eeckhout. Statistically Rigorous Java Performance Evaluation.
-  *OOPSLA* 2007, 57–76. https://doi.org/10.1145/1297027.1297033
-  — Plusieurs exécutions et un intervalle de confiance plutôt qu'un seul nombre ou le meilleur de N.
-- **[Kalibera 2013]** T. Kalibera, R. Jones. Rigorous Benchmarking in Reasonable Time. *ISMM* 2013, 63–74.
-  https://doi.org/10.1145/2464157.2464160
-  — Combien d'exécutions une mesure demande, et d'où vient la variation.
-- **[Zeller 2002]** A. Zeller, R. Hildebrandt. Simplifying and Isolating Failure-Inducing Input. *IEEE Transactions on
-  Software Engineering* 28(2), 183–200, 2002. https://doi.org/10.1109/32.988498
-  — Le delta debugging : réduire un cas qui échoue jusqu'à ce que chacune de ses parties soit nécessaire ; la double
-  vente réduite à deux acheteurs, une place et une vue.
-- **[Mytkowicz 2009]** T. Mytkowicz, A. Diwan, M. Hauswirth, P. F. Sweeney. Producing Wrong Data Without Doing
-  Anything Obviously Wrong! *ASPLOS* 2009, 265–276. https://doi.org/10.1145/1508244.1508275
-  — Le biais de mesure dû à un changement innocent du montage : les menaces sur la validité du cas.
-
-## Le benchmarking et les statistiques
-
-- **[Raasveldt 2018]** M. Raasveldt, P. Holanda, T. Gubner, H. Mühleisen. Fair Benchmarking Considered Difficult:
-  Common Pitfalls in Database Performance Testing. *DBTest* 2018, 1–6. https://doi.org/10.1145/3209950.3209955
-  — Les règles d'équité de la comparaison : les mêmes données, les mêmes réponses, chaque côté réglé comme le ferait un
-  expert.
-- **[Hoefler 2015]** T. Hoefler, R. Belli. Scientific Benchmarking of Parallel Computing Systems: Twelve Ways to Tell
-  the Masses when Reporting Performance Results. *SC* 2015, article 73. https://doi.org/10.1145/2807591.2807644
-  — Des médianes avec des intervalles de confiance sans hypothèse sur la distribution, le nombre d'exécutions énoncé.
-- **[Le Boudec 2010]** J.-Y. Le Boudec. Performance Evaluation of Computer and Communication Systems. EPFL Press, 2010.
-  https://leboudec.github.io/perfeval/
-  — Le théorème 2.1 : l'intervalle de confiance d'une médiane à partir de deux statistiques d'ordre, utilisé par
-  `bench/stats.ml`.
-- **[Tene 2015]** G. Tene. How NOT to Measure Latency. Talk, Strange Loop 2015, St. Louis.
-  https://www.youtube.com/watch?v=lJ8ydIuPFeU ; HdrHistogram, http://hdrhistogram.org/ ; wrk2,
-  https://github.com/giltene/wrk2
-  — La coordinated omission et les charges en open loop ; des histogrammes log-linéaires de chaque latence
-  (`Histogram`).
-- **[Little 1961]** J. D. C. Little. A Proof for the Queuing Formula: L = λW. *Operations Research* 9(3), 383–387,
-  1961. https://doi.org/10.1287/opre.9.3.383
-  — Le throughput (le débit) du group commit, $\lambda = N / W$.
-- **[Gray 1994]** J. Gray, P. Sundaresan, S. Englert, K. Baclawski, P. J. Weinberger. Quickly Generating
-  Billion-Record Synthetic Databases. *SIGMOD* 1994, 243–252. https://doi.org/10.1145/191839.191886
-  — Des clés distribuées selon une loi de Zipf pour les traces de l'étude du cache.
-- **[Cooper 2010]** B. F. Cooper, A. Silberstein, E. Tam, R. Ramakrishnan, R. Sears. Benchmarking Cloud Serving
-  Systems with YCSB. *SoCC* 2010, 143–154. https://doi.org/10.1145/1807128.1807152
-  — L'exposant de Zipf 0,99 de YCSB, utilisé pour les traces.
-- **[Mann 1947]** H. B. Mann, D. R. Whitney. On a Test of Whether one of Two Random Variables is Stochastically Larger
-  than the Other. *The Annals of Mathematical Statistics* 18(1), 50–60, 1947. https://doi.org/10.1214/aoms/1177730491
-  — Le test U des tours de deux côtés : le temps d'un côté tend-il à être plus petit, sans hypothèse sur sa
-  distribution ; bilatéral, par son approximation normale avec la correction pour les égalités.
 
 ## RDF et ses syntaxes
 

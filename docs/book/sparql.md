@@ -233,95 +233,6 @@ run: entailment regimes (Cepheus' entailment is OWL 2 RL materialised by its rul
 the graph store protocol and the service description, described in prose (the protocol is tested by
 `test/sparql_http.sh` on a real server). SERVICE's tests run against endpoints in the same process.
 
-## Against the giants
-
-LUBM's 14 queries (Guo, Pan, Heflin 2005) on LUBM(1) and LUBM(10), with OWL 2 RL's closure (the queries need it:
-`ub:Student` is every student of every subclass): Cepheus answers over the facts its rules derived; Oxigraph 0.5.13 and
-Apache Jena TDB2 6.3.0, which do not reason at load, over the same closure dumped by Cepheus. Each store opened once,
-each query 21 times after one not counted, its answer read whole (`bench/sparql.sh`: Cepheus by `bench/qbench.exe`,
-Oxigraph by pyoxigraph, Jena by `tdb2.tdbquery --repeat`, which writes its rows as TSV and times by the millisecond),
-every process pinned to two physical cores (CPUs 2, 3, 6, 7), the machine's load average 7 to 11 from other jobs.
-The three give the same number of rows for every query. Median time, in milliseconds:
-
-**LUBM(1)**, 218,007 triples with the closure, n = 21:
-
-| query | rows | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | 7 | **0.055 ms** | 0.235 ms | 12.0 ms |
-| q2 | 0 | **0.091 ms** | 63.0 ms | 94.0 ms |
-| q3 | 8 | **0.054 ms** | 0.157 ms | 4.00 ms |
-| q4 | 29 | **0.124 ms** | 2.08 ms | 23.0 ms |
-| q5 | 455 | **0.421 ms** | 9.72 ms | 19.0 ms |
-| q6 | 11,610 | **12.2 ms** | 40.6 ms | 193 ms |
-| q7 | 52 | **0.068 ms** | 3.32 ms | 10.0 ms |
-| q8 | 11,610 | **26.9 ms** | 335 ms | 340 ms |
-| q9 | 283 | **9.07 ms** | 210 ms | 145 ms |
-| q10 | 7 | **0.147 ms** | 0.976 ms | 4.00 ms |
-| q11 | 342 | **0.698 ms** | 20.9 ms | 56.0 ms |
-| q12 | 23 | **0.243 ms** | 9.11 ms | 29.0 ms |
-| q13 | 3 | **0.121 ms** | 0.178 ms | 6.00 ms |
-| q14 | 8,732 | **18.8 ms** | 53.1 ms | 81.0 ms |
-
-**LUBM(10)**, 1,948,147 triples with the closure, n = 21:
-
-| query | rows | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | 7 | **0.075 ms** | 0.280 ms | 2.00 ms |
-| q2 | 26 | **9.06 ms** | 1,807 ms | 233 ms |
-| q3 | 8 | **0.051 ms** | 0.191 ms | 3.00 ms |
-| q4 | 29 | **0.159 ms** | 2.85 ms | 5.00 ms |
-| q5 | 455 | **0.781 ms** | 7.58 ms | 15.0 ms |
-| q6 | 105,082 | 295 ms | 519 ms | **140 ms** |
-| q7 | 52 | **0.116 ms** | 1.12 ms | 5.00 ms |
-| q8 | 11,610 | **54.2 ms** | 505 ms | 84.0 ms |
-| q9 | 2,666 | **73.8 ms** | 3,762 ms | 964 ms |
-| q10 | 7 | **0.049 ms** | 0.178 ms | 3.00 ms |
-| q11 | 342 | **0.376 ms** | 5.64 ms | 13.0 ms |
-| q12 | 23 | **0.527 ms** | 9.75 ms | 23.0 ms |
-| q13 | 47 | **0.178 ms** | 0.685 ms | 22.0 ms |
-| q14 | 79,292 | 272 ms | 302 ms | **93.0 ms** |
-
-![Bars on a log scale of the median time of each LUBM query on LUBM(10), Cepheus, Oxigraph and Jena TDB2](images/bench-sparql.svg)
-
-- **Where Cepheus wins.** Every query of LUBM(1), and 12 of 14 at LUBM(10), by 2 to 200 times: a query of joins
-  (q2, q8, q9, q12: students, departments, universities, advisors and courses) is one Cepheus question of all its
-  patterns, which Generic Join answers one variable at a time from the smallest index count, where the giants join
-  pattern by pattern (q2 at LUBM(10): 9 ms, 233 ms for Jena, 1.8 s for Oxigraph; q9: 74 ms, 964 ms, 3.8 s); a
-  selective query (q1, q3, q7, q10, q13) is a few index lookups, tens of microseconds.
-- **Where Jena wins.** The two queries of a large answer at LUBM(10), q6 (105,082 students) and q14 (79,292): 140 and
-  93 ms, Cepheus 295 and 272. The question itself takes Cepheus 25 to 60 ms (`--explain` says it); the rest is the
-  naming of each thing of the answer, its IRI read from the IRI table one thing at a time, which Jena reads from its
-  node table in bulk. Oxigraph, which names the same way, is slower than both there.
-- **BSBM.** The Berlin SPARQL Benchmark (Bizer, Schultz 2009, version 3.1): products of a hierarchy of types, their
-  features, producers, vendors' offers, reviews by people. Its official generator is a Java program; the data here is
-  `bench/bsbm_nt.ml`'s, BSBM's schema, vocabulary and ratios (20 offers and 10 reviews a product, a product's features
-  its type's), 1,000 products: 331,470 triples. Its explore mix's 11 queries (3.1 has no query 6), 5 instances each
-  drawn from the data, each run 11 times after one not counted, as above; the three give the same rows for each of the
-  55 instances. The median of the instances' medians:
-
-| query | what it asks | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | products of a type with two features | **0.178 ms** | 1.13 ms | 11.0 ms |
-| q2 | a product's details (3 OPTIONAL) | **0.455 ms** | 1.26 ms | 13.0 ms |
-| q3 | with a feature, without another (OPTIONAL, !bound) | **0.155 ms** | 0.788 ms | 13.0 ms |
-| q4 | UNION of two feature sets, OFFSET | **0.404 ms** | 3.67 ms | 17.0 ms |
-| q5 | similar products (FILTER arithmetic) | **0.720 ms** | 14.1 ms | 82.0 ms |
-| q7 | a product's offers and reviews (nested OPTIONAL) | **0.460 ms** | 1.90 ms | 22.0 ms |
-| q8 | its reviews in English (langMatches, ORDER BY) | **0.288 ms** | 1.01 ms | 12.0 ms |
-| q9 | DESCRIBE a reviewer | **0.098 ms** | 0.208 ms | 4.00 ms |
-| q10 | offers by US vendors (ORDER BY a cast) | **0.107 ms** | 1.24 ms | 9.00 ms |
-| q11 | an offer's every triple (variable predicates, UNION) | **0.141 ms** | 0.319 ms | 3.00 ms |
-| q12 | CONSTRUCT an offer's export | **0.173 ms** | 0.688 ms | 5.00 ms |
-
-  Its update mix, 21 of each (each run once, on the same stores): a new offer (`INSERT DATA`, 10 triples) Cepheus
-  7.6 ms (from 3.3 to 16.8), Oxigraph 81 ms; an offer deleted (`DELETE WHERE`, 10 triples) 6.0 ms and 41 ms. Cepheus
-  makes each update a durable group (its frame forced to the disk before it answers); Oxigraph's figure is its
-  update followed by a flush of its store (RocksDB forces no write-ahead log at a transaction's end: without the
-  flush, an update is a fraction of a millisecond and not durable). Jena's updates are not timed: its command starts
-  a JVM for each.
-- **What is not measured here.** The giants over HTTP (Fuseki, Oxigraph's server): the protocol's own cost is the same
-  for all three, a few hundred microseconds a request.
-
 ## The protocol, its rights and its limits
 
 `[sparql]` in cluster.toml ([limits](limits.md)): `listen` (plain HTTP on the loopback, HTTPS with the server's
@@ -361,22 +272,6 @@ against the version before it, $n = 21$ alternated, pinned, under a load of 3 to
 against 6.82, 14.6 MB against 14.5; a server with LUBM(10) ready in 75.9 ms against 73.7, 83.7 MB against 82.7; the
 loads of LUBM(1), LUBM(10) and schema.org, OWL 2 RL on LUBM(1), and the dumps the same, $n = 11$, no difference the
 Mann-Whitney test finds at 5 %).
-
-## Threats, each with its test
-
-| threat | what Cepheus does | test |
-|---|---|---|
-| a query that explodes (a cross product, the closure of a path over a large graph) | each step holds at most `max_rows` solutions (counted in the engine's fold: the question stops at once), a path's closure at most 1,000,000 nodes from a start, every loop looks at the query's deadline | `test/sparql_unit.ml`: a cross product of closures ended by its time, one past `max_rows` refused, a path past its bound refused |
-| nesting without end, a query of megabytes | groups, expressions and paths nested at most 256 deep, a path of at most 1,000 steps, at most 10,000 triple patterns, a query of at most 1 MiB | 100,000 nested groups, an expression nested 100,000 deep, a path of 100,000 steps, 20,000 triple patterns: refused |
-| a huge VALUES | read in one pass, its rows a step's | 100,000 rows answered in less than 5 s |
-| a regular expression that backtracks without end (ReDoS) | XPath's regular expressions run by a Pike VM: every thread advances together, so a match takes at most (text) x (pattern) steps; back-references refused | `(a+)+$` on 5,000 `a`s and a `!`: false, in milliseconds |
-| an update of a whole graph past what a group may hold | at most 1,000,000 changes a request (`max_changes`), else refused whole, nothing written | a `DELETE` of 1,000 triples past a bound of 500 refused, nothing written |
-| an update that fails half way | worked out on a fork, written as one group: all or nothing | a `CREATE GRAPH` that exists after an `INSERT DATA`: neither written |
-| SPARQL injection | typed parameters: a `VALUES` at the head of the `WHERE`, never text pasted | a value that, pasted, makes the filter always true: as a parameter, no row |
-| a graph or a property one may not read | not in the dataset the reader sees | `test/sparql_unit.ml` and `test/sparql_http.sh` (a token that reads the default graph only) |
-| SERVICE reaching inside the network (SSRF), LOAD reading the server's files | both off; SERVICE only to the endpoints of `[sparql] service` (by curl: bounded time and size, no redirect) | SERVICE and LOAD refused by default |
-| a flood of requests | `rate` a token, `max_connections`, `max_body`, a request's head within 30 s and 64 KiB | `test/sparql_http.sh`: 150 of a burst of 200 refused with 429, another token not slowed |
-| SPARQL's engine changed between its writing and its load | its bytes are the command's own (its read-only data), written into a memfd sealed against any write, growth or shrink before it is loaded (Linux); elsewhere a file of mode 0600 that mkstemp made, removed once loaded | `test/sparql_http.sh`: the server with `[sparql]` maps the sealed memfd, a command that asks nothing of SPARQL never loads it |
 
 ## Limits
 

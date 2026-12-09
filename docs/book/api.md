@@ -2,7 +2,7 @@
 
 The library is `cepheus` (dune); its interface is `src/cepheus.mli`, and every name below is there. The modules it
 also exports (`Cepheus.Journal`, `Cepheus.Store`, ...) are internals for the tests, the tools and the benchmarks; they
-may change: [internals](internals.md). Every error message, where it comes from and what to do:
+may change. Every error message, where it comes from and what to do:
 [errors](errors.md). Every limit and default: [limits](limits.md). The examples are whole programs; `dune test` runs
 each one and checks the output shown under it.
 
@@ -176,7 +176,7 @@ fact ([architecture](architecture.md#large-groups)). The result and the errors a
 thing, a unique value taken or given twice) the group goes the ordinary way, which decides as always. Write a load as a
 few large groups (each confirmed once, with one fsync), not as millions of small ones: 10 million facts in two groups
 load in 4.1 to 5.6 s (the median of a series, depending on the disk), in 113,636 groups of one client each in 112 s
-([benchmarks](benchmarks.md#the-load-in-parallel-and-without-copies-2026-11-08-at-10-million-facts)). A large group
+. A large group
 holds the writer while it is merged (about a second at 10 million facts, most of it the disk), and needs its
 operations and 26 bytes a fact of compact arrays in memory at once (1.46 GB at the peak for 9.4 million additions, 0.88
 of it the caller's list, which `write` lets go once the group is mapped); its frame is written by pieces.
@@ -184,7 +184,7 @@ To bound the memory, write a load as groups of a few hundred thousand facts, fro
 next group while the writer takes the other's: each group is atomic (G2 holds a group, not the load), the runs of the
 groups stay side by side until 16 of them merge in one pass ([architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)),
 and `snapshot` at the end leaves one run. At 10 million facts in groups of 5,000 clients (about 415,000 facts) by two
-threads: 9.8 s to confirm every group, 3.2 s for the snapshot, a peak of 292 MB with a 64 MB cache ([benchmarks](benchmarks.md#chunked-loads-2026-11-12-at-10-million-facts));
+threads: 9.8 s to confirm every group, 3.2 s for the snapshot, a peak of 292 MB with a 64 MB cache;
 until the snapshot a read visits each run (at 1 million facts, a client by e-mail on 8 runs 1.40 µs, on 2 runs 0.73).
 
 ## Erasing: the right to be forgotten
@@ -434,8 +434,7 @@ val within : db -> (int * int) list -> (unit, error) result
 
 `within db [ (p2, p1) ]` orders each property p2 within the property p1, in one group (`~why:"cepheus: within"`), as
 the fact `[p2 cepheus/within p1]` of p2's property thing, a link to p1's (property 9, which every database knows): the
-runs then keep, for each value of p1, its things in the order of their values of p2 (run format 10, [the
-pairs](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), an index of two properties as PostgreSQL's index on
+runs then keep, for each value of p1, its things in the order of their values of p2, an index of two properties as PostgreSQL's index on
 `(client, date)`. A p2 within its p1 already writes nothing. `Invalid`: p1 or p2 is no property or a system one, takes
 many values, they are not of one kind (the name before `'/'`), p2 is a text or a float (its words do not keep the order
 of its values), p2 is named within two properties, or p2 is within another p1 already (a change is a migration: retract
@@ -448,7 +447,7 @@ with the k-th, the question then asked with i one of them, a group whose filters
 further), and a page of one value of p1 sorted by p2 (`[i, p1, constant]` and `[i, p2, d]`, d Sort's first key, with
 or without After: its things from the cursor on, the question asked on them). Each answers the same rows as without the
 pair; the runs written before the declaration hold none until a merge rewrites them (`snapshot` rewrites them all), and
-until then the questions read the plain join. A write of p1 or p2 keeps the delta's pairs (0.5 to 0.9 µs a fact, [the benchmarks](benchmarks.md#an-index-of-two-properties-2026-11-26-at-1-million-facts)); a write
+until then the questions read the plain join. A write of p1 or p2 keeps the delta's pairs; a write
 of any other property pays nothing. Undeclared by `Retract (p2, Schema.p_within, Link p1)`: nothing to write but the
 fact, the runs' pairs unused from then on, and gone from each run at its next merge.
 
@@ -497,8 +496,7 @@ val snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int
 search"`), as the fact `[notes cepheus/search "en"]` of its property thing (property 10, which every database knows):
 `"fr"` and `"en"` (Unicode's word boundaries, folding, the Snowball stop words and stemmer of the language, accents
 removed) or `"simple"` (no stop word, no stemmer: names, codes). Each run then keeps, for each word of its values (its
-stem), the things that hold it, how often and where (run format 11, [the search
-entries](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), and the delta keeps the same for its changes. A
+stem), the things that hold it, how often and where, and the delta keeps the same for its changes. A
 property searchable in its language already writes nothing. `Invalid`: a property that is none, a system one or not a
 text, an unknown language, or a property searchable in another language (a change is a migration: retract the fact,
 then declare it again). `Schema.search v.schema p` is p's language in a view.
@@ -846,7 +844,7 @@ let () =
 "Nice" 5.50
 ```
 
-How a question is answered, and what it costs: [architecture](architecture.md#questions), [theory](theory.md#4-generic-join).
+How a question is answered, and what it costs: [architecture](architecture.md#questions).
 
 ## Questions with operators, an order and pages
 

@@ -64,7 +64,7 @@ ns54:ada a foaf:Person, schema:Person, schema:Thing ;
 The second load took 2.85 s for 14 triples: its 8 new properties (one a predicate and a kind of object) and their
 members are a group of their own, and a write of the ontology is a change of the rules, which unfolds them again over
 schema.org's 17,515 triples ([rules](rules.md#changes-of-the-rules-in-the-background)). It is paid by a load that
-brings new predicates, once; the 1,281,238 triples of LUBM(10) load in about 5 s ([below](#against-the-giants)).
+brings new predicates, once; the 1,281,238 triples of LUBM(10) load in about 5 s.
 
 From OCaml, the same in a fork (an ontology and data as Turtle text), a derived type, its proof, an inverse property,
 the properties of one predicate, and the dump with the derived facts:
@@ -182,7 +182,7 @@ languages in one property were tried: Wikidata's labels in hundreds of languages
 its first 3 million triples loaded faster, in less memory and disk (6,846 properties instead of 10,634, 32 s instead of 43, 717 MB of memory instead of 989, 409 MB on the disk instead of 676); but a thing holds 57 labels on
 average there, and its label in one language read them all, 5 µs instead of 0.5: a read slower than this one, so not
 kept. A property is a section of each run, with a rank table over the things from its first to its last: hundreds of
-sparse properties cost their sections at every run ([the Wikidata slice](#against-the-giants) below). A language tag must be
+sparse properties cost their sections at every run. A language tag must be
 BCP 47's letters, digits and `-` (RDF 1.1's grammar; a tag of RDF/XML's `xml:lang` or JSON-LD's `@language` holding
 another character is refused, with its line), so that it can stand in a property's name. The 6 digits of the
 decimals: the most of a 3-million-triple slice of Wikidata that one scale holds exactly (98.3 %: 6 holds 20,969 of its
@@ -265,113 +265,6 @@ grouped, prefixes declared as their namespaces first appear (a block of a TriG g
 one), numbers and booleans in their short forms; RDF/XML an `rdf:Description` a subject (a predicate whose IRI ends in
 no XML name cannot be written: the writer says so); JSON-LD in the flattened expanded form. All stream: a dump's
 memory does not grow with the database.
-
-## Real ontologies and data
-
-Loaded on this laptop (Intel i7-4720HQ, 4 cores, SATA SSD, 11 GB of memory; other jobs running beside).
-
-Each loaded into a new database, alone (with `--reason`: OWL 2 RL defined first), as the loads below, n = 7
-(the Gene Ontology: n = 3; with OWL 2 RL, n = 1); "derived" counts the facts the rules added; "not reasoned" is the
-last step's report.
-
-| ontology | syntax | triples | Cepheus | with OWL 2 RL | derived | Oxigraph | Jena TDB2 | not reasoned |
-|---|---|---|---|---|---|---|---|---|
-| schema.org (current, https) | Turtle | 17,515 | 0.603 s [0.187, 2.442] | 1.376 s [0.793, 2.044] | 14,226 | **0.466 s** [0.277, 0.905] | 5.526 s | nothing |
-| FOAF | RDF/XML | 631 (635 written) | **0.172 s** [0.076, 2.240] | 0.385 s | 196 | 0.329 s [0.138, 0.554] | 3.727 s | nothing |
-| Dublin Core terms | Turtle | 700 | **0.250 s** [0.083, 0.628] | 0.520 s | 254 | 0.319 s [0.167, 0.634] | 4.277 s | nothing |
-| SKOS | RDF/XML | 252 (254 written) | 0.235 s [0.083, 0.600] | **0.195 s** | 55 | 0.244 s [0.139, 0.714] | 4.425 s | nothing |
-| PROV-O | Turtle | 1,146 | **0.157 s** [0.135, 0.243] | 0.187 s | 733 | 0.177 s [0.137, 0.883] | 2.715 s | nothing |
-| LUBM's univ-bench | RDF/XML | 293 (306 written) | **0.092 s** [0.077, 0.168] | 0.185 s | 105 | 0.167 s [0.131, 0.248] | 2.232 s | nothing |
-| Gene Ontology (2026-07-26) | RDF/XML, 130 MB | 1,445,043 | **10.053 s** [6.469, 15.027] | 629.72 s (n = 1) | 2,196,023 | 11.633 s [10.343, 16.527] | 22.682 s [18.847, 24.263] | nothing |
-
-(Distinct triples: FOAF's, SKOS's and univ-bench's files write some twice, and a triple is a fact once.) Memory and
-disk follow the loads below: the Gene Ontology in 211 MB and 81 MB on the disk, against Oxigraph's 1,041 MB and 134
-MB and Jena's 2,222 MB and 424 MB. The small ontologies load in a tenth to a fifth of a second in each store but
-Jena, whose JVM starts in 2 to 4 s.
-
-**The Gene Ontology with OWL 2 RL: 630 s.** Its 1.4 M triples hold about 30,000 restrictions
-(`owl:someValuesFrom` over `part_of` and the other relations), and OWL 2 RL's schema rules compare restrictions on one
-property pairwise (scm-svf1: ∃p.C ⊑ ∃p.D when C ⊑ D), over a subclass hierarchy that the rules close too: the closure
-holds 3,641,066 facts, of which 2,196,023 derived, computed in 10.5 minutes. The [EL reasoner](reasoner.md) (the
-Gene Ontology is in OWL 2 EL) classifies it in seconds through this loader, beside these rules or without them: the
-same 355,356 subsumptions as ELK ([its numbers](reasoner.md#what-it-costs-and-against-the-giants)). (Before a
-restriction's property was
-made as soon as named, the load took 7.8 s, its restrictions left without a property until the last step, which the
-work budget then refused: the 630 s are the price of reasoning on them.)
-
-## Against the giants
-
-Each side loads one N-Triples file into a new directory, durably, as a user of it would, pinned with `taskset` to two
-physical cores (CPUs 0, 1, 4, 5), the sides in turn, `bench/rdf.sh`: Cepheus by `cepheus load` (no rules), and with
-OWL 2 RL (univ-bench loaded first with `--reason`, the data reasoned on as it loads: 76,000 derived facts at
-LUBM(1)); Oxigraph 0.5.13 by its bulk loader (`Store.bulk_load`, RocksDB's files written directly); Apache Jena TDB2
-6.3.0 by `tdb2.tdbloader` (its default loader, `-Xmx3G`). The data: LUBM-shaped universities from the published ranges
-of LUBM's generator, with its IRIs (`bench/lubm_nt.exe`: the official generator, a Java program downloaded, was not run
-here); Wikidata 3 M, the first 3 million triples of its dump `latest-truthy.nt.bz2` (of 2 December 2026, its three sides measured again after the mapping's change, Jena with `-Xmx1800m` in a bound of 2.5 GB, Oxigraph in 2 GB, Cepheus in 1.5 GB). Median, and in brackets the interval of order statistics that covers it at 95 % (98.4 % at n = 7, 75 % at
-n = 3: three rounds cover little); the peak resident memory of the side's processes, and the bytes on the disk after.
-Other jobs ran beside on the machine (a load average of 3 to 26): the intervals are wide, Cepheus' most at LUBM(100).
-
-| data | triples | Cepheus | Cepheus + OWL 2 RL | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|---|
-| LUBM(1), n = 21 | 142,009 | **0.780 s** [0.676, 1.007] | 0.840 s [0.740, 0.981] | 0.925 s [0.630, 1.281] | 6.006 s [5.096, 6.700] |
-| LUBM(10), n = 7 | 1,281,238 | **5.388 s** [4.855, 13.397] | 6.014 s [4.363, 7.474] | 6.966 s [5.920, 13.241] | 19.249 s [15.611, 20.456] |
-| LUBM(100), n = 3 | 12,619,077 | 124.011 s [56.614, 335.230] | 111.827 s [97.917, 250.360] | **98.012 s** [94.255, 111.853] | 337.953 s [334.927, 408.478] |
-| Wikidata 3 M, n = 3 (Cepheus), 1 | 3,000,000 | 43.1 s [41.7, 43.4] | | **21.595 s** | 58.977 s |
-
-| data | Cepheus: memory, disk | + OWL 2 RL | Oxigraph | Jena TDB2 |
-|---|---|---|---|---|
-| LUBM(1) | 81 MB, 7.2 MB | 135 MB, 8.1 MB | 140 MB, 12.0 MB | 523 MB, 203.7 MB |
-| LUBM(10) | 216 MB, 61.6 MB | 401 MB, 68.6 MB | 1,107 MB, 105.3 MB | 2,002 MB, 390.2 MB |
-| LUBM(100) | 1,357 MB, 574.6 MB | 1,537 MB, 625.6 MB | 2,987 MB, 1,035.5 MB | 4,337 MB, 2,206.7 MB |
-| Wikidata, 3 M | 989 MB, 676 MB | | 1,845 MB, 267.5 MB | 2,263 MB, 664.4 MB |
-
-![Bars on a log scale of the median time of each side for LUBM(1), LUBM(10), LUBM(100) and the Wikidata slice: Cepheus, Cepheus with OWL 2 RL, Oxigraph and Jena TDB2; Cepheus the shortest up to LUBM(10), Oxigraph at LUBM(100) and on Wikidata, Jena the longest everywhere](images/bench-rdf.svg)
-
-- **Where Cepheus wins.** Up to LUBM(10), the shortest median, reasoning included (OWL 2 RL costs it 0.06 s at LUBM(1)
-  and 0.63 s at LUBM(10)), though the intervals overlap Oxigraph's; everywhere, 1.7 to 5.1 times less memory than
-  Oxigraph and 3.2 to 9.3 times less than Jena, and 55 to 60 % of Oxigraph's disk, 4 to 26 % of Jena's: a fact is kept
-  three times, compressed in frames of reference ([formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)),
-  an IRI once, in the text dictionary. Its memory at LUBM(100) is mostly the page cache (1 GiB at most by default,
-  [operations](operations.md#memory)): the loader itself holds two groups and two generations of IRIs.
-- **Where Oxigraph wins.** At LUBM(100), its median: its bulk loader sorts and writes its RocksDB files once, at the
-  end, with no fsync on the way, where Cepheus makes each of its 51 groups durable (each a frame of the journal,
-  forced, and a run merged into the levels) and so can resume after a crash at any group: its best round, 56.6 s,
-  beat every round of Oxigraph's, and its worst (335 s) is the price of that disk work beside the machine's other jobs.
-  Jena loses everywhere, slowed by its JVM and its index building.
-- **Where Oxigraph wins: many predicates.** Wikidata's first 3 million triples name 6,813 predicates, with labels in
-  hundreds of languages: one property a language of a predicate (its decimals in one) makes them 10,634
-  properties, and Cepheus loads them in 43 s, 989 MB of memory, 676 MB on the disk (Oxigraph 22 s,
-  1,845 MB, 268 MB; Jena 59 s, 2,263 MB, 664 MB). Oxigraph stays ahead in time and disk: Cepheus' runs are laid out by
-  property (each its sections, and a rank table over the things from its first to its last), so that a language's
-  labels, held by a few things spread over the whole slice, cost a table as long as the slice's things in every run;
-  its journal keeps every text once more, and each of its 13 groups is durable. Every language of a predicate
-  in one property made 6,846 properties, loaded in 32 s, 717 MB, 409 MB, but read a thing's label in one language in
-  5 µs instead of 0.5 ([the mapping](#the-mapping)): a property whose table costs only its things would give both, the
-  next step, with the memory below. The whole slice (15,564,651 triples, the first 100 MB of the compressed dump: 9,370
-  predicates, 668 languages), in a bound of 2.7 GB of memory (the machine never had the 4.5 GB free that a bound of 3
-  GB asks beside its other jobs): the bound stopped Cepheus after 123 s, 1.49 GB written (every language in one property: after 104 s, 31 groups, 7.75 million triples, half the slice). Its memory grows with what it has loaded: its peak 353 MB at 1 million
-  triples, 989 MB at 3 million, and at 7 million it passed the bound of 3 GB after 139 s (every language in one
-  property, measured the same way: 289, 725 and 1,869 MB), almost all of it OCaml's heap (897 MB of the 989): the load's cache of pages (1 GiB by
-  default, as a server's, which `cepheus load` has no option to lower) fills as the runs are written, its cache of
-  IRIs holds up to 2 million, and the merges add their work on top; the bound counts the pages of the files it writes
-  too. Bounding a load by the memory it is given is the next step.
-- **Neither giant reasons.** Oxigraph has no reasoner; Jena's (an in-memory inference model) does not materialise into
-  TDB2 at load time; RDFox, the system whose materialisation Cepheus follows, has no free licence to measure here, and
-  GraphDB Free asks for a registration to be downloaded: neither is measured (their published numbers:
-  [rules](rules.md#what-it-costs-and-against-the-giants)).
-
-## Threats, each with its test
-
-| threat | what Cepheus does | test |
-|---|---|---|
-| a file larger than memory | streaming readers (a buffer of 1 MiB), groups of 250,000 triples, two at once, the IRI cache two generations of 1 M names; not yet bounded for thousands of properties times hundreds of thousands of things (the whole Wikidata slice above) | `test/rdf_unit.ml`; LUBM(100) in 1.36 GB, most of it the page cache |
-| nesting without end | Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON nested at most 256 deep | a file nested 10,000 deep (Turtle), 1,000 (RDF/XML, JSON) refused |
-| billion laughs (entities made of entities) | an internal entity whose text holds a reference or markup is refused; flat ones (OWL files' namespaces) read, at most 1,000, 16 MiB expanded | refused; a flat entity read |
-| XXE (an external entity, an external DTD) | refused: nothing is read from a file or a URL | both refused |
-| a JSON-LD context from the network | no loader by default; the command reads a context from a file (`--context URL=FILE`) or over HTTPS from an allow-list of hosts (`--fetch-contexts HOST`: curl, 1 MiB, 10 s, no redirect) | a remote context refused without a loader |
-| malformed IRIs and literals | an error with its line and column; the group it is in not written, those before it whole | an IRI with a space at 1:17; a string not closed at line 60,001, 60,000 triples written before |
-| a flood of IRIs or predicates | things up to 2^31 (the engine's); predicates times kinds up to the 65,520 property ids: refused with a message before the group | 70,000 predicates refused, nothing written |
-| a JSON-LD document of gigabytes | read whole (its algorithms need the tree): at most 256 MiB, else refused before reading | the bound in the code |
 
 ## Limits
 

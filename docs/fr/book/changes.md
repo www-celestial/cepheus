@@ -50,7 +50,7 @@ let () =
            Add (-3, name, Text "Bo"); Add (-3, age, Text "unknown") ])
   in
   let ada = thing r (-2) and bo = thing r (-3) in
-  (* les changements de cette version du programme : donnés à chaque démarrage *)
+  (* the changes of this version of the program: given at every start *)
   let to_int = function Text s -> Option.map (fun n -> Int n) (int_of_string_opt s) | _ -> None in
   let changes =
     [ Rename ("client/name", "client/full_name");
@@ -59,7 +59,7 @@ let () =
       Alter { name = "client/home"; unique = false; link = Some ("town", Clear); within = None; search = None } ]
   in
   Result.get_ok (migrate db changes);
-  Result.get_ok (migrate db changes) (* le démarrage suivant : tout est fait, rien à faire *);
+  Result.get_ok (migrate db changes) (* the next start: all done, nothing to do *);
   let v = view db in
   let age' = Option.get (property v "client/age") in
   Printf.printf "renamed in place: %b\n" (property v "client/full_name" = Some name);
@@ -67,7 +67,7 @@ let () =
     (String.concat ", " (List.map Value.to_string (values v ada age')))
     (match values v bo age' with [] -> "none" | l -> String.concat ", " (List.map Value.to_string l));
   Printf.printf "the fax: %s\n" (match property v "client/fax" with None -> "gone" | Some _ -> "still there");
-  (* un programme avec l'ancien schéma *)
+  (* a program with the old schema *)
   (match declare db [ prop "client/name" Ttext ] with Error e -> print_endline (message e) | Ok _ -> ());
   (match declare db [ prop "client/age" Ttext ] with Error e -> print_endline (message e) | Ok _ -> ());
   (match write db [ Add (ada, age, Text "37") ] with Error e -> print_endline (message e) | Ok _ -> ());
@@ -90,8 +90,8 @@ type change =
   | Drop of string
   | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
 
-val migrate : db -> change list -> (unit, error) result   (* chaque changement jusqu'au bout, dans l'ordre, puis le balayage *)
-val sweep : db -> (int, error) result                     (* les faits des propriétés retirées, retirés : leur nombre *)
+val migrate : db -> change list -> (unit, error) result   (* each change to its end, in order, then the sweep *)
+val sweep : db -> (int, error) result                     (* the retired properties' facts retracted: their number *)
 ```
 
 Un programme connecté à un serveur fait les mêmes changements avec `Client.migrate c "shop" changes` (les changements
@@ -111,10 +111,10 @@ Town = cepheus.Kind("town", {Name: cepheus.Text()})
 Client = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town", onDelete = "clear")})
 
 Changes = [
-  cepheus.Rename("Name", Client.FullName),          (* le champ s'appelait Name *)
-  cepheus.Migrate(Client.Age, (x) -> text.Number(x)), (* un Text, désormais un Int ; missing : pas de valeur *)
+  cepheus.Rename("Name", Client.FullName),          (* the field was Name *)
+  cepheus.Migrate(Client.Age, (x) -> text.Number(x)), (* a Text, now an Int; missing: no value *)
   cepheus.Drop(Client, "Fax"),
-  cepheus.Alter(Client.Home),                       (* un lien vers les villes désormais *)
+  cepheus.Alter(Client.Home),                       (* a link to towns now *)
 ]
 
 db = cepheus.Connect("cepheus://localhost:7400/shop", [Town, Client], token = "...", migrations = Changes)?

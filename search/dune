@@ -1,4 +1,4 @@
-; Full-text search's engine (docs/book/internals.md, its full-text section): the analyzer and its Unicode tables, the
+; Full-text search's engine (docs/book/internals.md in git history, its full-text section): the analyzer and its Unicode tables, the
 ; stemmers, the index's build at a merge, the queries and the highlights; a library of its own, so that its code is
 ; the plugin cepheus_search.cmxs that the core maps at its first use (src/search_hook.ml), never in a program that does
 ; not search. A program that links this library and calls Cepheus_search.Search.install () has the engine from its

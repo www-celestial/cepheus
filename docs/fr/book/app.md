@@ -320,8 +320,7 @@ recherche), son ordre la clé de chaque tri, puis l'échéance et la facture (`s
 d'une même date viennent toujours dans un seul ordre. Le moteur parcourt l'index (la copie triée des faits où la base
 cherche) de la première clé et lit les autres champs de chaque ligne une fois qu'elle passe les filtres ([comment elle
 est répondue](cesia.md#sort-limit-et-after--des-pages)) : 62 µs par page dans la mémoire de l'application, contre 113
-pour la page de ses clés puis de leurs lignes que l'application demandait avant ([ce que cela
-coûte](#14-ce-que-cela-coûte)). Le curseur d'un lien est une ligne des sept champs. Un lien enregistré avant, dont le
+pour la page de ses clés puis de leurs lignes que l'application demandait avant. Le curseur d'un lien est une ligne des sept champs. Un lien enregistré avant, dont le
 curseur est une ligne de cinq clés (`Invoice`, `Number`, `Status`, `Due`, et `X`, le total quand le tri est par total,
 sinon la date), marche toujours : `pageCursor` en fait la ligne qu'il représente, ses autres champs lus sur sa facture
 (une facture supprimée depuis reçoit des champs vides, qui ne sont jamais comparés : les clés de l'ordre d'avant eux,
@@ -416,7 +415,7 @@ Le hash tourne hors du seul thread de l'application (le `slow` de `c.Fn` :
 [un appel qui prend du temps](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/c.md#a-call-that-takes-long)) :
 pendant qu'un visiteur se connecte, les autres requêtes avancent. Au plus la moitié des cœurs de la machine calculent
 un hash à la fois (64 MiB chacun), les autres attendent dans une file de 64 par place, et une de plus reçoit un 500
-tout de suite : un flot de connexions prend une mémoire bornée ([les mesures](#14-ce-que-cela-coûte)).
+tout de suite : un flot de connexions prend une mémoire bornée.
 Une session, ce sont 32 octets aléatoires venus du système (`crypto.Random`), envoyés une seule fois dans un cookie ;
 la base garde leur hash BLAKE2b (une fonction de hash rapide), donc une copie de la base n'ouvre aucune session. Le
 cookie est `HttpOnly` (aucun script ne le lit), `SameSite=Strict` (aucune page d'un autre site ne l'envoie), dure 8
@@ -504,7 +503,7 @@ lignes (pas de page : pas de `Limit`), et une pour les dates de paiement de chaq
 Une cellule qui commence par `=`, `+`, `-`, `@`, une tabulation ou un retour chariot reçoit un `'` devant elle, pour
 qu'un tableur n'exécute jamais un nom de destinataire comme une formule (la CSV injection, comme l'appelle l'OWASP, une
 fondation qui recense les failles des applications web). Les 100 000 factures du seed s'exportent en 1,2 s environ (une
-requête), les 11 006 en retard en 114 ms ([ce que cela coûte](#14-ce-que-cela-coûte)).
+requête), les 11 006 en retard en 114 ms.
 
 ## 11. Le faire tourner
 
@@ -612,7 +611,7 @@ dont la tête (le fait qu'elle conclut) est une propriété à une seule valeur,
 ordinaire du writer (le seul thread, c'est-à-dire fil d'exécution, qui applique les groupes d'une base, un à la fois) ;
 et l'application, démarrée plus haut, avait défini ses règles. Dans une base où elles ne sont pas encore définies, le
 seed les définit après le chargement, en un seul groupe qui dérive sur tout le chargement, et le seed entier prend
-4,84 s ([ce que cela coûte](#14-ce-que-cela-coûte)) ; ici il a pris 12,5 s. Son `Define` n'avait alors rien à écrire,
+4,84 s ; ici il a pris 12,5 s. Son `Define` n'avait alors rien à écrire,
 mais a attendu, comme première lecture après le chargement, que la copie de la base que garde le programme intègre les
 groupes du chargement. Désormais, le chemin des grands groupes vérifie les contraintes (avec leur `Not`) et les têtes à
 une seule valeur après son point fixe (le moment où les règles ne donnent plus rien de nouveau ;
@@ -747,8 +746,7 @@ Stopped [systemd-run] /home/you/cesia/_build/default/src/bin/main.exe run --allo
 **Sur chaque cœur.** L'application ne garde aucun état à elle : les sessions sont dans la base, donc
 `cesia run --workers 4` lance quatre processus derrière un seul port
 ([chaque cœur](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/http.md#every-core)). Chacun se connecte à
-Cepheus et garde sa propre copie des pages de la base pour ses lectures locales (chaque lecteur tient son cache :
-[ce que cela coûte](server.md#ce-que-cela-coûte)), et chacun lance la vérification des retards de chaque minute, que leurs
+Cepheus et garde sa propre copie des pages de la base pour ses lectures locales, et chacun lance la vérification des retards de chaque minute, que leurs
 `Expect` empêchent de s'appliquer deux fois.
 
 **Sauvegardes** : `cepheus-backup` du [guide de production](production.md#les-sauvegardes), pendant que le serveur tourne, puis
@@ -785,203 +783,7 @@ ni un cookie ni un corps), `request failed` avec le code et le message d'une err
 log), et `keeping failed` si la vérification des retards de la minute échoue ; côté serveur, ce que dit le [guide de
 production](production.md#ce-quil-faut-surveiller).
 
-## 14. Ce que cela coûte
-
-Mesuré sur une seule machine (Intel Core i7-4720HQ, 4 cœurs et 8 threads, 11 GB, un SSD SATA, Linux), Cepheus et Cesia
-compilés en mode release (optimisé), sur le seed (10 000 clients, 100 000 factures, 300 000 lignes : 30 MB de données),
-l'application en un seul processus, la charge envoyée depuis la même machine, chaque partie seule sur la machine (sous
-un lock qui tient les autres benchmarks de la machine à l'écart). Chaque nombre est la médiane de 21 tours, avec son
-intervalle à 95 % sans hypothèse sur la distribution (les statistiques d'ordre $[x_{(6)}, x_{(16)}]$ des tours,
-c'est-à-dire la 6e et la 16e valeur une fois les tours triés) ; le p50 et le p99 d'un tour sont les latences (le temps
-d'une requête, de son envoi à sa réponse) que la moitié et 99 sur 100 de ses requêtes n'ont pas dépassées. Les
-scripts : `bench/run.sh` (le seed, les démarrages, les pages par ApacheBench, chaque requête sur sa propre connexion),
-`bench/actions.sh` (les formulaires, par `bench/load`), `bench/live.sh` (le tableau de bord dans Firefox),
-`bench/giants/giants.sh` (à côté de PostgreSQL), `bench/signins` (les pages pendant que des connexions arrivent),
-`bench/stats` (les médianes).
-
-**Le démarrage.** Le seed dans une base vide : 4,82 s [4,63 ; 5,22] pour 2,4 millions de faits, surtout le côté Cesia,
-qui fabrique les 2,4 millions d'opérations des groupes (une map chacune). Le démarrage du serveur Cepheus sur la base
-remplie : 29,6 ms [29,1 ; 30,1]. Le processus de l'application, de sa commande à son port qui accepte une connexion :
-78,6 ms [76,9 ; 79,3], dont le `Ms` de sa ligne de log (ses deux connexions, les règles, libsodium) fait environ
-41 ms, et le reste est le démarrage de Cesia, la lecture du code de l'application et le premier chargement du moteur
-(13 ms, [ce que cela coûte](cesia.md#ce-que-cela-coûte)).
-
-**Les pages**, en ms, avec 1 client (un programme qui envoie les requêtes l'une après l'autre), puis 50 à la fois :
-
-| page | 1 client : p50 | p99 | 50 clients : p50 | p99 | requêtes par seconde à 50 |
-|---|---:|---:|---:|---:|---:|
-| le plancher : `/app.css`, une constante | 0,11 [0,11 ; 0,12] | 0,20 | 2,75 | 4,10 | 17 969 |
-| la page de connexion | 0,12 [0,11 ; 0,12] | 0,26 | 3,09 | 4,85 | 16 300 |
-| le tableau de bord (son HTML ; ses nombres arrivent en direct) | 0,19 [0,19 ; 0,20] | 0,36 | 7,63 | 10,7 | 7 183 |
-| factures, la première page | 0,77 [0,77 ; 0,78] | 1,13 | 39,5 | 62,2 | 1 402 |
-| factures, une page à 50 000 de profondeur | 0,86 [0,85 ; 0,87] | 1,29 | 43,7 | 70,5 | 1 256 |
-| factures, impayées ou en retard (`In`) | 1,15 [1,13 ; 1,16] | 1,48 | 58,6 | 93,8 | 928 |
-| factures, en retard ou à échéance dans la semaine (`Or`) | 1,43 [1,42 ; 1,44] | 1,79 | 74,7 | 121 | 731 |
-| factures, vues par le comptable (lues au serveur) | 1,13 [1,10 ; 1,16] | 1,57 | 50,0 | 77,7 | 997 |
-| une facture et ses lignes | 0,29 [0,29 ; 0,30] | 0,51 | 12,8 | 16,0 | 4 352 |
-| le formulaire d'une nouvelle facture | 0,26 [0,26 ; 0,27] | 0,47 | 11,4 | 14,0 | 4 932 |
-| un client, ce qu'il doit, ses factures non payées | 0,41 [0,40 ; 0,41] | 0,66 | 19,1 | 26,8 | 2 932 |
-| clients, la première page par nom | 0,51 [0,50 ; 0,51] | 0,78 | 25,1 | 34,5 | 2 238 |
-| clients, la recherche à mesure qu'on tape (« ma ») | 1,65 [1,63 ; 1,66] | 2,08 | 88,8 | 130 | 633 |
-| le CSV des factures en retard (11 011 lignes) | 77,0 [76,6 ; 78,3] | | 3 791 | | 12,9 |
-
-- Avec 50 clients à la fois, le seul processus de l'application les sert l'un après l'autre : la latence est environ
-  50 fois le travail d'une requête, et les requêtes par seconde disent ce que donne un cœur. `cesia run --workers 4`
-  sert le même port depuis 4 processus
-  ([chaque cœur](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/http.md#every-core)).
-- La liste du comptable coûte 0,5 ms de plus avec un seul client, un round trip (l'aller-retour d'une requête et de sa
-  réponse) vers le serveur par son socket (son token lit là-bas, pas dans la mémoire de l'application), et en sert
-  davantage à 50, puisque les domains du serveur (des fils d'exécution d'OCaml qui tournent en parallèle, chacun sur
-  son cœur) font la lecture à côté du cœur de l'application.
-- La liste des clients par nom lit l'index des noms dans leur ordre, comme le fait une liste par un nombre : 0,51 ms,
-  là où elle lisait chaque client (10 000) avant de garder les 20 premiers (13,2 ms, 75 par seconde à 50, mesuré le
-  2026-11-13). La recherche à mesure qu'on tape coûte 0,46 ms de plus qu'alors : ses clients dont le nom commence par
-  « ma » viennent après tous les « A » à « L » dans cet ordre, donc le parcours dans l'ordre de l'index n'en trouve
-  aucun avant son budget, et le heap répond ([Sort, Limit et After](cesia.md#sort-limit-et-after--des-pages)).
-- Le CSV est surtout du travail de Cesia : la question prend quelques ms ; mettre en forme 11 000 lignes et leurs dates
-  fait le reste.
-- **Une page en une seule question** (2026-11-20, mesuré après le tableau ci-dessus, dans la mémoire de l'application,
-  `InvoicesPage` 200 fois par round, 21 rounds alternés avec l'application telle qu'elle était, la page de ses clés
-  puis de leurs lignes ; p50 en µs, le rapport apparié par round) : la première page 62,0 [61,0, 62,9] contre 113 [111,
-  114], 0,550 [0,535, 0,564] ; une page à 50 000 de profondeur 67,9 contre 118, 0,575 [0,561, 0,601] ; la recherche
-  par préfixe du destinataire (« ad ») 556 [551, 562] contre 525 [523, 540], 1,053 [1,041, 1,063] : là, une seule
-  question est 5 % plus lente, puisqu'elle lit les sept champs des lignes que ses fenêtres trouvent au-delà de la page,
-  là où la page des clés en lisait cinq.
-- **Les paiements du tableau de bord** (le même jour, le watch seul dans la mémoire de l'application, sa première
-  réponse 20 fois par round, 21 rounds alternés) : les dix derniers paiements 97 µs [83, 99] contre 6 299 [6 170, 6 576]
-  pour chaque paiement des dernières 24 heures (3 410 lignes tenues par chaque page au lieu de 10), une fois que les
-  derniers paiements ont chacun leur instant ; sur le seed tel qu'il est fait, où environ 3 000 paiements partagent son
-  dernier instant (une seule fenêtre de l'index les tient tous), 1 297 [1 239, 1 377] contre 6 188. Un groupe au hub (les
-  trois watches du tableau de bord, 5 000 groupes de paiements, de totaux changés et de paiements repris, en OCaml sur
-  une copie du seed) : 11,9 µs à la médiane contre 10,0, 18,7 en moyenne contre 13,5, puisqu'un paiement repris remplit
-  à nouveau la fenêtre par une page ; le watch des dernières 24 heures coûte autant qu'avant (le rapport des moyennes
-  0,995 [0,968, 1,034]).
-
-**Les actions**, en ms, par les formulaires (`bench/load` : le client HTTP de Cesia, une connexion par requête, ce qui
-coûte environ 0,35 ms de plus par requête qu'ApacheBench), chacune répondue une fois son groupe sur le disque du
-serveur :
-
-| action | 1 client : p50 | p99 | 50 clients : p50 | p99 | par seconde à 50 |
-|---|---:|---:|---:|---:|---:|
-| un client créé | 5,51 [3,77 ; 8,25] | 20,8 | 25,6 [24,1 ; 29,9] | 49,5 | 1 470 |
-| une facture payée | 6,41 [4,44 ; 9,28] | 21,3 | 25,9 [17,1 ; 36,3] | 40,1 | 1 691 |
-| une facture créée, avec deux lignes | 8,21 [5,26 ; 11,9] | 30,4 | 44,4 [25,3 ; 63,8] | 95,4 | 707 |
-| une connexion d'utilisateur | 85,1 [82,8 ; 89,9] | 184 | 855 [827 ; 907] | 1 583 | 32 |
-
-- Ces tours (2026-11-19) ont tourné avec le disque plein à 99 % et d'autres jobs qui écrivaient à côté du lock : un
-  fsync prenait plus longtemps et variait davantage que le 2026-11-13 (un client créé : 3,82 ms [3,63 ; 4,40] alors,
-  1 996 par seconde à 50 ; une facture créée, 1 722 par seconde), d'où les intervalles larges des écritures.
-- 50 écritures à la fois partagent les fsync du serveur (le group commit : confirmer plusieurs groupes par un seul
-  fsync, [le serveur](server.md)) : environ 1 500 par seconde, contre 150 l'une après l'autre.
-- Une facture prend son numéro dans son propre groupe (`Incr`, étape 5), donc 50 à la fois partagent les fsync du
-  serveur comme les autres écritures. La numérotation qu'elle a remplacée, une facture à la fois
-  dans le processus, mesurée en alternance avec elle sur le même serveur et les mêmes données (21 tours chacune,
-  2026-11-13) : 141 par seconde, p50 262 ms à 50 clients ; le rapport des tours en factures par seconde, nouvelle sur
-  ancienne, 11,0 [9,4 ; 15,4], et le même avec un seul client (p50 0,99 [0,42 ; 1,38] : la machine était occupée,
-  d'où les intervalles larges et le p99 à un seul client). Avant cette file d'attente, 2 905 essais sur 4 200
-  échouaient : chacune des 50 lisait le même plus grand numéro.
-- Une connexion d'utilisateur, c'est Argon2id, environ 65 ms d'un cœur et 64 MiB, exprès (le coût de deviner un mot
-  de passe) ; elle tourne à côté des requêtes, au plus quatre à la fois sur cette machine (la moitié de ses cœurs),
-  donc 50 à la fois sont répondues en 855 ms en
-  médiane, 32 par seconde, là où elles prenaient 3 062 ms sur le thread de l'application, 16 par seconde, chaque
-  requête du processus attendant pendant ce temps.
-
-**Les pages pendant que des connexions arrivent** (`bench/signins` : des connexions à un rythme fixe, chacune envoyée à
-son heure quoi que fassent les autres, pendant que 8 clients demandent la première page de factures l'un après
-l'autre ; 5 s par tour, 11 tours, les cas dans un ordre tournant à chaque tour ; la mémoire de l'application à son
-pic, lue dans `/proc`), en ms :
-
-| connexions | pages par seconde | p50 d'une page | p99 | la plus longue | p50 d'une connexion | p99 | mémoire au pic |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| aucune | 1 063 [1 003 ; 1 153] | 7,17 | 11,0 | 14,0 | | | 150 MB |
-| 50 par seconde, le hash sur le thread de l'application, comme avant le 2026-11-13 | 3 [3 ; 4] | 749 | 7 087 | 7 087 | 7 546 | 12 478 | 152 MB |
-| 50 par seconde, le hash à côté des requêtes (maintenant) | 279 [260 ; 309] | 27,1 | 55,5 | 69,3 | 2 032 | 3 316 | 365 MB |
-| 20 par seconde, à côté des requêtes | 612 [547 ; 667] | 11,9 | 23,8 | 30,9 | 97,0 | 152 | 293 MB |
-
-- Quand le hash tenait le seul thread de l'application, 50 connexions par seconde ne laissaient que 3 pages par
-  seconde, chacune attendant jusqu'à 7 s. À côté des requêtes, les pages continuent à 279 par seconde, et les
-  connexions attendent dans leur file.
-- 50 par seconde, c'est deux fois ce que cette machine sait hasher : Argon2id est fait pour avoir besoin de ses 64 MiB
-  à chaque étape (memory-hard : sa mémoire est le coût qu'on ne peut pas éviter), et quelques-uns à la fois prennent
-  la bande passante de la mémoire (ce qu'elle peut lire et écrire par seconde). libsodium seule, appelée depuis du C
-  sur cette machine : de 13 à 15 hashes par seconde sur un thread, de 22 à 24 sur deux, de 24 à 33 sur quatre, 30 sur
-  huit. Les pages ralentissent pour les mêmes raisons : leur travail attend la mémoire et partage les cœurs.
-- À un rythme qu'elle sait hasher (20 par seconde), une connexion prend 97 ms et les pages continuent à 612 par
-  seconde, leur p99 à 24 ms.
-- Deux hashes à la fois au lieu de quatre (`CESIA_CORES=2`, qui divise aussi par deux les cœurs du travail de Cesia
-  sur les tableaux) : sous 50 par seconde, les pages vont deux fois plus vite (552 par seconde, p99 26 ms) et les
-  connexions plus lentement (2,9 s), 75 sur 2 750 refusées par la file ; à 20 par seconde, les deux sont les mêmes
-  qu'avec quatre.
-- La mémoire grandit des hashes qui tournent à la fois, 64 MiB chacun : 365 MB au pic contre 150 MB. 400 connexions à
-  la fois : 260 répondues (4 en cours, 256 dans la file), 140 refusées tout de suite par un 500, la mémoire à 367 MB au
-  pic, et l'application répond à la page suivante comme avant.
-
-**Le tableau de bord en direct** : de la réponse à un paiement (le groupe durable) au total impayé de la page changé
-dans Firefox (`performance.now()` sur la page, la même horloge que celle du programme), 10 paiements par tour, l'un
-après l'autre :
-
-| pages ouvertes | p50 | p99 |
-|---:|---:|---:|
-| 1 | 0,45 ms [0,32 ; 0,50] | 2,32 ms [1,80 ; 6,40] |
-| 10 | 1,25 ms [1,12 ; 1,39] | 4,19 ms [3,92 ; 4,95] |
-
-Le changement atteint d'habitude la page moins d'une milliseconde après la réponse du writer : le processus de
-l'application l'a calculé à partir du groupe pendant que le serveur forçait ce groupe sur le disque, et l'a donné une
-fois le groupe durable ([ce que coûte un changement](cesia.md#ce-que-cela-coûte)).
-
-**À côté des géants : la part de la base seule.** Le même seed dans PostgreSQL 18.6 (`bench/giants/load.sql` : les mêmes
-tirages, les index dont les pages ont besoin, des commits durables, comme par défaut ; un commit est la validation d'une
-transaction), les mêmes questions par `pgbench -M prepared` (l'outil de mesure de PostgreSQL ; son client C, en requêtes
-préparées, analysées une seule fois puis exécutées avec de nouvelles valeurs, une connexion, par son socket Unix) ; côté
-Cepheus, les fonctions de l'application elle-même, ses lectures dans sa propre mémoire. En µs, un client, 101 tours
-alternés, en 5 lots chacun seul sous le lock (la médiane des p50 des tours avec son intervalle à 95 % sans hypothèse sur
-la distribution, ici $[x_{(41)}, x_{(61)}]$ des tours, 95,4 % ; la médiane de leurs p99 ; et le rapport des deux p50
-de chaque tour, sa médiane et son intervalle de la même façon), le 2026-11-19 :
-
-| question | Cepheus p50 | p99 | PostgreSQL p50 | p99 | Cepheus / PostgreSQL |
-|---|---:|---:|---:|---:|---:|
-| une page de factures (20 lignes de 7 champs) | 115 [114 ; 116] | 223 | **42** [42 ; 42] | 76 | 2,71 [2,69 ; 2,76] |
-| une page à 50 000 de profondeur | 115 [115 ; 116] | 195 | **45** [44 ; 45] | 81 | 2,58 [2,55 ; 2,59] |
-| les factures par un préfixe du nom du destinataire | 540 [537 ; 545] | 738 | **161** [160 ; 161] | 230 | 3,35 [3,34 ; 3,38] |
-| les clients par nom | 88 [87 ; 88] | 136 | **36** [36 ; 37] | 72 | 2,41 [2,39 ; 2,44] |
-| les clients par un préfixe du nom ou de l'e-mail (`Or`) | **485** [483 ; 488] | 676 | 1 320 [1 312 ; 1 323] | 1 699 | 0,37 [0,36 ; 0,37] |
-| le total impayé (`Not`, `Sum`, `Count`) | **8 363** [8 291 ; 8 517] | 16 952 | 10 435 [10 410 ; 10 466] | 13 276 | 0,81 [0,80 ; 0,82] |
-| une facture et ses lignes | **23,1** [22,9 ; 23,1] | 43,2 | 49 [49 ; 50] | 84 | 0,47 [0,46 ; 0,47] |
-| une mise à jour durable d'une facture | **3 040** [2 989 ; 3 074] | 7 398 | 3 088 [3 012 ; 3 219] | 8 052 | 0,95 [0,92 ; 0,99] |
-
-Face au moteur de la veille (21 tours alternés avec celui-ci, le même matin) : la page 180 µs, à 50 000 de profondeur
-179, le préfixe 1 152, les clients 120, le `Or` 1 253, le total 13 721. Le chargement du seed laissait 5 runs côte à
-côte, et chaque lecture payait une recherche dans chacun ; le serveur les fusionne maintenant dès que son writer est au repos une seconde
-([merges](architecture.md#les-merges--un-log-structured-merge-tree-à-leveling)). La première fenêtre d'une page triée
-tient les faits de ses lignes au lieu de deux fois plus, et les champs d'une ligne sont lus après les filtres, une
-fois chacun.
-
-Là où PostgreSQL gagne, et pourquoi :
-
-- **Une page triée** : 2,7 fois plus vite. Son B-tree (l'arbre trié de pages où PostgreSQL range ses tables et ses
-  index) sur le numéro donne les 20 lignes dans l'ordre, chaque ligne une lecture de sa table ; Cepheus garde chaque
-  propriété dans un fait à part (le modèle entity–attribute–value), donc une ligne de 7 champs, ce sont 7 lectures
-  d'index, et sa page dans l'ordre de l'index est demandée comme des fenêtres des valeurs du numéro. Des 115 µs de
-  Cepheus, la question triée en prend 24 en OCaml, les champs de ses 20 lignes (une deuxième question, `In`) à peu
-  près autant, et le reste, ce sont les lignes fabriquées pour Cesia et le travail de Cesia lui-même : une seule
-  question pour toute la page en prendrait environ la moitié (53 µs pour 7 patterns triés, contre 110 pour les deux).
-- **Un tri sur un texte** : 2,4 fois (3,2 la veille). La question triée seule prend 27 µs en OCaml ; l'essentiel des
-  52 µs qui les séparent, c'est l'autre question de la page (les e-mails de ses 20 clients, `In`) et les lignes
-  fabriquées pour Cesia.
-- **Un préfixe que l'ordre ne suit pas** (les factures adressées à « ad... », les plus grands numéros d'abord) : 3,4
-  fois (7,4 la veille). Environ 4 factures sur 100 correspondent ; Cepheus parcourt les numéros dans l'ordre, une
-  fenêtre à la fois, et demande le préfixe dans chacune : environ 2 100 candidats pour 20 lignes, 0,2 µs chacun, là
-  où PostgreSQL lit les champs d'une ligne dans un seul tuple (la ligne telle que sa table la range).
-
-Là où Cepheus gagne : le total impayé, 1,23 fois plus vite (les faits des 100 000 factures lus dans un seul run au lieu
-de cinq ; PostgreSQL parcourt sa table) ; une facture avec ses lignes est lue dans la mémoire même de l'application,
-sans round trip (23 µs contre 49) ; la recherche sur l'un de deux préfixes (`Or` de deux `Prefix`), 2,7 fois plus rapide
-que les deux `LIKE` de PostgreSQL (son parcours dans l'ordre des noms abandonne après 2 fenêtres, puis le heap répond) ;
-une écriture durable coûte presque la même chose, 0,95 du temps de PostgreSQL [0,92 ; 0,99] (les deux attendent un seul
-fsync du disque). Et chaque nombre de la colonne PostgreSQL a encore besoin d'un programme autour, qui suivrait les
-changements (`LISTEN`/`NOTIFY`, écrit à la main), pour donner un tableau de bord en direct.
-
-## 15. Sécurité
+## 14. Sécurité
 
 Ce dont l'application se défend, comment, et le test qui le montre :
 

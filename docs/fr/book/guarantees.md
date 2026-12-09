@@ -2,8 +2,7 @@
 
 Chaque garantie énonce ce qui est promis, sous quelles pannes, ses conditions exactes, pourquoi elle tient (une esquisse
 de preuve) et le test qui la vérifie. Les tests sont dans `test/` ; `tools/test.sh` les lance tous. Les mots sont
-expliqués dans [concepts](concepts.md), [architecture](architecture.md) et le [glossaire](glossary.md) ; les
-mathématiques sont dans [théorie](theory.md). Tout ce qui suit vaut pour cette version : une seule machine, des runs sur
+expliqués dans [concepts](concepts.md), [sous le capot](architecture.md) et le [glossaire](glossary.md). Tout ce qui suit vaut pour cette version : une seule machine, des runs sur
 le disque en niveaux (leveling, ratio 4), une replica asynchrone (une copie de la base tenue à jour sur une autre
 machine, sans que les écritures l'attendent : [serveur](server.md#une-replica) ; son journal est un préfixe des groupes
 durables du primary, le serveur qui reçoit les écritures, et sa promotion, le passage de la replica au rôle de
@@ -150,7 +149,7 @@ lecture d'une vue, puis un groupe) n'est serializable que pour les faits et les 
 `Expect` : un fait lu et non énoncé peut être écrasé par un autre groupe entre-temps (un lost update, une mise à jour
 perdue), et un ensemble lu par une question peut gagner un membre entre-temps (un phantom), sauf si un fait qui
 représente l'ensemble est attendu et changé par chaque programme qui écrit dans cet ensemble
-([concepts](concepts.md#lisolation--exactement-ce-que-voient-un-lecteur-et-un-writer), [théorie](theory.md#5-serializability-et-isolation)).
+([concepts](concepts.md#lisolation--exactement-ce-que-voient-un-lecteur-et-un-writer)).
 
 *Preuve.* Il y a un seul writer par base (G9), et il résout le groupe $n$ sur l'état de travail $S(n-1)$, ce qui
 produit $S(n)$ : l'exécution est sérielle par construction (Papadimitriou 1979). Un numéro est donné quand le writer
@@ -285,7 +284,7 @@ dommage aléatoire d'une page, CRC-32C le manque avec une probabilité $2^{-32}$
 concerne (celle du delta, ou celle du run le plus récent qui en a une) l'ajoute ; un compte est la somme des lignes de
 chaque run moins ses retraits, plus le compte net du delta (les runs sont nets, donc rien n'est compté deux fois) ; une
 itération ne montre une ligne d'un run que si aucun run plus récent n'a d'entrée pour le même fait
-([théorie](theory.md#9-niveaux-sur-disque-et-grands-groupes), section 9).
+.
 
 *Testé par* la simulation (des merges à des moments aléatoires, des crashs pendant leur écriture, des inversions de bits
 dans les fichiers de runs) et `test/unit.ml` (aller-retour ; un run d'une autre base est refusé ; un run aux bits
@@ -374,7 +373,7 @@ le disque simulé marque les pages comme propres sans les écrire, comme le fait
 *Promesse.* Une question renvoie exactement les bindings qui font de tous ses patterns des faits de la vue, chacun une
 fois.
 
-*Preuve.* Voir [théorie](theory.md), Generic Join : chaque binding est construit variable par variable à partir de
+*Preuve.* Chaque binding est construit variable par variable à partir de
 candidats qui satisfont chaque pattern sur les variables déjà liées, donc chaque résultat est une réponse ; les valeurs
 de chaque réponse sont des candidats à chaque niveau (elles satisfont le pattern pris comme source et sont acceptées
 par les autres), donc chaque réponse sort ; les candidats d'un même niveau sont distincts, donc aucune réponse ne vient
@@ -390,7 +389,7 @@ niveau énumère au plus le plus petit compte exact : si le pattern n'a pas de v
 n'en offre aucune, c'est celui-là qui est pris. La borne est donc inchangée, et la borne exacte des tests unitaires
 tient toujours. Une vérification laissée au niveau suivant (un pattern dont l'autre côté est la variable suivante) ne
 change aucun compte : un binding qui y échoue atteint le niveau suivant, où ce pattern n'offre rien et devient la
-source. Le leapfrog (run format 8, [théorie](theory.md#4-generic-join)) lit, à un niveau dont la source est une slice
+source. Le leapfrog lit, à un niveau dont la source est une slice
 (une tranche de liste triée) de $m \ge 2$, chaque autre slice d'au plus $8m$ : la borne testée ajoute la taille de ces
 slices, au plus $1 + 8 (k - 1)$ fois celle de Generic Join pour $k$ slices.
 
@@ -434,7 +433,7 @@ l'oracle divisant une fois en floats).
 *Promesse.* Après un crash à n'importe quel point d'un merge (F1, F2, F4), la base s'ouvre sur les runs d'avant ou sur
 les runs d'après, chacun entier, jamais un mélange ; son état est le replay du journal jusqu'au groupe rétabli (G7) ;
 aucun run n'a à être mis de côté et aucun fichier de merge ne reste. Un merge n'a pas besoin de plus de mémoire que le
-cache, quelques buffers de page et 21 octets par page du nouveau run (voir [théorie](theory.md), section 8).
+cache, quelques buffers de page et 21 octets par page du nouveau run.
 
 *Preuve.* (a) Un merge écrit son fichier sous un nom temporaire et le force avant le rename (le renommage) : un nom,
 durable ou non, ne pointe jamais vers des octets qui ne sont pas sur le disque (le run d'un grand groupe est forcé dans

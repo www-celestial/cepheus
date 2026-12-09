@@ -16,7 +16,7 @@
 #                              on invoice (total), as a user who asks that question makes
 #   pg.sh write ROOT NCLIENTS CLIENTS SECS   durable inserts of an invoice row; RATE=r inserts a second in all (open loop);
 #                              COUNTER=1: each transaction increments one counter row that every client shares instead
-#   pg.sh seats ROOT serializable|naive SEATS BUYERS   the sale of docs/book/case-seats.md (pgbench, --max-tries)
+#   pg.sh seats ROOT serializable|naive SEATS BUYERS   the sale of docs/book/case-seats.md in git history (pgbench, --max-tries)
 #   pg.sh fk ROOT load              the data of bench/dbench.ml with the same foreign keys (bench/pg/fk.sql)
 #   pg.sh fk ROOT run RUNS          each DELETE of its measured things, inside the server and rolled back, RUNS runs
 #                                   each, as dbench.exe delete prints them ("cascade 100 123.4", microseconds); then
@@ -290,7 +290,7 @@ write)
   rm -r "$tmp"
   ;;
 seats)
-  # the sale of docs/book/case-seats.md: pg.sh seats ROOT serializable|naive SEATS BUYERS. Sold out by BUYERS pgbench
+  # the sale of docs/book/case-seats.md in git history: pg.sh seats ROOT serializable|naive SEATS BUYERS. Sold out by BUYERS pgbench
   # clients, each doing 2 SEATS/BUYERS + 50 transactions (one after the hall is sold out sells nothing); the time runs
   # from pgbench's start to the last charge's commit (its clock_timestamp)
   mode=$3; n=$4; c=$5

@@ -161,8 +161,7 @@ commit sur le disque (un fsync, l'écriture forcée sur le disque) : chaque fact
 si bien que les factures se font un fsync à la fois, quel que soit le nombre de personnes qui facturent. Cepheus ne
 pose aucun lock : son writer unique applique les groupes dans l'ordre, en lisant le compteur à chacun, et les groupes
 qui arrivent pendant que le disque travaille partagent le fsync suivant (le group commit), si bien que 30 personnes
-attendent ensemble à peu près un fsync, pas 30 l'un après l'autre. Mesuré avec 64 écrivains sur un même compteur :
-Cepheus 5 890 écritures par seconde, PostgreSQL 154 ([ce que cela coûte](#ce-que-cela-coûte)).
+attendent ensemble à peu près un fsync, pas 30 l'un après l'autre.
 
 ## 2. Une file de jobs où chaque job est pris une seule fois
 
@@ -440,7 +439,7 @@ SELECT id, name FROM client WHERE city = 'Lyon' AND id > 1 ORDER BY id; -- 4 Di 
 
 Les deux lisent une page à partir de son curseur : PostgreSQL l'index de sa clé primaire, Cepheus la colonne de
 `Client.Name`, qui garde les choses dans l'ordre de leurs ids ; une page de 51 sur un million de choses coûte ce que
-coûte une page de 51 sur dix mille ([ce que cela coûte](#ce-que-cela-coûte)).
+coûte une page de 51 sur dix mille.
 
 ## 5. Les clients sans facture cette année
 
@@ -614,7 +613,7 @@ un trigger qui lit d'autres lignes est trompé par deux transactions à la fois 
 elles étaient avant elle) sauf s'il tourne sous `SERIALIZABLE` ou pose des locks ; le writer unique de Cepheus vérifie
 chaque groupe contre la base que les groupes d'avant ont faite. Et le coût, comme pour le compteur du tutoriel 1 :
 chaque `UPDATE` de la ligne de la lampe attend que celui d'avant ait fait son commit, 154 commandes par seconde au plus
-avec 64 acheteurs, contre 5 890 pour Cepheus ([ce que cela coûte](#ce-que-cela-coûte)).
+avec 64 acheteurs, contre 5 890 pour Cepheus.
 
 ## 8. Les factures payées en retard, les prêts entre 2,5 et 3 %
 
@@ -670,8 +669,7 @@ deux choses (les factures datées après le dernier paiement d'un client, par ex
 un range (un intervalle) de son index trié une fois le premier lié, l'inequality join (la jointure d'inégalité) de
 [Khayyat 2015](references.md#les-joins). Sur les floats, Cepheus range comme son `Sort`, dans le totalOrder d'IEEE
 754 : $-0$ vient avant $0$, donc `Below(r, 0)` garde un $-0$ ; le `float8` de PostgreSQL tient $-0 = 0$, donc
-`r < 0` le laisse dehors. Les deux mettent NaN après tout nombre. Mesuré sur les données des benchmarks :
-[plus bas](#ce-que-cela-coûte).
+`r < 0` le laisse dehors. Les deux mettent NaN après tout nombre.
 
 ## 9. Les clients avec leur téléphone, s'ils en ont un
 
@@ -732,7 +730,6 @@ pas, sauf si la requête dit `NULLS LAST` ; Cepheus met une valeur absente en de
 celui du `LEFT JOIN` de SQL, et de l'`OPTIONAL` de SPARQL, pour un pattern ([Pérez, Arenas et Gutierrez
 2009](references.md#les-joins)), avec une règle dont PostgreSQL n'a pas besoin : la variable optionnelle n'est dans
 aucune autre partie de la question, si bien que la question a un seul sens quel que soit l'ordre de ses parties.
-Mesuré : [plus bas](#ce-que-cela-coûte).
 
 ## 10. Un client qui a des factures ne se supprime pas, les lignes d'une facture partent avec elle
 
@@ -876,7 +873,7 @@ client supprimé reste dans l'historique de Cepheus, là où la ligne de Postgre
 effacer une chose de l'historique est une autre opération, `Erase`, dont les faits quittent le disque au compactage
 suivant comme ceux de PostgreSQL au `VACUUM` ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Une chose cesse aussi d'être un
 client quand son dernier fait de client est retiré, par `Retract` comme par `Delete`, et les liens vers elle suivent
-leur `onDelete` de la même façon. Mesuré : [plus bas](#ce-que-cela-coûte).
+leur `onDelete` de la même façon.
 
 ## 11. Un rapport mensuel des ventes, par client, dans le fuseau horaire de l'entreprise
 
@@ -1511,15 +1508,7 @@ SELECT date::date, total FROM invoice WHERE client = 1 AND date >= '2028-01-01' 
 **La différence.** Les mêmes lignes, et le même index : une clé de deux colonnes, tenue triée (Graefe 2011). Le
 `LATERAL` de PostgreSQL a besoin de la table des clients pour partir (un client sans facture est une ligne qu'il lit
 aussi) et sa page keyset d'une condition écrite à la main sur la date de la dernière ligne ; la question de Cepheus est
-celle du tutoriel 14, et l'`After` de sa page est la dernière ligne. Mesuré sur 10 000 clients et 245 000 factures
-([les
-benchmarks](benchmarks.md#each-sur-un-index-de-deux-propriétés-ses-lignes-mises-à-plat-2026-11-27-à-1-million-de-faits)),
-les 3 dernières factures de chaque client prennent 14,0 ms contre 61,3 pour le `LATERAL` (175 ms sans l'index), la
-dernière de chacun 4,87 ms contre 141 pour `DISTINCT ON`, les 10 dernières d'un client 14,1 µs contre 106 pour un index
-scan et les 10 suivantes 35,0 µs contre 155 pour un keyset ; l'index prend 1,9 MB des 10,6 du run, celui de PostgreSQL
-9,95 MB à côté de sa table :
-
-![Une ligne par question, sur une échelle logarithmique du nombre de fois qu'un côté est plus rapide, un point gris pour les binaires de main (la paire lue, un buffer par groupe dans Each) et un point en couleur pour maintenant (les lignes mises à plat, triées une fois), une flèche du premier au second. Contre le LATERAL de PostgreSQL, les 3 dernières factures de chaque client passent de Cepheus 1,8 fois plus rapide à 4,4 fois ; la dernière facture de chaque client de 9,6 à 29 fois contre DISTINCT ON ; les 10 dernières du client qui en a le plus restent 7,5 fois plus rapides qu'un index scan et les 10 suivantes environ 4,5 fois plus rapides qu'un keyset ; les 3 dernières factures de chaque client sans la paire restent à PostgreSQL, 2,8 à 2,9 fois plus rapide.](images/bench-pairs.svg)
+celle du tutoriel 14, et l'`After` de sa page est la dernière ligne.
 
 **Là où PostgreSQL gagne encore** : il fait autant d'index d'une table qu'on lui en demande, sur n'importe quelles
 colonnes, trois ou plus dans une même clé ; Cepheus ordonne un champ à l'intérieur d'un autre champ au plus, donc un
@@ -1673,99 +1662,12 @@ PostgreSQL note la proximité des mots et ne sait ni combien un mot est rare dan
 Cepheus trouve un mot mal écrit et le préfixe d'un mot à partir de l'index (le préfixe `:*` de PostgreSQL passe d'abord
 par le stemmer, et PostgreSQL n'a pas de fuzzy word : il faudrait `pg_trgm` sur une table des mots) ; les comptes et
 les scores d'une recherche sont ceux de la vue de la question, exacts à chaque groupe (ceux de PostgreSQL sont aussi
-ceux de sa transaction). Mesuré sur 2 millions de passages de Wikipédia en français et en anglais ([les
-benchmarks](benchmarks.md#la-recherche-plein-texte-2026-12-02-sur-2-millions-de-passages)) :
-RÉSULTATS.
+ceux de sa transaction).
 
 **Là où PostgreSQL gagne encore** : sa recherche de texte a un dictionnaire pour chacune d'une vingtaine de langues,
 des thésaurus et des synonymes (`ALTER TEXT SEARCH CONFIGURATION`) ; Cepheus a le français, l'anglais et `simple`, et
 pas de synonymes. Un `tsvector` peut être n'importe quelle expression d'une ligne (plusieurs colonnes, pondérées avec
 `setweight`) ; Cepheus cherche dans les champs qu'un `Match` nomme, chacun avec son poids, et rien de calculé.
-
-## Ce que cela coûte
-
-Mesuré sur les données des benchmarks à 1 million de faits (11 363 clients, 227 260 factures, 56 797 liens de suivi),
-les mêmes lignes dans PostgreSQL 18.6, sur une machine que d'autres jobs partageaient (une charge moyenne de 5 à 6,5
-sur ses 8 threads) ; la méthode, chaque chiffre et son intervalle sont dans [les
-benchmarks](benchmarks.md#less-optional-et-un-compteur-partagé-2026-11-25-à-1-million-de-faits) ; les lignes de
-`Less`, d'`Optional`, des cascades et des fenêtres ont été mesurées de nouveau après le travail sur [les cas que
-PostgreSQL gagnait encore](benchmarks.md#les-cas-que-postgresql-gagnait-encore-2026-11-26-à-1-million-de-faits)
-(2026-11-26, une charge de 2,5 à 5,9), et celles de `Less`, d'`Optional` sur chaque client et des cascades encore une
-fois après [les lignes avec chaque valeur
-faite](benchmarks.md#les-lignes-avec-chaque-valeur-faite-et-les-cascades-2026-11-26-à-1-million-de-faits) (une charge de
-2,0 à 4,0), avec chaque valeur reçue des deux côtés : les lignes de `Cepheus.ask` à côté d'un programme qui reçoit
-celles de PostgreSQL par libpq.
-
-| question | Cepheus | PostgreSQL 18.6 | |
-|---|---:|---:|---|
-| 64 écrivains sur un même compteur (`Incr` ; une ligne de compteur) | **5 890 écritures par seconde** | 154 | Cepheus, 38 fois |
-| les clients d'une ville avec les clients que chacun suit (`Optional` ; `LEFT JOIN`), 490 lignes | **0,077 ms** | 0,441 ms | Cepheus, 5,7 fois |
-| chaque client avec les clients qu'il suit, 56 797 lignes | **8,82 ms** | 17,5 ms | Cepheus, 2,0 fois |
-| les liens de suivi vers un client plus récent (`Less(a, b)` ; `a < b`), 28 262 lignes | **4,47 ms** | 6,69 ms | Cepheus, 1,5 fois |
-| les factures sous le total d'une facture (`Less` ; `total < (SELECT ...)`), 122 962 lignes | **18,2 ms** | 28,7 ms | Cepheus, 1,6 fois |
-| un client qui a 10 000 factures, refusé (`Delete`, `refuse` ; `DELETE`, `REFERENCES`) | **6 µs** | 89 µs | Cepheus, 15 fois |
-| une facture et ses 100 lignes (`cascade` ; `ON DELETE CASCADE`) | **129 µs** | 171 µs | Cepheus, 1,3 fois |
-| une facture et ses 10 000 lignes | 16,7 ms | **4,92 ms** | PostgreSQL, 3,4 fois |
-| une facture et le lien de ses 10 000 notes (`clear` ; `ON DELETE SET NULL`) | **6,21 ms** | 88,7 ms | Cepheus, 14 fois |
-| la vérification d'un lien qui nomme un kind, à chaque écriture (celle d'une foreign key) | **0,2 µs** | 9,6 µs | Cepheus, 48 fois |
-| le total médian de 245 000 factures (`Median` ; `percentile_cont`), 1 groupe | **28,8 ms** | 56,9 ms | Cepheus, 2,0 fois |
-| les statuts différents par ville (`Count(s)` ; `count(DISTINCT)`), 100 groupes | **15,2 ms** | 190 ms | Cepheus, 13 fois |
-| la facture moyenne par client (`Avg` ; `avg`), 10 000 groupes | **36,5 ms** | 65,5 ms | Cepheus, 1,8 fois |
-| les totaux par mois à Paris (`Trunc` ; `date_trunc` avec un fuseau), 121 groupes | **20,9 ms** | 141 ms | Cepheus, 6,7 fois |
-| une page de 51 sur 1 000 000 de choses par id, après celle du milieu (`Sort` sur la chose, `After` ; `WHERE id > $1 ORDER BY id LIMIT 51`) | **25,2 µs** | 60 µs | Cepheus, 2,4 fois |
-| un total cumulé de 245 000 factures, par date (`Running(Sum(t))` ; `sum(total) OVER (ORDER BY date ...)`) | **92,9 ms** | 228 ms | Cepheus, 2,5 fois |
-| une moyenne mobile de 3 des factures de chaque client (`Running(Avg(t), last = 3)`, `Each` ; `avg(...) OVER (PARTITION BY client ... ROWS 2 PRECEDING)`) | **157 ms** | 328 ms | Cepheus, 2,1 fois |
-| les 3 dernières factures de chacun de 10 000 clients (`Each`, `Limit: 3` ; `LATERAL` avec un index sur `(client, date)`) | 106 ms | **53,8 ms** | PostgreSQL, 2,0 fois |
-| la même, la date déclarée `within` le client ([tutoriel 15](#15-les-dernières-factures-de-chaque-client-lues-dans-un-index-de-deux-champs)) | **14,0 ms** | 61,3 ms | Cepheus, 4,4 fois |
-| les totaux mensuels avec leur total cumulé, le mois d'avant et une moyenne sur 3 mois (un rapport ; `sum(sum(...)) OVER`, `lag`, `avg`) | **24,0 ms** | 196 ms | Cepheus, 8,2 fois |
-| une page de 51 avec son total cumulé après la 200 000e facture (`After` ; une sous-requête et une condition de keyset) | **79,6 ms** | 195 ms | Cepheus, 2,5 fois |
-
-- Un compteur que beaucoup d'écrivains partagent est là où un lock coûte le plus : PostgreSQL tient la ligne jusqu'à
-  ce que chaque commit soit sur le disque, le writer de Cepheus lit le compteur à mesure qu'il applique chaque groupe,
-  et les groupes partagent leur fsync.
-- `Optional` coûte ce que coûte le même join, une cellule absente un bit d'un masque : sur une question sélective les
-  index de Cepheus gagnent, et sur deux tables entières, chaque valeur reçue, Cepheus est 2,0 fois plus rapide que le
-  hash join de PostgreSQL.
-- `Less` coûte moins que filtrer les lignes dans le programme. Avec chaque valeur faite pour un programme, comme le
-  tableau les donne, Cepheus est 1,5 fois plus rapide sur le check et 1,6 fois sur le range plus haut, découpé sur ses
-  cœurs à son deuxième niveau (après le seul total de la borne) ; comme le serveur y répond (les mots d'index de leurs
-  lignes) à côté du moteur seul de PostgreSQL, 1,6 et 2,4 fois. Le join porte des mots d'index, et les valeurs d'une
-  ligne ne sont faites qu'une fois qu'elle est une réponse. Ces chiffres sont sur les 8 domains de la machine,
-  PostgreSQL dans un seul process : sur un seul cœur, le parcours séquentiel de la table étroite par PostgreSQL répond
-  encore au check 1,3 fois plus vite.
-- Les suppressions sont le travail du moteur, rien sur le disque, à une charge de 2,7 à 3,1, sur 680 681 faits et les
-  mêmes lignes ([les benchmarks](benchmarks.md#les-suppressions-et-les-liens-qui-nomment-un-kind-2026-11-25)). Trouver
-  ce qui pointe vers une chose est une seule recherche dans Cepheus, quel que soit leur nombre, là où PostgreSQL fait
-  passer la requête de sa foreign key par un trigger ; une grande cascade coûte à Cepheus ce que coûte le retrait de ses
-  faits (0,8 µs par fait, tous retirés ensemble dans des maps construites en une passe), PostgreSQL ne fait que marquer
-  ses lignes et laisse ses index à `VACUUM`.
-- Les rapports sont le travail du moteur, sur 990 000 faits à une charge de 1,9 à 2,5 ([les
-  benchmarks](benchmarks.md#les-rapports--avg-countx-values-quantile-stddev-trunc-2026-11-26-à-1-million-de-faits)) :
-  Cepheus gagne à tous les nombres de groupes, en gardant les valeurs différentes de chaque groupe avec leurs comptes là
-  où PostgreSQL trie ses lignes, un rapport par ville ou par client découpé sur ses cœurs, ses groupes dans une seule
-  table plate par cœur.
-- Une page d'un kind par les ids de ses choses lit la colonne de la propriété à partir du curseur, un seul run d'un
-  million de choses, à une charge de 4,6 à 13 ([les benchmarks](benchmarks.md#les-pages-dun-kind-par-les-ids-de-ses-choses-2026-11-26-de-10-000-à-1-000-000-de-choses)) :
-  24 à 34 µs à toute profondeur et toute taille, là où elle lisait tout le kind avant (81 à 99 ms à cette taille) ; la
-  keyset query de PostgreSQL lit le B-tree de sa clé primaire à partir du curseur.
-- Les fenêtres sont le travail du moteur sur 990 000 faits, à une charge de 2,5 à 5,9 ([les
-  benchmarks](benchmarks.md#les-fenêtres-et-each-2026-11-26-à-1-million-de-faits)) : un seul passage par fenêtre sur des
-  lignes triées une fois, des sommes exactes retirées quand un frame glisse ; une page lit les lignes avant elle en un
-  seul passage, aucune triée. Le `LATERAL` de PostgreSQL avec un index sur `(client, date)` lit 3 lignes par client, là
-  où Cepheus, sans index de deux propriétés, lit chaque facture une seule fois (1,2 fois plus vite que le
-  `row_number()` de PostgreSQL sur elles) ; avec un, la date `within` le client, il lit lui aussi 3 lignes par client,
-  1,8 fois plus vite que le `LATERAL` ([les
-  benchmarks](benchmarks.md#un-index-de-deux-propriétés-2026-11-26-à-1-million-de-faits), 21 tours à une charge de 2,1
-  à 4,2).
-
-Les questions où PostgreSQL était plus rapide, avec les binaires de main et maintenant ([les benchmarks](benchmarks.md#les-cas-que-postgresql-gagnait-encore-2026-11-26-à-1-million-de-faits)) :
-
-![Une ligne par question, sur une échelle logarithmique de combien de fois un côté est plus rapide, un point gris pour les binaires de main et un point en couleur pour maintenant, une flèche du premier au second. Les flèches vont à droite, vers Cepheus, sauf une qui bouge dans le bruit (Optional comme le serveur y répond, de 9,59 à 10,0 ms). Un rang d'un seul groupe passe de PostgreSQL 1,2 fois plus rapide à Cepheus 1,9 fois, de 100 et 10 000 groupes à Cepheus 3,1 et 1,8 fois, la dernière facture de chaque client à Cepheus 1,3 fois, une cascade de 100 lignes à Cepheus 1,4 fois, l'intervalle de Less avec chaque valeur à moins de 10 % ; PostgreSQL reste plus rapide sur le check de Less avec chaque valeur (2,3 fois, contre 3,0), Optional avec chaque valeur (1,2, contre 1,4), les 3 dernières de chaque client par LATERAL (2,0, contre 2,5) et une cascade de 10 000 lignes (4,2, contre 5,8).](images/bench-pg-won.svg)
-
-Les mêmes questions avec chaque valeur faite, dans le même périmètre des deux côtés, et les cascades, mesurées depuis
-([les benchmarks](benchmarks.md#les-lignes-avec-chaque-valeur-faite-et-les-cascades-2026-11-26-à-1-million-de-faits)) :
-
-![Une ligne par question, sur une échelle logarithmique de combien de fois un côté est plus rapide, un point gris pour les binaires de main et un point en couleur pour maintenant, une flèche du premier au second. Avec chaque valeur faite, le check de Less : Cepheus, 1,5 fois (PostgreSQL 1,1 avant) ; l'intervalle de Less : Cepheus, 1,6 fois (1,3 avant) ; Optional sur chaque client : Cepheus, 2,0 fois (1,1 avant). Le moteur seul : Cepheus, 1,6 fois (à peu près pareil avant), Cepheus, 2,4 fois (1,9 avant) et Cepheus, 2,1 fois (1,3 avant). Une cascade de 100 lignes : Cepheus, 1,3 fois (1,2 avant) ; un clear de 10 000 notes : Cepheus, 14 fois (9,3 avant) ; une cascade de 10 000 lignes : PostgreSQL, 3,4 fois (4,0 avant).](images/bench-rows.svg)
 
 ## Chaque tutoriel en une ligne
 

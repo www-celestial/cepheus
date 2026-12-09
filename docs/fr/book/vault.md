@@ -320,7 +320,7 @@ racine en 64 chiffres hexadécimaux minuscules.
 - **G24 Les fichiers d'un propriétaire effacé sont illisibles.** Après `Erase`, aucune lecture de ce vault, ou d'une
   copie qui a pris ses clés depuis, ne donne un octet des fichiers du propriétaire : `erased`.
 
-Leurs tests ([tests](testing.md#le-vault-de-fichiers)) : une coupure de courant simulée à des points aléatoires des puts
+Leurs tests : une coupure de courant simulée à des points aléatoires des puts
 (120 seeds, c'est-à-dire 120 valeurs de départ du générateur aléatoire, trois crashes chacune, des secteurs torn,
 écrits à moitié, et des secteurs perdus, chaque fichier fini avant le crash relu), `kill -9` d'un processus qui dépose
 des fichiers jusqu'à 40 MB et écrit leurs faits (20 tours : chaque fichier cité relu exact, chaque fichier confirmé
@@ -350,109 +350,6 @@ clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -DCEP
   -I vendor/zstd-1.5.7/lib test/fuzz_vault.c vault/vault_stubs.c vault/lz4_lib.c vault/zstd_lib.c -lsodium \
   -o fuzz_vault && ./fuzz_vault -max_len=300000 -max_total_time=300
 ```
-
-## Ce qu'il coûte
-
-Mesuré sur la machine des [benchmarks](benchmarks.md) (les mesures de vitesse faites selon une méthode fixe ; Intel
-i7-4720HQ de 2015, 4 cœurs, 11 GB, btrfs sur un SSD SATA), partagée avec d'autres travaux, par `bench/vbench.exe`, le
-2026-11-13 : 21 exécutions pour chaque mesure, la médiane et son intervalle à 97,3 % par order statistics (deux
-valeurs prises à un rang fixe dans les mesures triées, comme dans les [benchmarks](benchmarks.md#méthode)). Les
-octets : les premiers 1 MB, 100 MB et 1 GB de 1 GiB des propres fichiers du système mis bout à bout (`/usr/lib`,
-`/usr/bin`, la documentation, les pages de manuel) : des programmes, des bibliothèques et du texte. Chaque put va dans
-un vault en service (la clé de son domain déjà faite), et se termine quand `finish` l'a forcé sur le disque. Un **cache
-froid** (cold cache), ce sont les pages des packs retirées du page cache du noyau et le vault rouvert (ses propres
-caches vides) ; le système de fichiers, ce sont les mêmes octets lus d'un seul fichier par lectures de 1 MiB.
-
-**Un fichier déposé et lu en entier** (MB/s, sauf les deux premières lignes ; put : le dépôt, get : la lecture du
-fichier entier ; workers : des threads de travail) :
-
-| | 1 MB | 100 MB | 1 GB |
-|---|---|---|---|
-| sur le disque, warm (LZ4) | 49,8 % | 55,1 % | 52,0 % |
-| sur le disque, cold (Zstandard 9) | 33,6 % | 37,7 % | 35,8 % |
-| put warm, 3 workers | 112 [78 ; 127] | 174 [138 ; 224] | 137 [111 ; 143] |
-| put warm, un seul cœur | 77 [65 ; 92] | 111 [88 ; 125] | 104 [95 ; 116] |
-| put cold | 44 [27 ; 56] | 64 [58 ; 68] | 64 [59 ; 70] |
-| get warm, page cache | 865 [657 ; 961] | 1 119 [1 060 ; 1 183] | 784 [633 ; 834] |
-| get warm, cache froid | 113 [88 ; 145] | 791 [676 ; 829] | 870 [747 ; 885] |
-| get stocké cold, page cache | 503 [458 ; 544] | 512 [439 ; 551] | 541 [517 ; 578] |
-| get stocké cold, cache froid | 109 [58 ; 152] | 460 [383 ; 486] | 546 [502 ; 574] |
-| système de fichiers, page cache | 4 193 [3 626 ; 4 639] | 5 279 [4 611 ; 6 506] | 538 [452 ; 568] |
-| système de fichiers, cache froid | 74 [67 ; 93] | 387 [336 ; 471] | 533 [409 ; 541] |
-
-La colonne de 1 GB vient de la version d'avant le cache de chunks et les batches (les lots) d'un buffer (une zone de
-mémoire de travail) plein : une exécution plus récente demande plus que les 3 GB que le banc de mesure peut prendre (il
-tient tout le GiB en mémoire, ce que le serveur ne fait jamais) ; à 100 MB, cette version était plus lente ou égale sur
-chaque ligne (put 144, 108 et 54 MB/s, get 971, 818, 509 et 510).
-
-- **Put** : 100 à 175 MB/s en warm, 44 à 64 en cold. Un put nomme chaque chunk par BLAKE2b (0,92 à 1,02 GB/s par cœur,
-  mesuré), le scelle et l'ajoute ; trois workers vont 1,3 à 1,6 fois plus vite qu'un seul cœur. LZ4 et AEGIS-256 ne
-  sont pas ce qui le limite (tous deux à plusieurs GB/s) ; Zstandard au niveau 9 l'est, pour un put cold.
-- **Get depuis la mémoire** : 0,8 à 1,1 GB/s en warm, 0,5 pour un fichier stocké en cold (le décodeur de Zstandard).
-  Là, **le système de fichiers gagne**, environ 5 fois (à 1 MB et 100 MB ; le fichier de 1 GB n'est pas resté dans le
-  page cache) : une copie depuis son cache, contre un tag vérifié, un décodage et un CRC pour chaque octet.
-- **Get depuis le disque** : le vault lit moitié moins d'octets, donc à 100 MB et 1 GB il lit plus vite que le système
-  de fichiers (791 contre 387 MB/s, 870 contre 533). À 1 MB, tous deux paient leurs premières lectures (113 contre 74).
-
-**4 KiB à des endroits aléatoires**, 21 exécutions de 1 000 lectures (la médiane et le 99e percentile de chaque
-exécution, c'est-à-dire la durée sous laquelle tombent 99 % de ses lectures, puis leurs médianes) :
-
-| | vault | système de fichiers (`pread`) |
-|---|---|---|
-| un fichier de 1 GB dans le page cache : médiane | 80,8 µs [73,9 ; 94,9] | **2,86 µs** [2,15 ; 2,86] |
-| son p99 | 451 µs [366 ; 568] | 508 µs [426 ; 646] |
-| un fichier de 1 GB, mémoire partagée avec d'autres (le fichier surtout hors du page cache) : médiane | **123 µs** [98 ; 139] | 332 µs [314 ; 345] |
-| son p99 | 1,14 ms [0,55 ; 2,95] | 812 µs [764 ; 879] |
-| les 8 premiers MiB du fichier (dans le cache de chunks) : médiane | **0,95 µs** [0,95 ; 1,19] | 1,91 µs [1,91 ; 1,91] |
-| son p99 | 2,15 µs [2,15 ; 4,05] | 2,15 µs [2,15 ; 6,91] |
-
-Une lecture de 4 KiB décode tout son chunk (73 KiB en moyenne : lecture, tag, codec, CRC) : 81 µs là où le page cache
-donne les 4 KiB du système de fichiers en 2,9 µs, le prix de chunks qui se compressent et sont stockés une seule fois.
-Un chunk relu vient du cache de chunks, sans appel système : 0,95 µs. Quand la mémoire manque, les packs du vault, deux
-fois plus petits que le fichier, gardent une plus grande part d'eux-mêmes dans le page cache : la deuxième ligne.
-
-**Beaucoup de petits fichiers** : 400 fichiers de 1 à 16 KiB, chacun déposé seul, par 1, 4 et 16 threads à la fois
-(fichiers par seconde) :
-
-| threads | un fsync chacun (avant le group commit) | group commit |
-|---|---|---|
-| 1 | 147 [125 ; 218] | 161 [60 ; 199] |
-| 4 | 160 [113 ; 191] | 503 [385 ; 735] |
-| 16 | 143 [115 ; 224] | **2 155** [1 900 ; 2 444] |
-
-Un put seul attend son fsync (environ 6 ms sur ce SSD : quelque 160 puts par seconde) ; des puts simultanés en
-partagent un, et 16 threads déposent 13 fois plus de fichiers qu'un seul.
-
-**La place sur de vrais fichiers**, chaque ensemble déposé dans un vault neuf (une seule exécution : les octets ne
-varient pas) :
-
-| fichiers | octets | sur le disque, warm | sur le disque, cold | chunks trouvés déjà stockés |
-|---|---|---|---|---|
-| 1 339 images (PNG, JPEG) d'un ordinateur de bureau | 390 MB | 48,0 % | 47,2 % | 2 269 (des copies) |
-| 421 logs | 50,5 MB | 21,0 % | 12,6 % | 216 |
-| 1 408 fichiers source | 7,6 MB | 54,7 % | 36,7 % | 166 |
-
-Les images sont déjà compressées : ce que le vault gagne sur elles, ce sont leurs copies. Un petit fichier coûte un
-chunk et un nœud (deux records de 64 octets d'en-tête et de 32 de tag) : pour des fichiers de quelques KiB, quelques
-pour cent.
-
-**Ce que coûte au reste le fait de lier le vault** (de l'inclure dans le programme) : le programme `cepheus` démarre
-en 4,68 ms au lieu de 4,40 (21 tours de 100 démarrages, en alternance avec la version sans le vault : rapport 1,08),
-pour moitié libsodium (chargée et démarrée) et pour moitié un programme plus gros. Le temps qu'un serveur met à être
-prêt (11,0 contre 10,8 ms), 20 000 pings, et les lectures ponctuelles (une chose lue par son id), une et 16 en cours,
-sont égaux (rapports 0,96 à 1,05, chaque intervalle contenant 1). Les programmes Cesia ne lient pas le vault.
-
-### À côté des géants (d'après leur documentation)
-
-- **Les large objects de PostgreSQL** découpent un fichier en pages de `LOBLKSIZE` (un quart de bloc : 2 kB), une ligne
-  de `pg_largeobject` chacune, lues par plages comme ici ; ils ne sont ni dédupliqués ni scellés par une clé de
-  propriétaire (PostgreSQL ne chiffre rien au repos par lui-même). Cela ne change aucun choix ; c'est pourquoi les
-  chunks du vault sont plus gros (un codec compresse bien mieux un chunk de 64 KiB qu'une page de 2 kB).
-- **Un object store à la S3** (un stockage d'objets, des fichiers rangés sous une clé et lus par HTTP) garde chaque
-  objet entier, lu par plages (HTTP `Range`), vérifié par un checksum de l'objet ou de ses parties, et scellé avec une
-  clé que donne la requête (SSE-C, le chiffrement côté serveur avec la clé du client) ; deux versions d'un objet ne
-  partagent rien. Cela ne change aucun choix non plus : des chunks découpés selon le contenu sont ce qui permet à un
-  vault de garder deux versions d'un fichier pour le prix d'une seule et de sa modification.
 
 ## Ce qu'il ne fait pas encore
 

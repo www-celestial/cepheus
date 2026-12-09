@@ -115,8 +115,7 @@ ClassAssertion(:Endocarditis :finding)
 
 ELK 0.6.0, par l'OWL API 5.1.20 (la bibliothèque Java par laquelle Protégé appelle les reasoners), la classifie de la
 même façon : Endocarditis ⊑ Disease, HeartDisease, Inflammation ; HeartDisease ⊑ Disease ; Inflammation ⊑ Disease ;
-Heart ⊑ Organ ; et le finding a les quatre mêmes types (le harness des [benchmarks](benchmarks.md#le-reasoner-el-2026-12-02),
-les scripts qui font tourner les géants, a comparé les deux sorties ligne à ligne). Les 16 faits de la justification
+Heart ⊑ Organ ; et le finding a les quatre mêmes types. Les 16 faits de la justification
 sont six de ces axiomes : les deux d'Endocarditis, celui d'Endocardium, la définition de HeartDisease, la chaîne, et
 Inflammation ⊑ Disease ; Heart ⊑ Organ et la transitivité de partOf ne servent pas. La différence est là où vit
 l'ontologie : pour ELK, un objet dans la mémoire d'un programme, chargé depuis son fichier à chaque démarrage ; dans
@@ -169,7 +168,7 @@ the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
 Un blank node (`[ owl:onProperty ... ]`, un nœud RDF sans IRI) est une expression anonyme ; une classe qui a une IRI
 est nommée ; `rdf:type owl:NamedIndividual`, `owl:Class` ou `owl:ObjectProperty` déclare et n'est pas un type : le
 reasoner saute les types des vocabulaires OWL, RDF et RDFS ([le vocabulaire](#le-vocabulaire)). Le fichier de la Gene
-Ontology, 130 MB de RDF/XML, est classifié ainsi dans [Ce que cela coûte](#ce-que-cela-coûte-et-face-aux-géants).
+Ontology, 130 MB de RDF/XML, est classifié ainsi dans Ce que cela coûte.
 
 ## Le vocabulaire
 
@@ -372,7 +371,7 @@ cours lie à lui-même, 426 Ko, lié en n'exportant que les symboles de son char
 `dl/el`, un groupe suivant d'une base dont le reasoner est actif, ou `why` d'un de ses faits. Un programme qui ne
 classifie jamais (un serveur dont les bases n'ont pas `dl/el`, les commandes, un programme à vous qui ne s'en sert pas)
 n'en met rien en mémoire : sa mémoire et ses temps sont ceux d'un Cepheus sans reasoner
-([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)). Ouvrir une base dont le reasoner est actif ne charge
+. Ouvrir une base dont le reasoner est actif ne charge
 rien, lire les faits du reasoner non plus : ce sont des faits.
 
 - **Où : dans le programme.** La commande `cepheus` porte le plugin dans son propre fichier (ses données en lecture
@@ -395,7 +394,7 @@ rien, lire les faits du reasoner non plus : ce sont des faits.
   ne l'écrit pas. `why` d'un fait du reasoner lève `Failure` avec les mêmes mots.
 - **Son coût, une fois par processus** : au premier groupe qui en a besoin, 0,68 ms pour faire son fichier, le
   vérifier et le charger, et 508 Ko de mémoire en plus ; 416 Ko de plus sur le disque pour `cepheus`,
-  qu'aucun démarrage ne lit ([benchmarks](benchmarks.md#les-chemins-qui-existaient-avant)).
+  qu'aucun démarrage ne lit.
 - **Un programme à vous** qui lie la bibliothèque `cepheus_dl` (dune : `(libraries cepheus cepheus_dl)`) et appelle
   `Cepheus_dl.El_view.install ()` a le reasoner dès son démarrage et ne charge aucun plugin : les tests et les
   benchmarks du reasoner le font tourner ainsi. Un programme qui lie la bibliothèque `cepheus_plugins` porte les
@@ -417,8 +416,7 @@ seul en passe 71 sur 71, sur 1, 4 et 8 domains. À travers la base, par la seule
 d'ontologie des faits (chaque test converti en RDF/XML par l'OWL API dans le harness, chargé par Cepheus_rdf, classifié
 par la règle), 68 : deux emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne peut pas
 nommer, et la conversion de l'OWL API perd l'axiome de DisjointSelf (`DisjointClasses(:A :A)` : elle tient les
-opérandes comme un ensemble, l'axiome n'a donc qu'une classe et ne dit rien). Sur la même suite, à travers l'OWL API (la bibliothèque Java qui lit les ontologies et appelle les
-reasoners ; [mesuré par le harness](benchmarks.md#le-reasoner-el-2026-12-02), le programme de mesure) : ELK 0.6.0 67,
+opérandes comme un ensemble, l'axiome n'a donc qu'une classe et ne dit rien). Sur la même suite, à travers l'OWL API : ELK 0.6.0 67,
 HermiT 1.4.5 68, Konclude 0.7.0 68, Openllet 2.6.5 63.
 
 **Des ontologies et des données aléatoires** (`test/el.ml`) : 8 classes, 6 restrictions, 3 intersections, 3 propriétés
@@ -430,40 +428,6 @@ par `El_abox`). 2 000 seeds (les valeurs de départ du générateur aléatoire) 
 la réalisation groupe par groupe avant qu'elle soit juste (un filler qu'aucune classe n'atteint, une expression que
 seules les données nomment, des ranges venus de liens hors de la région, des individus égaux, un individu que nomme
 l'ontologie atteint par une égalité).
-
-## Ce que cela coûte, et face aux géants
-
-Mesuré le 2026-12-02 face à ELK 0.6.0 (le même calcul, en Java), Konclude 0.7.0 (tout OWL 2 DL, c'est-à-dire OWL 2 en
-entier, en C++), HermiT 1.4.5 et Openllet 2.6.5, sur neuf ontologies de la médecine et de la biologie de 20 000 à
-240 000 classes, chaque processus épinglé sur les 4 mêmes CPU logiques (il ne tourne que sur eux), 5 tours alternés
-(l'ordre des reasoners changé à chaque tour) ; la méthode, tous les chiffres, la mémoire et les statistiques dans les
-[benchmarks](benchmarks.md#le-reasoner-el-2026-12-02).
-
-![Des barres sur une échelle logarithmique, pour neuf ontologies, du temps de classifier sur 4 threads : Cepheus, ELK 0.6.0 et Konclude 0.7.0. Cepheus est la barre la plus courte sur chacune : de 230 ms sur la Gene Ontology de 2006 à 6,9 s sur l'anatomie de SNOMED ; ELK prend de 2,5 à 24 s ; Konclude de 0,5 à 21 s là où il finit, et il a planté sur GALEN 7 et sur l'anatomie de SNOMED, et manqué de mémoire sur Uberon.](images/bench-el.svg)
-
-- **Le calcul seul** (la classification, la lecture du fichier mise à part) : sur 4 threads, Cepheus est le plus rapide
-  sur les neuf, de 2,3 à 11 fois plus rapide qu'ELK et de 1,6 à 3,7 fois plus rapide que Konclude là où Konclude
-  finit ; sur un seul thread, de 1,6 à 11 fois plus rapide qu'ELK, et dans le bruit de Konclude (un écart plus petit
-  que la variation d'un tour à l'autre) sur quatre des six qu'il finit, plus rapide sur le NCI Thesaurus, plus lent sur
-  ChEBI lite (10,4 s contre 9,2 s). Il tient de 2 à 9 fois moins de mémoire qu'ELK et de 2 à 6 fois moins que Konclude
-  (1 GB pour les 238 259 classes de ChEBI lite). Konclude a planté sur GALEN 7 et sur le modèle d'anatomie de SNOMED,
-  et a manqué de mémoire sur Uberon.
-- **Les mêmes réponses** : chaque classification d'ELK est la nôtre, octet pour octet, sur les neuf ontologies à chaque
-  tour, et sur les 248 ontologies du corpus EL d'ORE 2015 (ORE : la compétition des reasoners OWL) ; celle de Konclude
-  aussi, sauf sur GO 2026, où il trouve 14 subsomptions de plus par des propriétés inverses, hors d'EL.
-- **Dans la base** : le fichier de la Gene Ontology (130 MB de RDF/XML) se charge par [Cepheus_rdf](rdf.md) en 22 s et
-  est classifié dans son groupe en 4,4 s (les règles d'OWL 2 RL y prennent 630 s), les mêmes 355 356 subsomptions ;
-  puis l'écriture d'un individu typé par l'une de ses classes est réalisée dans son propre groupe en **227 µs** en
-  médiane.
-- **Des ontologies OWL 2 DL** (un échantillon de 40 tiré du corpus DL d'ORE 2015) : correct sur toutes, la même
-  classification que HermiT et Konclude sur 33, 99,2 % de leurs subsomptions trouvées sur les autres ; 1,8 s pour les
-  40, là où Konclude prend 16 s et HermiT 592 s.
-
-**Où les géants gagnent** : Konclude sur un seul thread sur ChEBI lite ; Konclude et HermiT raisonnent avec tout OWL 2
-DL, et trouvent donc ce qu'EL ne peut pas voir (les 14 subsomptions de GO 2026, l'incohérence d'une ontologie de
-l'échantillon DL) ; ELK raisonne de façon incrémentale quand des axiomes changent (il met à jour ses conclusions sans
-tout recalculer ; [Kazakov 2013]), là où Cepheus sature de nouveau l'ontologie, en arrière-plan, quand ses axiomes
-changent.
 
 ## Ce qui n'est pas encore là
 

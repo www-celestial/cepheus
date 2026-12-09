@@ -291,7 +291,7 @@ question checks against their types (a wrong one is a 400).
 each sort's key, then the due date and the invoice (`sortKeys`), so that two invoices of one date always come in one
 order. The engine walks the index of the first key and reads the other fields of each row once it passes the filters
 ([how it is answered](cesia.md#sort-limit-and-after-pages)): 62 µs a page in the app's own memory, against 113 for
-the page of its keys then their rows that the app asked before ([what it costs](#14-what-it-costs)). The cursor of a
+the page of its keys then their rows that the app asked before. The cursor of a
 link is a row of the seven fields. A link saved before, whose cursor is a row of five keys (`Invoice`, `Number`,
 `Status`, `Due`, and `X`, the total when sorted by total, else the date), still works: `pageCursor` makes it the row it
 stands for, its other fields read from its invoice (an invoice deleted since gets empty ones, which are never
@@ -377,7 +377,7 @@ reply tells nobody which logins exist; both get the same message. The hash runs 
 (`c.Fn`'s `slow`: [a call that takes long](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/c.md#a-call-that-takes-long)):
 while a visitor signs in, the other requests go on. At most half the machine's cores hash at once (64 MiB each), the
 others wait in a line of 64 a place, and one more gets a 500 at once: a flood of sign-ins takes a bounded memory
-([the measures](#14-what-it-costs)). A session is 32 random bytes from the system
+. A session is 32 random bytes from the system
 (`crypto.Random`), sent once in a cookie; the database keeps their BLAKE2b hash, so a copy of the database opens no
 session. The cookie is `HttpOnly` (no script reads it), `SameSite=Strict` (no other site's page sends it), lasts 8
 hours, and is `Secure` when the app serves https.
@@ -452,7 +452,7 @@ computed at the server, which pushes them.
 `In` takes up to 100,000 values).
 A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front of it, so that a
 spreadsheet never runs a bill-to name as a formula (CSV injection, as OWASP names it). The 100,000 invoices of the
-seed export in about 1.2 s (one request), the 11,006 late ones in 114 ms ([what it costs](#14-what-it-costs)).
+seed export in about 1.2 s (one request), the 11,006 late ones in 114 ms.
 
 ## 11. Run it
 
@@ -554,7 +554,7 @@ The invoices go in groups of 20,000, about 480,000 facts each, so as to take the
 ([large groups](architecture.md#large-groups)). When this run was measured, a constraint, or a rule whose head is a
 property of one value, sent a large group to the ordinary path of the writer; and the app, started above, had defined
 its rules. Into a database where they are not defined yet, the seed defines them after the load, in one group that
-derives over all of it, and the whole seed takes 4.84 s ([what it costs](#14-what-it-costs)); here it took 12.5 s. Its
+derives over all of it, and the whole seed takes 4.84 s; here it took 12.5 s. Its
 `Define` then had nothing to write, but waited, as the first read after the load, for the program's copy of the database
 to take in the load's groups. Now the path of large groups checks constraints (with their `Not`) and one-valued heads
 after its fixpoint ([rules](rules.md#large-groups)): a load into a database that has the app's rules stays on that path
@@ -680,8 +680,7 @@ Stopped [systemd-run] /home/you/cesia/_build/default/src/bin/main.exe run --allo
 
 **On every core.** The app holds no state of its own: sessions are in the database, so `cesia run --workers 4` runs
 four processes behind one port ([every core](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/http.md#every-core)).
-Each one connects to Cepheus and keeps its own copy of the database's pages for its local reads (each reader holds
-its cache: [what it costs](server.md#what-it-costs)), and each one runs the minute's late check, which their `Expect`s
+Each one connects to Cepheus and keeps its own copy of the database's pages for its local reads, and each one runs the minute's late check, which their `Expect`s
 keep from applying twice.
 
 **Backups**: `cepheus-backup` of the [production guide](production.md#backups), while the server runs, then the
@@ -716,180 +715,7 @@ caused, `sign-in refused` without the login typed (a password typed in the login
 log), and `keeping failed` if the minute's late check fails; the server, what the [production
 guide](production.md#what-to-watch) says.
 
-## 14. What it costs
-
-Measured on one machine (Intel Core i7-4720HQ, 4 cores and 8 threads, 11 GB, a SATA SSD, Linux), Cepheus and Cesia
-in release builds, on the seed (10,000 clients, 100,000 invoices, 300,000 lines: 30 MB of data), the app in one
-process, the load from the same machine, every part alone on the machine (under a lock that keeps the machine's other
-benchmarks out). Each number is the median of 21 rounds, with its distribution-free 95 % interval (the order
-statistics $[x_{(6)}, x_{(16)}]$ of the rounds); a round's p50 and p99 are the latencies that half and 99 in 100 of
-its requests did not pass. The scripts: `bench/run.sh` (the seed, the start-ups, the pages through ApacheBench, each
-request on a connection of its own), `bench/actions.sh` (the forms, through `bench/load`), `bench/live.sh` (the
-dashboard in Firefox), `bench/giants/giants.sh` (beside PostgreSQL), `bench/signins` (the pages while sign-ins
-arrive), `bench/stats` (the medians).
-
-**Starting.** The seed in an empty database: 4.82 s [4.63, 5.22] for 2.4 million facts, most of it the Cesia
-side, which makes the groups' 2.4 million operations (a map each). The Cepheus server's start on the seeded database:
-29.6 ms [29.1, 30.1]. The app's process, from its command to its port accepting a connection: 78.6 ms [76.9, 79.3], of
-which its log line's `Ms` (its two connections, the rules, libsodium) is about 41 ms, and the rest Cesia's start, the
-reading of the app's code and the engine's first load (13 ms, [what it costs](cesia.md#what-it-costs)).
-
-**The pages**, ms, with 1 client, then 50 at once:
-
-| page | 1 client: p50 | p99 | 50 clients: p50 | p99 | requests a second at 50 |
-|---|---:|---:|---:|---:|---:|
-| the floor: `/app.css`, a constant | 0.11 [0.11, 0.12] | 0.20 | 2.75 | 4.10 | 17,969 |
-| the sign-in page | 0.12 [0.11, 0.12] | 0.26 | 3.09 | 4.85 | 16,300 |
-| the dashboard (its HTML; its numbers come live) | 0.19 [0.19, 0.20] | 0.36 | 7.63 | 10.7 | 7,183 |
-| invoices, the first page | 0.77 [0.77, 0.78] | 1.13 | 39.5 | 62.2 | 1,402 |
-| invoices, a page 50,000 deep | 0.86 [0.85, 0.87] | 1.29 | 43.7 | 70.5 | 1,256 |
-| invoices, unpaid or late (`In`) | 1.15 [1.13, 1.16] | 1.48 | 58.6 | 93.8 | 928 |
-| invoices, late or due in a week (`Or`) | 1.43 [1.42, 1.44] | 1.79 | 74.7 | 121 | 731 |
-| invoices, as the accountant (read at the server) | 1.13 [1.10, 1.16] | 1.57 | 50.0 | 77.7 | 997 |
-| an invoice and its lines | 0.29 [0.29, 0.30] | 0.51 | 12.8 | 16.0 | 4,352 |
-| the form of a new invoice | 0.26 [0.26, 0.27] | 0.47 | 11.4 | 14.0 | 4,932 |
-| a client, what it owes, its invoices not paid | 0.41 [0.40, 0.41] | 0.66 | 19.1 | 26.8 | 2,932 |
-| clients, the first page by name | 0.51 [0.50, 0.51] | 0.78 | 25.1 | 34.5 | 2,238 |
-| clients, the search as one types ("ma") | 1.65 [1.63, 1.66] | 2.08 | 88.8 | 130 | 633 |
-| the CSV of the late invoices (11,011 rows) | 77.0 [76.6, 78.3] | | 3,791 | | 12.9 |
-
-- With 50 clients at once, the app's one process serves them one after another: the latency is about 50 times a
-  request's work, and the requests a second say what one core gives. `cesia run --workers 4` serves the same port
-  from 4 processes ([every core](https://github.com/www-celestial/cesia-lang/blob/main/docs/book/http.md#every-core)).
-- The accountant's list costs 0.5 ms more alone, a round trip to the server through its socket (its token reads
-  there, not in the app's memory), and serves more at 50, since the server's domains do the reading beside the app's
-  core.
-- The list of clients by name reads the index of the names in their order, as a list by a number does: 0.51 ms, where
-  it read every client (10,000) before it kept the first 20 (13.2 ms, 75 a second at 50, measured on 2026-11-13). The
-  search as one types costs 0.46 ms more than it did then: its clients whose name starts with "ma" come after every
-  "A" to "L" in that order, so the walk in the index's order finds none before its budget and the heap answers
-  ([Sort, Limit and After](cesia.md#sort-limit-and-after-pages)).
-- The CSV is mostly Cesia's: the question is a few ms; formatting 11,000 rows and their dates is the rest.
-- **A page as one question** (2026-11-20, measured after the table above, in the app's own memory, `InvoicesPage` 200
-  times a round, 21 rounds alternated with the app as it was, the page of its keys then their rows; p50 µs, the ratio
-  paired by round): the first page 62.0 [61.0, 62.9] against 113 [111, 114], 0.550 [0.535, 0.564]; a page 50,000 deep
-  67.9 against 118, 0.575 [0.561, 0.601]; the search by bill-to prefix ("ad") 556 [551, 562] against 525 [523, 540],
-  1.053 [1.041, 1.063]: there one question is 5 % slower, since it reads the seven fields of the rows its windows find
-  past the page, where the page of keys read five.
-- **The dashboard's payments** (the same day, the watch alone in the app's own memory, its first answer 20 times a
-  round, 21 rounds alternated): the ten latest payments 97 µs [83, 99] against 6,299 [6,170, 6,576] for every payment
-  of the last 24 hours (3,410 rows held by each page instead of 10), once the latest payments have instants of their
-  own; on the seed as it is made, where about 3,000 payments share its last instant (one window of the index holds them
-  all), 1,297 [1,239, 1,377] against 6,188. A group at the hub (the dashboard's three watches, 5,000 groups of
-  payments, totals changed and payments taken back, in OCaml on a copy of the seed): 11.9 µs at the median against
-  10.0, 18.7 on the mean against 13.5, since a payment taken back refills the window by one page; the watch of the
-  last 24 hours costs the same as before (the ratio of the means 0.995 [0.968, 1.034]).
-
-**The actions**, ms, through the forms (`bench/load`: Cesia's HTTP client, a connection a request, which costs
-about 0.35 ms a request more than ApacheBench), each answered once its group is on the server's disk:
-
-| action | 1 client: p50 | p99 | 50 clients: p50 | p99 | a second at 50 |
-|---|---:|---:|---:|---:|---:|
-| a client made | 5.51 [3.77, 8.25] | 20.8 | 25.6 [24.1, 29.9] | 49.5 | 1,470 |
-| an invoice paid | 6.41 [4.44, 9.28] | 21.3 | 25.9 [17.1, 36.3] | 40.1 | 1,691 |
-| an invoice made, with two lines | 8.21 [5.26, 11.9] | 30.4 | 44.4 [25.3, 63.8] | 95.4 | 707 |
-| a sign-in | 85.1 [82.8, 89.9] | 184 | 855 [827, 907] | 1,583 | 32 |
-
-- These rounds (2026-11-19) ran with the disk 99 % full and other jobs writing beside the lock: an fsync took longer
-  and varied more than on 2026-11-13 (a client made: 3.82 ms [3.63, 4.40] then, 1,996 a second at 50; an invoice made
-  1,722 a second), hence the wide intervals of the writes.
-- 50 writes at once share the server's fsyncs (group commit, [the server](server.md)): about 1,500 a second, against
-  150 one after the other.
-- An invoice takes its number in its own group (`Incr`, step 5), so 50 at once share the server's fsyncs as the
-  other writes do. The numbering it replaced, one invoice at a time in the process, measured in turn
-  with it on the same server and data (21 rounds each, 2026-11-13): 141 a second, p50 262 ms at 50 clients; the
-  rounds' ratio of invoices a second, new over old, 11.0 [9.4, 15.4], and the same alone (p50 0.99 [0.42, 1.38]: the
-  machine was busy, hence the wide intervals and the p99 alone). Before that queue, 2,905 of 4,200 tries failed: each
-  of 50 read the same largest number.
-- A sign-in is Argon2id, about 65 ms of one core and 64 MiB, on purpose (the cost of guessing a password); it runs
-  beside the requests, at most four at once on this machine (half its cores), so 50 at once are answered in 855 ms at
-  the median, 32 a second, where they took 3,062 ms on the app's thread, 16 a second, each request of the process
-  waiting meanwhile.
-
-**Pages while sign-ins arrive** (`bench/signins`: sign-ins at a fixed rate, each sent at its time whatever the others
-do, while 8 clients ask the first page of invoices one after the other; 5 s a round, 11 rounds, the cases in a
-rotated order in each round; the app's memory at its peak, from `/proc`), ms:
-
-| sign-ins | pages a second | page p50 | p99 | longest | sign-in p50 | p99 | memory at the peak |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| none | 1,063 [1,003, 1,153] | 7.17 | 11.0 | 14.0 | | | 150 MB |
-| 50 a second, the hash on the app's thread, as before 2026-11-13 | 3 [3, 4] | 749 | 7,087 | 7,087 | 7,546 | 12,478 | 152 MB |
-| 50 a second, the hash beside the requests (now) | 279 [260, 309] | 27.1 | 55.5 | 69.3 | 2,032 | 3,316 | 365 MB |
-| 20 a second, beside the requests | 612 [547, 667] | 11.9 | 23.8 | 30.9 | 97.0 | 152 | 293 MB |
-
-- When the hash held the app's one thread, 50 sign-ins a second left 3 pages a second, each waiting up to 7 s. Beside
-  the requests, the pages go on at 279 a second, and the sign-ins wait in their line.
-- 50 a second is twice what this machine can hash: Argon2id is made to need its 64 MiB at every step (memory-hard),
-  and a few at once take the memory's bandwidth. libsodium alone, called from C on this machine: 13 to 15 hashes a
-  second on one thread, 22 to 24 on two, 24 to 33 on four, 30 on eight. The pages slow for the same reasons: their
-  work waits for the memory and shares the cores.
-- At a rate it can hash (20 a second), a sign-in takes 97 ms and the pages go on at 612 a second, their p99 24 ms.
-- Two hashes at once instead of four (`CESIA_CORES=2`, which also halves the cores of Cesia's work on arrays): under
-  50 a second the pages go twice as fast (552 a second, p99 26 ms) and the sign-ins slower (2.9 s), 75 of 2,750
-  refused by the line; at 20 a second both are the same as with four.
-- The memory grows by the hashes that run at once, 64 MiB each: 365 MB at the peak against 150 MB. 400 sign-ins at
-  once: 260 answered (4 running, 256 in the line), 140 refused at once with a 500, the memory at 367 MB at the peak,
-  and the app answers the next page as before.
-
-**The live dashboard**: from a payment's answer (the group durable) to the page's unpaid total changed in Firefox
-(`performance.now()` on the page, the same clock as the program's), 10 payments a round, one after the other:
-
-| pages open | p50 | p99 |
-|---:|---:|---:|
-| 1 | 0.45 ms [0.32, 0.50] | 2.32 ms [1.80, 6.40] |
-| 10 | 1.25 ms [1.12, 1.39] | 4.19 ms [3.92, 4.95] |
-
-The change usually reaches the page within a millisecond of the writer's answer: the app's process computed it from
-the group while the server forced it to the disk, and gave it once durable ([what a change costs](cesia.md#what-it-costs)).
-
-**Beside the giants: the database's part alone.** The same seed in PostgreSQL 18.6 (`bench/giants/load.sql`: the same
-draws, the indexes the pages need, durable commits as by default), the same questions through `pgbench -M prepared`
-(its C client, one connection, through its Unix socket); on Cepheus, the app's own functions, its reads in its own
-memory. µs, one client, 101 rounds alternated, in 5 batches each under the lock alone (the median of the rounds' p50
-with its distribution-free 95 % interval, here $[x_{(41)}, x_{(61)}]$ of the rounds, 95.4 %; the median of their p99;
-and the ratio of the two p50 of each round, its median and interval the same way), 2026-11-19:
-
-| question | Cepheus p50 | p99 | PostgreSQL p50 | p99 | Cepheus / PostgreSQL |
-|---|---:|---:|---:|---:|---:|
-| a page of invoices (20 rows of 7 fields) | 115 [114, 116] | 223 | **42** [42, 42] | 76 | 2.71 [2.69, 2.76] |
-| a page 50,000 deep | 115 [115, 116] | 195 | **45** [44, 45] | 81 | 2.58 [2.55, 2.59] |
-| invoices by a prefix of the bill-to name | 540 [537, 545] | 738 | **161** [160, 161] | 230 | 3.35 [3.34, 3.38] |
-| clients by name | 88 [87, 88] | 136 | **36** [36, 37] | 72 | 2.41 [2.39, 2.44] |
-| clients by a prefix of the name or of the e-mail (`Or`) | **485** [483, 488] | 676 | 1,320 [1,312, 1,323] | 1,699 | 0.37 [0.36, 0.37] |
-| the total not paid (`Not`, `Sum`, `Count`) | **8,363** [8,291, 8,517] | 16,952 | 10,435 [10,410, 10,466] | 13,276 | 0.81 [0.80, 0.82] |
-| an invoice and its lines | **23.1** [22.9, 23.1] | 43.2 | 49 [49, 50] | 84 | 0.47 [0.46, 0.47] |
-| a durable update of one invoice | **3,040** [2,989, 3,074] | 7,398 | 3,088 [3,012, 3,219] | 8,052 | 0.95 [0.92, 0.99] |
-
-Against the engine of the day before (21 rounds alternated with this one, the same morning): the page 180 µs, 50,000
-deep 179, the prefix 1,152, the clients 120, the `Or` 1,253, the total 13,721. The seed's load left 5 runs side by
-side and every read paid a lookup in each; the server now merges them once its writer is idle a second
-([merges](architecture.md#merges-a-leveled-log-structured-merge-tree)). A sorted page's first window holds its rows'
-facts instead of twice as many, and a row's fields are read after the filters, once each.
-
-Where PostgreSQL wins, and why:
-
-- **A sorted page**: 2.7 times faster. Its B-tree on the number gives the 20 rows in order, each row one read of
-  its table; Cepheus keeps a fact a property (the entity–attribute–value model), so a row of 7 fields is 7 reads of
-  indexes, and its page in the index's order is asked as windows of the number's values. Of Cepheus' 115 µs, the
-  sorted question takes 24 in OCaml, the fields of its 20 rows (a second question, `In`) about as much, and the rest
-  is the rows made for Cesia and Cesia's own work: one question for the whole page would take about half (53 µs for
-  7 patterns sorted, against 110 for the two).
-- **A sort on a text**: 2.4 times (3.2 the day before). The sorted question alone takes 27 µs in OCaml; most of the 52
-  µs between them are the page's other question (the e-mails of its 20 clients, `In`) and the rows made for Cesia.
-- **A prefix that the order does not follow** (the invoices billed to "ad...", the largest numbers first): 3.4 times
-  (7.4 the day before). About 4 in 100 invoices match; Cepheus walks the numbers in order, a window at a time, and
-  asks the prefix in each: about 2,100 candidates for 20 rows, 0.2 µs each, where PostgreSQL reads a row's fields
-  in one tuple.
-
-Where Cepheus wins: the total not paid, 1.23 times faster (100,000 invoices' facts read in one run instead of five;
-PostgreSQL scans its table); an invoice with its lines is read in the app's own memory with no round trip (23 µs against
-49); the search on either of two prefixes (`Or` of two `Prefix`), 2.7 times faster than PostgreSQL's two `LIKE`s (its
-walk in the order of the names gives up after 2 windows, then the heap answers); a durable write costs nearly the same,
-0.95 of PostgreSQL's time [0.92, 0.99] (both wait for one fsync of the disk). And every number of the PostgreSQL column
-still needs a program around it that would watch the changes (`LISTEN`/`NOTIFY`, written by hand) to give a live
-dashboard.
-
-## 15. Security
+## 14. Security
 
 What the app defends against, how, and the test that shows it:
 

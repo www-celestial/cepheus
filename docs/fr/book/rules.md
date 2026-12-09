@@ -5,8 +5,8 @@ alors x est un document ». Cepheus garde les faits que dérivent ses règles, l
 comme les autres, à jour à chaque écriture : une question les lit à la vitesse de n'importe quel fait, et ne sait rien
 des règles. Cette page dit ce qu'est une règle, comment le writer (le seul thread qui applique les groupes, un à la
 fois) garde ses conséquences exactes (les algorithmes, et pourquoi ceux-là), ce que coûte une écriture avec des
-règles, et ce qu'elle promet. Les promesses exactes sont G17 à G20 dans les [garanties](guarantees.md) ; les chiffres
-sont dans les [benchmarks](benchmarks.md#règles-2026-11-08) ; chaque terme est aussi dans le [glossaire](glossary.md).
+règles, et ce qu'elle promet. Les promesses exactes sont G17 à G20 dans les [garanties](guarantees.md) ;
+chaque terme est aussi dans le [glossaire](glossary.md).
 
 ## Une règle est une question avec une conclusion
 
@@ -149,8 +149,7 @@ round 2   u hasAlumnus x                      hasAlumnus is the inverse of degre
 
 Le travail est le nombre d'instances de règles trouvées, chacune payée une fois : $\Theta(D)$ pour $D$ dérivations. Le modèle de
 coût d'un groupe est alors
-$D \times (\text{le coût d'une dérivation : ses joins et le test de sa tête}) + \text{les nouveaux faits} \times (\text{mettre un fait dans la vue})$ ;
-les [benchmarks](benchmarks.md#règles-2026-11-08) mesurent les deux.
+$D \times (\text{le coût d'une dérivation : ses joins et le test de sa tête}) + \text{les nouveaux faits} \times (\text{mettre un fait dans la vue})$.
 
 **Comment joint un plan.** Chaque règle est compilée une fois, quand les règles changent, en une closure (une fonction
 avec son environnement) par atome du corps (un *plan* : l'atome mis en correspondance avec un fait donné, les autres
@@ -353,7 +352,7 @@ chaque vue au least model calculé de zéro) :
 3. Un fait retiré puis affirmé à nouveau dans un même groupe est affirmé, et n'est jamais un candidat.
 
 Mesuré dans le prototype de la conception (des données en forme de LUBM, un étudiant) : B/F 19,1 µs, DRed 216 µs,
-counting 3,1 µs mais faux. Dans le moteur : [benchmarks](benchmarks.md#règles-2026-11-08).
+counting 3,1 µs mais faux. Dans le moteur.
 
 À l'intérieur d'un groupe, les retraits sont tranchés d'abord (B/F sur l'état sans eux), puis les additions
 (semi-naive) : un fait que B/F supprime et que les additions dérivent à nouveau revient, et la frame du groupe ne tient
@@ -496,7 +495,7 @@ faits dérivés.
 
 La provenance de Soufflé (Zhao, Subotić, Scholz 2020 [Zhao 2020]) range, pour chaque fait dérivé, sa règle et la hauteur
 d'une preuve minimale, pour des preuves de hauteur minimale à un temps d'exécution publié de 1,31× en moyenne ; Cepheus
-ne range rien, et paie quelques microsecondes à la demande ([benchmarks](benchmarks.md#règles-2026-11-08)).
+ne range rien, et paie quelques microsecondes à la demande.
 
 ## Les faits dérivés sont dans le journal
 
@@ -506,9 +505,9 @@ tableau ci-dessus, plus 2 `Derived`, 3 `Underived`). Le replay (la relecture du 
 raisonnement, et un changement ultérieur du code du moteur de raisonnement ne change jamais ce que le journal dit que
 la base a été. Un fait dérivé coûte ses octets dans la frame : sa sorte dans la colonne des sortes (quelques bits par
 changement, ou aucun dans un bloc d'une seule sorte), sa chose et sa valeur dans leurs colonnes
-([formats](formats.md#un-groupe)).
+.
 
-Dans un run (formats 7 et 8, [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), le drapeau « seulement
+Dans un run, le drapeau « seulement
 dérivé » est le bit le plus bas du champ de la valeur, dans les deux ordres, dans les blocs qui tiennent un fait dérivé
 (l'entrée d'un thing block, un row block) ; un bloc qui n'en a pas n'y dépense aucun bit, donc une base sans règles ne
 paie rien. Le format 6 le gardait dans le bit 63 de chaque mot de valeur de 8 octets. Un run qui change le drapeau d'un
@@ -607,7 +606,7 @@ rattrapage, le switch, des crashs, les frames d'un leader Raft reprises ; chaque
 switch, les contraintes, `Expect` au switch, aucune écriture perdue, les runs sur le disque exacts, et le changement
 se termine ; avec aussi le run à lui des faits dérivés d'un changement, et des merges), et chacune de ses treize parties
 est nécessaire : sans n'importe laquelle d'entre elles, TLC trouve un contre-exemple
-([tests](testing.md#model-checking)).
+.
 
 **Ce que fait le writer pendant ce temps.** Il n'attend jamais la construction ni le rattrapage ; aucun merge (la
 fusion de runs triés en un seul) ne démarre en arrière-plan pendant qu'un changement tourne, et un changement attend
@@ -643,7 +642,7 @@ perd (un fichier `.tmp`, supprimé à l'ouverture), et la recovery rejoue la fra
 avec la vue du changement, et chaque merge le prend (un merge prend les runs les plus récents, et R est toujours parmi
 eux). À partir de 4 tels runs, un merge démarre ; à 8, un changement met ses faits dérivés dans le delta, comme le
 fait un petit changement. Les replicas, les followers Raft et les lecteurs locaux ne voient jamais R : ils appliquent
-la frame du changement, comme avant. TLC vérifie le protocole avec R ([tests](testing.md#model-checking)), et chacune
+la frame du changement, comme avant. TLC vérifie le protocole avec R, et chacune
 des cinq règles de R est nécessaire : R ne prend que les faits pour lesquels le delta n'a pas d'entrée, un fait de R
 entre dans la table comme (absent, dérivé), il y reste une fois touché, R n'est jamais nommé, chaque merge le prend ;
 sans n'importe laquelle, TLC trouve un contre-exemple.
@@ -672,7 +671,7 @@ valeurs, aucune unique, pas une propriété du système, et pas avec l'égalité
 lit chaque fait), et sur un seul domain : un tour sur plusieurs domains (plus bas) fait de ses têtes des faits par
 régions du working set, celles d'un sink aussi, en parallèle.
 
-**Ce que cela coûte** ([benchmarks](benchmarks.md#règles-les-cibles-de-létape-5-encore--linstallation-dun-changement-sans-un-record-par-fait-2026-11-19)).
+**Ce que cela coûte**.
 Sur 10 universités en forme de LUBM avec les 94 règles, pendant que 256 clients écrivent de façon durable, ajouter un
 axiome (chaque personne est aussi d'une classe que les données laissent vide : environ 135 000 faits dérivés, tous
 d'un sink) s'installe en 0,22 s (médiane de 21 ; sa construction 0,048 s, son run à lui 0,025 s : 2,9 M de faits
@@ -698,12 +697,8 @@ puis un seul domain en fait des faits, morsel après morsel, dans l'ordre, comme
 résultat, le budget et les refus ne dépendent pas des domains. Les règles avec `Not` ou des agrégats, et les règles dont
 un groupe ajouterait les constantes texte au dictionnaire (intern), tournent sur un seul domain. Quand les règles
 ajoutées sont moins nombreuses que les threads, les instances de chaque règle sont découpées par blocs des premiers
-éléments de son plan, un bloc par morsel. Un changement en arrière-plan ne dérive que sur son propre domain : mesuré sur
-plusieurs domains à cet endroit, le débit des clients pendant le changement baissait (de 0,84 à 0,78 le 2026-11-13 ;
-avec les instances d'une règle en morsels, de 0,83 à 0,50 le 2026-11-18), et la construction n'allait pas plus vite
-([benchmarks](benchmarks.md#règles-les-cibles-de-létape-5--les-faits-dérivés-dun-changement-dans-un-run-à-eux-2026-11-18)).
-Mesuré sur un chargement de 10 universités avec les 94 règles : les tours à 1,44 M de faits dérivés/s sur quatre
-domains, 0,90 sur un seul.
+éléments de son plan, un bloc par morsel. Un changement en arrière-plan ne dérive que sur son propre domain, pour que les écritures des clients gardent leur
+rythme pendant qu'il tourne.
 
 Les règles sont compilées à la première écriture qui en a besoin, jamais à l'ouverture : une ouverture rejoue des
 frames, qui tiennent déjà les faits dérivés, donc le démarrage ne grandit pas.
@@ -997,65 +992,6 @@ sameAs, dérivés 2n³ + n² + n fois, et chaque fait de chacune est copié sur 
 - **Why.** Un fait d'un représentant qui réécrit le fait affirmé d'un membre est prouvé par un nœud `cepheus/same` dont
   les enfants sont ce fait et les faits des classes ; la preuve d'une égalité elle-même n'est pas encore donnée (G20).
 
-## Ce que cela coûte, et face aux géants
-
-Mesuré sur ce portable (Intel i7-4720HQ, 2,6 GHz, 4 cœurs ; OCaml 5.5 sans flambda), sur des données en forme de LUBM
-(des universités, des départements, des personnes, des cours, générés d'après les intervalles publiés du générateur
-LUBM [Guo 2005], pas sa sortie officielle) avec l'ontologie univ-bench sous forme de 94 règles, une par axiome. Sept
-tours, alternés, chaque processus limité à 3 GB ; la médiane et l'intervalle $[x(1), x(7)]$ des tours (couverture de
-98,4 %). La méthode et chaque chiffre : [benchmarks](benchmarks.md#règles-2026-11-08), et pour les chargements
-[le chemin des chargements](benchmarks.md#règles-étape-3--le-chemin-des-chargements-trié-et-parallèle-2026-11-14).
-
-| quoi | avec les règles | sans | |
-|---|---|---|---|
-| écrire un étudiant de troisième cycle (10 faits ; 6 dérivés) | **23,1 µs** [21,9 ; 24,1] | 9,1 µs | 2,5× |
-| le retirer (B/F : les 6 faits dérivés partent) | **34,1 µs** [33,1 ; 54,8] | 6,9 µs | 4,9× |
-| `why` d'un type dérivé (une preuve de 2 à 8 faits) | **1,2 à 3,1 µs** | | |
-| charger 10 universités en un seul groupe (1,35 M de faits, 532 205 dérivés, 2 021 310 dérivations), durable | **1,78 s** [1,66 ; 2,27] | 1,06 s | |
-| son raisonnement : les tours seuls (la saturation), sur 8 threads | **1,92 M de faits dérivés/s** [1,58 ; 2,04] | | |
-| son raisonnement entier (les faits du groupe préparés pour les joins, 0,13 s, compris) | **1,29 M de faits dérivés/s** (0,41 s) | | |
-| le même chargement en dix groupes, une université par groupe : mémoire résidente au pic | **133 MB** | | |
-| un fait dérivé mis dans la vue (un delta de 200 000 changements) | **0,83 µs** en lots triés ; 1,12 µs un par un | | |
-| OWL 2 RL entier (`Cepheus.Owl`) contre les dix règles du W3C seules, l'ontologie en faits, LUBM-10 en un seul chargement : raisonnement | **0,512 s** contre 0,543 s | | 0,92 |
-| le même, LUBM-1 un groupe par département : raisonnement | **0,277 s** contre 0,247 s | | 1,15 |
-| l'égalité par réécriture contre axiomatisée, en forme d'UOBM (un benchmark d'universités plus riche en OWL que LUBM ; une université, 6 558 enregistrements en double) | **1,066 s** contre 1,957 s | | 1,84× plus rapide, 3,27× moins de dérivations |
-| une classe de 100 000 choses (la tempête d'une propriété fonctionnelle) | **1,42 s**, 99 999 faits de `cepheus/same` | | axiomatisée : au-delà du budget dès 400 choses |
-
-Les chiffres d'OWL 2 RL et de l'égalité : [benchmarks](benchmarks.md#règles-étape-6--owl-2-rl-et-légalité-par-réécriture-2026-11-14).
-Le chemin des écritures sans règles est inchangé : les mêmes groupes d'étudiants sur le binaire de main et sur
-celui-ci, 9,06 µs et 9,06 µs pour écrire, 7,15 et 6,20 µs pour retirer ; le démarrage, 2 % de plus pour le code du
-moteur de raisonnement ([benchmarks](benchmarks.md#règles-2026-11-08)).
-
-À côté des chiffres publiés des systèmes qui matérialisent du Datalog (leurs machines et leurs données, pas les nôtres ;
-les chiffres marqués *calculé* sont les nôtres, tirés de leurs tableaux) :
-
-| système, source | test | publié |
-|---|---|---|
-| RDFox, Motik et al., AAAI 2014 [Motik 2014] | LUBM-L 1K, 133,6 M → 182,4 M de faits | 73 s sur un thread : **0,67 M de dérivés/s** (calculé) ; 7,0 M/s sur 32 threads ; 2 × Xeon E5-2650 (2,0 GHz) |
-| VLog, Urbani et al., AAAI 2016 [Urbani 2016] | LUBM-L 1K | 38 s sur un thread : environ **1,28 M de dérivés/s** (calculé) ; un portable à 2,2 GHz |
-| RDFox B/F, Motik et al., AAAI 2015 [Motik 2015] | LUBM-1k-L, suppression de 100 faits | « 0.0 s » dans son tableau (sous son arrondi) |
-| Soufflé, Scholz et al., CC 2016 [Scholz 2016] | une analyse points-to d'OpenJDK 7, environ 840 M de tuples | 75 s en séquentiel, 35 s en parallèle (4 cœurs) : une autre charge, donnée pour l'ordre de grandeur |
-
-- **Un cœur, la saturation** : 1,04 M de faits dérivés/s ici (2026-11-08), 0,67 M/s pour RDFox 2014, environ 1,28 M/s
-  pour VLog : le même ordre de grandeur ; le débit publié de VLog reste devant de 1,2×, sur une autre machine et avec
-  cent fois plus de données.
-- **En parallèle, les faits d'un chargement triés** (2026-11-14) : les tours à 1,92 M/s sur les 4 cœurs de ce portable
-  (8 threads), le raisonnement entier de 1,3 à 1,6 M/s, 0,33 à 0,40 M/s par cœur : proche des 0,44 M/s par cœur de
-  RDFox 2014 à 32 threads ; RDFox atteint 7,0 M/s en tout sur ses 16 cœurs.
-- **Petites écritures** : des microsecondes, dans le processus. Aucun géant ne publie de latence par groupe à comparer.
-- **Là où le moteur de raisonnement coûte le plus** : un retrait, 4,9 fois le même groupe sans règles. B/F vérifie
-  chaque fait qui a perdu une dérivation contre chaque règle qui peut le donner, chaque vérification étant une recherche
-  dans les persistent maps ou les runs du store (34 recherches pour un étudiant) ; le prototype de la conception, sur
-  des hash tables à lui, prenait 19,1 µs.
-
-**Les closures et la forme du W3C** (2026-11-12 ; [benchmarks](benchmarks.md#règles-étape-2--les-closures-et-la-forme-du-w3c-2026-11-12)) :
-le closure module calcule les 683 496 nouveaux faits de la hiérarchie de 100 000 nœuds en **22,5 ms** (prp-trp comme
-règle : 0,92 s de raisonnement) et les 1 344 791 du DAG aléatoire (un graphe orienté sans cycle) en **47,3 ms**
-(17,6 s), chaque nouveau fait créé une seule fois ; les données en forme de LUBM avec l'ontologie en faits et les 10
-règles du W3C, dépliées, raisonnent en **1,10×** le temps des 94 règles écrites une par axiome pour un chargement et
-1,05× groupe par groupe, pour les mêmes faits dérivés des données (le prototype de la conception, qui exécutait les
-règles du W3C telles qu'écrites : 2,2×).
-
 ## Les choix derrière cette conception
 
 Chacun a été pesé contre les autres dans la conception ; les mesures sont celles du prototype de la conception, sauf
@@ -1097,7 +1033,7 @@ mention contraire.
   pas avec l'écriture de son run (1,8 M : l'écriture du run en fait un tiers) ; les writers à 0,83, par paire, sans
   arrêt du disque (0,92 face à la fenêtre médiane), le codage de l'installation et son dernier rattrapage étant la part
   du writer
-  ([benchmarks](benchmarks.md#règles-les-cibles-de-létape-5-encore--linstallation-dun-changement-sans-un-record-par-fait-2026-11-19)).
+ .
 - **L'égalité** : B/F sur les égalités (Motik et al., IJCAI 2015 [Motik 2015c]) au lieu de défaire une classe ; la
   preuve d'une égalité dans `why` ; l'égalité à côté de `Not` et des agrégats, des closure modules, du chemin des
   chargements et des tours parallèles.

@@ -210,7 +210,7 @@ algorithm, **Generic Join**, which binds one variable at a time and, for each, e
 candidates a pattern offers and checks each against the other patterns. It is **worst-case optimal**: its work is
 bounded by the largest answer the question could have on data of that size (the AGM bound), even for cyclic patterns
 such as triangles, where a plan of joins two at a time can build far more intermediate rows than the answer
-([architecture](architecture.md#questions), [theory](theory.md#4-generic-join)).
+([under the hood](architecture.md#questions)).
 
 ```ocaml
 open Cepheus

@@ -7,12 +7,12 @@ the usual one, both are given.
   processor's AES instructions: it seals every chunk of the vault. [vault](vault.md#sealed-aegis-256-under-the-owners-key)
 - **AGM bound** — the largest answer a conjunctive query can have, computed from the sizes of its inputs by a
   fractional edge cover (Atserias, Grohe, Marx 2008): $N^{1.5}$ for the triangles of $N$ links. A worst-case optimal join
-  never works much beyond it. [theory](theory.md#4-generic-join)
+  never works much beyond it. theory
 - **analyzer** — what turns a text into the terms a search index keeps: its words (Unicode's boundaries), folded,
-  stop words dropped, stemmed, accents removed; `fr`, `en` or `simple`. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  stop words dropped, stemmed, accents removed; `fr`, `en` or `simple`. internals
 - **anti-dependency** (rw edge) — in a history, an edge from a transaction that read a version of an item to the
   transaction that wrote the next version: the reader saw the state before the writer. A cycle through one is Adya's
-  G2 anomaly. [case](case-seats.md#real-crashes-and-a-checker-of-the-whole-history)
+  G2 anomaly. case
 - **append-only** — a file that is only ever extended, never rewritten in place: the journal's segments (an
   erasure's compaction writes a sealed one again beside it, and renames it over).
   [architecture](architecture.md#the-journal-a-write-ahead-log)
@@ -40,10 +40,10 @@ the usual one, both are given.
 - **base** — the runs of a view taken together: the facts as of the last merges, sorted, in columns, in run files read
   through the cache. [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **baseline** — what is measured before anything changes, so that the change has a number to be compared with.
-  [case](case-seats.md#2-measure-before-changing-anything)
+  case
 - **batch** — the writes the writer resolves at once (up to 4,096); several batches can make one frame. [limits](limits.md#writes)
 - **Belady's optimum** (OPT) — the eviction policy that removes the page needed the farthest in the future; no real
-  policy can know the future, so it is the yardstick. [theory](theory.md#7-pages-and-the-cache)
+  policy can know the future, so it is the yardstick. theory
 - **Bigarray** — an OCaml array whose elements lie outside the heap the garbage collector manages, in one plain block
   of memory (`Stdlib.Bigarray`), each element of a fixed kind and size (an int32 in 4 bytes, an unsigned 16-bit int in
   2): the collector never scans, copies or moves its contents. A large group's facts live in Bigarrays: 18 bytes a fact
@@ -54,10 +54,10 @@ the usual one, both are given.
 - **binding** — a value for each variable of a question; an answer is a binding that makes every pattern a fact.
   [concepts](concepts.md#questions)
 - **birthday problem** — the chance that among m people two share a birthday, far higher than intuition says; here,
-  the chance that two of m buyers pick the same seat among ten. [case](case-seats.md#a-bound)
+  the chance that two of m buyers pick the same seat among ten. case
 - **bit packing** — numbers of $w$ bits stored one after the other with no byte between them: field $i$ is bits $i \cdot w$ to
   $i \cdot w + w - 1$, read with one 8-byte load, a shift and a mask. With a frame of reference, how runs and the journal
-  store numbers. [formats](formats.md#a-group)
+  store numbers. formats
 - **BLAKE2b** — a cryptographic hash function (RFC 7693): from any bytes, 32 bytes (BLAKE2b-256) from which the input
   cannot be found again. The server keeps tokens only as their BLAKE2b-256 hash. [server](server.md#tokens)
 - **blank node** — an RDF node with no IRI (`_:b1`, `[ ]`): a thing with no name in Cepheus, or named by a skolem
@@ -66,10 +66,10 @@ the usual one, both are given.
   base and a width for each property, then a record a thing with its one-valued properties, and columns for the
   others) or 128 rows of a property (by property: values and
   things); any value of a block is read without decoding the others.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **BM25**, **BM25F** — the ranking of a search: a word weighs more when it is rare among the documents (its idf) and
   frequent in the thing (its tf, with less for each repeat), less in a long text; BM25F adds several fields with their
-  weights (Robertson and Zaragoza 2009). Lucene's, Tantivy's and Cepheus' `Match`. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  weights (Robertson and Zaragoza 2009). Lucene's, Tantivy's and Cepheus' `Match`. internals
 - **body** (of a rule) — its patterns and ranges: the question whose answers give the head. [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **bottom run** — a run that rests on nothing (its name starts with 20 zeros): it holds the whole state at its last
   group and no retraction.
@@ -111,7 +111,7 @@ the usual one, both are given.
 - **CLOCK** — an eviction policy that approximates LRU with one bit a page and a moving hand (Corbató 1968).
 - **closed loop**, **open loop** — a load where each client waits for its last write before the next, against one where
   writes are due at a fixed rate whatever happens; only the open loop measures latency under stalls.
-  [benchmarks](benchmarks.md#method)
+  benchmarks
 - **closure module** — the writer's way of keeping a transitive property's facts (Hu, Motik, Horrocks 2019): each new
   fact of the closure found once by walks, instead of once a path by the rule; recognised in two shapes, prp-trp and
   the linear pair. [rules](rules.md#transitive-closures-the-closure-module)
@@ -122,10 +122,10 @@ the usual one, both are given.
 - **column order** (vertical partitioning) — the third order of a run (format 8): each property's rows (thing, value)
   apart from the others', in thing order, a thing's values sorted (Abadi et al. 2007). A lookup of a thing's property
   reads one rank word, one directory entry and one field of that property's bytes alone; a question over a few
-  properties reads only theirs. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  properties reads only theirs. formats
 - **columns** (columnar coding) — storing the values of one field together rather than record by record, so that
   alike values sit side by side and code in few bits: the journal codes a group's kinds, things and each property's
-  values as columns; a run's order by property is a column of each property. [formats](formats.md#a-group)
+  values as columns; a run's order by property is a column of each property. formats
 - **commit buffer** — the server's own forced log (`DATA/server.wal.1` and `.2`): the frames of all its databases go
   into it by rounds, one fsync a round for the whole server, as PostgreSQL's databases share its WAL; each database's
   journal is written at once but forced only at its checkpoints. [the server](server.md#many-databases-one-fsync-the-commit-buffer)
@@ -150,20 +150,20 @@ the usual one, both are given.
   existential's filler): its subsumers, its backward and forward links, its propagations; one domain works on it at a
   time. [reasoner](reasoner.md#how-it-works-the-calculus)
 - **coordinated omission** — the error of a closed-loop measure: a client stalled by a slow write sends nothing
-  meanwhile, so the writes that would have waited are never counted (Tene 2015). [benchmarks](benchmarks.md#method)
+  meanwhile, so the writes that would have waited are never counted (Tene 2015). benchmarks
 - **copy of the databases** (catch-up) — in a Raft cluster, what a follower takes when the leader can no longer send it
   entries (they are before the leader's log start): each database's files, as `cepheus backup` copies them, checked as
   `cepheus verify` checks them, installed at the follower's next start; the role of Raft's InstallSnapshot.
   [server](server.md#a-server-behind-the-logs-start-a-copy-of-the-databases)
 - **counterexample** — a sequence of steps that leads from an initial state to one where an invariant is false; what
-  a model checker prints. [case](case-seats.md#a-formal-model-checked-by-a-machine)
+  a model checker prints. case
 - **counting** (view maintenance) — keeping for each derived fact the number of its derivations, deleting it at zero
   (Gupta et al. 1993); exact for nonrecursive rules only: two facts that derive each other keep each other's count
   above zero. [rules](rules.md#retraction-backwardforward)
 - **counting sort** — a sort that counts how many items fall on each key, then places each item at its key's place
   in one pass: $O(n + \text{keys})$, no comparison. A large group's facts are sorted by property this way, in chunks counted
   and spread at once by several domains.
-  [theory](theory.md#9-levels-on-disk-and-large-groups)
+  theory
 - **Count(x)**, **COUNT(DISTINCT x)** — the number of different values of a variable in a group, an Optional's
   missing value not counted; `Count()` counts the answers. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **cut** (of the journal) — after a failed write or fsync, the writer truncates the journal back to the end of its
@@ -187,19 +187,19 @@ the usual one, both are given.
   facts a group changes, from which semi-naive evaluation derives (round 0 is the group's asserted additions).
   [rules](rules.md#how-the-writer-keeps-it-semi-naive-evaluation)
 - **delta debugging** — shrinking a failing case by removing parts while it still fails, until every part left is
-  needed (Zeller and Hildebrandt 2002). [case](case-seats.md#3-a-hypothesis-one-can-prove-wrong-and-its-cause)
+  needed (Zeller and Hildebrandt 2002). case
 - **delta query** — the change of a join's answer when facts are added or removed, computed from those facts alone: each
   new binding found once, at the first pattern that matches an added fact (Ammar et al. 2018).
   [Cepheus from Cesia](cesia.md#watch-live-questions)
 - **deltas** (delta coding) — numbers stored as their differences from the number before: a growing sequence (the
   things of a load: 0 and 1) takes a bit or two a number. The journal's columns take it block by block when it is
-  shorter than the frame of reference. [formats](formats.md#a-group)
+  shorter than the frame of reference. formats
 - **dense rank** — a row's place in an order in which rows equal in the order's keys share a place and no place is
   skipped: 1, 2, 2, 3; `Rank(dense = true)`, SQL's `dense_rank()`. [Cesia](cesia.md#windows-running-rank-prev-each)
 - **dependency graph** (of a history) — the transactions as nodes, and an edge for each way one must come before
   another: ww (it wrote the version the other replaced), wr (the other read what it wrote), rw (an anti-dependency).
   The history is serializable when the graph has no cycle (Adya 1999).
-  [case](case-seats.md#real-crashes-and-a-checker-of-the-whole-history)
+  case
 - **derivation** (rule instance) — a rule with one fact for each body atom, making its body true; it derives its head.
   A fact can have many derivations. [rules](rules.md#how-the-writer-keeps-it-semi-naive-evaluation)
 - **derived fact** — a fact a rule gives; held in the view like any fact, marked "only derived" when no program
@@ -214,7 +214,7 @@ the usual one, both are given.
   is dirty; writeback is the kernel writing it to the disk, at an fsync or in the background. A large group's frame
   is forced by pieces while its run is made, so that its writeback overlaps the merge. [architecture](architecture.md#large-groups)
 - **document** (of a search) — a thing's values of a searchable property, taken together: what a search ranks.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **domain** — OCaml 5's unit of parallelism: a thread of execution on its own core, with its own young heap and
   runtime lock; the threads of one domain take turns. [architecture](architecture.md#one-writer-threads-and-domains)
 - **DRed** (delete and rederive) — the maintenance algorithm that deletes every consequence of the deleted facts, then
@@ -255,7 +255,7 @@ the usual one, both are given.
   succeeds without writing them (Rebello et al. 2020). Cepheus never trusts them (G13).
   [guarantees](guarantees.md#the-faults)
 - **falsifiable hypothesis** — a claim stated so that an experiment could show it wrong; one that no result could
-  contradict says nothing. [case](case-seats.md#3-a-hypothesis-one-can-prove-wrong-and-its-cause)
+  contradict says nothing. case
 - **fiber** — one of Cesia's light threads (a green thread, as Go's goroutines): many take turns on one core, each with
   its own stack, and one that waits (for a reply of the server) lets the others run. Every fiber of a program shares
   its database's one connection. [Cesia](cesia.md#many-fibers-one-connection)
@@ -276,14 +276,14 @@ the usual one, both are given.
 - **fork** — a temporary database started from a view: the same writes and checks, nothing on disk, free to make.
   [concepts](concepts.md#forks)
 - **frame** — the unit of one write and one fsync in the journal: a header, the groups, a trailer.
-  [formats](formats.md#journal-segment-dirjournalfirst-group-20-digitsseg)
+  formats
 - **frame** — the rows a window's aggregate reads for a row: from the group's first row to the row (`Running(f)`, SQL's
   `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`), or the row and the n - 1 before it (`last = n`). SQL's `RANGE`
   frames, rows equal in the order counted together, are not built. [Cesia](cesia.md#windows-running-rank-prev-each)
 - **frame of reference** (FOR) — a block of numbers stored as their least value (the base) and, for each, its
   difference from the base in as many bits as the largest difference needs: values between 20,000 and 23,650 take
   12 bits each, not 64 (Goldstein et al. 1998; PFOR, its patched form, Zukowski et al. 2006).
-  [theory](theory.md#11-compressed-runs-and-journal-the-coding-and-its-bound)
+  theory
 - **fresh server** — in a Raft cluster, a server that started with no Raft state (a new cluster's, or one whose data
   directory was lost): it takes no part until ⌊n/2⌋ + 1 other servers told it their terms and logs.
   [server](server.md#a-server-started-on-an-empty-data-directory)
@@ -294,15 +294,15 @@ the usual one, both are given.
   to reach new paths in the code, and stops at the first that fails; libFuzzer is LLVM's fuzzer. A sanitizer is a
   check the compiler adds to every memory access (AddressSanitizer: a read or write outside its block) or to every
   operation C leaves undefined (UndefinedBehaviorSanitizer). The C files of the CRC and of TLS are fuzzed with both.
-  [testing](testing.md#the-c-file-fuzzed)
+  testing
 - **fuzzy word** — a query's word that also finds the words within 1 or 2 edits of it (a letter added, removed,
   changed, or two swapped): `delivry~` finds "delivery". [Cesia](cesia.md#match-search-ranked)
 - **galloping search** (exponential search) — a search that tries 1, 2, 4, 8... places ahead before halving, so that
   finding a place $k$ steps away costs $O(\log k)$ (Bentley and Yao 1976); the leapfrog seeks so.
-  [theory](theory.md#8-merges-written-to-a-file)
+  theory
 - **gaps** — in a row block, the things of a value stored as the difference from the thing before (minus one):
   "the invoices that are unpaid", close together, take 3-4 bits each instead of 9-10.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **Generic Join** — the worst-case optimal join Cepheus uses: one variable at a time, the smallest candidate set,
   each candidate checked against the other patterns (Ngo, Ré, Rudra 2013). [architecture](architecture.md#questions)
 - **ghost queue** — S3-FIFO's memory of pages lately evicted from its small queue; a page asked again soon goes
@@ -318,7 +318,7 @@ the usual one, both are given.
 - **hash table** (open addressing, linear probing) — a table of slots where a key goes at the slot its hash names, or
   the next free one after it; a lookup probes from that slot until it finds the key or an empty slot. At most half
   full, about 1.5 probes for a key that is there (Knuth, 6.4). Each run's texts are found by one.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **head** (of a rule) — the pattern it gives for each answer of its body, or `Never`.
   [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **history** — the sequence of every transaction a database applied, with what each read and wrote; Cepheus'
@@ -336,14 +336,14 @@ the usual one, both are given.
   floats; what `fold` gives, and `decode` turns back into the value. [api](api.md#questions)
 - **information bound** (entropy) — the fewest bits any coding needs for some data, from how many different values it
   could have taken: a status that is "paid" 70 % of the time, "unpaid" 20 % and "late" 10 % needs 1.16 bits on
-  average, not 2. [theory](theory.md#11-compressed-runs-and-journal-the-coding-and-its-bound)
+  average, not 2. theory
 - **instruction** (of the processor), **intrinsic** — one operation the processor executes; an intrinsic is a C
   function that the compiler turns into one given instruction (`_mm_crc32_u64` into `crc32` on x86-64, `__crc32cd`
   into `crc32cx` on arm64). OCaml's compiler has none for these, hence the C file. [architecture](architecture.md#the-journal-a-write-ahead-log)
 - **I/O domain** — one of the k OCaml domains over which the server spreads its connections, each with its own runtime
   lock, so that k requests run at once. [server](server.md#what-it-is-and-why)
 - **inverted index** — for each word, the things whose texts hold it (and how often, and where): what a search reads
-  instead of every text. [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  instead of every text. formats
 - **IRI** — Internationalized Resource Identifier (RFC 3987): the web address that names a thing or a predicate in
   RDF; in Cepheus a thing with the fact `[t rdf/iri "IRI"]`, the table of IRIs kept in the database. [rdf](rdf.md#the-mapping)
 - **isolation** — what one transaction can see of the others running at the same time.
@@ -358,7 +358,7 @@ the usual one, both are given.
   (`client/City` for the field `City` of the kind `client`); `Insert` and `Get` read and write a thing's fields of a
   kind as a map. [Cesia](cesia.md#kinds-and-the-values-they-hold)
 - **Levenshtein automaton** — an automaton that accepts exactly the words within d edits of a word (Schulz and Mihov
-  2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. internals
 - **link that names a kind**, **of a kind** — a link property with a kind (`cepheus/to`): its values are things of
   that kind. A thing is of a kind while it has a fact of one of the kind's properties that a write asserted.
   [API](api.md#links-that-name-a-kind-foreign-keys)
@@ -373,14 +373,14 @@ the usual one, both are given.
   (its facts in Bigarrays, mapped and sorted by several domains, merged at once into a run while its frame is written
   beside, by pieces). [architecture](architecture.md#large-groups)
 - **lazy leveling** — tiering at every level but the last, which is leveled (Dayan and Idreos 2018).
-  [theory](theory.md#9-levels-on-disk-and-large-groups)
+  theory
 - **leadership transfer** — the clean stop of a Raft cluster's leader: it gives up its lease, waits until the most
   up-to-date follower holds its whole log, and tells it to stand for election at once (`Timeout_now`).
   [server](server.md#a-clean-stop-of-the-leader-leadership-handed-over)
 - **leapfrog** (leapfrog intersection) — the intersection of sorted lists by seeks: the lists in the order of their
   current keys, each in turn jumps to the first key at least the largest (by galloping), and a key all reach is in
   every list (Veldhuizen 2014). A question's level intersects its slices so instead of looking each candidate up.
-  [theory](theory.md)
+  theory
 - **lease** — a permission that ends by itself after a time, unless renewed (Gray and Cheriton 1989). The design
   proposed one for local reads; it was left for the visibility number, which needs no clock (between machines, a Raft
   leader serves its reads under a lease). [server](server.md#the-rules-the-design-first-had-and-why-they-were-left)
@@ -390,7 +390,7 @@ the usual one, both are given.
   one above ($T$, the size ratio, is 4 here): level $l$ holds at most $200{,}000 \times 4^l$ rows. [architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)
 - **leveling**, **tiering** — the two ways an LSM-tree of several levels merges: under leveling each level holds one
   run, and a run coming down is merged with it (Cepheus); under tiering a level holds up to T runs, merged together
-  into the next level when full. Leveling writes more and reads fewer runs. [theory](theory.md#9-levels-on-disk-and-large-groups)
+  into the next level when full. Leveling writes more and reads fewer runs. theory
 - **linearizability** — each operation appears to take effect at one instant between its call and its return
   (Herlihy and Wing 1990); a group, as a write to one object, is linearizable.
 - **literal (RDF)** — a value of RDF written as text with its datatype (`"36"^^xsd:integer`) or its language
@@ -419,12 +419,12 @@ the usual one, both are given.
 - **merge** — the folding of the delta and the newest runs into one new run file; it runs in the background and is
   atomic (G12); `snapshot` is the full merge, of every run. [architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)
 - **model checking** — visiting every reachable state of a bounded model and checking invariants in each; TLC does it
-  for TLA+. [testing](testing.md#model-checking)
+  for TLA+. testing
 - **missing** (cell) — the cell of a row where an `Optional` found no value: `missing` in Cesia, `Value.missing` in
   OCaml, sorted after every value in both directions. [Cesia](cesia.md#less-lessorequal-and-optional)
 - **monotone sequence** — numbers that never decrease (offsets), stored in blocks of 128 as a frame of reference with
   each block's header apart, so that entry q is one header and one field.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **monotonic writes** — a session guarantee (Terry et al. 1994): a program's writes are applied in the order it sent
   them. [server](server.md#order-pipelining-and-back-pressure)
 - **moving average** — the mean of the last n rows at each row, which smooths a series: `Running(Avg(x), last = n)`,
@@ -438,7 +438,7 @@ the usual one, both are given.
   trust, as `ffi=` for C. [Cesia](cesia.md#the-package)
 - **nDCG@10** — a measure of a ranking against judged answers: the relevant documents of the first ten, each counted
   less the lower it comes, over the best ranking possible (1: perfect; Järvelin and Kekäläinen 2002).
-  [benchmarks](benchmarks.md)
+  benchmarks
 - **net** (run) — a run adds only facts absent below it and retracts only facts present below it, so every count of a
   view is a sum of exact counts. [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **no-op** (Raft) — a new leader's first entry, empty, of its own term: its commit commits every entry before it.
@@ -462,13 +462,13 @@ the usual one, both are given.
   loss loses.
 - **page table** (of a run) — at the end of a run's file, for each page of the run's layout, the page of the file that
   holds it and its CRC: a run is laid out by upper bounds, and only the pages that hold bytes are written.
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **part** (of a run) — a run has two: the facts it adds (part a) and the facts of the runs below it that it retracts
   (part t). [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **PAX** (Partition Attributes Across) — a page layout that keeps, inside each page, the values of each attribute
   together (Ailamaki et al. 2001): columns inside a page. Measured for the thing blocks and set aside: a lookup of a
   thing touched one cache line a property; a block keeps a record a thing for its one-valued properties.
-  [theory](theory.md#11-compressed-runs-and-journal-the-coding-and-its-bound)
+  theory
 - **persistent data structure** — one that is never changed in place: a change makes a new version and the old one
   stays valid. [architecture](architecture.md#indexes-the-runs-and-the-delta)
 - **phantom** — a new member of a set read earlier (the facts that match a pattern), unseen by a check of single facts.
@@ -503,7 +503,7 @@ the usual one, both are given.
 - **radix sort** (least significant digit first) — a sort that sorts by the lowest digit, then the next, each pass a
   stable counting sort, so that the order of the lower digits is kept: $O(n \times \text{digits})$. A large group's values inside a
   property are sorted with 11-bit digits (Knuth, vol. 3, 5.2.5), each pass from one buffer to the other, and so are
-  its indexes by thing when it does not come in thing order. [theory](theory.md#9-levels-on-disk-and-large-groups)
+  its indexes by thing when it does not come in thing order. theory
 - **range restriction** (safety) — every variable of a rule's head appears in its body: a rule gives facts only about
   what the database holds, and the least model is finite. [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **Rank** — the window that gives a row's place in `Sort`'s order within its group, rows equal in `Sort`'s keys
@@ -511,7 +511,7 @@ the usual one, both are given.
   [Cesia](cesia.md#windows-running-rank-prev-each)
 - **rank table** (rank directory) — a bit for each thing number and, every 32 bits, how many bits are set before
   them: "is thing e here, and at which slot?" is one word and one popcount (Jacobson 1989). Each part of a run has one.
-  [theory](theory.md#3-indexes)
+  theory
 - **RDF** — the W3C's Resource Description Framework: data as triples `subject predicate object`, in six syntaxes
   (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD); a triple is a fact of Cepheus. [rdf](rdf.md)
 - **reachability-based module** — the axioms reachable from a signature, each axiom reached when its left side's
@@ -536,11 +536,11 @@ the usual one, both are given.
 - **Raft** — the consensus algorithm a cluster of three or more servers runs (Ongaro and Ousterhout 2014): one
   leader a term, elected by a majority; a write confirmed once a majority holds it forced. [server](server.md#a-cluster-of-three-raft)
 - **Raft log** — a cluster's one log: each entry a database's journal frame, whole, or a leader's no-op, with its
-  index and term; `DATA/raft/`. [formats](formats.md#the-servers-files)
+  index and term; `DATA/raft/`. formats
 - **replica** — a server on another machine that keeps a copy of every database of its primary, group for group, in
   its own journal; asynchronous: behind by its lag, the primary never waits for it. [server](server.md#a-replica)
 - **replica lag** — the time from a group durable on the primary to the replica's word that it holds it durably.
-  [server](server.md#what-a-replica-costs)
+  server
 - **report** — a question whose `Give` groups its answers and aggregates them: totals, means, medians, spreads, lists,
   by month. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **representative** — the member of a class of equal things that holds the class's facts; reads and questions name a
@@ -562,14 +562,14 @@ the usual one, both are given.
   written as one record of the buffer and forced by one fsync; each frame is confirmed after it. One round is in
   flight at a time. [the server](server.md#many-databases-one-fsync-the-commit-buffer)
 - **round trip** — a request and its reply: the time between sending one and receiving the other, most of it the
-  kernel's work (system calls, waking the other process). [server](server.md#speed-beside-postgresql)
+  kernel's work (system calls, waking the other process). server
 - **row number** — a row's place counted one by one, ties included: `Running(Count())`, SQL's `row_number()`.
   [Cesia](cesia.md#windows-running-rank-prev-each)
 - **row store**, **column store** — a row store keeps each record's fields together (a lookup of a record reads one
   place), a column store each field's values together (a scan of a field reads one place). A run is both: by thing a
   record a thing for its one-valued properties (with small columns for the others), by property a column of each
   property.
-  [theory](theory.md#11-compressed-runs-and-journal-the-coding-and-its-bound)
+  theory
 - **rule** — a question's patterns and a head: whenever the patterns are facts for some values, the head is a fact for
   the same values. A schema thing (`cepheus/name`, `cepheus/rule`). [rules](rules.md)
 - **run**, **run file** — one sorted structure of the LSM-tree on disk: the changes of a range of groups on top of the
@@ -586,7 +586,7 @@ the usual one, both are given.
 - **saturation** — the application of a calculus's rules until nothing new is derived; the EL reasoner saturates its
   contexts, on several domains. [reasoner](reasoner.md#how-it-works-the-calculus)
 - **schedule** — one order in which the steps of concurrent transactions interleave.
-  [case](case-seats.md#correctness-on-generated-inputs)
+  case
 - **schema** — the properties and their types; in Cepheus, facts like the rest. [concepts](concepts.md#properties-and-the-schema)
 - **segment** — one file of the journal, up to 64 MiB, named by its first group.
 - **selection** (algorithm) — finding the k-th value of n in order without sorting them all: Hoare's FIND, a partition
@@ -617,7 +617,7 @@ the usual one, both are given.
   ^ label`, the scope the digest of the file, so that a file loaded twice gives the same things. [rdf](rdf.md#the-mapping)
 - **slice** — the candidates a pattern offers a variable when its other side is known: a thing's values of a
   property, or the things that hold one value. In a run it is a stretch of rows, sorted: two of them on one level are
-  intersected by leapfrogging. [theory](theory.md)
+  intersected by leapfrogging. theory
 - **snapshot** (the operation) — `Cepheus.snapshot`, the full merge: the delta and every run into one run, so that the
   next open replays nothing. The file of earlier versions (format 4 and before, `<group>.snap`) held the whole base;
   a run file has replaced it. [api](api.md#operations)
@@ -646,9 +646,9 @@ the usual one, both are given.
   of the squared distances (divided by n - 1 for a sample, by n for a whole population), the standard deviation its
   square root, in the values' unit: `Variance(x)`, `Stddev(x)`. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **stem**, **stemmer** — the common root a stemmer gives the forms of a word ("delayed", "delays": "delay"), so that a
-  search finds them all; Cepheus runs Snowball's French and English stemmers (Porter 1980). [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  search finds them all; Cepheus runs Snowball's French and English stemmers (Porter 1980). internals
 - **stop word** — a word too common to search by ("the", "le"): not indexed, its place counted, so that a phrase keeps
-  its gaps. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  its gaps. internals
 - **strict serializability** — serializable in an order that respects real time. [guarantees](guarantees.md#g4-strict-serializability)
 - **strong component** — a largest set of things that all reach one another through a graph's edges; every member
   of one reaches the same things. Found by Tarjan's algorithm (1972). [rules](rules.md#transitive-closures-the-closure-module)
@@ -669,12 +669,12 @@ the usual one, both are given.
   forces its term and its vote before it answers. [server](server.md#elections)
 - **tf**, **df**, **idf**, **dl** — a word's count in a document (term frequency), the documents that hold it
   (document frequency), its weight from how rare it is ($\log(1 + (N - \mathit{df} + 0.5) / (\mathit{df} + 0.5))$),
-  the document's length in words. [internals](internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)
+  the document's length in words. internals
 - **thing** — the entity of a fact: a number, from 65,536 up. [concepts](concepts.md#facts-the-entityattributevalue-model)
 - **threat to validity** — a way the proof or the measure could be wrong, to be named and ruled out.
-  [case](case-seats.md#threats-to-validity)
+  case
 - **TLA+**, **TLC** — a language that describes a system's steps as mathematics (Lamport), and its model checker.
-  [testing](testing.md#model-checking)
+  testing
 - **TLS** (Transport Layer Security) — the protocol that encrypts a TCP connection and proves the server's identity by
   its certificate; version 1.3 (RFC 8446) only. [server](server.md#tls)
 - **token** — the secret a program shows the server to prove who it is: `cph_` and 43 characters, made by `cepheus
@@ -700,14 +700,14 @@ the usual one, both are given.
 - **value index** — in a run's order by property, a rank table over the values a property takes and the first row
   of each: the rows of "city = Lyon" or "client = #c" in one rank and two offsets, however many rows. Kept for a
   property when it takes at most 2 bytes a row (links, texts, dates, small ints).
-  [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)
+  formats
 - **Values** — the different values of a variable in a group, a list in `Sort`'s order: SQL's `array_agg(DISTINCT x)`;
   joined in Cesia, its `string_agg`. [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **variable** — an unknown of a question, numbered from 0.
 - **variable property** — a rule pattern whose property is a variable (`prop_var k`), bound by another pattern of the
   body: the W3C's form of OWL 2 RL's rules. [rules](rules.md#a-property-as-a-variable-the-w3cs-form-of-owls-rules)
 - **varint** (LEB128), **zigzag** — a whole number in 7-bit pieces, small ones short; zigzag maps signed to unsigned
-  (0, -1, 1, -2 → 0, 1, 2, 3). [formats](formats.md#a-group)
+  (0, -1, 1, -2 → 0, 1, 2, 3). formats
 - **visibility number**, **visibility page** — the number, in the first 8 bytes of a page of memory
   (`/dev/shm/cepheus-ID.visible`), under which the newest durable state is visible: the server stores it after each
   fsync, before it answers the writers; a local read loads it and serves the state held under it. One store makes a

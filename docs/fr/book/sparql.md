@@ -250,99 +250,6 @@ store protocol et de la service description, décrites en prose (le protocole es
 un vrai serveur). Les tests de SERVICE tournent contre des endpoints (des adresses qui répondent en SPARQL) dans le
 même process.
 
-## Face aux géants
-
-Les 14 requêtes de LUBM (Guo, Pan, Heflin 2005) sur LUBM(1) et LUBM(10), avec la clôture d'OWL 2 RL (les requêtes en
-ont besoin : `ub:Student` est chaque étudiant de chaque sous-classe) : Cepheus répond sur les faits que ses règles ont
-dérivés ; Oxigraph 0.5.13 et Apache Jena TDB2 6.3.0, qui ne raisonnent pas au chargement, sur la même clôture dumpée
-par Cepheus. Chaque store ouvert une fois, chaque requête lancée 21 fois après une non comptée, sa réponse lue en
-entier (`bench/sparql.sh` : Cepheus par `bench/qbench.exe`, Oxigraph par pyoxigraph, Jena par
-`tdb2.tdbquery --repeat`, qui écrit ses lignes en TSV et mesure à la milliseconde), chaque process épinglé sur deux
-cœurs physiques (les CPU 2, 3, 6, 7), la charge moyenne de la machine de 7 à 11 à cause d'autres jobs. Les trois
-donnent le même nombre de lignes pour chaque requête. Le temps médian, en millisecondes :
-
-**LUBM(1)**, 218 007 triples avec la clôture, n = 21 :
-
-| requête | lignes | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | 7 | **0,055 ms** | 0,235 ms | 12,0 ms |
-| q2 | 0 | **0,091 ms** | 63,0 ms | 94,0 ms |
-| q3 | 8 | **0,054 ms** | 0,157 ms | 4,00 ms |
-| q4 | 29 | **0,124 ms** | 2,08 ms | 23,0 ms |
-| q5 | 455 | **0,421 ms** | 9,72 ms | 19,0 ms |
-| q6 | 11 610 | **12,2 ms** | 40,6 ms | 193 ms |
-| q7 | 52 | **0,068 ms** | 3,32 ms | 10,0 ms |
-| q8 | 11 610 | **26,9 ms** | 335 ms | 340 ms |
-| q9 | 283 | **9,07 ms** | 210 ms | 145 ms |
-| q10 | 7 | **0,147 ms** | 0,976 ms | 4,00 ms |
-| q11 | 342 | **0,698 ms** | 20,9 ms | 56,0 ms |
-| q12 | 23 | **0,243 ms** | 9,11 ms | 29,0 ms |
-| q13 | 3 | **0,121 ms** | 0,178 ms | 6,00 ms |
-| q14 | 8 732 | **18,8 ms** | 53,1 ms | 81,0 ms |
-
-**LUBM(10)**, 1 948 147 triples avec la clôture, n = 21 :
-
-| requête | lignes | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | 7 | **0,075 ms** | 0,280 ms | 2,00 ms |
-| q2 | 26 | **9,06 ms** | 1 807 ms | 233 ms |
-| q3 | 8 | **0,051 ms** | 0,191 ms | 3,00 ms |
-| q4 | 29 | **0,159 ms** | 2,85 ms | 5,00 ms |
-| q5 | 455 | **0,781 ms** | 7,58 ms | 15,0 ms |
-| q6 | 105 082 | 295 ms | 519 ms | **140 ms** |
-| q7 | 52 | **0,116 ms** | 1,12 ms | 5,00 ms |
-| q8 | 11 610 | **54,2 ms** | 505 ms | 84,0 ms |
-| q9 | 2 666 | **73,8 ms** | 3 762 ms | 964 ms |
-| q10 | 7 | **0,049 ms** | 0,178 ms | 3,00 ms |
-| q11 | 342 | **0,376 ms** | 5,64 ms | 13,0 ms |
-| q12 | 23 | **0,527 ms** | 9,75 ms | 23,0 ms |
-| q13 | 47 | **0,178 ms** | 0,685 ms | 22,0 ms |
-| q14 | 79 292 | 272 ms | 302 ms | **93,0 ms** |
-
-![Des barres sur une échelle logarithmique du temps médian de chaque requête de LUBM sur LUBM(10) : Cepheus, Oxigraph et Jena TDB2](images/bench-sparql.svg)
-
-- **Où Cepheus gagne.** Chaque requête de LUBM(1), et 12 sur 14 à LUBM(10), de 2 à 200 fois : une requête de jointures
-  (q2, q8, q9, q12 : des étudiants, des départements, des universités, des directeurs de recherche et des cours) est
-  une seule question de Cepheus avec tous ses patterns, à laquelle Generic Join répond une variable à la fois en
-  partant du plus petit compte d'un index, là où les géants joignent pattern par pattern (q2 à LUBM(10) : 9 ms, 233 ms
-  pour Jena, 1,8 s pour Oxigraph ; q9 : 74 ms, 964 ms, 3,8 s) ; une requête sélective (q1, q3, q7, q10, q13) est
-  quelques lookups d'index, des dizaines de microsecondes.
-- **Où Jena gagne.** Les deux requêtes à grande réponse de LUBM(10), q6 (105 082 étudiants) et q14 (79 292) : 140 et
-  93 ms, Cepheus 295 et 272. La question elle-même prend à Cepheus 25 à 60 ms (`--explain` le dit) ; le reste est le
-  nommage de chaque chose de la réponse, son IRI lu dans la table des IRI une chose à la fois, là où Jena lit sa node
-  table (la table de ses nœuds) en bloc. Oxigraph, qui nomme de la même façon que Cepheus, est là plus lent que les
-  deux.
-- **BSBM.** Le Berlin SPARQL Benchmark (Bizer, Schultz 2009, version 3.1) : des produits d'une hiérarchie de types,
-  leurs features (caractéristiques), des producteurs, les offres de vendeurs, les avis de personnes. Son générateur
-  officiel est un programme Java ; les données ici sont celles de `bench/bsbm_nt.ml`, le schéma, le vocabulaire et les
-  proportions de BSBM (20 offres et 10 avis par produit, les features d'un produit celles de son type), 1 000
-  produits : 331 470 triples. Les 11 requêtes de son explore mix (la 3.1 n'a pas de requête 6), 5 instances chacune
-  tirées des données, chacune lancée 11 fois après une non comptée, comme plus haut ; les trois donnent les mêmes
-  lignes pour chacune des 55 instances. La médiane des médianes des instances :
-
-| requête | ce qu'elle demande | Cepheus | Oxigraph 0.5.13 | Jena TDB2 6.3.0 |
-|---|---|---|---|---|
-| q1 | les produits d'un type avec deux features | **0,178 ms** | 1,13 ms | 11,0 ms |
-| q2 | le détail d'un produit (3 OPTIONAL) | **0,455 ms** | 1,26 ms | 13,0 ms |
-| q3 | avec une feature, sans une autre (OPTIONAL, !bound) | **0,155 ms** | 0,788 ms | 13,0 ms |
-| q4 | UNION de deux ensembles de features, OFFSET | **0,404 ms** | 3,67 ms | 17,0 ms |
-| q5 | les produits semblables (FILTER arithmétique) | **0,720 ms** | 14,1 ms | 82,0 ms |
-| q7 | les offres et les avis d'un produit (OPTIONAL imbriqués) | **0,460 ms** | 1,90 ms | 22,0 ms |
-| q8 | ses avis en anglais (langMatches, ORDER BY) | **0,288 ms** | 1,01 ms | 12,0 ms |
-| q9 | DESCRIBE d'un auteur d'avis | **0,098 ms** | 0,208 ms | 4,00 ms |
-| q10 | les offres des vendeurs américains (ORDER BY d'un cast) | **0,107 ms** | 1,24 ms | 9,00 ms |
-| q11 | tous les triples d'une offre (prédicats variables, UNION) | **0,141 ms** | 0,319 ms | 3,00 ms |
-| q12 | CONSTRUCT de l'export d'une offre | **0,173 ms** | 0,688 ms | 5,00 ms |
-
-  Son update mix, 21 de chaque (chacune lancée une fois, sur les mêmes bases) : une nouvelle offre (`INSERT DATA`, 10
-  triples) Cepheus 7,6 ms (de 3,3 à 16,8), Oxigraph 81 ms ; une offre supprimée (`DELETE WHERE`, 10 triples) 6,0 ms
-  et 41 ms. Cepheus fait de chaque update un groupe durable (sa frame forcée sur le disque avant de répondre) ; le
-  chiffre d'Oxigraph est son update suivi d'un flush de sa base (RocksDB ne force pas de write-ahead log à la fin
-  d'une transaction : sans le flush, un update prend une fraction de milliseconde et n'est pas durable). Les updates
-  de Jena ne sont pas chronométrés : sa commande lance une JVM pour chacun.
-- **Ce qui n'est pas mesuré ici.** Les géants en HTTP (Fuseki, le serveur d'Oxigraph) : le coût propre du protocole est
-  le même pour les trois, quelques centaines de microsecondes par requête.
-
 ## Le protocole, ses droits et ses limites
 
 `[sparql]` dans cluster.toml ([limites](limits.md)) : `listen` (HTTP simple sur le loopback, l'adresse de la machine
@@ -386,22 +293,6 @@ $n = 21$ en alternance, épinglé, sous une charge de 3 à 5,5 : `cepheus load -
 contre 14,5 ; un serveur avec LUBM(10) prêt en 75,9 ms contre 73,7, 83,7 Mo contre 82,7 ; les chargements de LUBM(1),
 LUBM(10) et schema.org, OWL 2 RL sur LUBM(1), et les dumps les mêmes, $n = 11$, aucune différence que le test de
 Mann-Whitney trouve à 5 %).
-
-## Les menaces, chacune avec son test
-
-| menace | ce que fait Cepheus | test |
-|---|---|---|
-| une requête qui explose (un produit cartésien, chaque ligne d'un côté avec chaque ligne de l'autre ; la clôture d'un path sur un grand graphe) | chaque étape tient au plus `max_rows` solutions (comptées dans le fold du moteur, la boucle qui parcourt ses réponses : la question s'arrête aussitôt), la clôture d'un path au plus 1 000 000 nœuds depuis un départ, chaque boucle regarde l'échéance de la requête | `test/sparql_unit.ml` : un produit cartésien de clôtures arrêté par son temps, un au-delà de `max_rows` refusé, un path au-delà de sa borne refusé |
-| une imbrication sans fin, une requête de plusieurs mégaoctets | les groupes, les expressions et les paths imbriqués à 256 niveaux au plus, un path de 1 000 pas au plus, 10 000 triple patterns au plus, une requête de 1 Mio au plus | 100 000 groupes imbriqués, une expression imbriquée à 100 000 niveaux, un path de 100 000 pas, 20 000 triple patterns : refusés |
-| un VALUES énorme | lu en une passe, ses lignes celles d'une étape | 100 000 lignes répondues en moins de 5 s |
-| une expression régulière qui revient en arrière sans fin (ReDoS, un déni de service par une expression régulière) | les expressions régulières de XPath exécutées par une Pike VM (une petite machine qui suit toutes les correspondances possibles à la fois) : chaque thread avance en même temps, si bien qu'une correspondance prend au plus (texte) x (pattern) pas ; les back-references (un renvoi à ce qu'un groupe a déjà reconnu) refusées | `(a+)+$` sur 5 000 `a` et un `!` : false, en quelques millisecondes |
-| un update d'un graphe entier au-delà de ce qu'un groupe peut tenir | au plus 1 000 000 changements par requête (`max_changes`), sinon refusé en entier, rien d'écrit | un `DELETE` de 1 000 triples au-delà d'une borne de 500 refusé, rien d'écrit |
-| un update qui échoue à mi-chemin | calculé sur un fork, écrit en un seul groupe : tout ou rien | un `CREATE GRAPH` d'un graphe qui existe, après un `INSERT DATA` : aucun des deux écrit |
-| l'injection SPARQL | des paramètres typés : un `VALUES` en tête du `WHERE`, jamais du texte collé | une valeur qui, collée, rend le filtre toujours vrai : en paramètre, aucune ligne |
-| un graphe ou une propriété qu'on ne peut pas lire | absent du dataset que voit le lecteur | `test/sparql_unit.ml` et `test/sparql_http.sh` (un token qui ne lit que le graphe par défaut) |
-| SERVICE qui atteint l'intérieur du réseau (SSRF : le serveur poussé à appeler des adresses internes), LOAD qui lit les fichiers du serveur | tous deux désactivés ; SERVICE seulement vers les endpoints de `[sparql] service` (par curl : temps et taille bornés, pas de redirection) | SERVICE et LOAD refusés par défaut |
-| une inondation de requêtes | `rate` par token, `max_connections`, `max_body`, l'en-tête d'une requête en 30 s et 64 Kio au plus | `test/sparql_http.sh` : 150 d'une rafale de 200 refusées avec 429, un autre token pas ralenti |
-| le moteur de SPARQL changé entre son écriture et son chargement | ses octets sont ceux de la commande (ses données en lecture seule), écrits dans un memfd (un fichier en mémoire) scellé contre toute écriture, croissance ou réduction avant d'être chargé (Linux) ; ailleurs un fichier de mode 0600 fait par mkstemp, supprimé une fois chargé | `test/sparql_http.sh` : le serveur avec `[sparql]` a le memfd scellé dans ses maps, une commande qui ne demande rien à SPARQL ne le charge jamais |
 
 ## Les limites
 

@@ -156,8 +156,7 @@ the transaction ends, and a transaction ends after its commit is on the disk (an
 one before it to be written, so invoices are made one fsync at a time, whatever the number of clerks. Cepheus takes no
 lock: its one writer applies the groups in order, reading the counter at each, and the groups that arrive while the
 disk works share the next fsync (group commit), so 30 clerks wait for about one fsync together, not 30 one after the
-other. Measured with 64 writers on one counter: Cepheus 5,890 writes a second, PostgreSQL 154 ([what it
-costs](#what-it-costs)).
+other.
 
 ## 2. A job queue where each job is taken once
 
@@ -426,7 +425,7 @@ SELECT id, name FROM client WHERE city = 'Lyon' AND id > 1 ORDER BY id; -- 4 Di 
 
 Both read a page from its cursor on: PostgreSQL its primary key's index, Cepheus the column of `Client.Name`, which
 keeps the things in the order of their ids; a page of 51 of a million things costs what a page of 51 of ten thousand
-costs ([what it costs](#what-it-costs)).
+costs.
 
 ## 5. Clients with no invoice this year
 
@@ -593,7 +592,7 @@ PostgreSQL needs a trigger, and a trigger that reads other rows is fooled by two
 the other's rows as they were before it) unless it runs under `SERIALIZABLE` or takes locks; Cepheus's one writer
 checks each group against the database the groups before it made. And the
 cost, as for tutorial 1's counter: each `UPDATE` of the lamp's row waits for the one before it to commit, 154
-orders a second at most with 64 buyers, against 5,890 for Cepheus ([what it costs](#what-it-costs)).
+orders a second at most with 64 buyers, against 5,890 for Cepheus.
 
 ## 8. Invoices paid late, loans between 2.5 and 3 %
 
@@ -647,8 +646,7 @@ SELECT c.name, l.rate FROM loan l JOIN client c ON c.id = l.client
 (the invoices dated after a client's last payment, say), Cepheus reads the second side as a range of its sorted index
 once the first is bound, the inequality join of [Khayyat 2015](references.md#joins). On floats, Cepheus orders as its
 `Sort` does, IEEE 754's totalOrder: $-0$ comes before $0$, so `Below(r, 0)` keeps a $-0$; PostgreSQL's `float8`
-holds $-0 = 0$, so `r < 0` leaves it out. Both put NaN after every number. Measured on the benchmarks' data:
-[below](#what-it-costs).
+holds $-0 = 0$, so `r < 0` leaves it out. Both put NaN after every number.
 
 ## 9. Clients with their phone, if they have one
 
@@ -706,8 +704,7 @@ SELECT c.name, p.number FROM client c LEFT JOIN phone p ON p.client = c.id ORDER
 phone, largest first, starts with the clients who have none, unless the query says `NULLS LAST`; Cepheus puts a
 missing value last in both directions. The meaning is SQL's `LEFT JOIN`, and SPARQL's `OPTIONAL`, for one pattern
 ([Pérez, Arenas and Gutierrez 2009](references.md#joins)), with one rule PostgreSQL does not need: the optional
-variable is in no other part of the question, so the question has one meaning whatever the order of its parts. Measured:
-[below](#what-it-costs).
+variable is in no other part of the question, so the question has one meaning whatever the order of its parts.
 
 ## 10. A client with invoices cannot be deleted; an invoice's lines go with it
 
@@ -846,7 +843,7 @@ number of rows, in one transaction that holds their locks. And a deleted client 
 PostgreSQL's row is gone once `VACUUM` passes; erasing a thing from the history is another operation, `Erase`, whose
 facts leave the disk at the next compaction as PostgreSQL's leave at `VACUUM` ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A
 thing also stops being a client when its last client fact is retracted, by `Retract` as by `Delete`, and the links to
-it follow their `onDelete` all the same. Measured: [below](#what-it-costs).
+it follow their `onDelete` all the same.
 
 ## 11. A monthly report of sales, by client, in the company's time zone
 
@@ -1471,13 +1468,7 @@ SELECT date::date, total FROM invoice WHERE client = 1 AND date >= '2028-01-01' 
 **The difference.** The same rows, and the same index: a key of two columns, kept sorted (Graefe 2011). PostgreSQL's
 `LATERAL` needs the clients' table to start from (a client with no invoice is a row it reads too) and its keyset page
 a condition written by hand on the last row's date; Cepheus's question is tutorial 14's, and its page's `After` is the
-last row. Measured on 10,000 clients and 245,000 invoices ([the
-benchmarks](benchmarks.md#each-over-an-index-of-two-properties-its-rows-laid-flat-2026-11-27-at-1-million-facts)), the
-3 latest invoices of each client take 14.0 ms against `LATERAL`'s 61.3 (175 ms without the index), the last of each
-4.87 ms against `DISTINCT ON`'s 141, a client's 10 latest 14.1 µs against an index scan's 106 and the 10 after them
-35.0 µs against a keyset's 155; the index takes 1.9 MB of the run's 10.6, PostgreSQL's 9.95 MB beside its table:
-
-![One row a question, on a log scale of how many times faster a side is, a grey dot for main's binaries (the pair read, a buffer a group in Each) and a coloured one for now (the rows laid flat, sorted once), an arrow from the first to the second. Against PostgreSQL's LATERAL, the 3 latest invoices of each client go from Cepheus 1.8 times faster to 4.4 times; the last invoice of each client from 9.6 times to 29 times against DISTINCT ON; the 10 latest of the busiest client stay 7.5 times faster than an index scan and the 10 after them about 4.5 times faster than a keyset; the 3 latest invoices of each client without the pair stay PostgreSQL's, 2.8 to 2.9 times faster.](images/bench-pairs.svg)
+last row.
 
 **Where PostgreSQL still wins**: it makes as many indexes of a table as it is asked, on any columns, three or more in
 one key; Cepheus orders a field within one other field at most, so a second order of the dates (within the zone, say)
@@ -1625,91 +1616,12 @@ ranks by BM25, the ranking of the search engines (Lucene, Tantivy, Elasticsearch
 scores how close the words are and knows neither how rare a word is in the table nor how long the text is; Cepheus
 finds a word misspelt and a word's prefix from the index (PostgreSQL's `:*` prefix goes through the stemmer first, and
 it has no fuzzy word: `pg_trgm` on a table of the words would be needed); a search's counts and scores are those of
-the question's view, exact at every group (PostgreSQL's are those of its transaction too). Measured on 2 million
-Wikipedia passages in French and English ([the benchmarks](benchmarks.md#full-text-search-2026-12-02-on-2-million-passages)),
-Cepheus builds its index in 538 s and 178 s of merging, 2.2 GB on disk and 1.65 GB of memory at most; Tantivy and
-Lucene build theirs 5 to 8 times faster and 2.3 to 2.6 times smaller, as they keep no view of the passages at every
-group. The queries' times against PostgreSQL and the search engines are measured in the release's pass.
+the question's view, exact at every group (PostgreSQL's are those of its transaction too).
 
 **Where PostgreSQL still wins**: its text search has a dictionary for each of twenty-odd languages, thesauruses and
 synonyms (`ALTER TEXT SEARCH CONFIGURATION`); Cepheus has French, English and `simple`, and no synonyms. A
 `tsvector` can be any expression of a row (several columns, weighted with `setweight`); Cepheus searches the fields a
 `Match` names, each with its weight, and nothing computed.
-
-## What it costs
-
-Measured on the benchmarks' data at 1 million facts (11,363 clients, 227,260 invoices, 56,797 follow links), the same
-rows in PostgreSQL 18.6, on a machine that other jobs shared (a load average of 5 to 6.5 on its 8 threads); the
-method, every number and its range are in [the benchmarks](benchmarks.md#less-optional-and-one-shared-counter-2026-11-25-at-1-million-facts);
-the rows of `Less`, `Optional`, the cascades and the windows were measured again after the work on [the cases
-PostgreSQL still won](benchmarks.md#the-cases-postgresql-still-won-2026-11-26-at-1-million-facts) (2026-11-26, a load of
-2.5 to 5.9), and those of `Less`, `Optional` over every client and the cascades once more after [rows with every value
-made](benchmarks.md#rows-with-every-value-made-and-cascades-2026-11-26-at-1-million-facts) (a load of 2.0 to 4.0), with
-every value received on both sides: `Cepheus.ask`'s rows beside a program that receives PostgreSQL's through libpq.
-
-| question | Cepheus | PostgreSQL 18.6 | |
-|---|---:|---:|---|
-| 64 writers on one counter (`Incr`; a counter row) | **5,890 writes a second** | 154 | Cepheus, 38 times |
-| the clients of a city with the clients each follows (`Optional`; `LEFT JOIN`), 490 rows | **0.077 ms** | 0.441 ms | Cepheus, 5.7 times |
-| every client with the clients each follows, 56,797 rows | **8.82 ms** | 17.5 ms | Cepheus, 2.0 times |
-| the follow links to a newer client (`Less(a, b)`; `a < b`), 28,262 rows | **4.47 ms** | 6.69 ms | Cepheus, 1.5 times |
-| the invoices below one invoice's total (`Less`; `total < (SELECT ...)`), 122,962 rows | **18.2 ms** | 28.7 ms | Cepheus, 1.6 times |
-| a client with 10,000 invoices, refused (`Delete`, `refuse`; `DELETE`, `REFERENCES`) | **6 µs** | 89 µs | Cepheus, 15 times |
-| an invoice and its 100 lines (`cascade`; `ON DELETE CASCADE`) | **129 µs** | 171 µs | Cepheus, 1.3 times |
-| an invoice and its 10,000 lines | 16.7 ms | **4.92 ms** | PostgreSQL, 3.4 times |
-| an invoice and the link of its 10,000 notes (`clear`; `ON DELETE SET NULL`) | **6.21 ms** | 88.7 ms | Cepheus, 14 times |
-| the check of a link that names a kind, at each write (a foreign key's) | **0.2 µs** | 9.6 µs | Cepheus, 48 times |
-| the median total of 245,000 invoices (`Median`; `percentile_cont`), 1 group | **28.8 ms** | 56.9 ms | Cepheus, 2.0 times |
-| the different statuses by city (`Count(s)`; `count(DISTINCT)`), 100 groups | **15.2 ms** | 190 ms | Cepheus, 13 times |
-| the mean invoice by client (`Avg`; `avg`), 10,000 groups | **36.5 ms** | 65.5 ms | Cepheus, 1.8 times |
-| the totals by month in Paris (`Trunc`; `date_trunc` with a zone), 121 groups | **20.9 ms** | 141 ms | Cepheus, 6.7 times |
-| a page of 51 of 1,000,000 things by id, after the middle one (`Sort` on the thing, `After`; `WHERE id > $1 ORDER BY id LIMIT 51`) | **25.2 µs** | 60 µs | Cepheus, 2.4 times |
-| a running total of 245,000 invoices, by date (`Running(Sum(t))`; `sum(total) OVER (ORDER BY date ...)`) | **92.9 ms** | 228 ms | Cepheus, 2.5 times |
-| a moving mean of 3 of each client's invoices (`Running(Avg(t), last = 3)`, `Each`; `avg(...) OVER (PARTITION BY client ... ROWS 2 PRECEDING)`) | **157 ms** | 328 ms | Cepheus, 2.1 times |
-| the 3 latest invoices of each of 10,000 clients (`Each`, `Limit: 3`; `LATERAL` with an index on `(client, date)`) | 106 ms | **53.8 ms** | PostgreSQL, 2.0 times |
-| the same, the date declared `within` the client ([tutorial 15](#15-the-latest-invoices-of-each-client-read-off-an-index-of-two-fields)) | **14.0 ms** | 61.3 ms | Cepheus, 4.4 times |
-| the monthly totals with their running total, the month before and a 3-month mean (a report; `sum(sum(...)) OVER`, `lag`, `avg`) | **24.0 ms** | 196 ms | Cepheus, 8.2 times |
-| a page of 51 with its running total after the 200,000th invoice (`After`; a subquery and a keyset condition) | **79.6 ms** | 195 ms | Cepheus, 2.5 times |
-
-- A counter many writers share is where a lock costs most: PostgreSQL holds the row until each commit is on the disk,
-  Cepheus's writer reads the counter as it applies each group, and the groups share their fsync.
-- `Optional` costs what the same join costs, a missing cell a bit of a mask: on a selective question Cepheus's indexes
-  win, and over two whole tables, every value received, Cepheus is 2.0 times faster than PostgreSQL's hash join.
-- `Less` costs less than filtering the rows in the program. With every value made for a program, as the table gives
-  them, Cepheus is 1.5 times faster on the check and 1.6 times on the range above, split across its cores at its second
-  level (past the one total of the bound); as the server answers them (their rows' index words) beside PostgreSQL's
-  engine alone, 1.6 and 2.4 times. The join carries index words, and a row's values are made only once it is an answer.
-  These are on the machine's 8 domains, PostgreSQL in one process: on one core, PostgreSQL's sequential scan of the
-  narrow table still answers the check 1.3 times faster.
-- The deletes are the engine's work, nothing on the disk, at a load of 2.7 to 3.1, on 680,681 facts and the same rows
-  ([the benchmarks](benchmarks.md#deletes-and-links-that-name-a-kind-2026-11-25)). Finding what links to a thing is one
-  lookup in Cepheus, whatever their number, where PostgreSQL runs its foreign key's query through a trigger; a large
-  cascade costs Cepheus what retracting its facts costs (0.8 µs a fact, all retracted together into maps built in one
-  pass), PostgreSQL only marks its rows and leaves its indexes to `VACUUM`.
-- The reports are the engine's work, on 990,000 facts at a load of 1.9 to 2.5 ([the
-  benchmarks](benchmarks.md#reports-avg-countx-values-quantile-stddev-trunc-2026-11-26-at-1-million-facts)): Cepheus
-  wins at every number of groups, keeping each group's different values with their counts where PostgreSQL sorts its
-  rows, a report by city or by client split across its cores, its groups in one flat table a core.
-- A page of a kind by its things' ids reads the property's column from the cursor on, one run of a million things, at
-  a load of 4.6 to 13 ([the benchmarks](benchmarks.md#pages-of-a-kind-by-its-things-ids-2026-11-26-at-10000-to-1000000-things)):
-  24 to 34 µs at any depth and size, where it read the whole kind before (81 to 99 ms at this size); PostgreSQL's
-  keyset query reads its primary key's B-tree from the cursor.
-- The windows are the engine's work on 990,000 facts, at a load of 2.5 to 5.9 ([the
-  benchmarks](benchmarks.md#windows-and-each-2026-11-26-at-1-million-facts)): one pass a window over rows sorted once,
-  exact sums taken out as a frame slides; a page reads the rows before it in one pass, none sorted. PostgreSQL's
-  `LATERAL` with an index on `(client, date)` reads 3 rows a client, where Cepheus, with no index of two properties,
-  reads every invoice once (1.2 times faster than PostgreSQL's `row_number()` over them); with one, the date `within`
-  the client, it reads 3 rows a client too, 1.8 times faster than `LATERAL` ([the
-  benchmarks](benchmarks.md#an-index-of-two-properties-2026-11-26-at-1-million-facts), 21 rounds at a load of 2.1 to 4.2).
-
-The questions where PostgreSQL was faster, with main's binaries and now ([the benchmarks](benchmarks.md#the-cases-postgresql-still-won-2026-11-26-at-1-million-facts)):
-
-![One row a question, on a log scale of how many times faster a side is, a grey dot for main's binaries and a coloured one for now, an arrow from the first to the second. The arrows point right, towards Cepheus, but one that moves within the noise (Optional as the server answers it, 9.59 to 10.0 ms). A rank of one group goes from PostgreSQL 1.2 times faster to Cepheus 1.9 times, of 100 and 10,000 groups to Cepheus 3.1 and 1.8 times, the last invoice of each client to Cepheus 1.3 times, a cascade of 100 lines to Cepheus 1.4 times, the Less range with every value to within 10 %; PostgreSQL stays faster on the Less check with every value (2.3 times, from 3.0), Optional with every value (1.2, from 1.4), the 3 latest of each client by LATERAL (2.0, from 2.5) and a cascade of 10,000 lines (4.2, from 5.8).](images/bench-pg-won.svg)
-
-The same questions with every value made, in the same scope on both sides, and the cascades, measured since ([the
-benchmarks](benchmarks.md#rows-with-every-value-made-and-cascades-2026-11-26-at-1-million-facts)):
-
-![One row a question, on a log scale of how many times faster a side is, a grey dot for main's binaries and a coloured one for now, an arrow from the first to the second. With every value made, the Less check: Cepheus, 1.5 times (PostgreSQL 1.1 before); the Less range: Cepheus, 1.6 times (1.3 before); Optional over every client: Cepheus, 2.0 times (1.1 before). The engine alone: Cepheus, 1.6 times (about the same before), Cepheus, 2.4 times (1.9 before) and Cepheus, 2.1 times (1.3 before). A cascade of 100 lines: Cepheus, 1.3 times (1.2 before); a clear of 10,000 notes: Cepheus, 14 times (9.3 before); a cascade of 10,000 lines: PostgreSQL, 3.4 times (4.0 before).](images/bench-rows.svg)
 
 ## Each tutorial in one line
 

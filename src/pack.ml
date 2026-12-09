@@ -83,7 +83,7 @@ let zlen n = let z = (n lsl 1) lxor (n asr 62) in if z land lnot 0x7f = 0 then 1
 (* One pass fills a block and finds both its range and its differences' range; fields of up to 31 bits are packed
    by a running word written 4 bytes at a time (the bit order of [put]), wider ones by [put]; a block whose fields
    take no bits writes none: the same bytes as three passes and a read-modify-write of 8 bytes a field, which the
-   unit tests keep as the reference, and faster (bench numbers in docs/book/benchmarks.md) *)
+   unit tests keep as the reference, and faster (bench numbers in docs/book/benchmarks.md in git history) *)
 let put_ints (out : Buffer.t) n (f : int -> int) =
   let s = Domain.DLS.get scratch in
   let v = Array.make block 0 in

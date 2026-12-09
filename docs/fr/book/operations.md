@@ -18,8 +18,7 @@ DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes
 DIR/snapshots/LO-HI.run.tmp       a merge being written (removed at open if a crash interrupted it)
 ```
 
-Le journal est la vérité : les runs sont des caches qu'on peut toujours reconstruire. La disposition des octets :
-[formats](formats.md). Chaque fichier est créé en mode 0600 et chaque dossier en 0700, quel que soit l'umask du
+Le journal est la vérité : les runs sont des caches qu'on peut toujours reconstruire. La disposition des octets. Chaque fichier est créé en mode 0600 et chaque dossier en 0700, quel que soit l'umask du
 processus (le masque des droits qu'un processus retire aux fichiers qu'il crée) : ils tiennent les faits en clair
 (`Disk.real`).
 
@@ -240,13 +239,13 @@ les besoins des questions, chaque page vérifiée contre son CRC à son arrivée
 n'utilise) tourne après chaque quart du cache évincé, pour que les pages évincées retournent au système. Mesuré à 10 M
 de faits (un run de 245 MB, le format à un seul niveau du jalon 2 ; le format à niveaux contient les mêmes lignes) :
 avec toute la base dans le cache, 278 MB en mémoire après l'ouverture ; avec un cache de 32 MB sous une limite de
-128 MB, 64 MB après l'ouverture et un pic de 79 à 105 MB pendant Q1 à Q5 (benchmarks, Plus grand que la mémoire). Avec
+128 MB, 64 MB après l'ouverture et un pic de 79 à 105 MB pendant les questions d'un chargement de test. Avec
 le format 7, la même base est un run de 54,4 MB et le processus tient 66 MB après son ouverture avec le cache de 1 GiB
-([benchmarks](benchmarks.md#runs-et-journal-compressés-2026-11-09-à-10-millions-de-faits)).
+.
 
 À côté des runs : environ 170 octets pour chaque changement depuis le dernier merge. Un merge démarre en arrière-plan
 quand les changements dépassent 200 000 ; il écrit le nouveau run dans son fichier au fil de l'eau et n'a besoin que du
-cache, de quelques buffers de page et de 21 octets par page du nouveau run (théorie, section 8) : avec tout dans le
+cache, de quelques buffers de page et de 21 octets par page du nouveau run : avec tout dans le
 cache, le cache contient les runs que lit un merge et celui qu'il écrit, et ceux qui sont remplacés le quittent à la
 bascule ; un merge complet (`snapshot`) tient la base deux fois pendant un moment. Mesuré à 10 M de faits : les
 séries d'écritures à 256 clients avec leurs merges culminent à 762 MB [723 ; 1 300] (1 040 MB avec le niveau unique,
@@ -274,7 +273,7 @@ million.
 
 ## L'espace disque et les merges
 
-Les runs sont les niveaux d'un LSM tree (théorie, section 9) : le delta est fusionné une fois qu'il contient 200 000
+Les runs sont les niveaux d'un LSM tree : le delta est fusionné une fois qu'il contient 200 000
 changements, et le niveau $l$ contient au plus $200\,000 \times 4^l$ lignes (800 000, 3,2 M, 12,8 M, ...). Un merge
 prend le delta et les runs les plus récents jusqu'au premier niveau qui peut tous les contenir, y écrit un seul run
 (environ 5 octets par fait), le force, le renomme, puis supprime les runs qu'il a remplacés, et tout autre run hors de
@@ -300,8 +299,8 @@ cette taille (9,4 M d'ajouts se codent en environ 94 MB). Plusieurs grands group
 threads sont écrits dans des frames à eux, chacune dans la limite ([limites](limits.md#les-écritures)). Son reçu liste
 chaque nouvelle chose ; lisez `receipt.things` une fois dans une table plutôt que d'appeler `thing` pour chacune (un
 parcours de la liste à chaque fois). Un chargement laisse quelques runs (à 10 M de faits en deux groupes : le run des
-clients et le run des follows) ; les questions qui font des joins entre eux les lisent tous les deux (Q3 et Q4 environ
-40 % plus lentes que sur un seul run, benchmarks) : après un chargement, `snapshot` met la base en un seul run (1,3 à
+clients et le run des follows) ; les questions qui font des joins entre eux les lisent tous les deux (plus
+lentes que sur un seul run) : après un chargement, `snapshot` met la base en un seul run (1,3 à
 6,5 s à 10 M de faits).
 
 ## Les disques
@@ -507,7 +506,7 @@ n'importe quel texte : les montants et les dates restent des textes). Cepheus li
 passe, chaque ligne vérifiée et chaque lien trouvé, prend 3,57 s [3,15, 6,37] du temps des factures ; le reste est le
 serveur qui écrit dix grands groupes, ce qui a varié de 11,7 à 38,1 s sur ce disque (7,8 s dans un tour calme du même
 build l'heure d'avant), là où la bibliothèque écrit les mêmes faits dans son propre processus, en deux grands groupes, en
-5,13 s ([benchmarks](benchmarks.md)) : chaque groupe traverse le socket, codé et décodé (un de 960 000 faits, 0,72 s par le
+5,13 s : chaque groupe traverse le socket, codé et décodé (un de 960 000 faits, 0,72 s par le
 serveur, 0,41 s dans le processus). PostgreSQL perd les factures : sa jointure et sa vérification de clé étrangère
 (foreign key) reprennent chaque ligne après la copie. Une facture dont aucun client n'a l'e-mail est laissée de côté
 en silence par la jointure de PostgreSQL et de SQLite ; Cepheus refuse le fichier, en nommant la ligne, avant d'écrire
@@ -535,11 +534,7 @@ les mesures : [RDF et ontologies](rdf.md).
 |---|---|---|
 | `dune build`, `dune test` | compile ; lance les tests unitaires et les tests de propriétés, l'énumération exhaustive, 200 seeds de la simulation, et chaque exemple de la documentation | [tester](testing.md) |
 | `tools/test.sh` | chaque test dans la build de release, les lents aussi : `CEPHEUS_TMP` (le répertoire de travail), `SEEDS` (300), `KILLS` (20), `BANK_SECONDS` (2), `SEAT_KILLS` (20), `SERVER_SEEDS` (200), `SERVER_KILLS` (20) | [tester](testing.md) |
-| `tools/tlc.sh` | vérifie par model checking `spec/Journal.tla`, `spec/Merge.tla` et `spec/Seats.tla` avec TLC, et vérifie que la vente naïve brise un invariant ; `TLA2TOOLS` nomme `tla2tools.jar` | [tester](testing.md#model-checking) |
+| `tools/tlc.sh` | vérifie par model checking `spec/Journal.tla`, `spec/Merge.tla` et `spec/Seats.tla` avec TLC, et vérifie que la vente naïve brise un invariant ; `TLA2TOOLS` nomme `tla2tools.jar` | tester |
 | `cepheus` (`bin/main.exe`) | le serveur et ses commandes : `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert`, `db add/drop/list` | [serveur](server.md#les-commandes) |
-| `sbench.exe` | les benchmarks du serveur : `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | [serveur](server.md#la-vitesse-à-côté-de-postgresql) |
-| `bench.exe` | les benchmarks : `load`, `read`, `write`, `merge`, `fsync`, `trace`, `cachesim`, `stats`, `cpu` | [benchmarks](benchmarks.md#commandes) |
-| `bench/pg/pg.sh` | le côté de PostgreSQL : `init`, `start`, `load`, `read`, `write`, `stop` | [benchmarks](benchmarks.md#commandes) |
-| `bench/sqlite/sqlite.sh` | le côté de SQLite : `load`, `read` | [benchmarks](benchmarks.md#commandes) |
-| `bench/sqlite/seats.py`, `bench/pg/pg.sh seats` | les côtés de SQLite et de PostgreSQL de la vente de places | [cas](case-seats.md#la-vitesse-à-côté-des-géants) |
+| `sbench.exe` | les benchmarks du serveur : `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | serveur |
 | `bench/transfer.sh` | `cepheus import` et `export` à côté du `COPY` de PostgreSQL et du `.import` de SQLite | [import et export](#mémoire-et-vitesse) |

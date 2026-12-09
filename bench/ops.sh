@@ -1,5 +1,5 @@
 #!/bin/sh
-# Backup and restore beside PostgreSQL and SQLite (docs/book/benchmarks.md, "Backup and restore"). Every time is in
+# Backup and restore beside PostgreSQL and SQLite (docs/book/benchmarks.md in git history, "Backup and restore"). Every time is in
 # milliseconds, ROUNDS rounds summarised by bench.exe stats (the median and its distribution-free 95 % interval).
 #   ops.sh cepheus ROOT CSVDIR FACTS ROUNDS
 #       FACTS facts loaded as an application writes them (a group a client and its invoices, 64 threads, the runs left

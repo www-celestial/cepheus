@@ -4,8 +4,7 @@ A **rule** derives facts from facts: "if x is an invoice, and an invoice is a ki
 Cepheus keeps the facts its rules derive, the **derived facts**, as facts like any other, up to date at every write:
 a question reads them at the speed of any fact, and knows nothing of rules. This page tells what a rule is, how the
 writer keeps its consequences exact (the algorithms, and why these ones), what a write with rules costs, and what it
-promises. The exact promises are G17 to G20 in [guarantees](guarantees.md); the numbers are in
-[benchmarks](benchmarks.md#rules-2026-11-08); every term is also in the [glossary](glossary.md).
+promises. The exact promises are G17 to G20 in [guarantees](guarantees.md); every term is also in the [glossary](glossary.md).
 
 ## A rule is a question with a conclusion
 
@@ -140,8 +139,7 @@ round 2   u hasAlumnus x                      hasAlumnus is the inverse of degre
 ```
 
 The work is the number of rule instances found, each paid once: $\Theta(D)$ for $D$ derivations. The cost model of a group is
-then $D \times (\text{the cost of a derivation: its joins and the test of its head}) + \text{the new facts} \times (\text{putting a fact into the view})$;
-[benchmarks](benchmarks.md#rules-2026-11-08) measures both.
+then $D \times (\text{the cost of a derivation: its joins and the test of its head}) + \text{the new facts} \times (\text{putting a fact into the view})$.
 
 **How a plan joins.** Each rule is compiled once, when the rules change, into one closure per body atom (a *plan*:
 the atom matched to a given fact, the others joined in a fixed order), as Feeley and Lapalme compile code to closures
@@ -322,7 +320,7 @@ every view with the least model computed from scratch):
 3. A fact retracted and asserted again in one group is asserted, and never a candidate.
 
 Measured in the prototype of the design (LUBM-shaped data, one student): B/F 19.1 µs, DRed 216 µs, counting 3.1 µs
-but wrong. In the engine: [benchmarks](benchmarks.md#rules-2026-11-08).
+but wrong. In the engine.
 
 Within a group, the retractions are decided first (B/F over the state without them), then the additions (semi-naive):
 a fact B/F deletes that the additions derive again comes back, and the group's frame holds no change for it.
@@ -451,7 +449,7 @@ the past holds its derived facts already.
 
 Soufflé's provenance (Zhao, Subotić, Scholz 2020 [Zhao 2020]) stores, for each derived fact, its rule and the height
 of a minimal proof, for minimal-height proofs at a published 1.31× run time on average; Cepheus stores nothing, and
-pays a few microseconds when asked ([benchmarks](benchmarks.md#rules-2026-11-08)).
+pays a few microseconds when asked.
 
 ## Derived facts are in the journal
 
@@ -459,9 +457,9 @@ A group's frame holds its asserted changes, then its derived changes, each with 
 2 `Derived`, 3 `Underived`). Replay applies the kinds and **never evaluates a rule**: recovery, a replica, a local
 reader, the past need no reasoner, and a later change of the reasoner's code never changes what the journal says the
 database was. A derived fact costs its bytes in the frame: its kind in the kinds column (a few bits a change, or none
-in a block of one kind), its thing and its value in their columns ([formats](formats.md#a-group)).
+in a block of one kind), its thing and its value in their columns.
 
-In a run (formats 7 and 8, [formats](formats.md#run-dirsnapshotslo-20-digits-hi-20-digitsrun)), the flag "only derived" is
+In a run, the flag "only derived" is
 the lowest bit of the value's field, in both orders, in the blocks that hold a derived fact (a thing block's entry, a
 row block); a block without one spends no bit on it, so a database without rules pays nothing. Format 6 kept it in
 bit 63 of each 8-byte value word. A run that changes the flag of a fact held by a run below it holds a retraction (the
@@ -545,7 +543,7 @@ catch-up, the switch, crashes, a Raft leader's frames taken back, a change's run
 under its rules, one switch, constraints, `Expect` at the switch, no write lost, the runs on the disk exact, and the
 change ends), and each of its thirteen parts is needed:
 without any one, TLC finds a counterexample
-([testing](testing.md#model-checking)).
+.
 
 **What the writer does meanwhile.** It never waits for the build or the catch-up; no background merge starts while a
 change runs, and a change waits for a merge in flight, so that both views share their runs. Its part at the switch is
@@ -576,7 +574,7 @@ without its install, or at close. A crash loses it (a `.tmp` file, removed at op
 frame. The writer adopts R with the change's view, and every merge takes it (a merge takes the newest runs, and R is
 always among the newest). From 4 such runs a merge starts; at 8, a change puts its derived facts in the delta, as a
 small change does. Replicas, Raft followers and local readers never see R: they apply the change's frame, as before.
-TLC checks the protocol with R ([testing](testing.md#model-checking)), and each of R's five rules is needed: R takes
+TLC checks the protocol with R, and each of R's five rules is needed: R takes
 only the facts the delta has no entry for, a fact of R starts in the table as (absent, derived), it stays there once
 touched, R is never named, every merge takes it; without any one, TLC finds a counterexample.
 
@@ -600,7 +598,7 @@ whose property takes many values, none unique, not the system's, and not with eq
 same reads every fact), and on one domain: a round on several domains (below) makes its heads facts by regions of the
 working set, a sink's too, in parallel.
 
-**What it costs** ([benchmarks](benchmarks.md#rules-step-5s-targets-again-a-changes-install-without-a-record-a-fact-2026-11-19)).
+**What it costs**.
 On 10 LUBM-shaped universities with the 94 rules, while 256 clients write durably, adding one axiom (every person is
 also of a class the data leaves empty: about 135,000 derived facts, all of them a sink's) is installed in 0.22 s
 (median of 21; its build 0.048 s, its run of its own 0.025 s: 2.9 M derived facts a second for the build, 1.8 M with
@@ -622,10 +620,7 @@ facts yet; then one domain makes them facts, morsel after morsel, in order, as i
 result, the budget and the refusals do not depend on the domains. Rules with `Not` or aggregates, and rules whose text
 constants a group would intern, run on one domain. When the added rules are fewer than the threads, each rule's
 instances are cut by blocks of its plan's first items, one block a morsel. A change in the background derives on its own
-domain only: measured on several domains there, the clients' throughput during the change fell (0.84 to 0.78 on
-2026-11-13; with a rule's instances in morsels, 0.83 to 0.50 on 2026-11-18), and the build was no faster
-([benchmarks](benchmarks.md#rules-step-5s-targets-a-changes-derived-facts-in-a-run-of-their-own-2026-11-18)). Measured
-on a load of 10 universities with the 94 rules: the rounds at 1.44 M derived facts/s on four domains, 0.90 on one.
+domain only, so that the clients' writes keep their pace while it runs.
 
 The rules are compiled at the first write that needs them, never at open: an open replays frames, which hold the
 derived facts already, so start-up does not grow.
@@ -902,62 +897,6 @@ fact of each is copied onto all n (Motik, Nenov, Piro, Horrocks [Motik 2015b], s
 - **Why.** A fact of a representative that rewrites a member's asserted fact is proved by a node `cepheus/same` whose
   children are that fact and the facts of the classes; the proof of an equality itself is not given yet (G20).
 
-## What it costs, and against the giants
-
-Measured on this laptop (Intel i7-4720HQ, 2.6 GHz, 4 cores; OCaml 5.5 without flambda), on LUBM-shaped data
-(universities, departments, people, courses, generated from the published ranges of the LUBM generator [Guo 2005],
-not its official output) with the univ-bench ontology as 94 rules, one an axiom. Seven rounds, alternated, each
-process capped at 3 GB; the median and the interval $[x(1), x(7)]$ of the rounds (98.4 % coverage). The method and
-every number: [benchmarks](benchmarks.md#rules-2026-11-08), and for loads
-[the path of loads](benchmarks.md#rules-step-3-the-path-of-loads-sorted-and-parallel-2026-11-14).
-
-| what | with the rules | without | |
-|---|---|---|---|
-| write a graduate student (10 facts; 6 derived) | **23.1 µs** [21.9, 24.1] | 9.1 µs | 2.5× |
-| retract it (B/F: the 6 derived facts go) | **34.1 µs** [33.1, 54.8] | 6.9 µs | 4.9× |
-| `why` of a derived type (a proof of 2 to 8 facts) | **1.2 to 3.1 µs** | | |
-| load 10 universities in one group (1.35 M facts, 532,205 derived, 2,021,310 derivations), durable | **1.78 s** [1.66, 2.27] | 1.06 s | |
-| its reasoning: the rounds alone (saturation), on 8 threads | **1.92 M derived facts/s** [1.58, 2.04] | | |
-| its reasoning whole (the group's facts made ready for the joins, 0.13 s, included) | **1.29 M derived facts/s** (0.41 s) | | |
-| the same load as ten groups, a university each: peak resident memory | **133 MB** | | |
-| a derived fact put into the view (a delta of 200,000 changes) | **0.83 µs** in sorted batches; 1.12 µs one by one | | |
-| OWL 2 RL whole (`Cepheus.Owl`) against the ten W3C rules alone, the ontology as facts, LUBM-10 in one load: reasoning | **0.512 s** against 0.543 s | | 0.92 |
-| the same, LUBM-1 a group a department: reasoning | **0.277 s** against 0.247 s | | 1.15 |
-| equality by rewriting against axiomatised, UOBM-like (one university, 6,558 duplicate records) | **1.066 s** against 1.957 s | | 1.84× faster, 3.27× fewer derivations |
-| a class of 100,000 things (a functional property's storm) | **1.42 s**, 99,999 facts of `cepheus/same` | | axiomatised: past the budget from 400 things |
-
-The OWL 2 RL and equality numbers: [benchmarks](benchmarks.md#rules-step-6-owl-2-rl-and-equality-by-rewriting-2026-11-14).
-The write path without rules is unchanged: the same student groups on main's binary and this one, 9.06 µs and
-9.06 µs to write, 7.15 and 6.20 µs to retract; start-up, 2 % more for the reasoner's code
-([benchmarks](benchmarks.md#rules-2026-11-08)).
-
-Beside the published numbers of the systems that materialise Datalog (their machines and data, not ours; numbers
-marked *computed* are ours from their tables):
-
-| system, source | test | published |
-|---|---|---|
-| RDFox, Motik et al., AAAI 2014 [Motik 2014] | LUBM-L 1K, 133.6 M → 182.4 M facts | 73 s on one thread: **0.67 M derived/s** (computed); 7.0 M/s on 32 threads; 2 × Xeon E5-2650 (2.0 GHz) |
-| VLog, Urbani et al., AAAI 2016 [Urbani 2016] | LUBM-L 1K | 38 s on one thread: about **1.28 M derived/s** (computed); a 2.2 GHz laptop |
-| RDFox B/F, Motik et al., AAAI 2015 [Motik 2015] | LUBM-1k-L, delete 100 facts | "0.0 s" in its table (below its rounding) |
-| Soufflé, Scholz et al., CC 2016 [Scholz 2016] | a points-to analysis of OpenJDK 7, about 840 M tuples | 75 s sequential, 35 s parallel (4 cores): another workload, given for the order of magnitude |
-
-- **One core, saturation**: 1.04 M derived facts/s here (2026-11-08), 0.67 M/s for RDFox 2014, about 1.28 M/s for VLog:
-  the same order; VLog's published rate stays ahead by 1.2×, on another machine and a hundred times more data.
-- **In parallel, a load's facts sorted** (2026-11-14): the rounds 1.92 M/s on this laptop's 4 cores (8 threads), the
-  reasoning whole 1.3 to 1.6 M/s, 0.33 to 0.40 M/s a core: close to RDFox 2014's 0.44 M/s a core at 32 threads; RDFox
-  reaches 7.0 M/s in all on its 16 cores.
-- **Small writes**: microseconds, in the process. No giant publishes a per-group latency to compare with.
-- **Where the reasoner costs the most**: a retraction, 4.9 times the same group without rules. B/F checks each fact
-  that lost a derivation against every rule that can give it, each check a lookup in the store's persistent maps or
-  runs (34 lookups for one student); the prototype of the design, over hash tables of its own, took 19.1 µs.
-
-**Closures and the W3C's form** (2026-11-12; [benchmarks](benchmarks.md#rules-step-2-closures-and-the-w3cs-form-2026-11-12)):
-the closure module computes the 100,000-node hierarchy's 683,496 new facts in **22.5 ms** (prp-trp as a rule: 0.92 s
-of reasoning) and the random DAG's 1,344,791 in **47.3 ms** (17.6 s), each new fact made once; LUBM-shaped data with
-the ontology as facts and the 10 W3C rules, unfolded, reasons in **1.10×** the time of the 94 rules written one an
-axiom for a load and 1.05× group by group, for the same derived facts of the data (the design's prototype, running
-the W3C rules as written: 2.2×).
-
 ## The choices behind this design
 
 Each was weighed against the others in the design; the measurements are the design's prototype's unless said.
@@ -992,7 +931,7 @@ Each was weighed against the others in the design; the measurements are the desi
   reached: 2 M for the build (2.9 M), not with its run's write (1.8 M: the run's write is a third of it); the writers
   0.83, paired, with no disk stall (0.92 against the median window), the install's coding and its last catch-up the
   writer's part of it
-  ([benchmarks](benchmarks.md#rules-step-5s-targets-again-a-changes-install-without-a-record-a-fact-2026-11-19)).
+ .
 - **Equality**: B/F on equalities (Motik et al., IJCAI 2015 [Motik 2015c]) instead of taking a class apart; the
   proof of an equality in `why`; equality beside `Not` and aggregates, the closure modules, the path of loads and the
   parallel rounds.
