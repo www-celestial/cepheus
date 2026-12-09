@@ -252,8 +252,9 @@ bascule ; un merge complet (`snapshot`) tient la base deux fois pendant un momen
 séries d'écritures à 256 clients avec leurs merges culminent à 762 MB [723 ; 1 300] (1 040 MB avec le niveau unique,
 2 095 MB quand les merges étaient construits en mémoire) ; avec un cache de 32 MB, un merge de toute la base de 245 MB
 tourne dans un processus limité à 128 MB (pic à 99 MB). Un grand groupe a besoin de ses opérations (la liste de
-l'appelant : 883 MB pour 9,4 M d'ajouts), de 26 octets par fait de tableaux compacts et de son reçu : 1,46 GB au pic
-d'un chargement de 10 M de faits en deux groupes (2,6 GB avant le 2026-11-08) ; sa frame est écrite par morceaux,
+l'appelant : 883 MB pour 9,4 M d'ajouts), de 34 octets par fait de tableaux compacts (26 avant que les choses prennent
+8 octets, pour des numéros au-delà de $2^{31}$) et de son reçu : 1,46 GB au pic d'un chargement de 10 M de faits en
+deux groupes, mesuré avec les 26 (2,6 GB avant le 2026-11-08) ; sa frame est écrite par morceaux,
 jamais construite en entier. Un appelant qui lâche sa liste une fois que `write` l'a reçue laisse le garbage collector
 la reprendre pendant que le groupe est fusionné.
 

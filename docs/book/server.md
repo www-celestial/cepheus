@@ -222,6 +222,9 @@ cepheus erase DIR THING KIND [--why TEXT]
                                          on a database no server holds: the thing erased (as Erase), then compacted
 cepheus compact DIR                      on a database no server holds: its retention, then its erasures compacted
                                          ([erasure and retention](#erasure-and-retention))
+cepheus widen DIR                        on a database no server holds: switched to the wide thing numbers (up to
+                                         2^46 - 1, its next runs of format 12), as a group past 2^31 - 1 does it; one
+                                         way ([wide thing numbers](production.md#wide-thing-numbers))
 ```
 
 A first server on a laptop:
@@ -1549,11 +1552,15 @@ elects a leader again as soon as one sound server knows their marks committed, w
 the others too. It stays without a leader only when no sound server does (entries a damaged majority alone held): the
 operator then restores the damaged servers ([backups](production.md#backups)).
 
-### The peer protocol, version 5
+### The peer protocol, version 6
 
-On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 5; a peer of version 2 to 4 is
+On the peer port, in the frames of [the protocol](#framing): `PeerHello` says version 6; a peer of version 2 to 5 is
 taken (a rolling upgrade: a server refused with `version` tries again saying one less, and is never sent what a later
-version adds; version 5 adds `Catalog` (kind 34: a replica asks for its primary's `DATA/databases.toml`, [databases
+version adds; version 6 reads the frames of a wide database (thing numbers past $2^{31} - 1$, [wide thing
+numbers](production.md#wide-thing-numbers)): a primary refuses such a database's stream to a replica of an older
+version (`version`: "database NAME has thing numbers past 2^31 - 1 (wide): PEER speaks peer protocol N, which cannot
+hold them; upgrade it"), from the start or at the switch, and a Raft leader sends an older member no entry while a
+database of the cluster is wide, saying so once in its log; version 5 adds `Catalog` (kind 34: a replica asks for its primary's `DATA/databases.toml`, [databases
 added and dropped](#databases-added-and-dropped-while-the-server-runs)); version 4 adds the vault's files of a replica ([above](#the-vaults-files-on-a-replica)), which a Raft
 cluster does not use: its files go through its log; a follower of version 2 behind the leader's start stays behind, as before), one of version 1 is refused with
 `version`. `Raft` (kind 27) turns a connection into a stream of Raft's messages, one way, from the

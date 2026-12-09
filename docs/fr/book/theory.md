@@ -507,7 +507,7 @@ octets, un popcount, aucun quand les 32 choses du bloc sont toutes là), puis le
 
 **Grands groupes.** Un groupe de beaucoup d'additions (`Resolve.large_min`, 20 000) prend un chemin plus rapide vers le
 même résultat (`Resolve.resolve_large`) : ses additions vont dans des tableaux compacts (des Bigarrays, des tableaux
-d'OCaml hors du tas : 14 octets par fait, hors du tas du garbage collector), traités par plusieurs domains en chunks
+d'OCaml hors du tas : 18 octets par fait, hors du tas du garbage collector), traités par plusieurs domains en chunks
 (morceaux) pris à tour de rôle [Leis 2014] ; les nouvelles choses et les nouveaux textes sont numérotés par une passe dans
 l'ordre du groupe ; les faits sont triés par chose (rien à faire pour un groupe dans l'ordre des choses, sinon un radix
 sort LSD stable des index ; un radix sort trie chiffre par chiffre, LSD en commençant par le chiffre le moins
@@ -534,7 +534,7 @@ merge et après un replay (une relecture du journal).
 *Coût.* Pour $n$ faits d'un groupe dans l'ordre des choses, avec $k$ domains : le traitement et la réécriture en $O(n / k)$
 chacun, la numérotation en $O(n)$ sur un domain (un tableau lu par fait), le counting sort par propriété en $O(n / k)$, le radix
 sort en $O(d n / 2)$ avec $d$ passes (2 à 10 M de faits : des valeurs sous $2^{22}$), le merge en $O(n)$ sur un domain à côté du codage sur
-un autre. Mémoire : 14 octets par fait dans l'ordre du groupe et 12 par propriété, la place d'une passe de radix pour la
+un autre. Mémoire : 18 octets par fait dans l'ordre du groupe et 16 par propriété, la place d'une passe de radix pour la
 plus grande propriété sur chacun de ses 2 domains, et le reçu que reçoit l'appelant (une paire par chose nouvelle).
 
 Le merge d'un grand groupe tourne dans le writer, quand le groupe est préparé, et écrit un fichier de run qui n'est

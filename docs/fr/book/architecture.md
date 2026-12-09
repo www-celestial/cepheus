@@ -299,8 +299,8 @@ domains prennent à tour de rôle à un compteur partagé, pour qu'un domain qui
 (le morsel-driven scheduling de [Leis 2014]) :
 
 1. **Traitement.** Un seul parcours de la liste trouve la première cellule de chaque chunk. Les faits de chaque chunk
-   vont à leur propre place dans trois tableaux : la chose (4 octets), la propriété (2) et le mot d'index de la valeur
-   (8), 14 octets par fait, dans des **Bigarrays** (de la mémoire hors du tas que gère le garbage collector, la partie
+   vont à leur propre place dans trois tableaux : la chose (8 octets : des numéros au-delà de $2^{31}$), la propriété
+   (2) et le mot d'index de la valeur (8), 18 octets par fait, dans des **Bigarrays** (de la mémoire hors du tas que gère le garbage collector, la partie
    qui libère la mémoire que plus rien n'utilise : il ne les parcourt, ne les copie et ne les déplace jamais, là où un
    tableau OCaml coûte 8 octets par champ et est parcouru par chaque collection majeure). Chaque chunk cherche ses
    textes dans la vue et liste ceux qui sont nouveaux, dans l'ordre où il les rencontre.

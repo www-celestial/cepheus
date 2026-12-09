@@ -428,7 +428,7 @@ ids below the first thing included: 512 KiB a base, even a tiny one). A lookup i
 a popcount, none when the block's 32 things are all there), then the offsets of its slot, as before.
 
 **Large groups.** A group of many additions (`Resolve.large_min`, 20,000) takes a faster path to the same result
-(`Resolve.resolve_large`): its additions go into compact arrays (Bigarrays: 14 bytes a fact, outside the collector's
+(`Resolve.resolve_large`): its additions go into compact arrays (Bigarrays: 18 bytes a fact, outside the collector's
 heap), mapped by several domains in chunks taken in turn [Leis 2014]; the new things and texts are numbered by one pass
 in the group's order; the facts are sorted by thing (nothing to do for a group in thing order, else a stable LSD
 radix sort of the indexes) and by property (a counting sort), then by a stable LSD radix sort by value inside each
@@ -451,7 +451,7 @@ order): the encoding byte for byte, the receipt, the facts after the merge and a
 *Cost.* For $n$ facts of a group in thing order, with $k$ domains: the mapping and the rewriting $O(n / k)$ each, the
 numbering $O(n)$ on one domain (an array read a fact), the counting sort by property $O(n / k)$, the radix sort
 $O(d n / 2)$ with $d$ passes (2 at 10 M facts: values below $2^{22}$), the merge $O(n)$ on one domain beside the encoding on
-another. Memory: 14 bytes a fact in the group's order and 12 by property, a radix pass's room for the largest
+another. Memory: 18 bytes a fact in the group's order and 16 by property, a radix pass's room for the largest
 property on each of its 2 domains, and the receipt the caller gets (a pair a new thing).
 
 The merge of a large group runs in the writer, when the group is prepared, and writes a run file that is named only

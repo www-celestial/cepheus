@@ -13,9 +13,16 @@ dépend pas de la façon de le calculer.
 
 ## `DIR/cepheus`
 
-`"cepheus database\n"` (17 octets) | identifiant (16 octets) | CRC des 33 octets d'avant (4 octets). Écrit une seule
-fois avec un fichier temporaire (`DIR/cepheus.tmp`), fsync (l'appel système qui attend que les octets écrits soient
-vraiment sur le disque), renommage, fsync du répertoire.
+`"cepheus database\n"` (17 octets) | identifiant (16 octets) | CRC des 33 octets d'avant (4 octets) : le format 1,
+une base **étroite** (ses numéros de chose jusqu'à $2^{31} - 1$). Le format 2, une base **large** (jusqu'à
+$2^{46} - 1$, ses runs au format 12) : `"cepheus database 2\n"` (19 octets) | identifiant (16 octets) | drapeaux u64
+(bit 0 : large) | CRC des 43 octets d'avant (4 octets). Écrit avec un fichier temporaire (`DIR/cepheus.tmp`), fsync
+(l'appel système qui attend que les octets écrits soient vraiment sur le disque), renommage, fsync du répertoire : une
+fois à la création de la base, et une fois encore à son passage au format 2, avant la première frame ou le premier run
+qui en a besoin (le groupe qui crée un numéro au-delà de $2^{31} - 1$, ou `cepheus widen DIR`). Les deux états sont
+ceux de F1 (Rae et al., « Online, Asynchronous Schema Change in F1 », VLDB 2013) : un binaire d'avant les numéros
+larges lit le format 1 et refuse le format 2 à sa première lecture (`DIR/cepheus is not a Cepheus database file`),
+avant de toucher un autre fichier ; celui-ci refuse un format au-delà de 2, en disant qu'il est plus récent.
 
 ## `DIR/lock`
 
@@ -193,7 +200,7 @@ en autant de bits qu'en demande la plus grande différence du bloc (le bit packi
 toute valeur se lit en $O(1)$ sans décoder ses voisines.
 
 ```text
-header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (11) | 8 database id, 16 bytes
+header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (11; 12 in a wide database) | 8 database id, 16 bytes
   | then u64 fields from 24: hi | lo | level | next thing | journal segment | journal offset | journal group at that
     offset | first text id s0
   | part a: rows n | thing range ne | things k | properties np | texts ns | text bytes | hash bits | its 26 section
@@ -392,8 +399,8 @@ page :
 ```text
 row block (at vdata + vdir[j].offset; its first value vdir[j].first):
   0 wv u8 (bits a value, the flag included) | 1 fl u8 (1: each value's lowest bit is its derived flag)
-  | 2 wt u8 (bits a thing) | 3 gaps u8 | 4 the least thing u32
-  | 8: the values, each its difference from the block's first value in wv bits (sorted, so the block's first is its
+  | 2 wt u8 (bits a thing) | 3 gaps u8 | 4 the least thing u32 (format 12: 4 zeros, 8 the least thing u64)
+  | 8 (format 12: 16): the values, each its difference from the block's first value in wv bits (sorted, so the block's first is its
     least), rounded up to a byte | then the things, wt bits each:
       gaps 0: each its difference from the least thing;
       gaps 1: a row whose value is the row before's: its thing minus the thing before minus 1; the other rows: their
@@ -548,6 +555,24 @@ dérivé dans le bit 63 des mots de valeur ; 24,6 octets par fait à 10 M de fai
 l'ont été les formats 1 à 4 : les runs sont des caches du journal, qui tient chaque groupe, donc leurs groupes sont
 rejoués (une base de 10 M de faits se rejoue en à peu près le temps de son chargement) et le premier merge écrit le
 format actuel.
+
+**Le format 12 : une base large.** Les choses d'une base large sont loin les unes des autres (des numéros au-delà de
+$2^{31}$, créés au fil des années et la plupart supprimés depuis, ou une base passée par `cepheus widen`) : une rank
+table du format 11, un mot tous les 32 numéros à partir de 0, serait aussi longue que les numéros sont grands. Le
+format 12 est le format 11 avec trois changements, et seule une base large l'écrit (son fichier meta au format 2), de
+sorte que les runs d'une base étroite restent lisibles par tous les binaires :
+
+- chaque rank table (l'`erank` de la partie, et celle de chaque colonne) ne garde que ses **morceaux** de 512 numéros
+  qui tiennent une chose, comme les bitmaps Roaring ne gardent que leurs conteneurs qui tiennent une valeur (Chambi,
+  Lemire, Kaser et Godin, « Better bitmap performance with Roaring bitmaps », 2016) : son nombre de morceaux $c$ u64 |
+  leurs clés (numéro `lsr` 9, croissantes) $c$ u64 | leurs mots, 16 par morceau ($16c$ u64, les mots du format 11 :
+  les bits de présence de 32 numéros, les choses d'avant dans la table `lsl` 32) | le nombre de ses choses `lsl` 32.
+  Un morceau se trouve par sa clé d'un coup quand les clés se suivent (une partie dense), sinon par une recherche
+  binaire ; un numéro d'aucun morceau n'est tenu par aucune chose, et les choses d'avant lui sont celles d'avant le
+  morceau suivant. L'entrée d'une colonne tient 0 là où le format 11 tient sa première chose, et son nombre de morceaux
+  là où le format 11 tient ses mots ; la place de l'`erank` est de $8 (2 + 17 \min(k + 1, ne / 512 + 1))$ octets ;
+- l'en-tête d'un row block fait 16 octets : sa plus petite chose un u64 à 8 ;
+- un merge passe d'une chose que tient une source à la suivante (`Store.base_next`), pas par chaque numéro.
 
 Le run est le format en mémoire : machines 64 bits little-endian seulement. Le journal est le format portable. Le
 format 4 (un seul snapshot `<group>.snap` qui tient toute la base, avec une table dense d'offsets par chose) et ceux

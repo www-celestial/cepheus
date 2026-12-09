@@ -11,8 +11,15 @@ them). The processor's own instruction computes it (`src/crc32c_stubs.c`); the f
 
 ## `DIR/cepheus`
 
-`"cepheus database\n"` (17 bytes) | id (16 bytes) | CRC of the 33 bytes before (4 bytes). Written once with a
-temporary file (`DIR/cepheus.tmp`), fsync, rename, fsync of the directory.
+`"cepheus database\n"` (17 bytes) | id (16 bytes) | CRC of the 33 bytes before (4 bytes): format 1, a **narrow**
+database (its thing numbers up to $2^{31} - 1$). Format 2, a **wide** one (up to $2^{46} - 1$, its runs of format 12):
+`"cepheus database 2\n"` (19 bytes) | id (16 bytes) | flags u64 (bit 0: wide) | CRC of the 43 bytes before (4 bytes).
+Written with a temporary file (`DIR/cepheus.tmp`), fsync, rename, fsync of the directory: once at the database's
+making, and once more at its switch to format 2, before the first frame or run that needs it (the group that makes a
+number past $2^{31} - 1$, or `cepheus widen DIR`). The two states are F1's (Rae et al., "Online, Asynchronous Schema
+Change in F1", VLDB 2013): a binary from before the wide numbers reads format 1 and refuses format 2 at its first read
+(`DIR/cepheus is not a Cepheus database file`), before it touches any other file; this one refuses a format above 2,
+saying it is newer.
 
 ## `DIR/lock`
 
@@ -173,7 +180,7 @@ many bits as the block's largest difference needs (the bit packing of the journa
 read in $O(1)$ without decoding its neighbours.
 
 ```text
-header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (11) | 8 database id, 16 bytes
+header, 4096 bytes:  0 magic "CPHS" (0x53485043) u32 | 4 format u32 (11; 12 in a wide database) | 8 database id, 16 bytes
   | then u64 fields from 24: hi | lo | level | next thing | journal segment | journal offset | journal group at that
     offset | first text id s0
   | part a: rows n | thing range ne | things k | properties np | texts ns | text bytes | hash bits | its 26 section
@@ -355,8 +362,8 @@ block `pblk[p]`); a block never crosses a page:
 ```text
 row block (at vdata + vdir[j].offset; its first value vdir[j].first):
   0 wv u8 (bits a value, the flag included) | 1 fl u8 (1: each value's lowest bit is its derived flag)
-  | 2 wt u8 (bits a thing) | 3 gaps u8 | 4 the least thing u32
-  | 8: the values, each its difference from the block's first value in wv bits (sorted, so the block's first is its
+  | 2 wt u8 (bits a thing) | 3 gaps u8 | 4 the least thing u32 (format 12: 4 zeros, 8 the least thing u64)
+  | 8 (format 12: 16): the values, each its difference from the block's first value in wv bits (sorted, so the block's first is its
     least), rounded up to a byte | then the things, wt bits each:
       gaps 0: each its difference from the least thing;
       gaps 1: a row whose value is the row before's: its thing minus the thing before minus 1; the other rows: their
@@ -497,6 +504,22 @@ value and a u32 thing, a dense u64 offset a thing slot; format 6 the flag of a d
 words; 24.6 bytes a fact at 10 M facts) are set aside at open, as formats 1 to 4 were: the runs are caches of the
 journal, which holds every group, so their groups are replayed (a 10 M-fact database replays in about the time of its
 load) and the first merge writes the current format.
+
+**Format 12: a wide database.** A wide database's things are far apart (numbers past $2^{31}$, made over years and
+most of them deleted since, or a database switched by `cepheus widen`): a rank table of format 11, a word every 32
+numbers from 0, would be as long as the numbers are large. Format 12 is format 11 with three changes, and is written
+only by a wide database (its meta file of format 2), so a narrow database's runs stay readable by every binary:
+
+- every rank table (the part's `erank`, and each column's) keeps only its **chunks** of 512 numbers that hold a thing,
+  as Roaring bitmaps keep only their containers that hold a value (Chambi, Lemire, Kaser and Godin, "Better bitmap
+  performance with Roaring bitmaps", 2016): its count of chunks $c$ u64 | their keys (number `lsr` 9, increasing) $c$
+  u64 | their words, 16 a chunk ($16c$ u64, format 11's words: the presence bits of 32 numbers, the things before them
+  in the table `lsl` 32) | the count of its things `lsl` 32. A chunk is found by its key at once when the keys follow
+  one another (a dense part), else by a binary search; a number in no chunk is held by none, and the things below it
+  are those before the next chunk. A column's entry holds 0 where format 11 holds its first thing, and its count of
+  chunks where format 11 holds its words; `erank`'s room is $8 (2 + 17 \min(k + 1, ne / 512 + 1))$ bytes;
+- a row block's header is 16 bytes: its least thing a u64 at 8;
+- a merge steps from a thing that a source holds to the next one (`Store.base_next`), not over every number.
 
 The run is the in-memory format: 64-bit little-endian machines only. The journal is the portable format. Format 4 (one
 snapshot `<group>.snap` holding the whole base, with a dense table of offsets by thing) and the earlier ones are set

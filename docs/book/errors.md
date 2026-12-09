@@ -92,7 +92,8 @@ From `write` (the writer's checks, the same on a database and on a fork):
 | `NAME cannot become unique: two things share a value` | `cepheus/unique` set to true while two things share a value |
 | `NAME still has values` | a property's name and type retracted while things still have values for it |
 | `a group of N bytes is over the frame limit of 268435456` | the group's encoding passes 256 MiB, the largest frame body: split it ([limits](limits.md#writes)) |
-| `thing numbers end at 2147483647: this group would make #N` | the group's new things would take thing numbers past $2^{31} - 1$, the largest a run holds ([limits](limits.md#things-properties-values)); the database can make no more things |
+| `thing numbers end at 70368744177663: this group would make #N` | the group's new things would take thing numbers past $2^{46} - 1$, the largest a wide database makes ([limits](limits.md#things-properties-values)); the database can make no more things |
+| `DIR is a Cepheus database of format N, newer than this binary, ...`, `DIR holds a run of format N, newer than this binary, ...` | a newer binary made the database, or its runs (`Invalid`); nothing was changed: open it with that binary or a newer one ([wide thing numbers](production.md#wide-thing-numbers)) |
 
 From `write`, links that name a kind and `Delete` ([api](api.md#links-that-name-a-kind-foreign-keys)):
 

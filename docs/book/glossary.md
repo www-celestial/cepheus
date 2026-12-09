@@ -46,7 +46,7 @@ the usual one, both are given.
   policy can know the future, so it is the yardstick. [theory](theory.md#7-pages-and-the-cache)
 - **Bigarray** — an OCaml array whose elements lie outside the heap the garbage collector manages, in one plain block
   of memory (`Stdlib.Bigarray`), each element of a fixed kind and size (an int32 in 4 bytes, an unsigned 16-bit int in
-  2): the collector never scans, copies or moves its contents. A large group's facts live in Bigarrays: 14 bytes a fact
+  2): the collector never scans, copies or moves its contents. A large group's facts live in Bigarrays: 18 bytes a fact
   where an OCaml array of records would take 8 a field and be scanned by every major collection.
   [architecture](architecture.md#large-groups)
 - **binary join** — a join of two inputs at a time; a plan of them can build more intermediate rows than the answer on

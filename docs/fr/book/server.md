@@ -245,6 +245,9 @@ cepheus erase DIR THING KIND [--why TEXT]
                                          on a database no server holds: the thing erased (as Erase), then compacted
 cepheus compact DIR                      on a database no server holds: its retention, then its erasures compacted
                                          ([erasure and retention](#effacement-et-rétention))
+cepheus widen DIR                        on a database no server holds: switched to the wide thing numbers (up to
+                                         2^46 - 1, its next runs of format 12), as a group past 2^31 - 1 does it; one
+                                         way ([wide thing numbers](production.md#les-numéros-de-choses-larges))
 ```
 
 Un premier serveur sur un portable :
@@ -1727,11 +1730,16 @@ interrogeant aussi les autres. Il reste sans leader seulement quand aucun serveu
 seule une majorité abîmée tenait) : l'opérateur restaure alors les serveurs abîmés
 ([sauvegardes](production.md#les-sauvegardes)).
 
-### Le protocole des peers, version 5
+### Le protocole des peers, version 6
 
-Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 5 ; un peer de version 2 à 4
+Sur le port peer, dans les frames du [protocole](#le-framing) : `PeerHello` dit version 6 ; un peer de version 2 à 5
 est accepté (une mise à jour serveur par serveur : un serveur refusé avec `version` réessaie en disant un de moins, et
-on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 5 ajoute `Catalog` (kind 34 : une replica
+on ne lui envoie jamais ce qu'ajoute une version plus récente ; la version 6 lit les frames d'une base large (des
+numéros de chose au-delà de $2^{31} - 1$, [les numéros de choses larges](production.md#les-numéros-de-choses-larges)) :
+un primary refuse le flux d'une telle base à une replica d'une version plus ancienne (`version` : « database NAME has
+thing numbers past 2^31 - 1 (wide): PEER speaks peer protocol N, which cannot hold them; upgrade it »), dès le début
+ou au passage, et un leader Raft n'envoie aucune entrée à un membre plus ancien tant qu'une base du cluster est large,
+en le disant une fois dans son log ; la version 5 ajoute `Catalog` (kind 34 : une replica
 demande le `DATA/databases.toml` de son primary, [bases ajoutées et
 supprimées](#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)) ; la version 4 ajoute les fichiers du vault d'une replica
 ([plus haut](#les-fichiers-du-vault-sur-une-replica)), dont un cluster Raft ne se sert pas : ses fichiers passent par

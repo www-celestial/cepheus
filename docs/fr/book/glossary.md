@@ -60,7 +60,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **Bigarray** — un tableau OCaml dont les éléments sont hors du tas que gère le garbage collector (la partie qui
   libère la mémoire que plus rien n'utilise), dans un seul bloc de mémoire simple (`Stdlib.Bigarray`), chaque élément
   d'une sorte et d'une taille fixes (un int32 sur 4 octets, un entier non signé de 16 bits sur 2) : le collector ne
-  parcourt, ne copie ni ne déplace jamais son contenu. Les faits d'un grand groupe vivent dans des Bigarrays : 14 octets
+  parcourt, ne copie ni ne déplace jamais son contenu. Les faits d'un grand groupe vivent dans des Bigarrays : 18 octets
   par fait, là où un tableau OCaml de records prendrait 8 octets par champ et serait parcouru par chaque collection
   majeure. [architecture](architecture.md#grands-groupes)
 - **binary join** — un join de deux entrées à la fois ; un plan fait de tels joins peut construire plus de lignes

@@ -611,6 +611,38 @@ What goes one way only, so that going back to an earlier version needs a backup 
   which removes them; after a crash, start this version once and stop it first
   ([a database of a server](operations.md#a-database-of-a-server)). Done here: the earlier version, started after a
   clean stop, opened the database at its group, and this version again after it.
+- **Wide thing numbers.** A database that passes $2^{31} - 1$ (or `cepheus widen`) is wide from then on ([below](#wide-thing-numbers));
+  a version from before them refuses it.
+
+### Wide thing numbers
+
+A database gives its thing numbers from 65,536 up, and never twice. Until $2^{31} - 1$ (2,147,483,647) it is
+**narrow**: its files are those every version reads. The group that makes a larger number makes it **wide**, once
+and for good: its meta file `DIR/cepheus` goes to format 2 (forced before that group's frame), and its runs are
+written in format 12 from the next merge on, their rank tables kept in chunks of the numbers that hold a thing
+([formats](formats.md#dircepheus)). A wide database makes numbers up to $2^{46} - 1$; a group past that is refused
+([limits](limits.md#things-properties-values)). Nothing changes for a program: the numbers are OCaml `int`s, 64-bit
+integers in JSON and on the wire, as SQLite's rowid and Datomic's entity ids are 64 bits.
+
+The switch is one way, as F1 moves a schema between two states that every server reads before the next is written
+(Rae et al., VLDB 2013): a version from before the wide numbers opens a narrow database as ever, and refuses a wide one
+at its first read, `DIR/cepheus is not a Cepheus database file`, before it touches another file (checked: the
+binary of main on a database pushed past $2^{31} - 1$, `test/wide.sh`, every file the same after). So:
+
+- **Upgrade every server first**: the primary and its replicas, the three members of a Raft cluster, and the engines
+  of the Cesia programs on the server's machine (they read the files: [local reads](cesia.md#local-reads)), before a
+  database comes near $2^{31} - 1$. From the switch on, a primary sends the database's frames only to a replica of
+  this version (peer protocol 6): an older one is refused its stream with `version`, saying why, and follows again
+  once upgraded (`test/server_wide.ml`); a Raft leader sends an older member no entry of its log while a database of
+  the cluster is wide (its meta file is written before the frame is proposed), and says so once in its log: that
+  member falls behind until it is upgraded.
+- **Or switch at a time of your choosing**, on a database no server holds: `cepheus widen DIR` (the server stopped, or
+  the database not in its configuration); `cepheus widen` again says it is wide already.
+- **Going back** to a version from before the wide numbers needs a backup taken before the switch.
+
+A version that meets a newer format than its own, a meta file above format 2 or a run above format 12, refuses the
+open, `DIR is a Cepheus database of format N, newer than this binary` or `DIR holds a run of format N, newer than
+this binary`, and changes no file (`test/wide.ml`).
 
 ## After a crash or a power loss
 

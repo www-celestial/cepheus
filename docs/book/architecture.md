@@ -260,7 +260,7 @@ that the domains take in turn from a shared counter, so that a domain that meets
 morsel-driven scheduling of [Leis 2014]):
 
 1. **Mapping.** One walk of the list finds the first cell of each chunk. Each chunk's facts go to their own place in
-   three arrays: the thing (4 bytes), the property (2) and the value's index word (8), 14 bytes a fact, in
+   three arrays: the thing (8 bytes: thing numbers past $2^{31}$), the property (2) and the value's index word (8), 18 bytes a fact, in
    **Bigarrays** (memory outside the heap the garbage collector manages: it never scans, copies or moves them, where
    an OCaml array costs 8 bytes a field and is scanned by every major collection). Each chunk looks its texts up in
    the view and lists those that are new, in the order it meets them.

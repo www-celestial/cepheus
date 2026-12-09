@@ -657,6 +657,42 @@ Ce qui ne va que dans un sens, de sorte que revenir à une version antérieure d
   qu'après un arrêt propre, qui les supprime ; après un crash, démarrez d'abord cette version une fois et arrêtez-la
   ([une base d'un serveur](operations.md#une-base-dun-serveur)). Fait ici : la version antérieure, démarrée après un
   arrêt propre, a ouvert la base à son groupe, et cette version de nouveau après elle.
+- **Les numéros de choses larges.** Une base qui dépasse $2^{31} - 1$ (ou `cepheus widen`) est large à partir de là
+  ([plus bas](#les-numéros-de-choses-larges)) ; une version d'avant eux la refuse.
+
+### Les numéros de choses larges
+
+Une base donne ses numéros de chose à partir de 65 536, et jamais deux fois le même. Jusqu'à $2^{31} - 1$
+(2 147 483 647), elle est **étroite** : ses fichiers sont ceux que lit toute version. Le groupe qui crée un numéro
+plus grand la rend **large**, une fois pour toutes : son fichier meta `DIR/cepheus` passe au format 2 (forcé avant la
+frame de ce groupe), et ses runs sont écrits au format 12 à partir du merge suivant, leurs rank tables gardées par
+morceaux des numéros qui tiennent une chose ([formats](formats.md#dircepheus)). Une base large crée des numéros
+jusqu'à $2^{46} - 1$ ; un groupe au-delà est refusé ([limites](limits.md#choses-propriétés-valeurs)). Rien ne change
+pour un programme : les numéros sont des `int` OCaml, des entiers de 64 bits en JSON et sur le réseau, comme le rowid
+de SQLite et les ids d'entité de Datomic font 64 bits.
+
+Le passage ne va que dans un sens, comme F1 fait passer un schéma entre deux états que chaque serveur lit avant que le
+suivant soit écrit (Rae et al., VLDB 2013) : une version d'avant les numéros larges ouvre une base étroite comme
+toujours, et refuse une base large à sa première lecture, `DIR/cepheus is not a Cepheus database file`, avant de
+toucher un autre fichier (vérifié : le binaire de main sur une base poussée au-delà de $2^{31} - 1$, `test/wide.sh`,
+chaque fichier le même après). Donc :
+
+- **Mettez d'abord à jour chaque serveur** : le primary et ses replicas, les trois membres d'un cluster Raft, et les
+  moteurs des programmes Cesia sur la machine du serveur (ils lisent les fichiers : [lectures
+  locales](cesia.md#lectures-locales)), avant qu'une base approche $2^{31} - 1$. À partir du passage, un primary
+  n'envoie les frames de la base qu'à une replica de cette version (protocole des peers 6) : une plus ancienne se voit
+  refuser son flux avec `version`, qui dit pourquoi, et suit de nouveau une fois mise à jour (`test/server_wide.ml`) ;
+  un leader Raft n'envoie aucune entrée de son log à un membre plus ancien tant qu'une base du cluster est large (son
+  fichier meta est écrit avant que la frame soit proposée), et le dit une fois dans son log : ce membre prend du
+  retard jusqu'à sa mise à jour.
+- **Ou faites le passage au moment de votre choix**, sur une base qu'aucun serveur ne tient : `cepheus widen DIR` (le
+  serveur arrêté, ou la base absente de sa configuration) ; `cepheus widen` une seconde fois dit qu'elle est déjà
+  large.
+- **Revenir** à une version d'avant les numéros larges demande une sauvegarde prise avant le passage.
+
+Une version qui rencontre un format plus récent que le sien, un fichier meta au-delà du format 2 ou un run au-delà du
+format 12, refuse l'ouverture, `DIR is a Cepheus database of format N, newer than this binary` ou `DIR holds a run of
+format N, newer than this binary`, et ne change aucun fichier (`test/wide.ml`).
 
 ## Après un crash ou une coupure de courant
 

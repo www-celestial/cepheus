@@ -94,7 +94,8 @@ Depuis `write` (les vérifications du writer, les mêmes sur une base et sur un 
 | `NAME cannot become unique: two things share a value` | `cepheus/unique` mis à true alors que deux choses partagent une valeur |
 | `NAME still has values` | le nom et le type d'une propriété retirés alors que des choses ont encore des valeurs pour elle |
 | `a group of N bytes is over the frame limit of 268435456` | le codage du groupe dépasse 256 MiB, le plus grand corps de frame : découpez-le ([limites](limits.md#les-écritures)) |
-| `thing numbers end at 2147483647: this group would make #N` | les nouvelles choses du groupe prendraient des numéros de chose au-delà de $2^{31} - 1$, le plus grand que tient un run ([limites](limits.md#choses-propriétés-valeurs)) ; la base ne peut plus créer de choses |
+| `thing numbers end at 70368744177663: this group would make #N` | les nouvelles choses du groupe prendraient des numéros de chose au-delà de $2^{46} - 1$, le plus grand que crée une base large ([limites](limits.md#choses-propriétés-valeurs)) ; la base ne peut plus créer de choses |
+| `DIR is a Cepheus database of format N, newer than this binary, ...`, `DIR holds a run of format N, newer than this binary, ...` | un binaire plus récent a fait la base, ou ses runs (`Invalid`) ; rien n'a été changé : ouvrez-la avec ce binaire ou un plus récent ([les numéros de choses larges](production.md#les-numéros-de-choses-larges)) |
 
 Depuis `write`, les liens qui nomment un kind et `Delete` ([api](api.md#les-liens-qui-nomment-un-kind--les-foreign-keys)) :
 

@@ -221,8 +221,8 @@ one it writes, and the replaced ones leave it at the switch; a full merge (`snap
 while. Measured at 10 M facts: write runs at 256 clients with their merges peak at 762 MB [723, 1,300] (1,040 MB with
 the one level, 2,095 MB when merges were built in memory); with a 32 MB cache, a merge of the whole 245 MB base runs in
 a process capped at 128 MB (peak 99 MB). A large group needs its operations (the caller's list: 883 MB for 9.4 M
-additions), 26 bytes a fact of compact arrays and its receipt: 1.46 GB at the peak of a load of 10 M facts in two
-groups (2.6 GB before 2026-11-08); its frame is written by pieces, never built whole. A caller that drops its list
+additions), 34 bytes a fact of compact arrays (26 before the things took 8 bytes, for numbers past $2^{31}$) and its
+receipt: 1.46 GB at the peak of a load of 10 M facts in two groups, measured with the 26 (2.6 GB before 2026-11-08); its frame is written by pieces, never built whole. A caller that drops its list
 once `write` has it lets the collector reclaim it while the group is merged.
 
 A load into searchable properties ([full-text search](tutorials.md)) analyses its texts in the merges (a large group's
