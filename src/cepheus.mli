@@ -88,6 +88,13 @@ type op = Resolve.op =
           writer; then, as for any group that leaves a thing with no such fact, the links that name the kind and link
           to it follow their {!on_delete} ({!link_to}). A thing with no fact of the kind: nothing to retract. A kind
           with no property is {!Invalid}. *)
+  | Erase of int * string
+      (** [Erase (thing, kind)]: what [Delete (thing, kind)] does, and the thing, with every thing its cascades delete,
+          erased: its facts of the kind, those of this group and of every group before it, leave the journal, the
+          runs, a replica's copy and a Raft cluster's log at the next compaction ({!compact}, {!snapshot}, a merge,
+          or the server's tick: [docs/book/api.md], "Erasing"); the group keeps who, why, when, and a marker (thing,
+          kind) without a value. A thing with no fact of the kind left (deleted before) is erased all the same: its
+          history goes. A server erases the vault key of each erased thing that owns files. *)
 (** A negative thing id, in a thing position, in a [Link] or in [Incr]'s [into], is a new thing of this group: [-1],
     [-2]... *)
 

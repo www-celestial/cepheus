@@ -70,9 +70,21 @@ let no_delete spoken = Printf.sprintf "this server speaks protocol %d: Delete an
 let needs_8 ops =
   List.exists
     (function
-      | Resolve.Delete _ -> true
+      | Resolve.Delete _ | Resolve.Erase _ -> true
       | Resolve.Add (_, p, _) | Resolve.Retract (_, p, _) | Resolve.Expect (_, p, _) -> p = Schema.p_to || p = Schema.p_delete
       | Resolve.Incr _ -> false)
+    ops
+
+(* an Erase, or the retention of a kind (the facts of cepheus/keep), on a connection to a server of protocol 11 or
+   older: refused here, never sent (such a server closes the connection on the operation, and knows no property 12) *)
+let no_erase spoken = Printf.sprintf "this server speaks protocol %d: Erase and the retention of a kind (keep) need a server of protocol 12" spoken
+
+let needs_12 ops =
+  List.exists
+    (function
+      | Resolve.Erase _ -> true
+      | Resolve.Add (_, p, _) | Resolve.Retract (_, p, _) | Resolve.Expect (_, p, _) -> p = Schema.p_keep
+      | Resolve.Delete _ | Resolve.Incr _ -> false)
     ops
 
 (* a watch with Sort and Limit, on a connection to a server of protocol 4 or older: refused here, never sent (such a
@@ -600,6 +612,7 @@ let write c db ?(by = 0) ?(why = "") ops =
      tells (a connection made again to an older server, which closes it on the operation, ends as unreachable) *)
   if c.spoken < 4 && has_incr ops then Error { code = "invalid"; message = no_incr }
   else if c.spoken < 8 && needs_8 ops then Error { code = "invalid"; message = no_delete c.spoken }
+  else if c.spoken < 12 && needs_12 ops then Error { code = "invalid"; message = no_erase c.spoken }
   else begin
     c.serial <- c.serial + 1;
     let serial = c.serial in

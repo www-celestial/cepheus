@@ -353,7 +353,7 @@ let unaddable c i (v : Store.view) r ops =
       | Add (e, p, _) | Expect (e, p, _) | Incr (e, p, _, None) -> one e p
       (* an Incr adds to its counter's kind and to its into's *)
       | Incr (e, p, _, Some (t, q)) -> ( match one e p with None -> one t q | k -> k)
-      | Delete (_, k) -> if not (Tokens.adds_kind r k) then no_add k else if Schema.has_links v.schema then reach k else None)
+      | Delete (_, k) | Erase (_, k) -> if not (Tokens.adds_kind r k) then no_add k else if Schema.has_links v.schema then reach k else None)
     ops
 
 (* a question that a token with rights per kind may not read: denied, when it arrives *)
@@ -633,7 +633,7 @@ let write_bounds (v : Store.view) ops =
       refuse "invalid" "a name has at most %d bytes, not %d" max_name (String.length n)
     | Resolve.Add (_, _, Value.Text x) :: _ when String.length x > max_text ->
       refuse "too_large" "a text has at most %d bytes, not %d" max_text (String.length x)
-    | Resolve.Delete (_, k) :: _ when String.length k > max_name ->
+    | (Resolve.Delete (_, k) | Resolve.Erase (_, k)) :: _ when String.length k > max_name ->
       refuse "invalid" "a kind's name has at most %d bytes, not %d" max_name (String.length k)
     | _ :: rest -> texts rest
   in
@@ -648,7 +648,7 @@ let write_bounds (v : Store.view) ops =
       List.iter
         (function
           | Resolve.Add (e, _, x) | Resolve.Retract (e, _, x) -> see e; (match x with Value.Link t -> see t | _ -> ())
-          | Resolve.Expect _ | Resolve.Delete _ -> ()
+          | Resolve.Expect _ | Resolve.Delete _ | Resolve.Erase _ -> ()
           | Resolve.Incr (e, _, _, into) -> see e; (match into with Some (t, _) -> see t | None -> ()))
         ops;
       if !size > Wire.max_frame then

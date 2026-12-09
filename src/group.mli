@@ -11,6 +11,10 @@ type kind =
   | Underived  (** 3: a derived fact that has no proof any more: it is gone *)
   | Now_asserted  (** 4: a fact derived already, now asserted too *)
   | Now_derived  (** 5: an asserted fact retracted that a rule still derives: it stays, only derived *)
+  | Erased
+      (** 6: no fact, the marker of an erasure: [{ e = thing; p = cepheus/erase; v = Text kind }]. The thing's facts
+          of the kind, in this group and every one before it, leave the journal and the runs at the next compaction
+          (Engine); replay first removes the thing's asserted facts of the kind (Resolve.replay). *)
 
 type change = { kind : kind; e : int; p : int; v : Value.t }
 
@@ -22,6 +26,9 @@ val after : kind -> int
 
 val present : change -> bool
 (** The fact is there after the change. *)
+
+val is_marker : change -> bool
+(** An erasure's marker ({!Erased}), no fact. *)
 
 type t = {
   n : int;  (** the group number: 1, 2, 3... without gaps *)

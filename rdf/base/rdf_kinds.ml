@@ -30,7 +30,7 @@ module T = Rdf_term
 type view = Cepheus.view
 type error = Cepheus.error
 type op = Cepheus.op = Add of int * int * Value.t | Retract of int * int * Value.t | Expect of int * int * Value.t option
-  | Incr of int * int * int * (int * int) option | Delete of int * string
+  | Incr of int * int * int * (int * int) option | Delete of int * string | Erase of int * string
 type receipt = Cepheus.receipt = { group : int; things : (int * int) list }
 type prop = Cepheus.prop = { name : string; typ : Value.typ; many : bool; unique : bool }
 type rule = Cepheus.rule

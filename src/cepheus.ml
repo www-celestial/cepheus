@@ -61,6 +61,7 @@ type op = Resolve.op =
   | Expect of int * int * value option
   | Incr of int * int * int * (int * int) option
   | Delete of int * string
+  | Erase of int * string
 type receipt = Engine.receipt = { group : int; things : (int * int) list }
 
 let write db ?(by = 0) ?(why = "") ops =

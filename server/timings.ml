@@ -240,7 +240,7 @@ let write_shape (ops : Resolve.op list) =
        | Retract (_, p, _) -> incr retracts; see p
        | Expect (_, p, _) -> incr expects; see p
        | Incr (_, p, _, _) -> incr incrs; see p
-       | Delete _ -> incr deletes);
+       | Delete _ | Erase _ -> incr deletes);
       incr n)
     ops;
   { ops = !n; adds = !adds; retracts = !retracts; expects = !expects; incrs = !incrs; deletes = !deletes; props = List.rev !props; more = !more }

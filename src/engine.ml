@@ -216,7 +216,7 @@ let inline_only ops =
     (function
       | Resolve.Add (e, _, x) | Retract (e, _, x) -> e < 0 || (match x with Value.Link t -> t < 0 | _ -> false)
       | Expect (e, _, _) -> e < 0
-      | Incr _ | Delete _ -> true)
+      | Incr _ | Delete _ | Erase _ -> true)
     ops
 
 (* The groups of a prefix of the requests, resolved on the working view, in order, as one frame: the prefix stops at
@@ -864,7 +864,7 @@ type change = {
 
 exception Interfered of error
 
-let before_of : Group.kind -> int = function Added | Derived -> 0 | Retracted | Now_derived -> 1 | Now_asserted | Underived -> 2
+let before_of : Group.kind -> int = function Added | Derived | Erased -> 0 | Retracted | Now_derived -> 1 | Now_asserted | Underived -> 2
 
 (* Facts with a small int each, by open addressing on (thing, property, word), in arrays: a step's states take no
    block a fact (a pass over thousands of groups found its facts in hash tables of tuples: a fifth of its time, and
@@ -926,6 +926,7 @@ let fact_states (v : Store.view) (cs : Group.change array) =
     (fun (c : Group.change) ->
       match Store.word v c.v with
       | None -> ()
+      | Some _ when c.kind = Erased -> ()
       | Some w ->
         let a = Group.after c.kind in
         facts_put f c.e c.p w ((before_of c.kind lsl 2) lor a) (fun st -> (st land lnot 3) lor a))
@@ -988,7 +989,7 @@ let step ch b (bv : Store.view) (batches : (Group.t list * Store.view) list) =
         Array.iter
           (fun (c : Group.change) ->
             match c.kind with
-            | Derived | Underived -> ()
+            | Derived | Underived | Erased -> ()
             | _ when not (Array.exists (fun (o : Group.change) -> o.e = c.e && o.p = c.p) b.own) -> ()
             | _ -> (
               match Store.word dv c.v with
@@ -1433,7 +1434,7 @@ let rec poll_change l =
         let ops, _, _ = r.w in
         let texts =
           List.filter_map
-            (function Resolve.Add (_, _, x) | Retract (_, _, x) | Expect (_, _, Some x) -> Some x | Expect (_, _, None) | Incr _ | Delete _ -> None)
+            (function Resolve.Add (_, _, x) | Retract (_, _, x) | Expect (_, _, Some x) -> Some x | Expect (_, _, None) | Incr _ | Delete _ | Erase _ -> None)
             ops
           @ Reason.constants va
         in

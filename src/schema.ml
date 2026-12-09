@@ -15,6 +15,8 @@ let p_to = 7
 let p_delete = 8
 let p_within = 9
 let p_search = 10
+let p_erase = 11
+let p_keep = 12
 let first_prop = 16
 let first_thing = 65536
 let last_thing = (1 lsl 31) - 1
@@ -30,7 +32,9 @@ let system =
      Some { name = "cepheus/to"; typ = Value.Ttext; many = false; unique = false };
      Some { name = "cepheus/delete"; typ = Value.Ttext; many = false; unique = false };
      Some { name = "cepheus/within"; typ = Value.Tlink; many = false; unique = false };
-     Some { name = "cepheus/search"; typ = Value.Ttext; many = false; unique = false } |]
+     Some { name = "cepheus/search"; typ = Value.Ttext; many = false; unique = false };
+     Some { name = "cepheus/erase"; typ = Value.Ttext; many = true; unique = false };
+     Some { name = "cepheus/keep"; typ = Value.Tint; many = false; unique = false } |]
 
 (* ---- links that name a kind: Link(to = "client") ----
    A property's kind is its name before its first '/' (the whole name without one): client/City is of the kind

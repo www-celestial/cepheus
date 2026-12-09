@@ -29,7 +29,7 @@ module Schema = Cepheus.Schema
 type view = Cepheus.view
 type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 type op = M.op = Add of int * int * Value.t | Retract of int * int * Value.t | Expect of int * int * Value.t option
-  | Incr of int * int * int * (int * int) option | Delete of int * string
+  | Incr of int * int * int * (int * int) option | Delete of int * string | Erase of int * string
 type cerror = M.error_ = Conflict of string | Invalid of string | Not_unique of string | Damaged of string | Io of string | Busy of string | Closed | Timeout of string
 
 let values = M.values

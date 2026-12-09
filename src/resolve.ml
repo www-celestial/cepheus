@@ -10,6 +10,7 @@ type op =
   | Expect of int * int * Value.t option
   | Incr of int * int * int * (int * int) option
   | Delete of int * string
+  | Erase of int * string
 
 type error = Conflict of string | Invalid of string | Not_unique of string
 
@@ -45,6 +46,7 @@ let read_thing (v : Store.view) p =
   let has_link () = Store.has_value v p Schema.p_to || Store.has_value v p Schema.p_delete in
   let has_within () = Store.has_value v p Schema.p_within in
   let has_search () = Store.has_value v p Schema.p_search in
+  let has_keep () = Store.has_value v p Schema.p_keep in
   match one Schema.p_name, one Schema.p_type, one Schema.p_rule with
   | Some nw, Some tw, None -> (
     match Value.of_code tw with
@@ -79,14 +81,19 @@ let read_thing (v : Store.view) p =
           | Some _ when typ <> Value.Ttext -> Error (Printf.sprintf "%s is a %s: cepheus/search is for a text" d.name (Value.typ_name typ))
           | Some l -> Ok (Some l))
       in
-      match link, search with
-      | Error m, _ | _, Error m -> Error m
-      | Ok l, Ok s -> (
+      let keep =
+        match one Schema.p_keep with
+        | Some w when w < 1 -> Error (Printf.sprintf "%s: cepheus/keep is a number of days, 1 or more, not %d" d.name w)
+        | _ -> Ok ()
+      in
+      match link, search, keep with
+      | Error m, _, _ | _, Error m, _ | _, _, Error m -> Error m
+      | Ok l, Ok s, Ok () -> (
         match one Schema.p_within with
         | None -> Ok (Prop (d, l, None, s))
         | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1, s)) | Error m -> Error m))))
   | Some nw, None, Some rw ->
-    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () then
+    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () || has_keep () then
       Error (Printf.sprintf "rule %d takes a name and a definition only" p)
     else Ok (Rule (Store.text v nw, Store.text v rw))
   | None, None, None ->
@@ -95,6 +102,7 @@ let read_thing (v : Store.view) p =
     else if has_link () then Error (Printf.sprintf "property %d keeps cepheus/to or cepheus/delete without a name and a type" p)
     else if has_within () then Error (Printf.sprintf "property %d keeps cepheus/within without a name and a type" p)
     else if has_search () then Error (Printf.sprintf "property %d keeps cepheus/search without a name and a type" p)
+    else if has_keep () then Error (Printf.sprintf "property %d keeps cepheus/keep without a name and a type" p)
     else Ok Nothing
   | _, _, Some _ -> Error (Printf.sprintf "rule %d needs a name and a definition, and no type" p)
   | _ -> Error (Printf.sprintf "property %d needs both a name and a type" p)
@@ -225,7 +233,8 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         | Add (e, _, x) | Retract (e, _, x) -> see e; (match x with Value.Link t -> see t | _ -> ())
         | Expect (e, _, _) -> if e < 0 then invalid "Expect on a new thing"
         | Incr (e, _, _, into) -> see e; (match into with Some (t, _) -> see t | None -> ())
-        | Delete (e, _) -> if e < 0 then invalid "Delete of a new thing")
+        | Delete (e, _) -> if e < 0 then invalid "Delete of a new thing"
+        | Erase (e, _) -> if e < 0 then invalid "Erase of a new thing")
       ops;
     if !next - 1 > Schema.last_thing then
       invalid "thing numbers end at %d: this group would make #%d" Schema.last_thing (!next - 1);
@@ -314,6 +323,11 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
           end)
         ix.Schema.members.(k)
     in
+    (* the things this group erases, with their kinds (by number in the index), in the order met: an Erase's thing,
+       and each thing a cascade from an erased one deletes (XTDB 1.x's evict, Datomic's excision: the history of what
+       the erasure reaches leaves the journal and the runs at the next compaction, Engine) *)
+    let erasing : (int * string, unit) Hashtbl.t = Hashtbl.create 1 and erased = ref [] in
+    let erase_mark x k = if not (Hashtbl.mem erasing (x, k)) then (Hashtbl.add erasing (x, k) (); erased := (x, k) :: !erased) in
     (* Incr's properties: ints of the program's, the counter's one-valued *)
     let int_prop what ~one p =
       let d = desc !v p in
@@ -351,6 +365,15 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
           if e < Schema.first_thing || e >= !next then invalid "Delete: no thing #%d" e;
           if ki < 0 || Array.length ix.members.(ki) = 0 then invalid "Delete: the kind %s has no property in this database" k;
           retract_kind ix e ki (fun () -> Printf.sprintf "deleting the %s #%d" k e)
+        | Erase (e, k) ->
+          (* a Delete whose thing, and every thing its cascades delete, is erased: also a thing with no fact of the
+             kind left (deleted before: its history goes) *)
+          let ix = Schema.index !v.schema in
+          let ki = Schema.kind_id ix k in
+          if e < Schema.first_thing || e >= !next then invalid "Erase: no thing #%d" e;
+          if ki < 0 || Array.length ix.members.(ki) = 0 then invalid "Erase: the kind %s has no property in this database" k;
+          erase_mark e k;
+          retract_kind ix e ki (fun () -> Printf.sprintf "erasing the %s #%d" k e)
         | Expect _ -> ())
       ops;
     (* links that name a kind: what their facts do when the thing they link to stops being of it, and the things
@@ -391,6 +414,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
                           (match od with
                            | Schema.Clear -> gather y l (Value.Link x) x
                            | _ ->
+                             if Hashtbl.mem erasing (x, ix.kinds.(k)) then erase_mark y ix.kinds.(lk);
                              Array.iter
                                (fun p ->
                                  if Store.has_value !v y p then begin
@@ -557,17 +581,43 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
     (* full-text search needs its plugin (Search_hook): a group that leaves a searchable property is refused in a
        program without it, a declaration on a property without values too *)
     if Schema.has_search v.schema then (match Search_hook.ready () with Ok () -> () | Error m -> invalid "%s" m);
+    (* the erasures' markers first: replay reads them before the group's changes *)
+    let changes =
+      match !erased with
+      | [] -> changes
+      | l -> Array.append (Array.of_list (List.rev_map (fun (x, k) -> { Group.kind = Erased; e = x; p = Schema.p_erase; v = Value.Text k }) l)) changes
+    in
     let temps = List.rev_map (fun t -> t, Hashtbl.find temps t) !order in
     Ok ({ v with group = n }, { Group.n; time; by; why; first_new; count_new; changes }, temps)
   with
   | Fail e -> Error e
   | Search_hook.Unavailable m -> Error (Invalid m)
 
-(* Replay: the resolved changes of a group, from the journal. *)
+(* The asserted facts of thing [x] of the kind named [k] (a property's name before its '/') in [v], retracted: what
+   an erasure's marker does at replay, before its group's changes. A copy whose journal holds the erased facts (it took
+   the groups before the erasure as they were) loses them here; one whose groups came rewritten (the facts dropped,
+   Engine's compaction) holds none, and nothing changes. *)
+let erase_asserted (v : Store.view) x k =
+  let ix = Schema.index v.schema in
+  match Schema.kind_id ix k with
+  | ki when ki < 0 -> v
+  | ki ->
+    let batch = Facts.create () in
+    Array.iter
+      (fun p -> if Store.has_value v x p then Store.iter_values_st v x p (fun w st -> if st = 1 then Facts.push batch x p w))
+      ix.Schema.members.(ki);
+    Facts.retract batch v
+
+(* Replay: the resolved changes of a group, from the journal; its erasures' markers first *)
 let replay (v : Store.view) (g : Group.t) =
   let v = ref { v with next_e = max v.next_e (g.first_new + g.count_new) } in
   Array.iter
     (fun (c : Group.change) ->
+      if c.kind = Erased then (match c.v with Value.Text k -> v := erase_asserted !v c.e k | _ -> ()))
+    g.changes;
+  Array.iter
+    (fun (c : Group.change) ->
+      if c.kind <> Erased then
       match Schema.find !v.schema c.p with
       | None -> raise (Journal.Damaged (Printf.sprintf "group %d uses property %d, which does not exist" g.n c.p))
       | Some _ -> v := fst (apply_change !v c))
@@ -593,7 +643,7 @@ let catch_up ?limit ?stop (v : Store.view) (d : Store.view) (gs : Group.t list) 
         Array.iter
           (fun (c : Group.change) ->
             match c.kind with
-            | Derived | Underived -> ()
+            | Derived | Underived | Erased -> ()
             | _ when c.p = Schema.p_rule ->
               (* one change at a time: a change made in its group meanwhile (it makes new things) comes first *)
               fail (Conflict (Printf.sprintf "group %d, written meanwhile, changed the rules" g.n))

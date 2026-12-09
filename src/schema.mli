@@ -35,6 +35,16 @@ val p_search : int
     section [search]) and of the delta (Postings): Match finds the things whose values hold words, ranked. Known to
     every database, as [cepheus/within]; no group 1 declares it. *)
 
+val p_erase : int
+(** [cepheus/erase], 11: the property of an erasure's marker ([Group.Erased]: [{ e = thing; p = cepheus/erase; v =
+    Text kind }]), a change of a group that holds no fact: no fact ever has it. Known to every database, as
+    [cepheus/search]; no group 1 declares it. *)
+
+val p_keep : int
+(** [cepheus/keep], 12: on a property, the days a thing of its kind is kept (Kind(..., keep = 30)): an int, 1 or more.
+    A thing of a kind whose properties keep d days, made (its id given) by a group older than d days, is erased
+    ([Engine.expire]). Known to every database, as [cepheus/erase]; no group 1 declares it. *)
+
 val first_prop : int
 (** 16: the first id of a property of the application; property ids are below {!first_thing}. *)
 

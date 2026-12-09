@@ -808,6 +808,7 @@ let show_op = function
   | Expect _ -> "expect"
   | Incr (e, p, by, _) -> Printf.sprintf "+=[%d %d %d]" e p by
   | Delete (e, k) -> Printf.sprintf "-[%d %s]" e k
+  | Erase (e, k) -> Printf.sprintf "-![%d %s]" e k
 
 (* each group's outcome and view, by (seed, group, merges): a run with the rules always as written must give the
    unfolded run's, exactly (Reason.specialise) *)
@@ -1076,7 +1077,7 @@ let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds 
              | Retract (e, p, x) ->
                if F.mem (e, p, x) !ea then (m := F.remove (e, p, x) !m; ea := F.remove (e, p, x) !ea)
                else if F.mem (e, p, x) !m then refused := true
-             | Expect _ | Incr _ | Delete _ -> ())
+             | Expect _ | Incr _ | Delete _ | Erase _ -> ())
            ops;
          let bad = ref false in
          let m' = C.perfect ~ptyp ~bad rules !ea in

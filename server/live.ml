@@ -794,7 +794,7 @@ let net_changes (groups : Group.t list) =
     (fun (g : Group.t) ->
       Array.iter
         (fun (c : Group.change) ->
-          let s = match c.kind with Added | Derived -> 1 | Retracted | Underived -> -1 | Now_asserted | Now_derived -> 0 in
+          let s = match c.kind with Added | Derived -> 1 | Retracted | Underived -> -1 | Now_asserted | Now_derived | Erased -> 0 in
           if s <> 0 then begin
             let k = c.e, c.p, c.v in
             match Hashtbl.find_opt net k with

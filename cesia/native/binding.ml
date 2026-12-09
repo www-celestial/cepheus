@@ -563,6 +563,7 @@ let commit ctx d ~by ~why ops =
   | Server s -> (
     if s.conn.cl.spoken < 4 && Client.has_incr ops then refuse "invalid" "%s" Client.no_incr;
     if s.conn.cl.spoken < 8 && Client.needs_8 ops then refuse "invalid" "%s" (Client.no_delete s.conn.cl.spoken);
+    if s.conn.cl.spoken < 12 && Client.needs_12 ops then refuse "invalid" "%s" (Client.no_erase s.conn.cl.spoken);
     match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ops with
     | Wire.Receipt r -> r.group, r.things
     | rep -> server_error rep "Write")

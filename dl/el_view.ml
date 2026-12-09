@@ -702,7 +702,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
           | Added | Retracted | Now_asserted | Now_derived ->
             if Array.mem ch.p o.outs then
               raise (Refused (Printf.sprintf "%s is given by the reasoner dl/el only" (match Schema.find v.schema ch.p with Some d -> d.name | None -> string_of_int ch.p)))
-          | Derived | Underived -> ())
+          | Derived | Underived | Erased -> ())
         changes;
       let t0 = Unix.gettimeofday () in
       let threads = if !threads > 0 then !threads else !Bulk.threads in

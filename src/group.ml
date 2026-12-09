@@ -1,8 +1,8 @@
-type kind = Retracted | Added | Derived | Underived | Now_asserted | Now_derived
+type kind = Retracted | Added | Derived | Underived | Now_asserted | Now_derived | Erased
 
 type change = { kind : kind; e : int; p : int; v : Value.t }
 
-let code = function Retracted -> 0 | Added -> 1 | Derived -> 2 | Underived -> 3 | Now_asserted -> 4 | Now_derived -> 5
+let code = function Retracted -> 0 | Added -> 1 | Derived -> 2 | Underived -> 3 | Now_asserted -> 4 | Now_derived -> 5 | Erased -> 6
 
 let of_code = function
   | 0 -> Some Retracted
@@ -11,10 +11,14 @@ let of_code = function
   | 3 -> Some Underived
   | 4 -> Some Now_asserted
   | 5 -> Some Now_derived
+  | 6 -> Some Erased
   | _ -> None
 
-let after = function Retracted | Underived -> 0 | Added | Now_asserted -> 1 | Derived | Now_derived -> 2
+(* An erasure's marker (Erased) is no fact: it leaves its (thing, cepheus/erase, kind) absent; replay reads it apart
+   (Resolve.replay) *)
+let after = function Retracted | Underived | Erased -> 0 | Added | Now_asserted -> 1 | Derived | Now_derived -> 2
 let present c = after c.kind > 0
+let is_marker c = c.kind = Erased
 
 type t = { n : int; time : int; by : int; why : string; first_new : int; count_new : int; changes : change array }
 

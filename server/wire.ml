@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 11. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 12. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -7,8 +7,9 @@
    cepheus/delete, properties 7 and 8, in a Write), version 9 the aggregates of reports (Avg, Distinct, Values,
    Quantile, Variance and Stddev: tags 4 to 9 of put_select's aggregates) and Trunc (tag 9 of put_item), version 10
    the windows and Each (Over, tag 2 of put_select), version 11 the searches (Match, tag 10 of put_item) and the
-   searchable properties (the facts of cepheus/search, property 10, in a Write), and nothing else: a server speaks
-   all eleven, a program says in
+   searchable properties (the facts of cepheus/search, property 10, in a Write), version 12 the operation Erase (tag 6
+   of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), and nothing else: a
+   server speaks all twelve, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -23,7 +24,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 11
+let version = 12
 
 (* the oldest version a server still speaks *)
 let oldest = 1
@@ -425,11 +426,14 @@ let put_op b = function
     | Some (t, q) -> Buffer.add_char b '\001'; Codec.put_int b t; Codec.put_varint b q)
   (* version 8: the thing (zigzag), then the kind's name *)
   | Resolve.Delete (e, k) -> Buffer.add_char b '\005'; Codec.put_int b e; Codec.put_string b k
+  (* version 12: as Delete *)
+  | Resolve.Erase (e, k) -> Buffer.add_char b '\006'; Codec.put_int b e; Codec.put_string b k
 
 let get_op r =
   let tag = Codec.get_byte r in
   let e = Codec.get_int r in
   if tag = 5 then Resolve.Delete (e, Codec.get_string r)
+  else if tag = 6 then Resolve.Erase (e, Codec.get_string r)
   else
   let p = Codec.get_varint r in
   match tag with

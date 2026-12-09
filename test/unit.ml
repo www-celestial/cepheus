@@ -360,7 +360,7 @@ let model_write (m : model) (v : view) ops =
   List.iter
     (function
       | Add (e, _, x) | Retract (e, _, x) -> see e; (match x with Link t -> see t | _ -> ())
-      | Expect _ | Delete _ -> ()
+      | Expect _ | Delete _ | Erase _ -> ()
       | Incr (e, _, _, into) -> see e; Option.iter (fun (t, _) -> see t) into)
     ops;
   let id x = if x < 0 then Hashtbl.find temps x else x in
@@ -401,7 +401,7 @@ let model_write (m : model) (v : view) ops =
           if e < Schema.first_thing || e >= !next || not (Value.has_type d.typ x) then raise Exit;
           f := C.F.remove (e, p, x) !f
         | Expect _ -> ()
-        | Delete _ -> invalid_arg "the model writes no Delete")
+        | Delete _ | Erase _ -> invalid_arg "the model writes no Delete")
       ops;
     List.iter
       (fun (e, p, x) ->
@@ -805,7 +805,7 @@ let () =
     let key = function
       | Add (e, q, _) | Retract (e, q, _) | Expect (e, q, _) | Incr (e, q, _, _) ->
         (if e >= 0 then e else if e < -1_000_000_000 then v.next_e - e - 1_000_000_001 else v.next_e - e - 1), q
-      | Delete (e, _) -> e, 0
+      | Delete (e, _) | Erase (e, _) -> e, 0
     in
     let ops = match Rng.int r 4 with
       | 0 -> List.map snd (List.sort compare (List.map (fun o -> Rng.int r 1_000_000, o) ops))
