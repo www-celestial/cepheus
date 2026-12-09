@@ -1138,6 +1138,86 @@ let take_keys t entries =
           | _ -> fail (Damaged "a key entry of an unknown kind"))
         entries)
 
+(* the entry of domain [d] another copy takes (take_keys): its key sealed by the master key, or its erasure *)
+let entry t d =
+  lock_ t.im (fun () ->
+      match Hashtbl.find_opt t.sealed_keys d with
+      | Some e -> Some e
+      | None -> if Hashtbl.mem t.erased d then Some (make_entry t.master 2 d "") else None)
+
+(* the domains erased, in order *)
+let erased t = List.sort compare (lock_ t.im (fun () -> Hashtbl.fold (fun d () l -> d :: l) t.erased []))
+
+(* ---- a file pulled from another copy (a replica: server/replica.ml) ----
+   The file's tree is walked from its root, depth first, as git's fetch and IPFS's Merkle DAG walk a tree of
+   content-addressed objects: a record this vault lacks is asked of the other copy by its name (the children a node
+   lacks, all at once), and taken only once it checks whole, as a read checks it (its header and payload CRCs, its
+   kind and name, its AEGIS-256 tag under the domain's key with the name as nonce, its raw bytes' CRC) and its name is
+   the keyed BLAKE2b of its raw bytes (its content address): a copy never takes a record its key does not open, nor
+   one stored under another's name. Held nodes are walked too: a copy cut by a crash may hold a node and not every
+   record under it. What it holds at a time: one record, and a node's names at each level (four levels for a TiB).
+   Forced before it returns (G22: no fact cites a record not on the disk). *)
+let copy_file t root ~fetch ~key =
+  guard (fun () ->
+      let copied = ref 0 in
+      let held name = lock_ t.im (fun () -> Hashtbl.mem t.index name) in
+      let has_key d = lock_ t.im (fun () -> Hashtbl.mem t.keys d || Hashtbl.mem t.erased d) in
+      (* the domain's key (or its erasure), taken from the other copy once *)
+      let need_key d =
+        if not (has_key d) then
+          match key d with
+          | Error e -> fail e
+          | Ok e -> ( match take_keys t [ e ] with Ok () -> () | Error e -> fail e)
+      in
+      (* a record received for [name]: checked whole and by its content address, then appended *)
+      let take ~kind name (r : Bytes.t) =
+        let n = Bytes.length r in
+        if not (header_ok r 0 n && record_len r 0 = n && payload_ok r 0) then
+          failf (fun m -> Damaged m) "record %s from the other copy does not check" (short name);
+        let d = Int64.to_int (Bytes.get_int64_le r 8) in
+        need_key d;
+        let _, raw = decode t r 0 n ~kind ~name in
+        let k = read_keys t d in
+        let hkey = if kind = k_chunk then k.kname else k.knode in
+        if not (Native.equal (Native.hash ~key:hkey raw 0 (Bytes.length raw)) name) then
+          failf (fun m -> Damaged m) "record %s from the other copy: its bytes are not those its name hashes" (short name);
+        lock_ t.wm (fun () -> if not (held name) then (append t name r n; incr copied))
+      in
+      (* the records of [names] this vault lacks, asked at once and taken in their order *)
+      let ensure ~kind names =
+        match List.filter (fun n -> not (held n)) names with
+        | [] -> ()
+        | missing -> (
+          let left = ref missing in
+          match
+            fetch missing (fun r ->
+                match !left with
+                | [] -> fail (Damaged "the other copy gave more records than were asked")
+                | name :: rest -> left := rest; take ~kind name r)
+          with
+          | Error e -> fail e
+          | Ok () -> if !left <> [] then failf (fun m -> Missing m) "record %s: the other copy did not give it" (short (List.hd !left)))
+      in
+      let rec walk name level =
+        let n = node_of t name in
+        (match level with Some l when n.level <> l -> failf (fun m -> Damaged m) "node %s: a child of another level" (short name) | _ -> ());
+        let children = List.init (Array.length n.ends) (fun i -> String.sub n.names (32 * i) 32) in
+        if n.level = 0 then ensure ~kind:k_chunk children
+        else begin
+          ensure ~kind:k_node children;
+          List.iter (fun c -> walk c (Some (n.level - 1))) children
+        end
+      in
+      (* the root: its domain from its header, here or as the other copy gives it *)
+      (match lock_ t.im (fun () -> Hashtbl.find_opt t.index root) with
+       | Some l ->
+         let r = read_record t l in
+         if header_ok r 0 (Bytes.length r) then need_key (Int64.to_int (Bytes.get_int64_le r 8))
+       | None -> ensure ~kind:k_node [ root ]);
+      walk root None;
+      force t;
+      !copied)
+
 (* ---- for the measures and the tests ---- *)
 
 let records t = lock_ t.im (fun () -> Hashtbl.length t.index)

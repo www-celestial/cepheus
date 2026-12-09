@@ -80,6 +80,24 @@ val key_entries : t -> string list
 val take_keys : t -> string list -> (unit, error) result
 (** Another copy's entries: the keys this vault lacks (sealed by the same master key), the erasures. *)
 
+val entry : t -> int -> string option
+(** The entry of domain [d] for another copy's [take_keys]: its key sealed by the master key, or its erasure; None
+    for a domain this vault never had. *)
+
+val erased : t -> int list
+(** The domains erased, in order. *)
+
+val copy_file :
+  t -> string -> fetch:(string list -> (Bytes.t -> unit) -> (unit, error) result) -> key:(int -> (string, error) result) ->
+  (int, error) result
+(** [copy_file t root ~fetch ~key]: the file of [root] made whole here from another copy (a replica's pull): its tree
+    walked from the root, depth first; the records this vault lacks asked by [fetch names give] (each node's missing
+    children at once), which gives them, in the order asked, to [give]; each taken only once it checks whole as a read
+    checks it (CRCs, kind, name, the tag under its domain's key) and its name is the keyed hash of its bytes. The
+    domain's key, when this vault lacks it, is [key domain]'s entry (sealed by the same master key, or an erasure).
+    Forced before it returns: the records copied. Errors of [fetch] and [key] come back as they are; their
+    exceptions pass through. *)
+
 (** {1 Checks} *)
 
 type check = { vpacks : int; vbytes : int; vrecords : int; vdamages : string list; vnotes : string list }
