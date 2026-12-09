@@ -34,6 +34,15 @@ type t = {
       (* the follow streams of its databases, each a domain of its own, and its join *)
   mutable spoken : int;  (* the protocol's version this connection speaks: 6, or less with a server that speaks no more *)
   mutable members : address list;  (* a Raft cluster's servers, from Welcome: where to go when this one is gone *)
+  mutable addresses : address list;
+      (* where to look for the server that takes writes: the program's addresses, then those the servers name (their
+         peers, Wire.place), as etcd's client syncs its endpoints from the members *)
+  mutable seek_writes : bool;
+      (* the connection follows the server that takes writes (libpq's target_session_attrs=read-write): given several
+         addresses, or one whose server is no replica and that can reach the others (TCP, or a CA); false for one
+         address of a replica (reads there) *)
+  mutable role : int;  (* the server's, from its Welcome (Wire.r_writes when it does not say) *)
+  mutable writes_to : address option;  (* where it says writes go *)
 }
 
 (* a question with Not, Or, In, Prefix, Sort, Limit or After, on a connection to a server of protocol 1 *)
@@ -245,6 +254,9 @@ let recv c id =
     match decode kind flags body with
     | Wire.Err { code = "not_leader"; _ } -> raise (Moved (Wire.moved flags (Codec.reader body 0 (Bytes.length body))))
     | Wire.Err { code = "no_leader"; _ } -> raise (Moved None)
+    | Wire.Err { code = "read_only"; _ } when c.seek_writes ->
+      (* a replica, the connection following the server that takes writes: to its primary *)
+      raise (Moved (Wire.moved flags (Codec.reader body 0 (Bytes.length body))))
     | r -> r)
   | fs -> join (List.map (fun (k, f, b) -> decode k f b) fs)
 
@@ -263,8 +275,15 @@ let hello c =
       let r = decode kind flags body in
       (match r with
        | Wire.Welcome _ ->
+         let parse l = List.filter_map (fun a -> try Some (address_of_string a) with Config.Bad _ -> None) l in
          let l = Wire.members (Codec.reader body 0 (Bytes.length body)) in
-         if l <> [] then c.members <- List.filter_map (fun a -> try Some (address_of_string a) with Config.Bad _ -> None) l
+         if l <> [] then c.members <- parse l;
+         (match Wire.place (Codec.reader body 0 (Bytes.length body)) with
+          | Some (role, writes_to, peers) ->
+            c.role <- role;
+            c.writes_to <- (match parse [ writes_to ] with [ a ] -> Some a | _ -> None);
+            List.iter (fun a -> if not (List.mem a c.addresses) then c.addresses <- c.addresses @ [ a ]) (parse l @ parse peers)
+          | None -> c.role <- Wire.r_writes; c.writes_to <- None)
        | _ -> ());
       r
     | fs -> join (List.map (fun (k, f, b) -> decode k f b) fs)
@@ -308,15 +327,75 @@ let rec reconnect c =
   | exception Unix.Unix_error (e, _, _) -> Error (false, Unix.error_message e)
   | exception Failure m -> Error (true, m)
 
+let string_of_address = function Unix_socket p -> p | Tcp (h, p) -> Printf.sprintf "%s:%d" h p
+
+(* how long a request keeps trying to reach the server after the connection broke *)
+let retry_budget = ref 30.0
+
+let drop c =
+  (match c.fd with Some fd -> (try Unix.close fd with Unix.Unix_error _ -> ()) | None -> ());
+  c.fd <- None;
+  c.tls <- None
+
+(* Connected to a server that takes writes, as libpq does with several hosts and target_session_attrs=read-write:
+   the current address first, then where a server says writes go (its primary, its leader), then the others in their
+   order (the program's, then those the servers named). A round that finds none (a promotion or an election under
+   way) is made again after a pause (10 ms, doubling up to 1 s, 50 ms in a Raft cluster) until [deadline]; [patient]
+   false: not when no server answered at all. Error (true, why) when every server refused for good (the token,
+   another cluster); then, or past the deadline, the connection is closed: no request reaches a server that takes no
+   writes. The session stays the same: a write sent again is applied once (G14). *)
+let seek ?(patient = true) ?deadline c =
+  let deadline = match deadline with Some d -> d | None -> Unix.gettimeofday () +. !retry_budget in
+  let cap = if c.members <> [] then 0.05 else 1.0 in
+  let start = c.address in
+  let rec round pause =
+    let tried = ref [] and refused = ref 0 and answered = ref false and last = ref "no server answered" in
+    let rec go = function
+      | [] -> None
+      | a :: rest when List.mem a !tried -> go rest
+      | a :: rest -> (
+        tried := a :: !tried;
+        c.address <- a;
+        match reconnect c with
+        | Ok () when c.role = Wire.r_writes -> Some (Ok ())
+        | Ok () ->
+          answered := true;
+          last := Printf.sprintf "%s takes no writes%s" (string_of_address a)
+              (match c.writes_to with Some w -> " (they go to " ^ string_of_address w ^ ")" | None -> "");
+          go (match c.writes_to with Some w -> w :: rest | None -> rest)
+        | Error (true, m) -> incr refused; last := m; go rest
+        | Error (false, m) -> last := string_of_address a ^ ": " ^ m; go rest)
+    in
+    match go (start :: c.addresses) with
+    | Some r -> r
+    | None ->
+      if !refused = List.length !tried then (drop c; Error (true, !last))
+      else if Unix.gettimeofday () +. pause > deadline || not (patient || !answered) then (drop c; c.address <- start; Error (false, !last))
+      else (Unix.sleepf pause; round (min cap (pause *. 2.)))
+  in
+  round 0.01
+
 (* A write to a connection the server closed fails with EPIPE, never SIGPIPE: every write is a send with MSG_NOSIGNAL
-   (Fdpass.write_all), so the library leaves the process's signals alone. *)
-let connect ?(program = "ocaml") ?(session = 0) ?ca ?cluster address token =
+   (Fdpass.write_all), so the library leaves the process's signals alone.
+   [also]: more addresses of the cluster's servers (cepheus://a,b,c/db): the connection goes to the one that takes
+   writes, and follows it (a promotion, a new leader). With one address, the connection is made there, whatever its
+   server's role; it then follows the server that takes writes if this one took writes or is a Raft member and the
+   connection can reach the others (over TCP, or with a CA), and stays on a replica named alone (reads there, writes
+   refused read_only), as before. *)
+let connect ?(program = "ocaml") ?(session = 0) ?ca ?cluster ?(also = []) address token =
   let c =
     { address; token; program; fd = None; tls = None; ca; cluster; inb = Bytes.create 65536; have = 0; next_id = 1; out = Buffer.create 4096;
       body = Buffer.create 4096; session; serial = 0; waiting = Hashtbl.create 8; early = Hashtbl.create 8; welcome = None;
-      follows = []; spoken = Wire.version; members = [] }
+      follows = []; spoken = Wire.version; members = []; addresses = address :: List.filter (fun a -> a <> address) also;
+      seek_writes = also <> []; role = Wire.r_writes; writes_to = None }
   in
-  match reconnect c with Ok () -> Ok c | Error (_, m) -> Error m
+  match reconnect c with
+  | Ok () when also = [] ->
+    c.seek_writes <- c.role <> Wire.r_replica && (match address with Tcp _ -> true | Unix_socket _ -> ca <> None);
+    Ok c
+  | Ok () when c.role = Wire.r_writes -> Ok c
+  | Error (_, m) when also = [] -> Error m
+  | Ok () | Error _ -> ( match seek ~patient:false c with Ok () -> Ok c | Error (_, m) -> Error m)
 
 let close c =
   (match c.fd with
@@ -491,9 +570,6 @@ let facts_of (v : Store.view) thing =
   Store.iter_facts v thing (fun p w -> match Schema.find v.schema p with Some d -> l := (p, Store.value v d.typ w) :: !l | None -> ());
   List.rev !l
 
-(* how long a request keeps trying to reach the server after the connection broke *)
-let retry_budget = ref 30.0
-
 (* [attempt ()] again on a new connection after a broken one (the server stopped, restarted, or closed an idle
    connection), until it returns or the budget is spent; then [gave_up ()] *)
 let with_retry c attempt gave_up =
@@ -504,6 +580,17 @@ let with_retry c attempt gave_up =
   let rec go pause =
     match attempt () with
     | r -> r
+    | exception Moved where when c.seek_writes ->
+      (* to the server named (a leader, a replica's primary), or to the one that takes writes now; a pause first
+         when none is named, or this one again (an election) *)
+      if Unix.gettimeofday () > deadline then gave_up "no server took the writes within the retry budget"
+      else begin
+        let moved = match where with Some a -> (try let a' = address_of_string a in let m = a' <> c.address in c.address <- a'; m with Config.Bad _ -> false) | None -> false in
+        if not moved then Unix.sleepf pause;
+        match seek ~deadline c with
+        | Ok () -> go (if moved then pause else min cap (pause *. 2.))
+        | Error (_, m) -> gave_up m
+      end
     | exception Moved where ->
       (* a Raft cluster: to its leader (at once the first time, then after a pause: an address that sends back),
          or again here after a pause while an election runs *)
@@ -517,6 +604,11 @@ let with_retry c attempt gave_up =
           gave_up (match where with Some a -> Printf.sprintf "not_leader: the leader is at %s, which this connection cannot reach (%s)" a m | None -> m)
         | Error (false, _) -> Unix.sleepf pause; go (min cap (pause *. 2.))
       end
+    | exception Broken m when c.seek_writes -> (
+      (* the server that takes writes: this one again, or another (a promotion, a new leader) *)
+      match seek ~deadline c with
+      | Ok () -> go pause
+      | Error (_, m') -> gave_up (if m' = m then m else m ^ "; " ^ m'))
     | exception Broken m ->
       let rec again pause =
         if Unix.gettimeofday () > deadline then gave_up m

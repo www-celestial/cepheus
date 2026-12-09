@@ -41,6 +41,8 @@ type t = {
          Ok once a majority holds them *)
   files_erase : string -> int -> (unit, string * string) result;  (* a Raft cluster: an owner's files erased by every server *)
   members : string list;  (* a Raft cluster: every member's address for programs, sent after Welcome's fields *)
+  primary : unit -> string;  (* a replica: its primary's address for programs ("" if unknown) *)
+  peers : string list;  (* the cluster's other servers' addresses for programs (Wire.place) *)
   ops : string -> ((string * string) list, string * string) result option;  (* admin operations beyond status *)
   started : int;
   served : int Atomic.t;  (* requests of closed connections *)
@@ -100,13 +102,13 @@ and conn = {
 }
 
 let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight = 1024) ?(more = fun () -> [])
-    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?(raft = false) ?(members = []) ?(ops = fun _ -> None)
+    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?(raft = false) ?(members = []) ?(primary = fun () -> "") ?(peers = []) ?(ops = fun _ -> None)
     ?(files_commit = fun _ ~domain:_ ~root:_ -> Ok ()) ?(files_erase = fun _ _ -> Error ("invalid", "no Raft cluster"))
     ?(question_timeout = 0.) ?(slow_ms = 0) () =
   let by_name = Hashtbl.create 8 in
   Array.iter (fun d -> Hashtbl.replace by_name d.name d) dbs;
   { server_id; cluster_id; dbs; by_name; tokens = Atomic.make tokens; stopping = Atomic.make false; now; new_session;
-    max_inflight; more; read_only; lead; raft; files_commit; files_erase; members; ops; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
+    max_inflight; more; read_only; lead; raft; files_commit; files_erase; members; primary; peers; ops; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
     watches = Atomic.make 0; kept = Atomic.make 0; question_timeout; timed_out = Atomic.make 0; cancelled = Atomic.make 0;
     timings = Timings.create ~slow_ms (Array.map (fun d -> d.name) dbs) }
 
@@ -194,6 +196,10 @@ let moved_body b (code, message, address) = Wire.put_moved b ~code ~message ~add
 
 let not_here c ~id ~kind x = Buffer.clear c.body; moved_body c.body x; send_body c ~id ~kind ~flags:Wire.f_error c.body
 
+(* a replica's refusal of a write: why, and its primary's address for programs after the message, as not_leader *)
+let read_only c ~id ~kind =
+  not_here c ~id ~kind ("read_only", Option.value (c.srv.read_only ()) ~default:"this server takes no write", c.srv.primary ())
+
 (* the Raft gate, for a request that reads or writes *)
 let leads c ~id ~kind = match c.srv.lead () with None -> true | Some x -> not_here c ~id ~kind x; false
 
@@ -227,7 +233,7 @@ let readable c ~id ~kind i =
 let writable c ~id ~kind i =
   match db_of c ~id ~kind i with
   | None -> None
-  | Some _ when c.srv.read_only () <> None -> err c ~id ~kind "read_only" "%s" (Option.get (c.srv.read_only ())); None
+  | Some _ when c.srv.read_only () <> None -> read_only c ~id ~kind; None
   | Some d -> (
     match c.rights.(i) with
     | Some (Tokens.Write | Tokens.Kinds { add = _ :: _; _ }) -> if leads c ~id ~kind then Some d else None
@@ -1060,7 +1066,14 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
             Wire.put_reply c.body
               (Wire.Welcome { server = c.srv.server_id; cluster = c.srv.cluster_id; session = c.session; frame = Wire.max_frame;
                               inflight = c.srv.max_inflight });
-            if c.srv.members <> [] then Wire.put_members c.body c.srv.members;
+            (* its place: whether it takes writes, where they go if not, the other servers (Wire.place) *)
+            let role, writes_to =
+              match c.srv.read_only (), c.srv.lead () with
+              | Some _, _ -> Wire.r_replica, c.srv.primary ()
+              | None, Some (_, _, a) -> Wire.r_follower, a
+              | None, None -> Wire.r_writes, ""
+            in
+            Wire.put_place c.body ~members:c.srv.members ~role ~writes_to ~peers:c.srv.peers;
             send_body c ~id ~kind ~flags:0 c.body;
             Continue)
       | _ when c.token = None -> err c ~id ~kind "auth" "Hello comes first"; Close
@@ -1136,7 +1149,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           (match db_of c ~id ~kind e.db with
            | None -> ()
            | Some d when c.rights.(e.db) <> Some Tokens.Write -> err c ~id ~kind "denied" "erasing an owner's files needs a right to write all of %s" d.name
-           | Some _ when c.srv.read_only () <> None -> err c ~id ~kind "read_only" "%s" (Option.get (c.srv.read_only ()))
+           | Some _ when c.srv.read_only () <> None -> read_only c ~id ~kind
            | Some _ when e.owner <= 0 -> err c ~id ~kind "invalid" "an erasure names an owner, a thing: the database's own key (0) is never erased"
            | Some d when c.srv.raft -> (
              (* through the log: every server erases it once committed *)

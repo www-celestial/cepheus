@@ -6,8 +6,14 @@
    The transport is the OCaml client's (Client: the socket, TLS, Hello, the session and the follow stream of local
    reads). When the connection breaks, the reader connects again with the same session and sends again every request
    not answered, a write with its serial, so that it is applied once (G14); after the retry budget, each one gets
-   unreachable. Sending is Cesia's domain's but during a reconnection, which holds [wm]: a request made meanwhile waits
-   in [queued], so that no fiber ever waits for a reconnection in Cesia's domain itself.
+   unreachable. A connection that follows the server that takes writes (Client.seek_writes: given several servers,
+   cepheus://a,b,c/db, or one that takes writes or leads and that can reach the others) connects again to the one
+   that takes writes now (Client.seek: a promoted replica, a new leader); a reply that says its server takes no
+   writes (not_leader, no_leader, read_only) is not given to the fiber: the connection moves where it says (the Raft
+   paper, section 8: the client tries the leader the server names; a pause while an election runs) and every request
+   not answered goes again, as after a break. Sending is Cesia's domain's but during a reconnection, which holds
+   [wm]: a request made meanwhile waits in [queued], so that no fiber ever waits for a reconnection in Cesia's domain
+   itself.
 
    A read sent when nothing else is in flight is read by Cesia's domain itself, for a short window (three round trips
    as the connection measures them, at most 200 us, and only when they are under 100 us): the reply then needs no
@@ -244,6 +250,11 @@ type t = {
   mutable reading : bool;  (* the reader is in a read of the socket *)
   mutable caller : bool;  (* Cesia's domain reads the socket itself (the fast path): the reader waits *)
   mutable rtt : float;  (* the reads' round trip, a moving average, in seconds *)
+  mutable move : string option option;
+      (* a reply said the server takes no writes: Some (Some address), to go there; Some None, to wait here (an
+         election) *)
+  mutable moving_since : float;  (* the first such reply since the last answer (0.: none): the retry budget's start *)
+  mutable pause : float;  (* before connecting again after a move without a new address *)
 }
 
 let error code message = Wire.Err { code; message }
@@ -277,6 +288,25 @@ let fail_all ?(up = false) t code message =
   (* the watches go on from a new source, or end *)
   List.iter (fun w -> Option.iter (fun sh -> deliver sh (Live.Ended { code; message })) w.watch) ws
 
+(* a reply that moves the connection (see the top): where to; a connection that cannot follow gives it to the fiber,
+   as before *)
+let move_of t flags kind body =
+  if flags land Wire.f_error = 0 || not t.cl.Client.seek_writes then None
+  else
+    match Client.decode kind flags body with
+    | Wire.Err { code = "not_leader" | "read_only"; _ } -> Some (Wire.moved flags (Codec.reader body 0 (Bytes.length body)))
+    | Wire.Err { code = "no_leader"; _ } -> Some None
+    | _ -> None
+    | exception Client.Broken _ -> None
+
+(* the socket shut: the reader finds it broken and connects again (where [move] says) *)
+let shut t = match t.cl.Client.fd with Some fd -> (try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) | None -> ()
+
+(* under [m]: the reply of a request moves the connection; the request stays, to be sent again *)
+let moving t where =
+  t.move <- Some where;
+  if t.moving_since = 0. then t.moving_since <- Unix.gettimeofday ()
+
 let live_of = function
   | Wire.Answer a -> Live.Answer { group = a.group; rows = a.rows }
   | Wire.Change c -> Live.Change { group = c.group; added = c.added; removed = c.removed }
@@ -286,6 +316,11 @@ let dispatch t id kind flags body =
   Mutex.lock t.m;
   match Hashtbl.find_opt t.by_id id with
   | None -> Mutex.unlock t.m
+  | Some { watch = Some sh; _ } when sh.parts = None && (match move_of t flags kind body with Some _ -> true | None -> false) ->
+    (* a watch the server cannot serve here: asked again where the connection moves, from its last group *)
+    moving t (Option.get (move_of t flags kind body));
+    Mutex.unlock t.m;
+    shut t
   | Some { watch = Some sh; _ } ->
     (* a push of a watch: its frames joined, then given to the shared watch *)
     if flags land Wire.f_error <> 0 then begin
@@ -306,10 +341,17 @@ let dispatch t id kind flags body =
           Mutex.unlock t.m;
           deliver sh (live_of m)
         end)
+  | Some w when w.parts = [] && (match move_of t flags kind body with Some _ -> true | None -> false) ->
+    (* not answered: sent again where the connection moves *)
+    moving t (Option.get (move_of t flags kind body));
+    Mutex.unlock t.m;
+    shut t
   | Some w ->
     w.parts <- (kind, flags, body) :: w.parts;
     if flags land Wire.f_more <> 0 then Mutex.unlock t.m
     else begin
+      t.moving_since <- 0.;
+      t.pause <- 0.01;
       Hashtbl.remove t.by_id id;
       (match w.req with
        | Wire.Write x -> Hashtbl.remove t.unanswered x.serial
@@ -328,9 +370,26 @@ let dispatch t id kind flags body =
 let reconnect t =
   Mutex.lock t.m;
   t.up <- false;
+  let move = t.move and since = t.moving_since in
+  t.move <- None;
   Mutex.unlock t.m;
   Mutex.lock t.wm;
-  let deadline = Unix.gettimeofday () +. !Client.retry_budget in
+  let now = Unix.gettimeofday () in
+  let deadline = (if since > 0. then since else now) +. !Client.retry_budget in
+  (* a move: to the address named first (a server that names itself again, or none, means a pause) *)
+  let named =
+    match move with
+    | Some (Some a) -> (
+      match Client.address_of_string a with
+      | a' when a' <> t.cl.address -> t.cl.address <- a'; true
+      | _ -> false
+      | exception Config.Bad _ -> false)
+    | _ -> false
+  in
+  if move <> None && not named then begin
+    Unix.sleepf t.pause;
+    t.pause <- Float.min (if t.cl.members <> [] then 0.05 else 1.0) (t.pause *. 2.)
+  end;
   (* a watch again from the group of its last message *)
   let req_of w =
     match w.watch, w.req with
@@ -338,10 +397,16 @@ let reconnect t =
     | _ -> w.req
   in
   let resend ws = List.iter (fun w -> w.parts <- []; Hashtbl.replace t.by_id (Client.send t.cl (req_of w)) w) ws in
+  (* following the server that takes writes: Client.seek, from the address named; else this one again *)
+  let connect () = if t.cl.seek_writes then Client.seek ~deadline t.cl else Client.reconnect t.cl in
   let rec go pause =
     if t.closed then ()
+    else if move <> None && Unix.gettimeofday () > deadline then
+      fail_all ~up:true t "unreachable"
+        (Printf.sprintf "no server took the writes within %g s (a new leader, a promotion): a write in flight was applied once or not at all"
+           !Client.retry_budget)
     else
-      match Client.reconnect t.cl with
+      match connect () with
       | Ok () ->
         Mutex.lock t.m;
         let old = List.sort compare (Hashtbl.fold (fun id w l -> (id, w) :: l) t.by_id []) in
@@ -391,7 +456,7 @@ let start cl =
   let t =
     { cl; m = Mutex.create (); work = Condition.create (); by_id = Hashtbl.create 16; queued = []; wm = Mutex.create ();
       up = true; closed = false; reader = None; serial = cl.Client.serial; unanswered = Hashtbl.create 16; reading = false;
-      caller = false; rtt = 50e-6 }
+      caller = false; rtt = 50e-6; move = None; moving_since = 0.; pause = 0.01 }
   in
   t.reader <- Some (Pool.spawn (fun () -> read_loop t));
   t

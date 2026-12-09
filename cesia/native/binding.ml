@@ -369,10 +369,14 @@ let server_error (r : Wire.reply) what =
 
 (* ---- Connect ---- *)
 
-(* cepheus://HOST:PORT/DATABASE, or ?socket=DIR for a Unix socket in another directory than /run/cepheus *)
+(* cepheus://HOST:PORT/DATABASE, or ?socket=DIR for a Unix socket in another directory than /run/cepheus; several
+   servers of one cluster separated by commas, cepheus://HOST1:PORT1,HOST2:PORT2/DATABASE, as libpq's multi-host
+   strings: the connection goes to the one that takes writes and follows it (Client.seek) *)
 let parse_url ctx url =
   let name = "cepheus.Connect" in
-  let bad why = C.panic ctx (Printf.sprintf "%s: %S is not a database's address (%s): cepheus://host:port/database" name url why) in
+  let bad why =
+    C.panic ctx (Printf.sprintf "%s: %S is not a database's address (%s): cepheus://host:port/database, or cepheus://host1:port1,host2:port2/database" name url why)
+  in
   let pre = "cepheus://" in
   let lp = String.length pre in
   if String.length url <= lp || String.sub url 0 lp <> pre then bad "it starts with cepheus://";
@@ -384,18 +388,20 @@ let parse_url ctx url =
     match String.index_opt rest '/' with Some i -> String.sub rest 0 i, String.sub rest (i + 1) (String.length rest - i - 1) | None -> bad "a database is named after /"
   in
   if not (Config.valid_name db) then bad "a database's name is small letters, digits, _ and -";
-  let host, port =
+  let one hostport =
     match Config.host_port "the address" (if String.contains hostport ':' && not (String.ends_with ~suffix:"]" hostport) then hostport else hostport ^ ":7400") with
     | hp -> hp
     | exception Config.Bad _ -> bad "host:port"
   in
+  let hosts = List.map one (String.split_on_char ',' hostport) in
+  if List.length hosts > 16 then bad "16 servers at most";
   let socket =
     match query with
     | None -> None
     | Some q when String.length q > 7 && String.sub q 0 7 = "socket=" -> Some (String.sub q 7 (String.length q - 7))
     | Some _ -> bad "the only parameter is socket=DIR"
   in
-  host, port, db, socket
+  hosts, db, socket
 
 (* is this host one of this machine's addresses? a UDP socket binds only to a local one *)
 let is_local host =
@@ -442,14 +448,18 @@ let connect ctx a =
   let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
   let token = Option.value (opt_text ctx name a.(2)) ~default:"" in
   let ca = opt_text ctx name a.(3) in
-  let host, port, dbname, socket = parse_url ctx url in
-  let sock dir = Filename.concat dir (Config.socket_name port) in
-  let address =
+  let hosts, dbname, socket = parse_url ctx url in
+  let sock dir port = Filename.concat dir (Config.socket_name port) in
+  (* each server through its Unix socket when it is on this machine (socket=DIR: there), else TLS *)
+  let address (host, port) =
     match socket with
-    | Some dir -> Client.Unix_socket (sock dir)
-    | None when Sys.file_exists (sock "/run/cepheus") && is_local host -> Client.Unix_socket (sock "/run/cepheus")
-    | None -> Client.Tcp (host, port)
+    | Some dir when List.length hosts = 1 || is_local host -> Client.Unix_socket (sock dir port)
+    | None when Sys.file_exists (sock "/run/cepheus" port) && is_local host -> Client.Unix_socket (sock "/run/cepheus" port)
+    | _ -> Client.Tcp (host, port)
   in
+  let addresses = List.map address hosts in
+  let address = List.hd addresses in
+  let tcp = List.find_map (function Client.Tcp (h, _) -> Some h | Client.Unix_socket _ -> None) addresses in
   Option.iter (C.need_read ctx) ca;
   let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
   let withins = List.concat_map withins_of (Array.to_list ks) in
@@ -459,15 +469,15 @@ let connect ctx a =
      for the handshake's time) *)
   let made () =
     let cl =
-      match address, ca with
-      | Client.Tcp _, None -> refuse "invalid" "%s is reached over the network: give the cluster's certificate authority, ca = \"/etc/cepheus/ca.pem\"" host
+      match tcp, ca with
+      | Some host, None -> refuse "invalid" "%s is reached over the network: give the cluster's certificate authority, ca = \"/etc/cepheus/ca.pem\"" host
       | _ -> (
-        match Client.connect ~program:"cesia" ?ca address token with
+        match Client.connect ~program:"cesia" ?ca ~also:(List.tl addresses) address token with
         | Ok cl -> cl
         | Error m -> (
           match split_reason m with
           | "unreachable", m ->
-            let where = match address with Client.Unix_socket p -> p | Client.Tcp (h, p) -> Printf.sprintf "%s:%d" h p in
+            let where = String.concat ", " (List.map Client.string_of_address addresses) in
             refuse "unreachable" "no Cepheus server answers at %s: %s" where m
           | code, m -> refuse code "%s" m))
     in

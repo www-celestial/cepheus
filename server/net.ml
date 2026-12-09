@@ -805,7 +805,9 @@ let serve (cfg : Config.t) =
           Core.create ~server_id:sid ~cluster_id:cfg.id ~dbs:(Array.map (fun d -> d.core) dbs) ~tokens ~now:Disk.real.now
             ~new_session:(fun () -> 1 + (Int64.to_int (String.get_int64_le (Tokens.random 8) 0) land 0x3FFF_FFFF_FFFF_FFFF))
             ~more:(fun () -> (if raft then raft_status () else Wal.status wal @ Replica.server_lines rep) @ Space.server_lines cfg.data)
-            ~read_only:(fun () -> Replica.read_only rep) ?lead:(Option.map Cluster.lead cluster) ~raft
+            ~read_only:(fun () -> Replica.read_only rep) ~primary:(fun () -> Replica.primary_address rep)
+            ~peers:(List.filter_map (fun (p : Config.peer) -> if p.pname = cfg.me then None else Some (Config.client_address cfg p)) cfg.peers)
+            ?lead:(Option.map Cluster.lead cluster) ~raft
             ?files_commit:(Option.map Cluster.files_commit cluster) ?files_erase:(Option.map Cluster.files_erase cluster)
             ~members:(if raft then List.map (Config.client_address cfg) cfg.peers else []) ~ops
             ~question_timeout:(float_of_int cfg.question_timeout) ~slow_ms:cfg.slow_ms ()

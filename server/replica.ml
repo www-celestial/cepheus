@@ -371,12 +371,18 @@ let is_replica t = match t.role with Replica_of _ -> true | _ -> false
 
 let peer_of (cfg : Config.t) name = List.find_opt (fun (p : Config.peer) -> p.pname = name) cfg.peers
 
+(* where programs reach the primary this server follows ("" when it is no replica) *)
+let primary_address t =
+  match t.role with
+  | Replica_of p -> ( match peer_of t.cfg p with Some x -> Config.client_address t.cfg x | None -> "")
+  | _ -> ""
+
 (* why a write is refused here: Some while the server is a replica *)
 let read_only t =
   match t.role with
   | Replica_of p ->
     Some (Printf.sprintf "this server is a replica of %s (%s): write to the primary" p
-            (match peer_of t.cfg p with Some x -> x.address | None -> "?"))
+            (match primary_address t with "" -> "?" | a -> a))
   | _ -> None
 
 (* The session table follows the groups a replica holds (G14 across a promotion: a write sent again to the promoted
