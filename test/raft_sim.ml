@@ -257,7 +257,8 @@ let rec run ?(msg = ([||], [||])) w s =
       | Unlead ->
         tr w "server %d unleads (term %d commit %d, %d waiting)" s.id c.term c.commit (List.length s.waiting);
         resolve w s c max_int
-      | Fetch k -> fetch w s k)
+      | Fetch k -> fetch w s k
+      | Read_ready _ | Read_failed _ -> ()  (* the simulation reads nothing by index *))
     (Raft.drain c)
 
 (* a copy of [k]'s state machine at its applied index, pinned there for a while *)
@@ -357,7 +358,7 @@ let start w s =
     let vote = match int_of_string_opt r.st.vote with Some k -> k | None -> -1 in
     let c =
       Raft.make ~me:s.id ~n:w.n ~election_ms:election ~heartbeat_ms:heartbeat ~floor_ms:w.floor_ms ~rng:(Rng.split w.r) ~now:(clock w s)
-        ~term:r.st.term ~vote ~repair:r.st.repair ~fresh:r.fresh ~start:r.start ~prev_term:r.prev_term ~terms:r.terms ~sizes:r.sizes ~commit:r.commit
+        ~term:r.st.term ~vote ~repair:r.st.repair ~fresh:r.fresh ~start:r.start ~prev_term:r.prev_term ~terms:r.terms ~sizes:r.sizes ~commit:r.commit ()
     in
     s.core <- Some c;
     s.rlog <- Some l;

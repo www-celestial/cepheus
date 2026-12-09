@@ -5,6 +5,7 @@
      Copy (empty)
        <- Begin   index X | its term T | bytes | databases      X: the source's applied index when it began
        <- Catalog its DATA/databases.toml, when it has one (the databases added and dropped while the cluster ran)
+       <- Members the cluster's configuration at X (peer protocol 7: its members, server/cluster.ml)
        <- File    database | path | size, then Bytes frames (1 MiB each) holding exactly [size] bytes
        <- ...
        <- End
@@ -40,6 +41,7 @@ let t_file = 2
 let t_bytes = 3
 let t_end = 4
 let t_catalog = 5
+let t_members = 6
 
 (* the free space a copy leaves at least, beyond its own bytes *)
 let margin = 64 lsl 20
@@ -63,7 +65,7 @@ let frame send tag f =
 (* The databases [dbs] (name, folder) sent, with the catalog [catalog] (the file DATA/databases.toml, when there is
    one: a follower that predates it never gets one from a cluster that never added or dropped a database): [start ()]
    gives X and its term, pinned; [renew ()] pins X again; [error code m] refuses the copy *)
-let serve ?catalog ~dbs ~start ~renew ~send ~error () =
+let serve ?catalog ?members ~dbs ~start ~renew ~send ~error () =
   let x, term = start () in
   let cat = match catalog with Some p when Sys.file_exists p -> Some (In_channel.with_open_bin p In_channel.input_all) | _ -> None in
   match List.map (fun (name, dir) -> name, Ops.plan_database ~sessions:true dir) dbs with
@@ -75,6 +77,8 @@ let serve ?catalog ~dbs ~start ~renew ~send ~error () =
         let total = List.fold_left (fun a (_, p) -> List.fold_left (fun a (i : Ops.item) -> a + i.size) a p) 0 plans in
         frame send t_begin (fun b -> Codec.put_varint b x; Codec.put_varint b term; Codec.put_varint b total; Codec.put_varint b (List.length dbs));
         Option.iter (fun c -> frame send t_catalog (fun b -> Codec.put_string b c)) cat;
+        (* the members at X (a file DATA/raft/members of the follower's, written at its install) *)
+        Option.iter (fun f -> frame send t_members (fun b -> Codec.put_string b (Bytes.to_string (f x)))) members;
         let buf = Bytes.create piece in
         let last = ref (Unix.gettimeofday ()) in
         List.iter
@@ -171,10 +175,23 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
         | Ok cat -> Some (text, cat), next_copy next)
       | f -> None, f
     in
+    (* the configuration at X: the file DATA/raft/members as it is, checked by its CRC at the install *)
+    let members, first =
+      match first with
+      | tag, r when tag = t_members -> Some (Codec.get_string r), next_copy next
+      | f -> None, f
+    in
     let databases =
       match catalog with
       | None -> Config.disk_databases cfg
       | Some (_, cat) -> ( match Config.with_catalog cfg cat with Ok c -> Config.disk_databases c | Error m -> refuse "%s" m)
+    in
+    (* a database's id: the one the source's catalog gives it (added while the cluster ran, or a single server's grown
+       into a cluster), else the cluster's for its name *)
+    let id_of name =
+      match catalog with
+      | Some (_, cat) -> ( match Catalog.find cat name with Some e when e.Catalog.id <> "" -> e.id | _ -> id_of name)
+      | None -> id_of name
     in
     if n <> List.length databases then refuse "a copy of %d databases, where this server has %d" n (List.length databases);
     (* the bytes free for this server's user on the file system of its Raft folder (statvfs, server/space.ml) *)
@@ -245,6 +262,7 @@ let fetch (cfg : Config.t) ~source ~id_of ~published ~decide ~send ~next =
         Ops.mark_closed dir)
       databases;
     Option.iter (fun (text, _) -> Catalog.write_file (partial // "databases.toml") text) catalog;
+    Option.iter (fun m -> Replica.write_private (partial // "members") m) members;
     Ops.sync_dir partial;
     x, term
   with
@@ -286,6 +304,11 @@ let at_start (cfg : Config.t) =
         if Sys.file_exists (dir // "databases.toml") then begin
           Unix.rename (dir // "databases.toml") (Catalog.path cfg.data);
           Ops.sync_dir cfg.data
+        end;
+        (* the cluster's members at X: those of the source's log up to X, which this log no longer holds *)
+        if Sys.file_exists (dir // "members") then begin
+          Unix.rename (dir // "members") (raft // "members");
+          Ops.sync_dir raft
         end;
         Array.iter
           (fun name ->

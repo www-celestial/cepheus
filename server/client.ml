@@ -43,7 +43,15 @@ type t = {
          address of a replica (reads there) *)
   mutable role : int;  (* the server's, from its Welcome (Wire.r_writes when it does not say) *)
   mutable writes_to : address option;  (* where it says writes go *)
+  mutable follower : bool;
+      (* its reads at any member of a Raft cluster (connect ~read:Follower; Wire's Reads, sent after each Welcome of
+         a server of protocol 14) *)
 }
+
+(* where a connection's reads are served in a Raft cluster: at the leader (under its lease), or at any member, each
+   read waiting there for an index the leader confirms (ReadIndex, Ongaro's thesis 6.4): it sees every write
+   committed before it began *)
+type read = Leader | Follower
 
 (* a question with Not, Or, In, Prefix, Sort, Limit or After, on a connection to a server of protocol 1 *)
 let older = "this server speaks protocol 1: Not, Or, In, Prefix, Sort, Limit and After need a server of protocol 2"
@@ -311,7 +319,17 @@ let hello c =
   | Wire.Err e -> Error (List.mem e.code [ "auth"; "version"; "denied" ], e.code ^ ": " ^ e.message)
   | _ -> Error (true, "an unexpected reply to Hello")
 
-let rec reconnect c =
+(* a connection whose reads go to any member says so after its Welcome (a server of protocol 13 or older serves its
+   reads at the leader, as before) *)
+let rec reads c =
+  if c.follower && c.spoken >= 14 then
+    match call c (Wire.Reads true) with
+    | Wire.Status _ -> Ok ()
+    | Wire.Err e -> Error (false, e.code ^ ": " ^ e.message)
+    | _ -> Error (false, "an unexpected reply to Reads")
+  else Ok ()
+
+and reconnect c =
   (match c.fd with Some fd -> (try Unix.close fd with Unix.Unix_error _ -> ()) | None -> ());
   c.fd <- None;
   c.tls <- None;
@@ -329,7 +347,11 @@ let rec reconnect c =
         | Error m -> Error (true, m)
         | Ok ctx -> ( match Tls.handshake ctx fd ~server:false ~host with Ok t -> c.tls <- Some t; Ok () | Error m -> Error (false, m)))
     in
-    let ready = match secured with Error e -> Error e | Ok () -> ( try hello c with Broken m -> Error (false, m)) in
+    let ready =
+      match secured with
+      | Error e -> Error e
+      | Ok () -> ( try match hello c with Ok () -> reads c | e -> e with Broken m | Moved (Some m) -> Error (false, m) | Moved None -> Error (false, "no leader"))
+    in
     match ready with
     | Ok () -> set_timeouts fd 0.; Ok ()
     | Error (false, "retry") -> (try Unix.close fd with Unix.Unix_error _ -> ()); c.fd <- None; c.tls <- None; reconnect c
@@ -394,13 +416,32 @@ let seek ?(patient = true) ?deadline c =
    server's role; it then follows the server that takes writes if this one took writes or is a Raft member and the
    connection can reach the others (over TCP, or with a CA), and stays on a replica named alone (reads there, writes
    refused read_only), as before. *)
-let connect ?(program = "ocaml") ?(session = 0) ?ca ?cluster ?(also = []) address token =
+let connect ?(program = "ocaml") ?(session = 0) ?ca ?cluster ?(also = []) ?(read = Leader) address token =
   let c =
     { address; token; program; fd = None; tls = None; ca; cluster; inb = Bytes.create 65536; have = 0; next_id = 1; out = Buffer.create 4096;
       body = Buffer.create 4096; session; serial = 0; waiting = Hashtbl.create 8; early = Hashtbl.create 8; welcome = None;
       follows = []; spoken = Wire.version; members = []; addresses = address :: List.filter (fun a -> a <> address) also;
-      seek_writes = also <> []; role = Wire.r_writes; writes_to = None }
+      seek_writes = also <> []; role = Wire.r_writes; writes_to = None; follower = read = Follower }
   in
+  if c.follower then begin
+    (* [read] Follower: the first address that answers, whatever its role (a follower serves the reads; a write is
+       sent on to the leader, and the connection stays there) *)
+    let rec first last = function
+      | [] -> Error last
+      | a :: rest -> (
+        c.address <- a;
+        match reconnect c with
+        | Ok () -> Ok ()
+        | Error (true, m) -> Error m
+        | Error (false, m) -> first (string_of_address a ^ ": " ^ m) rest)
+    in
+    match first "no address" c.addresses with
+    | Ok () ->
+      c.seek_writes <- c.role <> Wire.r_replica && (match c.address with Tcp _ -> true | Unix_socket _ -> ca <> None);
+      Ok c
+    | Error m -> Error m
+  end
+  else
   match reconnect c with
   | Ok () when also = [] ->
     c.seek_writes <- c.role <> Wire.r_replica && (match address with Tcp _ -> true | Unix_socket _ -> ca <> None);
@@ -833,6 +874,23 @@ let drop_database ?(force = false) c name = admin_leader c ("db drop " ^ name ^ 
 
 (* the databases the server holds now: ("db.NAME", "disk|memory, index I, group G, open on N connections") *)
 let databases c = admin c "db list"
+
+(* ---- a Raft cluster's members (an admin token) ---- *)
+
+(* the server at [address] (host:port of its peer port), made ready by cepheus cluster join, joins as a learner and
+   becomes a voter by itself once it caught up with the log: Ok once the change is committed (the leader does it: a
+   member sends the program on) *)
+let cluster_add c address = admin_leader c ("cluster add " ^ address)
+
+(* member [name] leaves (the leader too: it hands its leadership over); Ok once the change is committed *)
+let cluster_remove c name = admin_leader c ("cluster remove " ^ name)
+
+(* the members as the server connected to sees them: ("member.NAME", "voter|learner, ..."), the leader, the change
+   under way *)
+let cluster_status c = admin c "cluster status"
+
+(* a single server grown into a Raft cluster of one: it stops cleanly and starts again as its leader *)
+let cluster_init c = admin c "cluster init"
 
 (* the kind a property of the database links to, from the facts of the property thing (a Get) *)
 let link_of c db p =

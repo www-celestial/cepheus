@@ -43,13 +43,18 @@ type t = {
       (* a Raft cluster: None while this server leads (ready, under its lease); else the code (not_leader, no_leader),
          why, and the leader's address for programs ("" if none): neither reads nor writes are served *)
   raft : bool;  (* a member of a Raft cluster: no local reads *)
+  reads : follower:bool -> (string * string * string) option;
+      (* a Raft cluster: the gate of a read, as [lead]; [follower]: the connection asked for its reads at any member
+         (Reads), served here once this server applied an index the leader confirmed (Cluster.read_gate) *)
   files_commit : string -> domain:int -> root:string -> (unit, string * string) result;
       (* a Raft cluster: the records of a file (and its domain's key) through the log, before its facts are written:
          Ok once a majority holds them *)
   files_erase : string -> int -> (unit, string * string) result;  (* a Raft cluster: an owner's files erased by every server *)
-  members : string list;  (* a Raft cluster: every member's address for programs, sent after Welcome's fields *)
+  members : unit -> string list;
+      (* a Raft cluster: every member's address for programs, sent after Welcome's fields (its members change while it
+         runs: cepheus cluster add, remove) *)
   primary : unit -> string;  (* a replica: its primary's address for programs ("" if unknown) *)
-  peers : string list;  (* the cluster's other servers' addresses for programs (Wire.place) *)
+  peers : unit -> string list;  (* the cluster's other servers' addresses for programs (Wire.place) *)
   ops : conn -> string -> ((string * string) list, string * string) result option;
       (* admin operations beyond status, asked by the connection given *)
   memory_gate : db -> (string * string * string) option;
@@ -112,16 +117,17 @@ and conn = {
          again when either changed; [||]: none yet *)
   mutable qdb : int;
   mutable qdom : int;
+  mutable follower : bool;  (* Reads true (wire version 14): its reads at any member of a Raft cluster *)
 }
 
 let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight = 1024) ?(more = fun () -> [])
-    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?(raft = false) ?(members = []) ?(primary = fun () -> "") ?(peers = []) ?(ops = fun _ _ -> None) ?(memory_gate = fun _ -> None) ?(sweep = fun _ -> ())
+    ?(read_only = fun () -> None) ?(lead = fun () -> None) ?reads ?(raft = false) ?(members = fun () -> []) ?(primary = fun () -> "") ?(peers = fun () -> []) ?(ops = fun _ _ -> None) ?(memory_gate = fun _ -> None) ?(sweep = fun _ -> ())
     ?(files_commit = fun _ ~domain:_ ~root:_ -> Ok ()) ?(files_erase = fun _ _ -> Error ("invalid", "no Raft cluster"))
     ?(question_timeout = 0.) ?(slow_ms = 0) () =
   let by_name = Hashtbl.create 8 in
   Array.iter (fun d -> Hashtbl.replace by_name d.name d) dbs;
   { server_id; cluster_id; reg = Atomic.make { arr = Array.map Option.some dbs; by_name }; tokens = Atomic.make tokens; stopping = Atomic.make false; now; new_session;
-    max_inflight; more; read_only; lead; raft; files_commit; files_erase; members; primary; peers; ops; memory_gate; sweep; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
+    max_inflight; more; read_only; lead; reads = (match reads with Some f -> f | None -> fun ~follower:_ -> lead ()); raft; files_commit; files_erase; members; primary; peers; ops; memory_gate; sweep; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
     watches = Atomic.make 0; kept = Atomic.make 0; question_timeout; timed_out = Atomic.make 0; cancelled = Atomic.make 0;
     timings = Timings.create ~slow_ms (Array.map (fun d -> d.name) dbs) }
 
@@ -134,7 +140,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
           inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
           closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; t0 = 0;
-          qring = [||]; qdb = -1; qdom = -1 }
+          qring = [||]; qdb = -1; qdom = -1; follower = false }
       in
       Hashtbl.replace srv.conns cid c;
       c)
@@ -245,8 +251,11 @@ let leads c ~id ~kind = match c.srv.lead () with None -> true | Some x -> not_he
 (* the gates of a request on database [d]: Raft's, then a memory database's (Net: a replica sends its programs to
    the primary, which holds it; a Raft cluster's leader holds it, emptied when a new term begins), then its things
    past their time of expiry gone ([d.due]) *)
-let here c ~id ~kind d =
-  leads c ~id ~kind
+let here ?(read = false) c ~id ~kind d =
+  (if read then (
+     (* a memory database is the leader's alone: its reads go there *)
+     match c.srv.reads ~follower:(c.follower && not d.memory) with None -> true | Some x -> not_here c ~id ~kind x; false)
+   else leads c ~id ~kind)
   && ((not d.memory)
       ||
       match c.srv.memory_gate d with
@@ -295,7 +304,7 @@ let readable c ~id ~kind i =
   match db_of c ~id ~kind i with
   | None -> None
   | Some d when c.rights.(i) = None -> err c ~id ~kind "denied" "this token may not read %s" d.name; None
-  | Some d -> if here c ~id ~kind d then Some d else None
+  | Some d -> if here ~read:true c ~id ~kind d then Some d else None
 
 let writable c ~id ~kind i =
   match db_of c ~id ~kind i with
@@ -1142,7 +1151,8 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
   | req -> (
     if Atomic.get c.srv.stopping then begin
       (* a Raft cluster's member that stops sends its programs to the leader (it handed its leadership over first) *)
-      (match if c.srv.raft then c.srv.lead () else None with
+      (* a single server that grows into a Raft cluster (its [lead] says so) sends them back too *)
+      (match c.srv.lead () with
        | Some x -> not_here c ~id ~kind x
        | None when c.srv.raft -> not_here c ~id ~kind ("no_leader", "this server is stopping: try again", "")
        | None -> err c ~id ~kind "stopping" "the server is stopping");
@@ -1181,7 +1191,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
               | None, Some (_, _, a) -> Wire.r_follower, a
               | None, None -> Wire.r_writes, ""
             in
-            Wire.put_place c.body ~members:c.srv.members ~role ~writes_to ~peers:c.srv.peers;
+            Wire.put_place c.body ~members:(c.srv.members ()) ~role ~writes_to ~peers:(c.srv.peers ());
             send_body c ~id ~kind ~flags:0 c.body;
             Continue)
       | _ when c.token = None -> err c ~id ~kind "auth" "Hello comes first"; Close
@@ -1191,6 +1201,12 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
         | None, _ -> err c ~id ~kind "auth" "the token was removed"; Close
         | _, Wire.Hello _ -> Continue (* answered above *)
         | _, Wire.Ping s -> reply c ~id ~kind (Wire.Pong s); Continue
+        | _, Wire.Reads f ->
+          (* version 14: a Raft cluster's member serves this connection's reads (ReadIndex); elsewhere nothing
+             changes (a single server reads at itself, a replica's reads are its own) *)
+          c.follower <- f && c.srv.raft;
+          reply c ~id ~kind (Wire.Status [ "reads", (if c.follower then "follower" else "leader") ]);
+          Continue
         | Some tok, Wire.Admin what ->
           if not tok.admin then err c ~id ~kind "denied" "this token is not an admin token"
           else if what = "status" then reply c ~id ~kind (Wire.Status (status c))
@@ -1211,7 +1227,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
              ignore (leads c ~id ~kind)
            | None -> err c ~id ~kind "unknown_database" "no database %S on this server" name
            | Some d when c.rights.(d.index) = None -> err c ~id ~kind "denied" "this token may not read %s" name
-           | Some d when not (here c ~id ~kind d) -> ()
+           | Some d when not (here ~read:true c ~id ~kind d) -> ()
            | Some d ->
              if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened;
              let v = d.view () in

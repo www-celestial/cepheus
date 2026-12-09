@@ -1143,12 +1143,12 @@ let serve (cfg : Config.t) =
     | Error m -> Unix.close lockfd; Error m
     | Ok role when raft && role <> Replica.Primary ->
       Unix.close lockfd;
-      Error (Printf.sprintf "%s: a cluster of %d peers elects its leader (Raft); a replica's role file has no place in it" (Replica.role_path cfg.data) (List.length cfg.peers))
+      Error (Printf.sprintf "%s: a Raft cluster elects its leader; a replica's role file has no place in it" (Replica.role_path cfg.data))
     | Ok role ->
     let primary = match role with Replica.Replica_of p -> Replica.peer_of cfg p | _ -> None in
     (* a primary of a cluster of several peers asks the others, while its databases open, whether one was promoted
        after it (an old primary started again after a failover must not take writes) *)
-    let several = List.length cfg.peers > 1 in
+    let several = List.length cfg.peers > 1 || raft in
     let checked = ref (Ok ()) in
     let checker =
       if several && primary = None && not raft then
@@ -1226,6 +1226,8 @@ let serve (cfg : Config.t) =
             let c = Cluster.create ~retired:cat.retired cfg o (List.filter_map (fun d -> if d.core.memory then None else Some (cluster_db d)) (Array.to_list dbs)) in
             rep.on_raft <- Some (Cluster.serve_stream c);
             rep.on_copy <- Some (Cluster.serve_copy c);
+            (* the peer port takes the members of the cluster (they change while it runs) *)
+            rep.is_peer <- Cluster.known c;
             Some c
           | _ -> None
         in
@@ -1252,6 +1254,40 @@ let serve (cfg : Config.t) =
         in
         (* the databases added and dropped while the server runs (cepheus db add, db drop): set once the core is made *)
         let changes = ref (fun (_ : Core.conn) (_ : string list) -> None) in
+        (* cepheus cluster init: this single server grows into a Raft cluster of one, at its restart (Cluster.grow) *)
+        let grow () =
+          match cfg.tls, Replica.peer_of cfg cfg.me with
+          | _ when raft -> Error ("invalid", "this server is a member of a Raft cluster already (cepheus cluster status)")
+          | _ when Replica.is_replica rep || List.length cfg.peers > 1 ->
+            Error ("invalid", Printf.sprintf "this server is a primary or a replica (%s names %d peers): a Raft cluster is grown from a single server" cfg.file (List.length cfg.peers))
+          | None, _ -> Error ("invalid", Printf.sprintf "a Raft cluster's servers reach one another over mutual TLS: %s needs [tls] (cepheus cluster cert)" cfg.file)
+          | _, None -> Error ("invalid", Printf.sprintf "[cluster] me names no [[peer]] in %s" cfg.file)
+          | Some _, Some me -> (
+            (* its peer port must be free: the server would not start again on it *)
+            match Config.host_port "[[peer]] address" me.address with
+            | exception Config.Bad m -> Error ("invalid", m)
+            | h, p -> (
+              match tcp_listener h p with
+              | exception Unix.Unix_error (e, _, _) -> Error ("invalid", Printf.sprintf "the peer address %s: %s (another program holds it?)" me.address (Unix.error_message e))
+              | s ->
+                Unix.close s;
+                if Atomic.compare_and_set Cluster.grow_asked false true then begin
+                  Atomic.set Cluster.restart true;
+                  log "cepheus cluster init: this server stops, and starts again as a Raft cluster of one (%s, peer port %s)" cfg.me me.address;
+                  ignore (Thread.create (fun () -> Thread.delay 0.2; Unix.kill (Unix.getpid ()) Sys.sigterm) ())
+                end;
+                Ok [ "cluster.id", cfg.id; "cluster.me", cfg.me; "cluster.peer", me.address; "cluster.client", Config.client_address cfg me;
+                     "restart", "the server stops cleanly and starts again as the leader of a Raft cluster of one; then cepheus cluster add" ]))
+        in
+        let cluster_op c what =
+          match what, cluster with
+          | [ "init" ], _ -> Some (grow ())
+          | _, None -> Some (Error ("invalid", "this server is no member of a Raft cluster (cepheus cluster init grows a single server into one)"))
+          | [ "status" ], Some cl -> Some (Ok (Cluster.members_lines cl))
+          | [ "add"; address ], Some cl -> Some (Cluster.add_member cl address)
+          | [ "remove"; name ], Some cl -> Some (Cluster.remove_member cl name)
+          | _ -> ignore c; None
+        in
         let ops c what =
           match what with
           | ("promote" | "promote --force") when raft ->
@@ -1261,6 +1297,7 @@ let serve (cfg : Config.t) =
           | _ -> (
             match List.filter (( <> ) "") (String.split_on_char ' ' what) with
             | "db" :: rest -> !changes c rest
+            | "cluster" :: rest -> cluster_op c rest
             | _ -> None)
         in
         (* a memory database: served by a replica's primary; by a Raft cluster's leader, emptied when a new term
@@ -1288,10 +1325,19 @@ let serve (cfg : Config.t) =
             ~new_session:(fun () -> 1 + (Int64.to_int (String.get_int64_le (Tokens.random 8) 0) land 0x3FFF_FFFF_FFFF_FFFF))
             ~more:(fun () -> (if raft then raft_status () else Wal.status wal @ Replica.server_lines rep) @ Space.server_lines cfg.data)
             ~read_only:(fun () -> Replica.read_only rep) ~primary:(fun () -> Replica.primary_address rep)
-            ~peers:(List.filter_map (fun (p : Config.peer) -> if p.pname = cfg.me then None else Some (Config.client_address cfg p)) cfg.peers)
-            ?lead:(Option.map Cluster.lead cluster) ~raft
+            ~peers:(match cluster with
+                    | Some c -> fun () -> Cluster.member_addresses c ~others:true
+                    | None -> let l = List.filter_map (fun (p : Config.peer) -> if p.pname = cfg.me then None else Some (Config.client_address cfg p)) cfg.peers in fun () -> l)
+            ~lead:(match cluster with
+                   | Some c -> Cluster.lead c
+                   | None ->
+                     (* cepheus cluster init: from the request to the restart, the programs try again (no_leader) and
+                        find the cluster's leader, this server started again *)
+                     fun () -> if Atomic.get Cluster.grow_asked then Some ("no_leader", "this server grows into a Raft cluster (cepheus cluster init): try again", "") else None)
+            ~raft
+            ?reads:(Option.map (fun c ~follower -> Cluster.read_gate c ~follower) cluster)
             ?files_commit:(Option.map Cluster.files_commit cluster) ?files_erase:(Option.map Cluster.files_erase cluster)
-            ~members:(if raft then List.map (Config.client_address cfg) cfg.peers else []) ~ops ~memory_gate
+            ~members:(match cluster with Some c -> fun () -> Cluster.member_addresses c ~others:false | None -> fun () -> []) ~ops ~memory_gate
             ~sweep:(fun cd -> match (Atomic.get reg).(cd.index) with Some d -> sweep_memory d | None -> ())
             ~question_timeout:(float_of_int cfg.question_timeout) ~slow_ms:cfg.slow_ms ()
         in
@@ -1515,8 +1561,7 @@ let serve (cfg : Config.t) =
           Replica.start_followers rep;
           Option.iter
             (fun c ->
-              log "a member of a Raft cluster of %d (%s): an election within %d ms" (List.length cfg.peers)
-                (String.concat ", " (List.map (fun (p : Config.peer) -> p.pname) cfg.peers)) (2 * !Cluster.election_ms);
+              log "a member of a Raft cluster (%s): an election within %d ms" (Cluster.describe c) (2 * !Cluster.election_ms);
               Cluster.start c)
             cluster;
           notify "READY=1";
@@ -1565,6 +1610,14 @@ let serve (cfg : Config.t) =
               Hashtbl.iter (fun fd () -> try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()) socks.open_);
           Array.iter (fun io -> Mutex.protect io.m (fun () -> io.stop <- true; Condition.signal io.cv)) ios;
           Array.iter Domain.join doms;
+          (* cepheus cluster init: the server stopped cleanly; it grows into a Raft cluster of one, under its lock *)
+          let grown =
+            if Atomic.get Cluster.grow_asked && Atomic.get failed = None then
+              match Cluster.grow cfg (List.map (fun d -> d.core.name, d.core.memory, d.live.e.id) dbs) with
+              | Ok () -> log "this server is now a Raft cluster of one: it starts again"; Ok ()
+              | Error m -> Atomic.set Cluster.restart false; Error ("cepheus cluster init: " ^ m ^ " (the server stays a single server)")
+            else Ok ()
+          in
           Unix.close lockfd;
           log "stopped";
-          match Atomic.get failed with Some m -> Error m | None -> Ok ()))))
+          match Atomic.get failed, grown with Some m, _ -> Error m | None, Error m -> Error m | None, Ok () -> Ok ()))))

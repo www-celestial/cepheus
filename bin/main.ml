@@ -15,6 +15,16 @@
                                                   hosts H (default 127.0.0.1 and localhost), DIR/cluster.toml
      cepheus cluster cert NAME --dir DIR [--host H]...
                                                   a certificate of the cluster's CA for NAME and its hosts
+     cepheus cluster init --config FILE           the running single server grows into a Raft cluster of one (it
+                                                  stops cleanly and starts again as its leader; an admin token in
+                                                  CEPHEUS_TOKEN)
+     cepheus cluster join --config FILE           this server (stopped, no database yet) waits to join a Raft cluster
+                                                  at its next start (cepheus cluster add on the leader)
+     cepheus cluster add HOST:PORT [--wait S] --config FILE
+                                                  the server at that peer address joins as a learner, then a voter
+                                                  once it caught up (waits for it, S seconds at most, 0: not)
+     cepheus cluster remove NAME --config FILE    member NAME leaves the cluster (the leader too)
+     cepheus cluster status --config FILE         the members, their roles and addresses, the change under way
      cepheus replicate PEER --config FILE         this server (stopped) becomes a replica of PEER at its next start
      cepheus promote [--force] --config FILE      the running replica becomes a primary (an admin token in
                                                   CEPHEUS_TOKEN); --force without its primary's handover
@@ -49,6 +59,7 @@ let usage () =
     \       cepheus token add NAME [--database DB=read|write|read:KIND,...;add:KIND,...]... [--admin] --config FILE\n\
     \       cepheus token list|remove [NAME] --config FILE\n\
     \       cepheus cluster init|cert NAME --dir DIR [--host H]...\n\
+    \       cepheus cluster init|join|status | cluster add HOST:PORT [--wait S] | cluster remove NAME --config FILE\n\
     \       cepheus replicate PEER --config FILE\n\
     \       cepheus promote [--force] --config FILE\n\
     \       cepheus db add NAME [--memory] | db drop NAME [--force] | db list --config FILE\n\
@@ -65,6 +76,7 @@ let usage () =
   exit 2
 
 let hosts = ref []
+let wait = ref 3600.
 let force = ref false
 let memory = ref false
 let format = ref "text"
@@ -74,6 +86,7 @@ let parse args =
   let config = ref None and dbs = ref [] and admin = ref false and dir = ref None and pos = ref [] in
   let rec go = function
     | "--host" :: h :: r -> hosts := h :: !hosts; go r
+    | "--wait" :: w :: r -> (match float_of_string_opt w with Some x when x >= 0. -> wait := x | _ -> die "--wait S: seconds, 0 or more"); go r
     | "--config" :: f :: r -> config := Some f; go r
     | "--database" :: d :: r -> dbs := d :: !dbs; go r
     | "--admin" :: r -> admin := true; go r
@@ -174,6 +187,93 @@ let db cfg what =
     match r with
     | Ok l -> List.iter (fun (k, v) -> Printf.printf "%s: %s\n" k v) l
     | Error e -> die "%s: %s" e.code e.message)
+
+(* ---- a Raft cluster's members (server/cluster.ml; an admin token in CEPHEUS_TOKEN) ---- *)
+
+let print_lines l = List.iter (fun (k, v) -> Printf.printf "%s: %s\n" k v) l
+
+(* a connection to FILE's server; the leader's address may be TCP: the cluster's CA, the server's own *)
+let admin_connect cfg program =
+  let token = match Sys.getenv_opt "CEPHEUS_TOKEN" with Some t -> t | None -> die "CEPHEUS_TOKEN must hold an admin token" in
+  let ca = Option.map (fun (t : Config.tls) -> t.ca) cfg.Config.tls in
+  token, ca, fun () -> Client.connect ~program ?ca ~cluster:cfg.id (client_address cfg) token
+
+(* the member's role in the status lines ("voter, ...", "learner, ...") *)
+let role_of lines name = Option.map (fun v -> List.hd (String.split_on_char ',' v)) (List.assoc_opt ("member." ^ name) lines)
+
+let cluster cfg what =
+  let ok_or_die = function Ok l -> l | Error (e : Client.error) -> die "%s: %s" e.code e.message in
+  match what with
+  | [ "join" ] -> (
+    if held cfg then die "a server runs on %s: stop it first (cepheus stop)" cfg.data;
+    match Cluster.join cfg with
+    | Error m -> die "%s" m
+    | Ok () ->
+      let me = Option.get (Replica.peer_of cfg cfg.me) in
+      Printf.printf "%s: %s waits to join a Raft cluster from its next start; start it, then on a member:\n  cepheus cluster add %s --config FILE\n"
+        (Cluster.members_path cfg.data) cfg.me me.address)
+  | [ "init" ] -> (
+    let _, _, connect = admin_connect cfg "cepheus cluster" in
+    match connect () with
+    | Error m -> die "%s" m
+    | Ok c ->
+      print_lines (ok_or_die (Client.cluster_init c));
+      Client.close c;
+      (* the server stops and starts again: back once it answers as the leader of its cluster of one *)
+      let t0 = Unix.gettimeofday () in
+      let rec back () =
+        if Unix.gettimeofday () -. t0 > 120. then die "the server did not answer as a Raft cluster's leader within 120 s: see its log";
+        Unix.sleepf 0.2;
+        match connect () with
+        | Error _ -> back ()
+        | Ok c -> (
+          let r = Client.cluster_status c in
+          Client.close c;
+          match r with
+          | Ok l when List.assoc_opt "cluster.leader" l = Some cfg.me -> print_lines l
+          | _ -> back ())
+      in
+      back ())
+  | [ "status" ] -> (
+    let _, _, connect = admin_connect cfg "cepheus cluster" in
+    match connect () with Error m -> die "%s" m | Ok c -> print_lines (ok_or_die (Client.cluster_status c)))
+  | [ "remove"; name ] -> (
+    if not (Config.valid_name name) then die "%S is not a member's name" name;
+    let _, _, connect = admin_connect cfg "cepheus cluster" in
+    match connect () with Error m -> die "%s" m | Ok c -> print_lines (ok_or_die (Client.cluster_remove c name)))
+  | [ "add"; address ] -> (
+    (match Config.host_port "HOST:PORT" address with _ -> () | exception Config.Bad m -> die "%s" m);
+    let _, _, connect = admin_connect cfg "cepheus cluster" in
+    match connect () with
+    | Error m -> die "%s" m
+    | Ok c ->
+      let l = ok_or_die (Client.cluster_add c address) in
+      print_lines l;
+      let name = match List.assoc_opt "member" l with Some n -> n | None -> die "the leader did not name the member" in
+      (* the connection is at the leader now (admin_leader): it says when the learner became a voter *)
+      if !wait > 0. then begin
+        let t0 = Unix.gettimeofday () in
+        let rec poll last =
+          if Unix.gettimeofday () -. t0 > !wait then die "%s is not a voter yet after %g s (%s): cepheus cluster status tells when it is" name !wait last;
+          Unix.sleepf 0.2;
+          match Client.cluster_status c with
+          | Ok l when role_of l name = Some "voter" -> Printf.printf "%s: voter\n" name
+          | Ok l -> poll (match List.assoc_opt ("member." ^ name) l with Some v -> v | None -> "not a member")
+          | Error _ | (exception Client.Broken _) -> (
+            (* a new leader meanwhile: the status from FILE's server *)
+            Client.close c;
+            match connect () with
+            | Ok c' -> (
+              let r = Client.cluster_status c' in
+              Client.close c';
+              match r with
+              | Ok l when role_of l name = Some "voter" -> Printf.printf "%s: voter\n" name
+              | _ -> poll last)
+            | Error _ -> poll last)
+        in
+        poll "a learner"
+      end)
+  | _ -> usage ()
 
 (* FILE's server, stopped, becomes a replica of PEER: at its next start it copies and follows PEER's databases. Its
    databases, if it has some, must be a prefix of PEER's (checked at each connection: never merged) *)
@@ -572,6 +672,7 @@ let () =
     | "token", [ "list" ] -> token_list (config_of config)
     | "token", [ "remove"; name ] -> token_remove (config_of config) name
     | "cluster", [ "init"; name ] -> cluster_init name (match dir with Some d -> d | None -> die "--dir DIR is needed")
+    | "cluster", (([ "init" ] | [ "join" ] | [ "status" ] | [ "add"; _ ] | [ "remove"; _ ]) as what) -> cluster (config_of config) what
     | "cluster", [ "cert"; name ] -> cert (match dir with Some d -> d | None -> die "--dir DIR is needed") name !hosts
     | _ -> usage ())
   | _ -> usage ()

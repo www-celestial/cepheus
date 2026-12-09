@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 13. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 14. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -9,8 +9,9 @@
    the windows and Each (Over, tag 2 of put_select), version 11 the searches (Match, tag 10 of put_item) and the
    searchable properties (the facts of cepheus/search, property 10, in a Write), version 12 the operation Erase (tag 6
    of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), version 13 the times
-   to live of a memory database's things (a Write's expire list, after its operations: Expire), and nothing else: a
-   server speaks all thirteen, a program says in
+   to live of a memory database's things (a Write's expire list, after its operations: Expire), version 14 Reads (a
+   connection's reads served by any member of a Raft cluster, kind 18), and nothing else: a server speaks all
+   fourteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -25,7 +26,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 13
+let version = 14
 
 (* the oldest version a server still speaks *)
 let oldest = 1
@@ -62,6 +63,11 @@ let k_load = 16
 
 (* the key of an owner destroyed: its files can no longer be read, anywhere their bytes went *)
 let k_erase = 17
+
+(* version 14: where the connection's reads may be served: 0 at the leader only (as before), 1 at any member of a Raft
+   cluster, each read first waiting for an index the leader confirms (ReadIndex, Ongaro's thesis 6.4); its reply is a
+   Status ("reads", "follower" or "leader": what the server will do) *)
+let k_reads = 18
 
 let f_more = 1
 let f_error = 2
@@ -133,6 +139,7 @@ type request =
   | Piece of string  (** more bytes of the Put of this id *)
   | Load of { db : int; thing : int; prop : int; from : int; len : int  (** -1: to the end *) }
   | Erase of { db : int; owner : int }
+  | Reads of bool  (** version 14: true, the reads at any member of a Raft cluster; false, at the leader *)
 
 type reply =
   | Welcome of { server : string; cluster : string; session : int; frame : int; inflight : int }
@@ -468,6 +475,7 @@ let request_kind = function
   | Piece _ -> k_piece
   | Load _ -> k_load
   | Erase _ -> k_erase
+  | Reads _ -> k_reads
 
 let put_request b = function
   | Hello h ->
@@ -514,6 +522,7 @@ let put_request b = function
   | Piece s -> Buffer.add_string b s
   | Load l -> Codec.put_varint b l.db; Codec.put_varint b l.thing; Codec.put_varint b l.prop; Codec.put_varint b l.from; Codec.put_int b l.len
   | Erase e -> Codec.put_varint b e.db; Codec.put_varint b e.owner
+  | Reads f -> Codec.put_varint b (if f then 1 else 0)
 
 (* the rest of a frame's body *)
 let rest (r : Codec.reader) = let s = Bytes.sub_string r.buf r.pos (r.stop - r.pos) in r.pos <- r.stop; s
@@ -587,6 +596,11 @@ let get_request kind (r : Codec.reader) =
       let db = Codec.get_varint r in
       let owner = Codec.get_varint r in
       Erase { db; owner }
+    else if kind = k_reads then (
+      match Codec.get_varint r with
+      | 0 -> Reads false
+      | 1 -> Reads true
+      | _ -> raise (Malformed "Reads is 0 (the leader) or 1 (any member)"))
     else raise (Malformed (Printf.sprintf "unknown request kind %d" kind))
   in
   if not (Codec.at_end r) then raise (Malformed "bytes after the request");
@@ -766,6 +780,8 @@ let get_reply kind flags (r : Codec.reader) =
     Receipt { group; things }
   else if kind = k_load then Data (rest r)
   else if kind = k_erase then Erased
+  else if kind = k_reads then
+    Status (List.init (count r) (fun _ -> let k = Codec.get_string r in let v = Codec.get_string r in k, v))
   else raise (Malformed (Printf.sprintf "unknown reply kind %d" kind))
 
 (* ---- the follow stream's pushes (request id 0) ----

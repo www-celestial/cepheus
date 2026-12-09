@@ -50,6 +50,22 @@
      the mark, forced, from a peer whose commit index reaches it. A peer whose log starts after the asker's end
      says so (its start), and the asker takes a copy of the databases from it.
 
+   - membership changes one server at a time (thesis 4.1, 4.2; the learners of etcd raft, Apache-2.0, and the
+     non-voters of hashicorp/raft, MPL, read for their design only, no code taken): the configuration in force is
+     the newest in the log, committed or not (its entry's index given by [set_conf] when it is stored), and an entry
+     cut takes it back. Only its voters elect and count in a majority (a commit, the lease, CheckQuorum, a read's
+     confirmation); a learner is sent every entry and counts in nothing: a new server joins as one and is promoted
+     once it caught up, in rounds (thesis 4.2.1: a round to the log's end as it was when the round began; one that
+     ends within an election timeout makes it ready: [caught_up]). A server that is no voter never stands. A leader
+     that the configuration it committed leaves out steps down (thesis 4.2.2), handing over to a voter that holds its
+     whole log (Timeout_now). Joint consensus (thesis 4.3) is left out, as etcd's single-step changes do;
+   - reads on any server by ReadIndex (thesis 6.4): the leader takes its commit index as the read's index once an
+     entry of its term is committed, then a majority of the voters answering an Append it sent after that confirms
+     it still leads (no clock in it); a follower asks the leader for the index (Read_index) and serves the read once
+     it applied up to it (etcd raft's ReadOnlySafe). With [lease], the leader answers from its lease instead, without
+     the round (etcd's ReadOnlyLeaseBased; the clocks trusted to run within 10 % of each other, the bounded drift
+     CockroachDB's leases rest on too).
+
    Indexes start at 1. The log in memory is the terms (and sizes) of the entries from [start]; the entries' bytes are
    the transport's and the disk's (Raftlog). *)
 
@@ -79,6 +95,8 @@ type msg =
           reaches the last; none, at the sender's log start, when it holds no entry the asker can follow *)
   | Ask  (** a fresh server asks for the sender's state *)
   | State of { term : int; last_index : int; fresh : bool }  (** the answer *)
+  | Read_index of { ctx : int }  (** a follower asks the leader for the index a read of its waits for *)
+  | Read_index_reply of { ctx : int; index : int; ok : bool }  (** confirmed by a majority, or refused (not leading) *)
 
 type action =
   | Save  (** the term, the vote or the repair mark changed: durable before any later effect *)
@@ -90,6 +108,11 @@ type action =
   | Lead  (** this server became the leader: its no-op, at [noop], empty, is to store before any later effect *)
   | Unlead  (** it stopped being the leader *)
   | Fetch of int  (** this server needs a copy of the databases: from this peer, which leads *)
+  | Read_ready of { ctx : int; index : int }  (** read [ctx] is served once this server applied up to [index] *)
+  | Read_failed of int  (** read [ctx] cannot be confirmed now (no leader, the leadership changed) *)
+
+(* a configuration: the servers that vote, and those that only follow (by Raft's index, the transport's slots) *)
+type conf = { voters : int list; learners : int list }
 
 type peer = {
   mutable next : int;
@@ -101,21 +124,29 @@ type peer = {
   sent : (int * int) Queue.t;  (* (seq, ms) of the Appends sent in this term, not yet answered *)
   mutable acked_at : int;  (* when the newest answered Append was sent: the lease *)
   mutable contact : int;  (* when this peer last answered (the election, at first): CheckQuorum *)
+  mutable acked_seq : int;  (* the newest Append of this term it answered: a read's confirmation *)
+  mutable round_target : int;  (* a learner: the index its round of catching up ends at (0: none begun) *)
+  mutable round_start : int;  (* when that round began (ms) *)
 }
+
+(* a read waiting for its confirmation on the leader: its context, who asked (this server, or a follower), its index,
+   and the newest Append sent before it was taken (those after it confirm it) *)
+type read = { ctx : int; from : int; index : int; after : int }
 
 type t = {
   me : int;
-  n : int;
+  mutable n : int;  (* the slots: the arrays' size (every server this one knows an index of, grown as they come) *)
   election_ms : int;
   heartbeat_ms : int;
   floor_ms : int;
+  lease : bool;  (* reads on the leader under its lease, and read indexes answered from it *)
   rng : Rng.t;
   (* durable *)
   mutable term : int;
   mutable vote : int;  (* -1: none in this term *)
   mutable repair : int;
   mutable fresh : bool;  (* no Raft state at its start, and not enough States since *)
-  told : (int * int * bool) option array;  (* a fresh server: the State each peer gave (term, last index, fresh) *)
+  mutable told : (int * int * bool) option array;  (* a fresh server: the State each peer gave (term, last index, fresh) *)
   mutable asked : int;  (* when it last asked (ms) *)
   (* the log *)
   mutable start : int;  (* the first index held (entries before it are committed and applied) *)
@@ -130,17 +161,26 @@ type t = {
   (* volatile *)
   mutable role : role;
   mutable leader : int;  (* -1: unknown *)
-  votes : bool array;
+  mutable votes : bool array;
   mutable deadline : int;
   mutable heard : int;  (* when the current leader was last heard *)
   started : int;
   mutable verified : int;  (* follower: its log is the leader's up to this index *)
-  peers : peer array;
+  mutable peers : peer array;
   mutable noop : int;
   mutable seq : int;
   mutable pins : (int * int) list;  (* (index, until ms): a copy being made at that index needs the entries after it *)
   mutable inert : bool;  (* a copy will be installed at the next start: nothing more is answered or stood for *)
   mutable handing : (int * int) option;  (* the leader hands over: to this peer, until this time (ms) *)
+  mutable base : int * conf;  (* the configuration at the log's start or before, and its entry's index (0: none) *)
+  mutable confs : (int * conf) list;  (* those of the log's entries after it, newest first *)
+  mutable conf : conf;  (* the newest: the one in force *)
+  mutable reads : read list;  (* the leader's reads waiting for their confirmation, newest first *)
+  mutable leaving : (int * int list) list;
+      (* the leader's: the servers a configuration at this index removed, told the commit once it is committed (they
+         hear from it no more after: an Append that carries the commit index lets them apply their removal) *)
+  mutable rb_from : int;  (* the first Append of the round sent for them, not yet answered by a majority (0: none) *)
+  mutable clock : int;  (* the time of the newest input (ms) *)
   mutable fx : action list;  (* newest first *)
 }
 
@@ -162,22 +202,48 @@ let term_at t i =
 
 let last_term t = term_at t (last_index t)
 let size_at t i = if i >= t.start && i <= last_index t then t.sizes.(i - t.start) else 0
-let majority t = t.n / 2 + 1
+let majority t = List.length t.conf.voters / 2 + 1
 let random_timeout t now = now + t.election_ms + Rng.int t.rng t.election_ms
 
-let make ~me ~n ~election_ms ~heartbeat_ms ~floor_ms ~rng ~now ~term ~vote ~repair ~fresh ~start ~prev_term ~terms ~sizes ~commit =
+let voter t k = List.mem k t.conf.voters
+let member t k = List.mem k t.conf.voters || List.mem k t.conf.learners
+
+(* the members but this server: those the leader sends to *)
+let others t = List.filter (( <> ) t.me) (t.conf.voters @ t.conf.learners)
+
+let new_peer () =
+  { next = 1; matched = 0; probing = true; last_send = 0; last_seq = 0; sent = Queue.create (); acked_at = min_int / 2; contact = 0;
+    acked_seq = 0; round_target = 0; round_start = 0 }
+
+(* the arrays hold slot [k] *)
+let ensure t k =
+  if k >= t.n then begin
+    let n = max (k + 1) (2 * t.n) in
+    t.peers <- Array.init n (fun i -> if i < t.n then t.peers.(i) else new_peer ());
+    t.votes <- Array.init n (fun i -> i < t.n && t.votes.(i));
+    t.told <- Array.init n (fun i -> if i < t.n then t.told.(i) else None);
+    t.n <- n
+  end
+
+(* [conf]: the configuration at the log's start ([conf_index]: its entry's, 0 for one from cluster.toml); by default
+   [n] voters, 0 to n - 1. A fresh server that votes alone, or votes not at all, has nothing to ask: it is not fresh *)
+let make ?conf ?(conf_index = 0) ?(lease = true) ~me ~n ~election_ms ~heartbeat_ms ~floor_ms ~rng ~now ~term ~vote ~repair ~fresh ~start ~prev_term ~terms ~sizes ~commit () =
+  let conf = match conf with Some c -> c | None -> { voters = List.init n Fun.id; learners = [] } in
+  let n = List.fold_left (fun m k -> max m (k + 1)) (max n (me + 1)) (conf.voters @ conf.learners) in
   let len = Array.length terms in
   let cap = max 64 (2 * len) in
   let a = Array.make cap 0 and s = Array.make cap 0 in
   Array.blit terms 0 a 0 len;
   Array.blit sizes 0 s 0 len;
+  let fresh = fresh && List.mem me conf.voters && conf.voters <> [ me ] in
   let t =
-    { me; n; election_ms; heartbeat_ms; floor_ms; rng; term; vote; repair; fresh; told = Array.make n None; asked = min_int / 2;
+    { me; n; election_ms; heartbeat_ms; floor_ms; lease; rng; term; vote; repair; fresh; told = Array.make n None; asked = min_int / 2;
       start; prev_term; terms = a; sizes = s; len;
       persisted = start + len - 1; gen = 0; commit = 0; floor = 0; role = Follower; leader = -1; votes = Array.make n false;
       deadline = 0; heard = min_int / 2; started = now; verified = 0;
-      peers = Array.init n (fun _ -> { next = 1; matched = 0; probing = true; last_send = 0; last_seq = 0; sent = Queue.create (); acked_at = min_int / 2; contact = 0 });
-      noop = 0; seq = 0; pins = []; inert = false; handing = None; fx = [] }
+      peers = Array.init n (fun _ -> new_peer ());
+      noop = 0; seq = 0; pins = []; inert = false; handing = None; base = (conf_index, conf); confs = []; conf; reads = []; leaving = []; rb_from = 0;
+      clock = now; fx = [] }
   in
   t.commit <- min (last_index t) (max commit (start - 1));
   t.deadline <- random_timeout t now;
@@ -201,12 +267,16 @@ let push t term size =
   t.sizes.(t.len) <- size;
   t.len <- t.len + 1
 
-(* entries from [i] on dropped *)
+(* entries from [i] on dropped; a configuration among them taken back (the one before it in force again) *)
 let cut t i =
   t.len <- max 0 (i - t.start);
   t.gen <- t.gen + 1;
   if t.persisted >= i then t.persisted <- i - 1;
-  if t.verified >= i then t.verified <- i - 1
+  if t.verified >= i then t.verified <- i - 1;
+  if List.exists (fun (j, _) -> j >= i) t.confs then begin
+    t.confs <- List.filter (fun (j, _) -> j < i) t.confs;
+    t.conf <- (match t.confs with (_, c) :: _ -> c | [] -> snd t.base)
+  end
 
 (* the log's start moved to [i] (its entries before i are in the databases' journals) *)
 let compact t i =
@@ -216,8 +286,29 @@ let compact t i =
     Array.blit t.terms k t.terms 0 (t.len - k);
     Array.blit t.sizes k t.sizes 0 (t.len - k);
     t.len <- t.len - k;
-    t.start <- i
+    t.start <- i;
+    (match List.find_opt (fun (j, _) -> j < i) t.confs with Some b -> t.base <- b | None -> ());
+    t.confs <- List.filter (fun (j, _) -> j >= i) t.confs
   end
+
+(* ---- the configuration ---- *)
+
+(* the newest configuration's entry is committed (one change at a time: the next waits for it) *)
+let conf_committed t = match t.confs with (i, _) :: _ -> i <= t.commit | [] -> true
+
+(* the configuration in force at index [i] *)
+let conf_at t i = match List.find_opt (fun (j, _) -> j <= i) t.confs with Some (_, c) -> c | None -> snd t.base
+
+let reset_peer now p ~next =
+  p.next <- next;
+  p.matched <- 0;
+  p.probing <- true;
+  p.last_send <- min_int / 2;
+  Queue.clear p.sent;
+  p.acked_at <- min_int / 2;
+  p.contact <- now;
+  p.acked_seq <- 0;
+  p.round_target <- 0
 
 (* ---- roles ---- *)
 
@@ -230,8 +321,22 @@ let set_term t term =
     emit t Save
   end
 
+(* ---- reads (thesis 6.4) ---- *)
+
+(* read [r] answered: here (Read_ready, Read_failed) or to the follower that asked *)
+let answer t (r : read) ok =
+  if r.from = t.me then emit t (if ok then Read_ready { ctx = r.ctx; index = r.index } else Read_failed r.ctx)
+  else emit t (Send (r.from, Read_index_reply { ctx = r.ctx; index = (if ok then r.index else 0); ok }))
+
+(* every read waiting refused: this server stopped leading *)
+let drop_reads t =
+  List.iter (fun r -> answer t r false) (List.rev t.reads);
+  t.reads <- [];
+  t.rb_from <- 0
+
 let become_follower t now ~term ~leader =
   let was = t.role = Leader in
+  if was then drop_reads t;
   t.handing <- None;
   set_term t term;
   t.role <- Follower;
@@ -254,13 +359,32 @@ let commit_to t i =
     emit t (Commit i)
   end
 
-(* the newest index a majority holds forced, if its entry is of this term *)
+(* a leader that the configuration it committed leaves out steps down (thesis 4.2.2): a voter that holds its whole log
+   stands at once (Timeout_now, as in a handover), else the others elect after their timeout *)
+let step_down_if_removed t =
+  if t.role = Leader && (not (voter t t.me)) && conf_committed t then begin
+    (match List.find_opt (fun k -> k <> t.me && t.peers.(k).matched >= last_index t) t.conf.voters with
+     | Some k -> emit t (Send (k, Timeout_now { term = t.term }))
+     | None -> ());
+    drop_reads t;
+    t.role <- Follower;
+    t.leader <- -1;
+    t.handing <- None;
+    t.deadline <- random_timeout t t.clock;
+    emit t Unlead
+  end
+
+(* the newest index a majority of the voters holds forced, if its entry is of this term (the leader counts if it
+   votes: one the newest configuration leaves out leads on until it is committed, not counting itself) *)
 let advance t =
-  if t.role = Leader then begin
-    let m = Array.init t.n (fun k -> if k = t.me then t.persisted else t.peers.(k).matched) in
+  if t.role = Leader && t.conf.voters <> [] then begin
+    let m = Array.of_list (List.map (fun k -> if k = t.me then t.persisted else t.peers.(k).matched) t.conf.voters) in
     Array.sort (fun a b -> compare b a) m;
     let i = m.(majority t - 1) in
-    if i > t.commit && term_at t i = t.term then commit_to t i
+    if i > t.commit && term_at t i = t.term then begin
+      commit_to t i;
+      step_down_if_removed t
+    end
   end
 
 (* a peer the leader would have to send entries before its log's start: it needs a copy *)
@@ -274,9 +398,9 @@ let floor t now =
   let f =
     if t.role = Leader then begin
       let f = ref t.persisted in
-      Array.iteri
-        (fun k p -> if k <> t.me && now - p.contact < t.floor_ms && not (needs_copy t p) then f := min !f p.matched)
-        t.peers;
+      List.iter
+        (fun k -> let p = t.peers.(k) in if now - p.contact < t.floor_ms && not (needs_copy t p) then f := min !f p.matched)
+        (others t);
       !f
     end
     else t.floor
@@ -329,34 +453,33 @@ let in_flight t p =
 (* sends what each follower lacks: a probe at most every heartbeat, entries as they come once its log is found,
    within a window *)
 let pump t now =
+  if t.role = Leader && t.leaving <> [] then begin
+    let told, left = List.partition (fun (i, _) -> i <= t.commit) t.leaving in
+    t.leaving <- left;
+    List.iter (fun (_, ks) -> List.iter (fun k -> if not (member t k) then send_append t now k) ks) told
+  end;
   if t.role = Leader then
-    Array.iteri
-      (fun k p ->
-        if k <> t.me then
-          if p.probing then (if now - p.last_send >= t.heartbeat_ms then send_append t now k)
-          else begin
-            let sent = ref false in
-            while (not p.probing) && p.next <= last_index t && p.next - 1 - p.matched < max_inflight && in_flight t p < max_inflight_bytes do
-              send_append t now k;
-              sent := true
-            done;
-            if (not !sent) && now - p.last_send >= t.heartbeat_ms then send_append t now k
-          end)
-      t.peers
+    List.iter
+      (fun k ->
+        let p = t.peers.(k) in
+        if p.probing then (if now - p.last_send >= t.heartbeat_ms then send_append t now k)
+        else begin
+          let sent = ref false in
+          while (not p.probing) && p.next <= last_index t && p.next - 1 - p.matched < max_inflight && in_flight t p < max_inflight_bytes do
+            send_append t now k;
+            sent := true
+          done;
+          if (not !sent) && now - p.last_send >= t.heartbeat_ms then send_append t now k
+        end)
+      (others t)
 
 let become_leader t now =
   t.role <- Leader;
   t.leader <- t.me;
-  Array.iter
-    (fun p ->
-      p.next <- last_index t + 1;
-      p.matched <- 0;
-      p.probing <- true;
-      p.last_send <- min_int / 2;
-      Queue.clear p.sent;
-      p.acked_at <- min_int / 2;
-      p.contact <- now)
-    t.peers;
+  t.reads <- [];
+  t.leaving <- [];
+  t.rb_from <- 0;
+  Array.iter (fun p -> reset_peer now p ~next:(last_index t + 1)) t.peers;
   (* the no-op of this term: its commit commits every entry before it *)
   push t t.term 0;
   t.noop <- last_index t;
@@ -366,9 +489,12 @@ let become_leader t now =
 (* the time from which a majority answered: the newest time such that a majority's answered Appends were sent at or
    after it (the leader itself: now) *)
 let quorum_time t now f =
-  let m = Array.init t.n (fun k -> if k = t.me then now else f t.peers.(k)) in
-  Array.sort (fun a b -> compare b a) m;
-  m.(majority t - 1)
+  match t.conf.voters with
+  | [] -> min_int / 2
+  | vs ->
+    let m = Array.of_list (List.map (fun k -> if k = t.me then now else f t.peers.(k)) vs) in
+    Array.sort (fun a b -> compare b a) m;
+    m.(majority t - 1)
 
 let lease_ms t = t.election_ms * 9 / 10
 
@@ -383,28 +509,79 @@ let hand t now =
     else if t.peers.(k).matched >= last_index t then emit t (Send (k, Timeout_now { term = t.term }))
   | _ -> t.handing <- None
 
+(* a majority of the voters answered an Append of this leader numbered [s] or later (the leader itself counts) *)
+let acked_from t s =
+  List.fold_left (fun c k -> if k = t.me || t.peers.(k).acked_seq >= s then c + 1 else c) 0 t.conf.voters >= majority t
+
+(* a round of Appends to every member: its answers confirm the reads taken before it *)
+let broadcast t now =
+  t.rb_from <- t.seq + 1;
+  List.iter (fun k -> send_append t now k) (others t)
+
+(* the reads a majority confirmed answered; those left get a round of their own once the one in flight is answered *)
+let confirm t now =
+  if t.reads <> [] then begin
+    let ok, wait = List.partition (fun r -> acked_from t (r.after + 1)) t.reads in
+    t.reads <- wait;
+    List.iter (fun r -> answer t r true) (List.rev ok);
+    if t.rb_from > 0 && acked_from t t.rb_from then t.rb_from <- 0;
+    if t.reads <> [] && t.rb_from = 0 then broadcast t now
+  end
+
+(* a read asked of the leader (by itself, or by follower [from]): its index the commit index, once an entry of this
+   term is committed; confirmed at once under the lease (with [lease]), else by a round of Appends *)
+let take_read t now ~from ~ctx =
+  if t.role <> Leader || t.commit < t.noop || t.handing <> None || t.inert then answer t { ctx; from; index = 0; after = 0 } false
+  else if t.lease && lease_until t now > now then answer t { ctx; from; index = t.commit; after = 0 } true
+  else begin
+    t.reads <- { ctx; from; index = t.commit; after = t.seq } :: t.reads;
+    if t.rb_from = 0 then broadcast t now;
+    confirm t now
+  end
+
 (* ---- inputs ---- *)
+
+let count t = List.fold_left (fun c k -> if t.votes.(k) then c + 1 else c) 0 t.conf.voters
+
+(* this server stands for election: its term raised, its vote for itself forced, votes asked for of the voters;
+   [handed]: the leader handed over to it (Vote_now). A voter alone is elected by its own vote *)
+let stand t now ~handed =
+  t.term <- t.term + 1;
+  t.vote <- t.me;
+  emit t Save;
+  t.role <- Candidate;
+  t.leader <- -1;
+  Array.fill t.votes 0 t.n false;
+  t.votes.(t.me) <- true;
+  t.deadline <- random_timeout t now;
+  List.iter
+    (fun j ->
+      if j <> t.me then
+        let last_index = last_index t and last_term = last_term t in
+        emit t (Send (j, if handed then Vote_now { term = t.term; last_index; last_term } else Vote { term = t.term; last_index; last_term })))
+    t.conf.voters;
+  if count t >= majority t then become_leader t now
 
 let start_pre_vote t now =
   t.role <- Pre_candidate;
   Array.fill t.votes 0 t.n false;
   t.votes.(t.me) <- true;
   t.deadline <- random_timeout t now;
-  for k = 0 to t.n - 1 do
-    if k <> t.me then emit t (Send (k, Pre_vote { term = t.term + 1; last_index = last_index t; last_term = last_term t }))
-  done
-
-let count t = Array.fold_left (fun c v -> if v then c + 1 else c) 0 t.votes
+  List.iter
+    (fun k -> if k <> t.me then emit t (Send (k, Pre_vote { term = t.term + 1; last_index = last_index t; last_term = last_term t })))
+    t.conf.voters;
+  if count t >= majority t then stand t now ~handed:false
 
 let tick t now =
+  t.clock <- now;
   if t.inert then ()
   else if t.fresh then begin
     if now - t.asked >= t.heartbeat_ms then begin
       t.asked <- now;
       (* every peer that has not said it is sound: a fresh one may end its freshness meanwhile *)
-      for k = 0 to t.n - 1 do
-        if k <> t.me && (match t.told.(k) with Some (_, _, false) -> false | _ -> true) then emit t (Send (k, Ask))
-      done
+      List.iter
+        (fun k -> if (match t.told.(k) with Some (_, _, false) -> false | _ -> true) then emit t (Send (k, Ask)))
+        (others t)
     end
   end
   else
@@ -412,20 +589,26 @@ let tick t now =
   | Leader ->
     if now - quorum_time t now (fun p -> p.contact) >= t.election_ms then begin
       (* CheckQuorum: no majority heard within an election timeout *)
+      drop_reads t;
       t.role <- Follower;
       t.leader <- -1;
       t.deadline <- random_timeout t now;
       emit t Unlead
     end
-    else (pump t now; hand t now)
+    else (pump t now; hand t now; confirm t now)
   | Follower | Pre_candidate | Candidate ->
     if now >= t.deadline then
       if t.repair > 0 then begin
         (* damaged: stands for no election; asks every peer for the committed entries it lacks *)
         t.deadline <- random_timeout t now;
-        for k = 0 to t.n - 1 do if k <> t.me then emit t (Send (k, Fetch_entries { from = t.commit + 1 })) done
+        List.iter (fun k -> emit t (Send (k, Fetch_entries { from = t.commit + 1 }))) (others t)
       end
-      else start_pre_vote t now
+      else if voter t t.me then start_pre_vote t now
+      else begin
+        (* a learner, a server that joins or one left out: it never stands *)
+        if t.role <> Follower then t.role <- Follower;
+        t.deadline <- random_timeout t now
+      end
 
 let reply_append t k ~seq ~ok ~index = emit t (Send (k, Append_reply { term = t.term; seq; ok; index }))
 
@@ -455,7 +638,8 @@ let held t k ~seq ~index ~commit =
 
 (* a fresh server: enough States to end it (see the head of this file) *)
 let end_fresh t =
-  let others = List.filter_map (fun x -> x) (Array.to_list t.told) in
+  let n = List.length t.conf.voters in
+  let others = List.filter_map (fun k -> if k = t.me then None else t.told.(k)) t.conf.voters in
   let sound = List.filter (fun (_, _, f) -> not f) others in
   (* a new cluster: a majority of fresh servers, itself included; or every other server answered with no history
      (fresh, or of term 0 with an empty log: one that ended its freshness as a new cluster's and heard of no election
@@ -463,7 +647,7 @@ let end_fresh t =
      it alone a lost disk would start a new history, so every other server must have answered *)
   let all_fresh = List.for_all (fun (_, _, f) -> f) others in
   let none = List.for_all (fun (tm, li, f) -> f || (tm = 0 && li = 0)) others in
-  if List.length sound >= t.n / 2 + 1 || (all_fresh && List.length others + 1 >= majority t) || (none && List.length others = t.n - 1)
+  if List.length sound >= n / 2 + 1 || (all_fresh && List.length others + 1 >= majority t) || (none && List.length others = n - 1)
   then begin
     t.term <- List.fold_left (fun m (tm, _, _) -> max m tm) t.term others;
     t.vote <- t.me;
@@ -473,6 +657,8 @@ let end_fresh t =
   end
 
 let rec receive t now k msg =
+  t.clock <- now;
+  ensure t k;
   if t.inert then () else if t.fresh then receive_fresh t now k msg else receive_ t now k msg
 
 (* a fresh server takes only States, and answers only Ask; a vote request is refused with its term unchanged *)
@@ -482,7 +668,9 @@ and receive_fresh t _now k msg =
   | State { term; last_index; fresh } -> t.told.(k) <- Some (term, last_index, fresh); end_fresh t
   | Pre_vote _ -> emit t (Send (k, Pre_vote_reply { term = t.term; granted = false }))
   | Vote _ | Vote_now _ -> emit t (Send (k, Vote_reply { term = t.term; granted = false }))
-  | Pre_vote_reply _ | Vote_reply _ | Append _ | Append_reply _ | Snap _ | Timeout_now _ | Fetch_entries _ | Entries _ -> ()
+  | Read_index { ctx } -> emit t (Send (k, Read_index_reply { ctx; index = 0; ok = false }))
+  | Pre_vote_reply _ | Vote_reply _ | Append _ | Append_reply _ | Snap _ | Timeout_now _ | Fetch_entries _ | Entries _
+  | Read_index_reply _ -> ()
 
 and receive_ t now k msg =
   match msg with
@@ -499,7 +687,7 @@ and receive_ t now k msg =
     end
   | Timeout_now { term } ->
     (* the leader hands over: an election at once, no pre-vote, its votes asked for despite stickiness *)
-    if term = t.term && t.role = Follower && t.leader = k && t.repair = 0 then stand t now ~handed:true
+    if term = t.term && t.role = Follower && t.leader = k && t.repair = 0 && voter t t.me then stand t now ~handed:true
   | Vote_now { term; last_index; last_term } -> vote t now k ~term ~last_index ~last_term
   | Vote { term; last_index; last_term } ->
     if sticky t now then emit t (Send (k, Vote_reply { term = t.term; granted = false }))
@@ -511,7 +699,7 @@ and receive_ t now k msg =
       if count t >= majority t then become_leader t now
     end
   | Append { term; seq; prev_index; prev_term; terms; sizes; commit; floor } -> append t now k ~term ~seq ~prev_index ~prev_term ~terms ~sizes ~commit ~floor
-  | Snap _ | Ask | State _ | Append_reply _ | Fetch_entries _ | Entries _ -> receive_more t now k msg
+  | Snap _ | Ask | State _ | Append_reply _ | Fetch_entries _ | Entries _ | Read_index _ | Read_index_reply _ -> receive_more t now k msg
 
 (* a vote request of [term] (sticky or not, decided before) *)
 and vote t now k ~term ~last_index ~last_term =
@@ -524,23 +712,6 @@ and vote t now k ~term ~last_index ~last_term =
       end;
       emit t (Send (k, Vote_reply { term = t.term; granted }))
     end
-
-(* this server stands for election: its term raised, its vote for itself forced, votes asked for; [handed]: the
-   leader handed over to it (Vote_now) *)
-and stand t now ~handed =
-  t.term <- t.term + 1;
-  t.vote <- t.me;
-  emit t Save;
-  t.role <- Candidate;
-  t.leader <- -1;
-  Array.fill t.votes 0 t.n false;
-  t.votes.(t.me) <- true;
-  t.deadline <- random_timeout t now;
-  for j = 0 to t.n - 1 do
-    if j <> t.me then
-      let last_index = last_index t and last_term = last_term t in
-      emit t (Send (j, if handed then Vote_now { term = t.term; last_index; last_term } else Vote { term = t.term; last_index; last_term }))
-  done
 
 and append t now k ~term ~seq ~prev_index ~prev_term ~terms ~sizes ~commit ~floor =
     if term < t.term then reply_append t k ~seq ~ok:false ~index:(last_index t)
@@ -650,11 +821,14 @@ and receive_more t now k msg =
   | State _ -> ()
   | Fetch_entries { from } -> give t k ~from
   | Entries { prev_index; prev_term; terms; sizes; commit } -> entries t k ~prev_index ~prev_term ~terms ~sizes ~commit
+  | Read_index { ctx } -> take_read t now ~from:k ~ctx
+  | Read_index_reply { ctx; index; ok } -> emit t (if ok then Read_ready { ctx; index } else Read_failed ctx)
   | Append_reply { term; seq; ok; index } ->
     if term > t.term then become_follower t now ~term ~leader:(-1)
     else if t.role = Leader && term = t.term then begin
       let p = t.peers.(k) in
       p.contact <- now;
+      if seq > p.acked_seq then p.acked_seq <- seq;
       (* the time its newest answered Append was sent: the lease's *)
       while (match Queue.peek_opt p.sent with Some (s, _) -> s < seq | None -> false) do ignore (Queue.take p.sent) done;
       (match Queue.peek_opt p.sent with
@@ -674,7 +848,8 @@ and receive_more t now k msg =
         p.next <- max (p.matched + 1) (min p.next (index + 1));
         p.last_send <- min_int / 2
       end;
-      pump t now
+      pump t now;
+      confirm t now
     end
   | Pre_vote _ | Pre_vote_reply _ | Vote _ | Vote_reply _ | Append _ | Timeout_now _ | Vote_now _ -> ()
 
@@ -693,6 +868,7 @@ let persisted t ~gen i =
 
 (* a leader's new entry: its index, or None if this server does not lead *)
 let propose t now size =
+  t.clock <- now;
   if t.role <> Leader || t.handing <> None then None
   else begin
     push t t.term size;
@@ -708,9 +884,11 @@ let hand_over t now =
   if t.role <> Leader then false
   else begin
     let best = ref (-1) in
-    Array.iteri
-      (fun k p -> if k <> t.me && now - p.contact < t.election_ms && (!best < 0 || p.matched > t.peers.(!best).matched) then best := k)
-      t.peers;
+    List.iter
+      (fun k ->
+        let p = t.peers.(k) in
+        if k <> t.me && now - p.contact < t.election_ms && (!best < 0 || p.matched > t.peers.(!best).matched) then best := k)
+      t.conf.voters;
     if !best < 0 then false
     else begin
       t.handing <- Some (!best, now + (2 * t.election_ms));
@@ -725,7 +903,7 @@ let hand_over t now =
 let install t ~index ~term =
   if index <= t.start - 1 || (index <= last_index t && term_at t index = term) then false
   else begin
-    if t.role = Leader then emit t Unlead;
+    if t.role = Leader then (drop_reads t; emit t Unlead);
     t.role <- Follower;
     t.leader <- -1;
     t.inert <- true;
@@ -734,9 +912,57 @@ let install t ~index ~term =
 
 (* the connection to peer k broke: what was in flight may be lost, so its log is probed again *)
 let unreachable t k =
+  ensure t k;
   if t.role = Leader then begin
     let p = t.peers.(k) in
     p.probing <- true;
     p.next <- p.matched + 1;
     p.last_send <- min_int / 2
   end
+
+(* the configuration of the log's entry [index] stored (a leader's proposal, an Append's entry, the log read at the
+   start): in force from now on. A leader's new members are probed from its log's end, heard from no one yet *)
+let set_conf t now index conf =
+  List.iter (ensure t) (conf.voters @ conf.learners);
+  let was = t.conf in
+  t.confs <- (index, conf) :: List.filter (fun (j, _) -> j < index) t.confs;
+  t.conf <- conf;
+  if t.role = Leader then begin
+    (match List.filter (fun k -> k <> t.me && not (List.mem k conf.voters || List.mem k conf.learners)) (was.voters @ was.learners) with
+     | [] -> ()
+     | gone -> t.leaving <- (index, gone) :: t.leaving);
+    List.iter
+      (fun k ->
+        if k <> t.me && not (List.mem k was.voters || List.mem k was.learners) then begin
+          let p = t.peers.(k) in
+          reset_peer now p ~next:(last_index t + 1);
+          p.contact <- min_int / 2
+        end)
+      (conf.voters @ conf.learners)
+  end
+
+(* the learners caught up with this leader (thesis 4.2.1): each is replicated to in rounds, a round ending at the
+   log's end as it was when the round began; one that ends within an election timeout makes it ready. A learner that
+   needs a copy, or did not answer lately, begins again *)
+let caught_up t now =
+  if t.role <> Leader then []
+  else
+    List.filter
+      (fun k ->
+        let p = t.peers.(k) in
+        if k = t.me || p.probing || now - p.contact >= t.election_ms then (p.round_target <- 0; false)
+        else if p.round_target = 0 then (p.round_target <- max 1 (last_index t); p.round_start <- now; false)
+        else if p.matched >= p.round_target then
+          if now - p.round_start <= t.election_ms then true
+          else (p.round_target <- last_index t; p.round_start <- now; false)
+        else false)
+      t.conf.learners
+
+(* a read asked here (its context [ctx], the transport's): Read_ready once its index is known and confirmed (the
+   leader's own, or the one a follower got from its leader), Read_failed when none can be now *)
+let read_index t now ~ctx =
+  t.clock <- now;
+  if t.inert || t.fresh then emit t (Read_failed ctx)
+  else if t.role = Leader then take_read t now ~from:t.me ~ctx
+  else if t.leader >= 0 then emit t (Send (t.leader, Read_index { ctx }))
+  else emit t (Read_failed ctx)

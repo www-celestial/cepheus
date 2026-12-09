@@ -22,6 +22,10 @@ type t = {
   id : string;  (* cph-c- and 16 hex digits: every handshake checks it *)
   me : string;
   peers : peer list;
+  lease : bool;
+      (* a Raft cluster: the leader serves reads under its lease (thesis 6.4.1), trusting the clocks to run within 10 %
+         of each other, as CockroachDB's leases trust a bounded offset ([cluster] lease, true by default); false: each
+         read is confirmed by a round of heartbeats (ReadIndex, thesis 6.4) *)
   listen : (string * int) option;  (* TCP for programs: host, port *)
   socket : string option;  (* the directory of the Unix socket *)
   port : int;  (* the port that names the socket: listen's, or 7400 *)
@@ -168,8 +172,9 @@ let of_toml file (doc : (string * Toml.value) list) =
       if not (List.mem k [ "cluster"; "peer"; "clients"; "tls"; "storage"; "log"; "database"; "sparql" ]) then bad "unknown section %s" k)
     doc;
   let cl = match table "cluster" with Some t -> t | None -> bad "[cluster] is missing" in
-  known "cluster" cl [ "name"; "id"; "me" ];
+  known "cluster" cl [ "name"; "id"; "me"; "lease" ];
   let name = need "cluster" cl "name" and id = need "cluster" cl "id" and me = need "cluster" cl "me" in
+  let lease = match List.assoc_opt "lease" cl with Some (Toml.Bool b) -> b | Some _ -> bad "[cluster] lease = true or false" | None -> true in
   if not (valid_id id) then bad "[cluster] id %S is not an id made by cepheus cluster init (cph-c- and 16 hex digits)" id;
   let peers =
     List.map
@@ -286,7 +291,7 @@ let of_toml file (doc : (string * Toml.value) list) =
         { listen; public; service; max_rows = int "max_rows" 1 1_000_000_000 1_000_000; max_body = int "max_body" 1024 (1 lsl 30) (16 lsl 20);
           rate = int "rate" 0 1_000_000 0; max_connections = int "max_connections" 1 65536 256 }
   in
-  { file; name; id; me; peers; listen; socket; port; tls; data; cache; erase_within; domains; max_connections; idle_timeout;
+  { file; name; id; me; peers; lease; listen; socket; port; tls; data; cache; erase_within; domains; max_connections; idle_timeout;
     question_timeout; slow_ms; databases; memory; declared = databases, memory; sparql }
 
 (* the databases the server holds: cluster.toml's less those dropped while it ran, then those added (Catalog, the

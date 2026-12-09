@@ -198,15 +198,18 @@ let apply_promoted role ~dir_of =
    rolling upgrade). *)
 
 (* 5: Catalog, the databases added and dropped while the primary ran (its DATA/databases.toml); 6: thing numbers past
-   2^31 - 1, a wide database (Engine.meta_wide), whose frames go only to a peer of 6: an older one would wrap them *)
-let version = 6
+   2^31 - 1, a wide database (Engine.meta_wide), whose frames go only to a peer of 6: an older one would wrap them; 7:
+   the cluster's members changed while it runs (server/cluster.ml): the Hello's answer says where the server's
+   programs reach it and whether it runs Raft, a Raft stream begins with its sender's members, a copy carries the
+   members at its index, and the reads by index (Read_index, Read_index_reply) *)
+let version = 7
 
 (* a wide database's stream refused to a peer of an older protocol *)
 let too_old_for_wide name peer pv =
   Printf.sprintf "database %s has thing numbers past 2^31 - 1 (wide): %s speaks peer protocol %d, which cannot hold them; upgrade it" name peer pv
 let oldest = 2
 
-(* the version a connection announces (the tests: an older peer) *)
+(* the version a connection announces, and the newest the peer port answers to (the tests: an older peer) *)
 let version_override = ref None
 let k_hello = 20
 let k_replicate = 21
@@ -238,6 +241,9 @@ type link = {
   closed : bool Atomic.t;
   mutable until : float;  (* a frame must be whole by then, a byte at a time or not (0.: no such time): the Hello *)
   mutable pv : int;  (* the peer protocol both ends speak on it *)
+  mutable hello : (string * bool) option;
+      (* what the server connected to said of itself (peer protocol 7): where its programs reach it, whether it runs
+         Raft (a member, or a server that waits to join) *)
 }
 
 exception Broken of string
@@ -351,7 +357,10 @@ type t = {
   rm : Mutex.t;
   mutable peers_open : int;
   promoting : bool Atomic.t;  (* one promotion at a time *)
-  mutable on_raft : (string -> link -> unit) option;  (* a Raft cluster: a peer's stream of Raft messages *)
+  mutable on_raft : (string -> link -> Codec.reader -> unit) option;
+      (* a Raft cluster: a peer's stream of Raft messages, after what it began with *)
+  mutable is_peer : string -> bool;
+      (* a certificate's name that the peer port serves: another [[peer]]; a Raft cluster's: one of its members *)
   mutable on_copy : (string -> link -> unit) option;  (* a Raft cluster: a peer's copy of the databases (Catchup) *)
   mutable on_catalog : string -> unit;
       (* a replica: its primary's catalog (DATA/databases.toml, "" for none) when it differs from this server's: Net
@@ -375,13 +384,14 @@ let make_db ~name ~dir ~live ~follow ~sessions ~files =
     connections = 0; primary_group = 0; handover; last_error = ""; link = None; thread = None; flink = None; files_note = "";
     files_copied = 0; files_skipped = 0; dropped = false }
 
+let peer_of (cfg : Config.t) name = List.find_opt (fun (p : Config.peer) -> p.pname = name) cfg.peers
+
 let create cfg role dbs =
   { cfg; role; dbs; stopping = Atomic.make false; final = Atomic.make false; rm = Mutex.create (); peers_open = 0;
-    promoting = Atomic.make false; on_raft = None; on_copy = None; on_catalog = ignore; catalog_thread = None; on_promote = (fun _ () -> ()) }
+    promoting = Atomic.make false; on_raft = None; is_peer = (fun name -> name <> cfg.me && peer_of cfg name <> None); on_copy = None;
+    on_catalog = ignore; catalog_thread = None; on_promote = (fun _ () -> ()) }
 
 let is_replica t = match t.role with Replica_of _ -> true | _ -> false
-
-let peer_of (cfg : Config.t) name = List.find_opt (fun (p : Config.peer) -> p.pname = name) cfg.peers
 
 (* where programs reach the primary this server follows ("" when it is no replica) *)
 let primary_address t =
@@ -685,8 +695,8 @@ let serve_peer t ctx fd =
   | Error m -> refuse ("TLS: " ^ m)
   | Ok tls -> (
     let name = Tls.peer_name tls in
-    let l = { tls; fd; inb = Bytes.create 65536; have = 0; closed = Atomic.make false; until; pv = version } in
-    if name = t.cfg.me || peer_of t.cfg name = None then (close_link l; refuse (Printf.sprintf "its certificate names %S, which is not another [[peer]]" name))
+    let l = { tls; fd; inb = Bytes.create 65536; have = 0; closed = Atomic.make false; until; pv = version; hello = None } in
+    if not (t.is_peer name) then (close_link l; refuse (Printf.sprintf "its certificate names %S, which is not another [[peer]]" name))
     else
       try
         match expect l k_hello with
@@ -696,19 +706,26 @@ let serve_peer t ctx fd =
           let v = Codec.get_varint r in
           let cluster = Codec.get_string r in
           let _ = Codec.get_string r in
-          if v < oldest || v > version then (send_err l "version" (Printf.sprintf "peer protocol %d is not spoken here (%d to %d are)" v oldest version); close_link l)
+          (* a test's server of an older protocol ([version_override]) answers as one *)
+          let top = Option.value !version_override ~default:version in
+          if v < oldest || v > top then (send_err l "version" (Printf.sprintf "peer protocol %d is not spoken here (%d to %d are)" v oldest top); close_link l)
           else if cluster <> t.cfg.id then (send_err l "cluster" (Printf.sprintf "this server is of the cluster %s" t.cfg.id); close_link l)
           else begin
             l.pv <- v;
             let b = Buffer.create 64 in
             Codec.put_string b t.cfg.me; Codec.put_string b t.cfg.id; Codec.put_string b t.cfg.me;
+            (* 7: where this server's programs reach it, and whether it runs Raft (cepheus cluster add asks) *)
+            if v >= 7 then begin
+              Codec.put_string b (match peer_of t.cfg t.cfg.me with Some p -> Config.client_address t.cfg p | None -> "");
+              Codec.put_varint b (if t.on_raft <> None then 1 else 0)
+            end;
             send l ~kind:k_hello b;
             (match next_frame l with
              | k, _, r when k = k_replicate -> replicate t l ~peer:name r
              | k, _, _ when k = k_epochs -> epochs_reply t l
-             | k, _, _ when k = k_raft -> (
+             | k, _, r when k = k_raft -> (
                match t.on_raft with
-               | Some f -> f name l
+               | Some f -> f name l r
                | None -> send_err l "invalid" "this server is not a member of a Raft cluster")
              | k, _, _ when k = k_copy && v >= 3 -> (
                match t.on_copy with
@@ -763,8 +780,9 @@ let handover t =
 
 (* ---- the replica: a follower a database ---- *)
 
-(* a connection to a peer, mutual TLS, its certificate checked for the peer's address and name, the Hello *)
-let rec connect ?(timeout = !handshake_s) ?(v = Option.value !version_override ~default:version) (cfg : Config.t) (p : Config.peer) =
+(* a connection to a peer, mutual TLS, its certificate checked for the peer's address and name ([any_name]: any name
+   the cluster's CA signed, cepheus cluster add learning it), the Hello *)
+let rec connect ?(any_name = false) ?(timeout = !handshake_s) ?(v = Option.value !version_override ~default:version) (cfg : Config.t) (p : Config.peer) =
   match cfg.tls with
   | None -> Error "a replica needs [tls]"
   | Some tl -> (
@@ -781,17 +799,29 @@ let rec connect ?(timeout = !handshake_s) ?(v = Option.value !version_override ~
         match Tls.handshake ctx fd ~server:false ~host with
         | Error m -> (try Unix.close fd with Unix.Unix_error _ -> ()); Error (Printf.sprintf "%s (%s): TLS: %s" p.pname p.address m)
         | Ok tls -> (
-          let l = { tls; fd; inb = Bytes.create 65536; have = 0; closed = Atomic.make false; until = 0.; pv = v } in
-          if Tls.peer_name tls <> p.pname then (close_link l; Error (Printf.sprintf "%s's certificate names %S" p.address (Tls.peer_name tls)))
+          let l = { tls; fd; inb = Bytes.create 65536; have = 0; closed = Atomic.make false; until = 0.; pv = v; hello = None } in
+          if (not any_name) && Tls.peer_name tls <> p.pname then (close_link l; Error (Printf.sprintf "%s's certificate names %S" p.address (Tls.peer_name tls)))
           else
+            let p = if any_name then { p with pname = Tls.peer_name tls } else p in
             let b = Buffer.create 64 in
             Codec.put_varint b v; Codec.put_string b cfg.id; Codec.put_string b cfg.me;
-            match send l ~kind:k_hello b; Result.map (fun r -> let _ = Codec.get_string r in Codec.get_string r) (expect l k_hello) with
+            let reply r =
+              let _ = Codec.get_string r in
+              let cluster = Codec.get_string r in
+              if v >= 7 && r.Codec.pos < r.stop then begin
+                let _ = Codec.get_string r in
+                let clients = Codec.get_string r in
+                let raft = Codec.get_varint r = 1 in
+                l.hello <- Some (clients, raft)
+              end;
+              cluster
+            in
+            match send l ~kind:k_hello b; Result.map reply (expect l k_hello) with
             | Ok cluster -> if cluster <> cfg.id then (close_link l; Error (p.pname ^ " is of another cluster")) else Ok l
             | Error ("version", _) when v > oldest && !version_override = None ->
               (* an older peer (a rolling upgrade): its version *)
               close_link l;
-              connect ~timeout ~v:(v - 1) cfg p
+              connect ~any_name ~timeout ~v:(v - 1) cfg p
             | Error (c, m) -> close_link l; Error (Printf.sprintf "%s: %s: %s" p.pname c m)
             | exception (Broken m | Failure m) -> close_link l; Error (p.pname ^ ": " ^ m)
             | exception Codec.Short -> close_link l; Error (p.pname ^ ": a bad Hello")))))

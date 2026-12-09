@@ -20,8 +20,101 @@ open Cepheus
 
 let log fmt = Printf.ksprintf (fun s -> prerr_endline ("cepheus: " ^ s)) fmt
 
-(* a cluster of 3 or more [[peer]] runs Raft; 1 is a single server, 2 a primary and its replica *)
-let is_raft (cfg : Config.t) = List.length cfg.peers >= 3
+(* ---- the membership ----
+   Who the cluster's servers are: cluster.toml's [[peer]] at first (every one a voter), then each change made while it
+   runs (cepheus cluster add, remove: one server at a time, Ongaro's thesis 4.1), an entry of the log (kind 6, below)
+   that holds the whole new list. The newest committed one is kept in DATA/raft/members (written when it is applied,
+   forced, renamed over), which wins over cluster.toml's [[peer]] from then on; the entries after it in the log are
+   read again at each start. A server waiting to join (cepheus cluster join) holds an empty list there; a single
+   server grown into a cluster (cepheus cluster init) holds itself. *)
+
+type member = { mname : string; maddress : string; mclients : string option; learner : bool }
+
+let members_path data = Filename.concat (Filename.concat data "raft") "members"
+let members_magic = "cepheus raft members\n"
+let max_members = 64
+
+let put_members b (ms : member list) =
+  Codec.put_varint b (List.length ms);
+  List.iter
+    (fun m ->
+      Codec.put_string b m.mname;
+      Codec.put_string b m.maddress;
+      Codec.put_string b (Option.value m.mclients ~default:"");
+      Codec.put_varint b (if m.learner then 1 else 0))
+    ms
+
+(* a list of members, each checked as cluster.toml's [[peer]] are (a name, host:port addresses, no name twice) *)
+let get_members (r : Codec.reader) =
+  let n = Codec.get_varint r in
+  if n > max_members then raise Codec.Short;
+  let ms =
+    List.init n (fun _ ->
+        let mname = Codec.get_string r in
+        let maddress = Codec.get_string r in
+        let c = Codec.get_string r in
+        let learner = match Codec.get_varint r with 0 -> false | 1 -> true | _ -> raise Codec.Short in
+        if not (Config.valid_name mname) then raise Codec.Short;
+        (try ignore (Config.host_port "a member's address" maddress); if c <> "" then ignore (Config.host_port "a member's address" c)
+         with Config.Bad _ -> raise Codec.Short);
+        { mname; maddress; mclients = (if c = "" then None else Some c); learner })
+  in
+  if List.length (List.sort_uniq compare (List.map (fun m -> m.mname) ms)) <> n then raise Codec.Short;
+  ms
+
+let encode_members_file ~index ms =
+  let b = Buffer.create 256 in
+  Buffer.add_string b members_magic;
+  Buffer.add_int64_le b (Int64.of_int index);
+  put_members b ms;
+  Buffer.add_int32_le b (Int32.of_int (Crc32c.string (Buffer.contents b)));
+  Buffer.to_bytes b
+
+let decode_members_file b =
+  let n = Bytes.length b and m = String.length members_magic in
+  if n < m + 8 + 1 + 4 || Bytes.sub_string b 0 m <> members_magic
+     || Int32.to_int (Bytes.get_int32_le b (n - 4)) land 0xFFFFFFFF <> Crc32c.bytes b 0 (n - 4)
+  then None
+  else
+    match
+      let index = Int64.to_int (Bytes.get_int64_le b m) in
+      let r = Codec.reader b (m + 8) (n - 4 - m - 8) in
+      let ms = get_members r in
+      if r.pos <> r.stop || index < 0 then None else Some (index, ms)
+    with
+    | x -> x
+    | exception Codec.Short -> None
+
+(* DATA/raft/members: None when there is none; Error when it does not check (the start is refused: the server cannot
+   know who votes) *)
+let read_members data =
+  let p = members_path data in
+  match In_channel.with_open_bin p In_channel.input_all with
+  | exception Sys_error _ -> Ok None
+  | s -> (
+    match decode_members_file (Bytes.of_string s) with
+    | Some x -> Ok (Some x)
+    | None -> Error (Printf.sprintf "%s does not check: the server cannot know its cluster's members (restore it from a backup of the folder, or join the server again)" p))
+
+let write_members data ~index ms =
+  let dir = Filename.concat data "raft" in
+  (try Unix.mkdir dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+  let p = members_path data in
+  Disk.write_file Disk.real p (encode_members_file ~index ms);
+  try Unix.chmod p 0o600 with Unix.Unix_error _ -> ()
+
+(* cluster.toml's [[peer]], every one a voter *)
+let members_of_config (cfg : Config.t) =
+  List.map (fun (p : Config.peer) -> { mname = p.pname; maddress = p.address; mclients = p.clients; learner = false }) cfg.peers
+
+let peer_of_member m = { Config.pname = m.mname; address = m.maddress; clients = m.mclients }
+
+let describe_members ms =
+  String.concat ", " (List.map (fun m -> m.mname ^ if m.learner then " (learner)" else "") ms)
+
+(* a cluster of 3 or more [[peer]] runs Raft, and so does a server whose DATA/raft/members says it is a member (or
+   waits to join); else 1 is a single server, 2 a primary and its replica *)
+let is_raft (cfg : Config.t) = List.length cfg.peers >= 3 || Sys.file_exists (members_path cfg.data)
 
 (* times, in ms (tests make them small) *)
 let election_ms = ref 500
@@ -67,6 +160,7 @@ type entry =
   | Records of { rid : string; keys : string list; records : Bytes.t list }
   | Erase of { eid : string; domain : int }
   | Catalog of catalog
+  | Members of member list  (* 6: the new configuration, whole (its learners marked) *)
 
 (* a database added or dropped while the cluster runs (5: 1 add or 2 drop, memory 0 or 1, its name): applied by every
    server in the log's order (Net: opened or closed and removed, DATA/databases.toml written), as etcd adds a range
@@ -83,6 +177,12 @@ let encode_catalog c =
   (match c with
    | Add { cname; cmemory } -> Buffer.add_char b '\001'; Buffer.add_char b (if cmemory then '\001' else '\000'); Codec.put_string b cname
    | Drop n -> Buffer.add_char b '\002'; Buffer.add_char b '\000'; Codec.put_string b n);
+  Buffer.to_bytes b
+
+let encode_members ms =
+  let b = Buffer.create 128 in
+  Buffer.add_char b '\006';
+  put_members b ms;
   Buffer.to_bytes b
 
 let encode_frame id frame =
@@ -136,6 +236,13 @@ let decode_entry d =
     if total < 1 || total > max_total || off < 0 || off > total - (n - piece_head) then None
     else Some (Piece { pid = Bytes.sub_string d 1 16; total; off; data = Bytes.sub d piece_head (n - piece_head) })
   end
+  else if n > 1 && Bytes.get d 0 = '\006' then begin
+    let r = Codec.reader d 1 (n - 1) in
+    match get_members r with
+    | ms when r.pos = r.stop -> Some (Members ms)
+    | _ -> None
+    | exception Codec.Short -> None
+  end
   else if n > 3 && Bytes.get d 0 = '\005' then begin
     let r = Codec.reader d 3 (n - 3) in
     match Bytes.get d 1, Bytes.get d 2, Codec.get_string r with
@@ -179,7 +286,7 @@ type seq = { sfirst : int; sterm : int; stotal : int; mutable snext : int }
 let track (open_ : (string, seq) Hashtbl.t) i tm (e : entry) =
   Hashtbl.filter_map_inplace (fun _ q -> if q.sterm < tm then None else Some q) open_;
   match e with
-  | Noop | Records _ | Erase _ | Catalog _ -> None
+  | Noop | Records _ | Erase _ | Catalog _ | Members _ -> None
   | Frame (id, _) -> Hashtbl.remove open_ id; None
   | Piece p ->
     let len = Bytes.length p.data in
@@ -242,6 +349,8 @@ let put_msg b (m : Raft.msg) data =
     Buffer.add_uint8 b 13; v x.prev_index; v x.prev_term; v x.commit;
     v (Array.length x.terms);
     Array.iteri (fun k tm -> v tm; v (Bytes.length data.(k)); Buffer.add_bytes b data.(k)) x.terms
+  | Read_index x -> Buffer.add_uint8 b 14; v x.ctx
+  | Read_index_reply x -> Buffer.add_uint8 b 15; v x.ctx; v x.index; bool x.ok
 
 let max_entries = 1 lsl 20
 
@@ -304,6 +413,8 @@ let get_msg (r : Codec.reader) : Raft.msg * Bytes.t array =
     done;
     Entries { prev_index; prev_term; terms; sizes = Array.map Bytes.length data; commit }, data
   | 11 -> let term = v () in let last_index = v () in let last_term = v () in Vote_now { term; last_index; last_term }, [||]
+  | 14 -> let ctx = v () in Read_index { ctx }, [||]
+  | 15 -> let ctx = v () in let index = v () in let ok = bool () in Read_index_reply { ctx; index; ok }, [||]
   | _ -> raise Codec.Short
 
 (* ---- the node ---- *)
@@ -317,18 +428,29 @@ type op =
   | Trunc of { gen : int; at : int; prev_term : int }
 
 type out = {
-  peer : Config.peer;
+  oname : string;  (* the peer's name: its address is looked up at each connection (Raft.t's members may move) *)
   oq : (Raft.msg * float) Queue.t;
   om : Mutex.t;
   oc : Condition.t;
   mutable link : Replica.link option;
   mutable thread : Thread.t option;
+  mutable spoke : int;  (* the peer protocol of the newest link to it (0: not reached since this server started) *)
 }
 
 type t = {
   cfg : Config.t;
-  names : string array;  (* the peers, by Raft's index *)
+  mutable names : string array;  (* the servers this one knows, by Raft's index (its slots; under [m]) *)
+  ids : (string, int) Hashtbl.t;  (* the reverse *)
+  info : (string, Config.peer) Hashtbl.t;  (* their addresses (cluster.toml's, the members', those peers told) *)
   me : int;
+  lease : bool;  (* [cluster] lease: reads on the leader under its lease, read indexes answered from it *)
+  mutable mbase : int * member list;  (* the configuration before the log's entries: DATA/raft/members or cluster.toml *)
+  mutable mlog : (int * member list) list;  (* those of the log's entries, newest first (the core's, with addresses) *)
+  mutable applied_members : int * member list;  (* the newest applied: DATA/raft/members *)
+  mutable left_out : bool;  (* a configuration applied left this server out, after one that named it (DATA/raft/removed) *)
+  rwait : (int, (int, unit) result option ref) Hashtbl.t;  (* reads waiting for their index, by context *)
+  mutable rctx : int;
+  mutable reading : int;  (* the reads waiting (for their index, or for the apply to reach it) *)
   m : Mutex.t;  (* the core *)
   core : Raft.t;
   rlog : Raftlog.t;
@@ -352,7 +474,7 @@ type t = {
   applied : int Atomic.t;
   ac : Condition.t;  (* the apply thread waits under m *)
   serve_until : int Atomic.t;  (* reads and writes served here until this time (ms): the lease of a ready leader *)
-  outs : out array;
+  mutable outs : out option array;  (* by slot, made when a message first goes there *)
   stopping : bool Atomic.t;
   mutable threads : Thread.t list;
   mutable failed : string option;  (* the disk failed, or a frame did not apply: the server stops *)
@@ -381,6 +503,75 @@ let state t =
 
 let disk_push t op = Mutex.protect t.dm (fun () -> Queue.push op t.dq; Condition.signal t.dc)
 
+(* ---- the servers, by slot (under [t.m]) ---- *)
+
+(* the slot of server [name]: Raft's index for it, given once and kept while the process runs *)
+let slot t name =
+  match Hashtbl.find_opt t.ids name with
+  | Some k -> k
+  | None ->
+    let k = Array.length t.names in
+    t.names <- Array.append t.names [| name |];
+    Hashtbl.replace t.ids name k;
+    t.outs <- Array.append t.outs [| None |];
+    k
+
+(* an address learned: one known already is kept (cluster.toml's, or a configuration's) *)
+let learn t (m : member) = if m.mname <> t.cfg.me && not (Hashtbl.mem t.info m.mname) then Hashtbl.replace t.info m.mname (peer_of_member m)
+
+let peer_info t name = Hashtbl.find_opt t.info name
+
+let conf_of t (ms : member list) =
+  { Raft.voters = List.filter_map (fun m -> if m.learner then None else Some (slot t m.mname)) ms;
+    learners = List.filter_map (fun m -> if m.learner then Some (slot t m.mname) else None) ms }
+
+(* the configuration in force: the newest of the log, or the one before it *)
+let latest t = match t.mlog with (_, ms) :: _ -> ms | [] -> snd t.mbase
+
+(* the configuration at index [i] *)
+let members_at t i = match List.find_opt (fun (j, _) -> j <= i) t.mlog with Some (_, ms) -> ms | None -> snd t.mbase
+
+(* the configuration of entry [index] stored: in force from now on, here and in the core; a member's address is that
+   of the newest configuration that names it *)
+let set_members t index ms =
+  List.iter (fun m -> if m.mname <> t.cfg.me then Hashtbl.replace t.info m.mname (peer_of_member m)) ms;
+  t.mlog <- (index, ms) :: List.filter (fun (j, _) -> j < index) t.mlog;
+  Raft.set_conf t.core (now ()) index (conf_of t ms)
+
+(* this server waits to join: no configuration names it yet *)
+let joining t = not (List.exists (fun m -> m.mname = t.cfg.me) (latest t)) && fst t.mbase = 0 && snd t.mbase = [] && t.mlog = []
+
+(* a configuration was committed and applied that leaves this server out, after one that named it *)
+let removed t = t.left_out
+
+let removed_path data = Filename.concat (Filename.concat data "raft") "removed"
+
+(* a peer this server takes a Raft stream or a copy from: one some configuration or cluster.toml names (any of the
+   cluster's CA while it waits to join: it knows no one yet) *)
+let known t name = name <> t.cfg.me && Mutex.protect t.m (fun () -> Hashtbl.mem t.info name || joining t)
+
+(* the sender of a peer, made when a message first goes there (its thread: [send_loop], below) *)
+let spawn_sender : (t -> int -> out -> unit) ref = ref (fun _ _ _ -> ())
+
+let out_for t k =
+  match t.outs.(k) with
+  | Some o -> Some o
+  | None when k = t.me || Atomic.get t.stopping || not (Hashtbl.mem t.info t.names.(k)) -> None
+  | None ->
+    let o = { oname = t.names.(k); oq = Queue.create (); om = Mutex.create (); oc = Condition.create (); link = None; thread = None; spoke = 0 } in
+    t.outs.(k) <- Some o;
+    !spawn_sender t k o;
+    Some o
+
+(* under [t.m]: the peer protocol server [name] spoke at this server's newest link to it (0: not reached yet) *)
+let spoke t name = match Hashtbl.find_opt t.ids name with Some k -> (match t.outs.(k) with Some o -> o.spoke | None -> 0) | None -> 0
+
+(* a read's outcome *)
+let resolve_read t ctx x =
+  match Hashtbl.find_opt t.rwait ctx with
+  | Some r -> r := Some x; Hashtbl.remove t.rwait ctx; Condition.broadcast t.wc
+  | None -> ()
+
 (* the proposals up to index [upto] resolved: committed if the committed entry there is theirs (the same term: two
    leaders never share a term), else replaced by another leader's (Error: applied once or not at all) *)
 let resolve_waiters t upto =
@@ -400,7 +591,7 @@ let ready_locked t = Raft.ready t.core && Atomic.get t.applied >= t.core.noop
 
 (* under [t.m]: until when this server serves (a ready leader's lease), for [lead]'s fast path *)
 let refresh t =
-  Atomic.set t.serve_until (if ready_locked t then Raft.lease_until t.core (now ()) else 0);
+  Atomic.set t.serve_until (if not (ready_locked t) then 0 else if t.lease then Raft.lease_until t.core (now ()) else max_int);
   Atomic.set t.term_a t.core.term
 
 (* carries out Raft's effects, in order, under [t.m]; [msg]: the terms and bytes of the Append just received *)
@@ -417,20 +608,27 @@ and run_effects ~msg t =
         | () -> ()
         | exception Disk.Io m -> fail t ("the Raft state could not be written: " ^ m))
       | Truncate i ->
+        t.mlog <- List.filter (fun (j, _) -> j < i) t.mlog;
         Mutex.protect t.pm (fun () -> Hashtbl.filter_map_inplace (fun j x -> if j >= i then None else Some x) t.pend);
         disk_push t (Trunc { gen = t.core.gen; at = i; prev_term = Raft.term_at t.core (i - 1) })
       | Store { first; skip; count } ->
         let terms, data = msg in
         let entries = List.init count (fun k -> terms.(skip + k), data.(skip + k)) in
         Mutex.protect t.pm (fun () -> List.iteri (fun k x -> Hashtbl.replace t.pend (first + k) x) entries);
-        disk_push t (Put { gen = t.core.gen; first; entries; commit = t.core.commit })
-      | Send (k, m) ->
-        let o = t.outs.(k) in
-        Mutex.protect o.om (fun () ->
-            (* a peer that does not take its messages: the oldest go (Raft sends again what matters) *)
-            if Queue.length o.oq >= 4096 then Queue.clear o.oq;
-            Queue.push (m, Unix.gettimeofday ()) o.oq;
-            Condition.signal o.oc)
+        disk_push t (Put { gen = t.core.gen; first; entries; commit = t.core.commit });
+        (* a configuration is in force once in the log (thesis 4.1) *)
+        List.iteri (fun k (_, d) -> match decode_entry d with Some (Members ms) -> set_members t (first + k) ms | _ -> ()) entries
+      | Send (k, m) -> (
+        match out_for t k with
+        | None -> ()
+        | Some o ->
+          Mutex.protect o.om (fun () ->
+              (* a peer that does not take its messages: the oldest go (Raft sends again what matters) *)
+              if Queue.length o.oq >= 4096 then Queue.clear o.oq;
+              Queue.push (m, Unix.gettimeofday ()) o.oq;
+              Condition.signal o.oc))
+      | Read_ready { ctx; index } -> resolve_read t ctx (Ok index)
+      | Read_failed ctx -> resolve_read t ctx (Error ())
       | Commit i ->
         resolve_waiters t i;
         Condition.broadcast t.ac
@@ -452,7 +650,9 @@ and run_effects ~msg t =
 and start_fetch t k =
   let go = Mutex.protect t.sm (fun () -> Unix.gettimeofday () >= t.fetch_after) && Atomic.compare_and_set t.fetching false true in
   if go then begin
-    let peer = List.nth t.cfg.peers k in
+    match peer_info t t.names.(k) with
+    | None -> Atomic.set t.fetching false
+    | Some peer ->
     log "Raft: this server's log ends before %s's log start: it takes a copy of the databases from it" peer.pname;
     ignore
       (Thread.create
@@ -555,11 +755,29 @@ let disk_loop t () =
 
 let close_out o = Option.iter Replica.close_link o.link; o.link <- None
 
+(* what a Raft stream begins with (peer protocol 7): the sender's newest configuration, with itself, so that a server
+   that does not know it yet (one that waits to join, one that missed a change) can answer it *)
+let stream_hello t =
+  let b = Buffer.create 128 in
+  Mutex.protect t.m (fun () ->
+      let ms = latest t in
+      let me =
+        match List.find_opt (fun (p : Config.peer) -> p.pname = t.cfg.me) t.cfg.peers, List.find_opt (fun m -> m.mname = t.cfg.me) ms with
+        | _, Some _ -> []
+        | Some p, None -> [ { mname = p.pname; maddress = p.address; mclients = Some (Config.client_address t.cfg p); learner = true } ]
+        | None, None -> []
+      in
+      put_members b (me @ ms));
+  b
+
 let open_out t k o =
-  match Replica.connect t.cfg o.peer with
+  match Mutex.protect t.m (fun () -> peer_info t o.oname) with
+  | None -> Error "no address is known for it"
+  | Some peer ->
+  match Replica.connect t.cfg peer with
   | Error m -> Error m
   | Ok l -> (
-    match Replica.send l ~kind:Replica.k_raft (Buffer.create 1); Replica.expect l Replica.k_raft with
+    match Replica.send l ~kind:Replica.k_raft (if l.pv >= 7 then stream_hello t else Buffer.create 1); Replica.expect l Replica.k_raft with
     | Ok _ -> Replica.timeouts l.fd 5.0; Ok l
     | Error (c, m) -> Replica.close_link l; Error (c ^ ": " ^ m)
     | exception (Replica.Broken m) -> Replica.close_link l; Error m
@@ -603,9 +821,13 @@ let send_loop t k o () =
          | Some _ -> ()
          | None -> (
            match open_out t k o with
-           | Ok l -> o.link <- Some l; pause := 0.05; if !said <> "" then (log "Raft: %s reached again" o.peer.pname; said := "")
+           | Ok l ->
+             o.link <- Some l;
+             o.spoke <- l.pv;
+             pause := 0.05;
+             if !said <> "" then (log "Raft: %s reached again" o.oname; said := "")
            | Error e ->
-             if e <> !said then (said := e; log "Raft: %s unreachable: %s" o.peer.pname e);
+             if e <> !said then (said := e; log "Raft: %s unreachable: %s" o.oname e);
              Mutex.protect t.m (fun () -> Raft.unreachable t.core k);
              Mutex.protect o.om (fun () -> Queue.clear o.oq);
              Thread.delay !pause;
@@ -613,11 +835,13 @@ let send_loop t k o () =
         match o.link, append_data t m with
         | Some l, _ when l.pv < 3 && (match m with Raft.Ask | State _ | Timeout_now _ | Fetch_entries _ | Entries _ -> true | _ -> false) -> ()
           (* protocol 2 has none of them *)
+        | Some l, _ when l.pv < 7 && (match m with Raft.Read_index _ | Read_index_reply _ -> true | _ -> false) -> ()
+          (* nor protocol 6 reads by index: the read waits, then gives up (no_leader) *)
         | Some l, Some data when l.pv < 6 && Array.length data > 0 && wide_any t ->
           (* the log holds a wide database's frames (its meta file written before their proposal): held back *)
           if not !held then begin
             held := true;
-            log "Raft: a database of this cluster has thing numbers past 2^31 - 1 (wide): %s speaks peer protocol %d, which cannot hold them, and is sent no entry; upgrade it" o.peer.pname l.pv
+            log "Raft: a database of this cluster has thing numbers past 2^31 - 1 (wide): %s speaks peer protocol %d, which cannot hold them, and is sent no entry; upgrade it" o.oname l.pv
           end
         | Some l, Some data -> (
           let b = Buffer.create 256 in
@@ -634,7 +858,7 @@ let send_loop t k o () =
           | () -> ()
           | exception Replica.Broken e ->
             close_out o;
-            if e <> !said then (said := e; log "Raft: the connection to %s broke: %s" o.peer.pname e);
+            if e <> !said then (said := e; log "Raft: the connection to %s broke: %s" o.oname e);
             Mutex.protect t.m (fun () -> Raft.unreachable t.core k))
         | _ -> ()
       end
@@ -643,10 +867,18 @@ let send_loop t k o () =
 
 (* ---- a peer's stream to this server ---- *)
 
-let serve_stream t name (l : Replica.link) =
-  match Array.find_index (( = ) name) t.names with
-  | None -> Replica.send_err l "denied" "not a peer of this cluster"
-  | Some k ->
+let () = spawn_sender := fun t k o -> o.thread <- Some (Thread.create (send_loop t k o) ())
+
+(* [hello]: what the stream began with (peer protocol 7: the sender's configuration, its addresses learned) *)
+let serve_stream t name (l : Replica.link) (hello : Codec.reader) =
+  if not (known t name) then Replica.send_err l "denied" "not a peer of this cluster"
+  else
+  let k =
+    Mutex.protect t.m (fun () ->
+        (if l.pv >= 7 && hello.pos < hello.stop then match get_members hello with ms -> List.iter (learn t) ms | exception Codec.Short -> ());
+        slot t name)
+  in
+  begin
     (* a peer keeps two streams at most: an older one goes (a reconnection) *)
     Mutex.protect t.sm (fun () ->
         let old = Option.value (Hashtbl.find_opt t.streams name) ~default:[] in
@@ -671,15 +903,15 @@ let serve_stream t name (l : Replica.link) =
      | Codec.Short -> log "Raft: %s sent a message that does not decode: its stream is closed" name);
     Mutex.protect t.sm (fun () ->
         Hashtbl.replace t.streams name (List.filter (fun x -> x != l) (Option.value (Hashtbl.find_opt t.streams name) ~default:[])))
+  end
 
 (* ---- a peer's copy of the databases (server/catchup.ml) ---- *)
 
 (* the databases at this server's applied index, for the peer [name]; that index pinned in the core meanwhile, so
    that the entries after it stay for the peer *)
 let serve_copy t name (l : Replica.link) =
-  match Array.find_index (( = ) name) t.names with
-  | None -> Replica.send_err l "denied" "not a peer of this cluster"
-  | Some _ ->
+  if not (known t name) then Replica.send_err l "denied" "not a peer of this cluster"
+  else begin
     let x = ref 0 in
     let pin () = Raft.pin t.core ~index:!x ~until:(now () + !Catchup.pin_ms) in
     let start () =
@@ -692,16 +924,22 @@ let serve_copy t name (l : Replica.link) =
     Replica.timeouts l.fd 30.0;
     log "Raft: %s takes a copy of the databases" name;
     (try
-       Catchup.serve ~catalog:(Catalog.path t.cfg.data) ~dbs:(List.map (fun d -> d.name, d.live.e.dir) (Atomic.get t.db_list)) ~start ~renew:(fun () -> Mutex.protect t.m pin)
+       (* the configuration at X, as the follower's DATA/raft/members (peer protocol 7) *)
+       let members = if l.pv >= 7 then Some (fun x -> Mutex.protect t.m (fun () -> encode_members_file ~index:x (members_at t x))) else None in
+       Catchup.serve ~catalog:(Catalog.path t.cfg.data) ?members ~dbs:(List.map (fun d -> d.name, d.live.e.dir) (Atomic.get t.db_list)) ~start ~renew:(fun () -> Mutex.protect t.m pin)
          ~send:(fun b -> Replica.send l ~kind:Replica.k_copy b) ~error:(Replica.send_err l) ()
      with Replica.Broken m -> log "Raft: the copy for %s stopped: %s" name m)
+  end
 
 (* ---- the ticker ---- *)
 
 let tick_loop t () =
   while not (Atomic.get t.stopping) do
     Thread.delay (float tick_ms /. 1000.);
-    Mutex.protect t.m (fun () -> Raft.tick t.core (now ()); run t)
+    Mutex.protect t.m (fun () ->
+        Raft.tick t.core (now ()); run t;
+        (* the reads waiting see their time pass (Condition has no timed wait) *)
+        if t.reading > 0 then Condition.broadcast t.wc)
   done
 
 (* ---- the state machine ---- *)
@@ -789,6 +1027,26 @@ let apply_records t ~rid ~keys ~records =
 
 let apply_erase t ~eid ~domain = apply_vault t eid (Printf.sprintf "the erasure of owner %d" domain) (fun v -> Cepheus_vault.Vault.erase v domain)
 
+(* a committed configuration: DATA/raft/members written (forced) before the apply goes past it, so that a log cut
+   behind it never loses it *)
+let apply_members t i ms =
+  match write_members t.cfg.data ~index:i ms with
+  | exception (Disk.Io m | Unix.Unix_error (_, _, m) | Sys_error m) -> fail t ("the cluster's members could not be written: " ^ m)
+  | () ->
+    let mine l = List.exists (fun m -> m.mname = t.cfg.me) l in
+    let was_member = Mutex.protect t.m (fun () -> mine (snd t.applied_members)) in
+    Mutex.protect t.m (fun () -> t.applied_members <- (i, ms));
+    log "Raft: the cluster's members at index %d: %s" i (describe_members ms);
+    (* left out: said in DATA/raft/removed, so that it still says so after a restart *)
+    (try
+       if mine ms then (if t.left_out then (Unix.unlink (removed_path t.cfg.data); t.left_out <- false))
+       else if was_member then begin
+         Replica.write_private (removed_path t.cfg.data) (string_of_int i);
+         t.left_out <- true;
+         log "Raft: this server is no longer a member of the cluster (index %d): it serves nothing; stop it" i
+       end
+     with Unix.Unix_error _ | Sys_error _ -> ())
+
 let apply_loop t () =
   (* the vault entries up to the point the apply starts from: applied again (they may not have been before a crash:
      the commit hint passes what was applied) *)
@@ -826,6 +1084,7 @@ let apply_loop t () =
            | Erase { eid; domain }, _ -> (
              match apply_erase t ~eid ~domain with Ok true -> () | Ok false -> stopped := true | Error m -> fail t m)
            | Catalog c, _ -> ( match t.on_catalog ~index:!i c with Ok true -> () | Ok false -> stopped := true | Error m -> fail t m)
+           | Members ms, _ -> apply_members t !i ms
            | Frame (id, frame), _ -> if own () then await_own t id frame else (match apply_frame t id frame with Ok () -> () | Error m -> fail t m)
            | Piece _, None -> ()
            | Piece p, Some q ->
@@ -855,15 +1114,69 @@ let lead t () =
   else
   Mutex.protect t.m (fun () ->
       let c = t.core in
-      if c.role = Raft.Leader then
-        if ready_locked t && now () < Raft.lease_until c (now ()) then None
+      let address name = match peer_info t name with Some p -> Config.client_address t.cfg p | None -> "" in
+      if removed t then
+        (* left out of the cluster: its programs go to a member *)
+        let other = List.find_opt (fun m -> not m.learner) (snd t.applied_members) in
+        Some ("not_leader", "this server is no longer a member of its cluster (cepheus cluster remove): ask a member",
+              match other with Some m -> address m.mname | None -> "")
+      else if c.role = Raft.Leader then
+        if ready_locked t && ((not t.lease) || now () < Raft.lease_until c (now ())) then None
         else Some ("no_leader", "the leader is not ready yet (its first entry is being committed, or a majority did not answer lately): try again", "")
       else if c.leader >= 0 then begin
-        let p = List.find (fun (p : Config.peer) -> p.pname = t.names.(c.leader)) t.cfg.peers in
-        let a = Config.client_address t.cfg p in
-        Some ("not_leader", Printf.sprintf "this server follows the leader %s, at %s: ask it" p.pname a, a)
+        let name = t.names.(c.leader) in
+        let a = address name in
+        Some ("not_leader", Printf.sprintf "this server follows the leader %s, at %s: ask it" name a, a)
       end
       else Some ("no_leader", "no leader now (an election is under way): try again", ""))
+
+(* ---- reads on any member (ReadIndex, Ongaro's thesis 6.4) ---- *)
+
+(* Ok once this server applied up to an index the leader confirmed after the call began (every write committed
+   before it is then here); Error (code, why, address) when no leader confirmed one within two election timeouts *)
+let read_barrier t =
+  let deadline = now () + (2 * !election_ms) in
+  let fail_ () =
+    Mutex.protect t.m (fun () ->
+        let c = t.core in
+        if c.role <> Raft.Leader && c.leader >= 0 then
+          let name = t.names.(c.leader) in
+          let a = match peer_info t name with Some p -> Config.client_address t.cfg p | None -> "" in
+          Error ("no_leader", Printf.sprintf "the leader %s did not confirm a read index in time: try again" name, a)
+        else Error ("no_leader", "no leader confirmed a read index in time (an election may be under way): try again", ""))
+  in
+  Mutex.protect t.m (fun () -> t.reading <- t.reading + 1);
+  Fun.protect ~finally:(fun () -> Mutex.protect t.m (fun () -> t.reading <- t.reading - 1)) (fun () ->
+  let index =
+    Mutex.protect t.m (fun () ->
+        t.rctx <- t.rctx + 1;
+        let ctx = t.rctx and r = ref None in
+        Hashtbl.replace t.rwait ctx r;
+        Raft.read_index t.core (now ()) ~ctx;
+        run t;
+        while !r = None && now () < deadline && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done;
+        Hashtbl.remove t.rwait ctx;
+        !r)
+  in
+  match index with
+  | Some (Ok i) ->
+    Mutex.protect t.m (fun () ->
+        while Atomic.get t.applied < i && now () < deadline && t.failed = None && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done);
+    if Atomic.get t.applied >= i then Ok () else fail_ ()
+  | Some (Error ()) | None -> fail_ ())
+
+(* the gate of a read (a question, a Get, an Open, a Watch, a Load): on the leader its lease ([lease]), or a read
+   index it confirms ([lease] false); on any other member when the connection asked for it ([follower]: Reads), a
+   read index from the leader; else as a write's *)
+let read_gate t ~follower =
+  match lead t () with
+  | None when t.lease -> None
+  | None -> ( match read_barrier t with Ok () -> None | Error x -> Some x)
+  | Some (code, _, _) as x when follower && (not (removed t)) && not (Mutex.protect t.m (fun () -> joining t)) -> (
+    (* a leader of peer protocol 6 or older gives no read index: the read goes to it (not_leader, its address) *)
+    let old = code = "not_leader" && Mutex.protect t.m (fun () -> let c = t.core in c.leader >= 0 && (let v = spoke t t.names.(c.leader) in v > 0 && v < 7)) in
+    if old then x else match read_barrier t with Ok () -> None | Error x -> Some x)
+  | x -> x
 
 (* a database's frame, proposed (in pieces past [piece]): Ok once committed, its last piece with it (the syncer then
    writes and publishes it) *)
@@ -880,9 +1193,10 @@ let rec propose t id _first _count frame =
 and propose_all t entries = Result.map ignore (propose_at t entries)
 
 (* the same, Ok with the last entry's index *)
-and propose_at t entries =
+and propose_at ?members t entries =
   Mutex.protect t.m (fun () ->
       if t.failed <> None || not (ready_locked t) then Error Engine.not_leader
+      else if members <> None && not (Raft.conf_committed t.core) then Error (Engine.Busy "a change of the cluster's members is not committed yet: try again once it is")
       else
         let last =
           List.fold_left
@@ -895,6 +1209,8 @@ and propose_at t entries =
                 | Some i ->
                   Mutex.protect t.pm (fun () -> Hashtbl.replace t.pend i (t.core.term, data));
                   disk_push t (Put { gen = t.core.gen; first = i; entries = [ t.core.term, data ]; commit = t.core.commit });
+                  (* a configuration: in force from its proposal (thesis 4.1) *)
+                  Option.iter (fun ms -> set_members t i ms) members;
                   Some i))
             (Some 0) entries
         in
@@ -1024,7 +1340,7 @@ let frames_for rlog ~hint id ~snapshot =
       | None -> ());
   List.rev !copy, !cut
 
-type opened = { rlog : Raftlog.t; rec_ : Raftlog.recovered }
+type opened = { rlog : Raftlog.t; rec_ : Raftlog.recovered; members : (int * member list) option  (* DATA/raft/members *) }
 
 (* the catalog entries of a recovered log up to its commit hint, in order (index, change): applied to DATA/databases.toml
    before the databases open, since a crash may have come between their commit and their apply here (Net) *)
@@ -1043,30 +1359,54 @@ let recover (cfg : Config.t) =
   with
   | Error m -> Error m
   | Ok () ->
+  match read_members cfg.data with
+  | Error m -> Error m
+  | Ok members ->
   match Raftlog.open_ ~secure Disk.real dir ~cluster:cfg.id with
   | rlog, rec_ ->
     Option.iter (fun m -> log "%s" m) rec_.damage;
-    Ok { rlog; rec_ }
+    Ok { rlog; rec_; members }
   | exception Raftlog.Damaged m -> Error m
   | exception Disk.Io m -> Error m
 
 let create ?(retired = []) (cfg : Config.t) (o : opened) (dbs : db list) =
-  let names = Array.of_list (List.map (fun (p : Config.peer) -> p.pname) cfg.peers) in
-  let me = Option.get (Array.find_index (( = ) cfg.me) names) in
+  (* the configuration before the log's entries: DATA/raft/members, else cluster.toml's [[peer]] *)
+  let base = match o.members with Some x -> x | None -> 0, members_of_config cfg in
   let r = o.rec_ in
-  let vote = match Array.find_index (( = ) r.st.vote) names with Some k -> k | None -> -1 in
+  (* the slots: cluster.toml's peers first (their indexes as before), then the members it does not name *)
+  let names =
+    List.fold_left (fun l n -> if n = "" || List.mem n l then l else l @ [ n ])
+      (List.map (fun (p : Config.peer) -> p.pname) cfg.peers)
+      (List.map (fun m -> m.mname) (snd base) @ [ cfg.me; r.st.vote ])
+  in
+  let names = Array.of_list names in
+  let me = Option.get (Array.find_index (( = ) cfg.me) names) in
+  let vote = match Array.find_index (( = ) r.st.vote) names with Some k when r.st.vote <> "" -> k | _ -> -1 in
+  let ids = Hashtbl.create 8 in
+  Array.iteri (fun k n -> Hashtbl.replace ids n k) names;
+  let slot_of n = Hashtbl.find ids n in
+  let conf =
+    { Raft.voters = List.filter_map (fun m -> if m.learner then None else Some (slot_of m.mname)) (snd base);
+      learners = List.filter_map (fun m -> if m.learner then Some (slot_of m.mname) else None) (snd base) }
+  in
   let rng = Rng.make (Int64.to_int (String.get_int64_le (Tokens.random 8) 0)) in
   let core =
-    Raft.make ~me ~n:(Array.length names) ~election_ms:!election_ms ~heartbeat_ms:!heartbeat_ms ~floor_ms:!floor_ms ~rng ~now:(now ())
-      ~term:r.st.term ~vote ~repair:r.st.repair ~fresh:r.fresh ~start:r.start ~prev_term:r.prev_term ~terms:r.terms ~sizes:r.sizes ~commit:r.commit
+    Raft.make ~conf ~conf_index:(fst base) ~lease:cfg.lease ~me ~n:(Array.length names) ~election_ms:!election_ms ~heartbeat_ms:!heartbeat_ms
+      ~floor_ms:!floor_ms ~rng ~now:(now ()) ~term:r.st.term ~vote ~repair:r.st.repair ~fresh:r.fresh ~start:r.start ~prev_term:r.prev_term
+      ~terms:r.terms ~sizes:r.sizes ~commit:r.commit ()
   in
+  let info = Hashtbl.create 8 in
+  List.iter (fun (p : Config.peer) -> if p.pname <> cfg.me then Hashtbl.replace info p.pname p) cfg.peers;
+  List.iter (fun m -> if m.mname <> cfg.me then Hashtbl.replace info m.mname (peer_of_member m)) (snd base);
   let t =
-    { cfg; names; me; m = Mutex.create (); core; rlog = o.rlog; dbs = Hashtbl.create 8; db_list = Atomic.make dbs; retired = (let h = Hashtbl.create 8 in List.iter (fun i -> Hashtbl.replace h i ()) retired; h); term_a = Atomic.make 0;
+    { cfg; names; ids; info; me; lease = cfg.lease; mbase = base; mlog = []; applied_members = base;
+      left_out = Sys.file_exists (removed_path cfg.data); rwait = Hashtbl.create 16; rctx = 0; reading = 0;
+      m = Mutex.create (); core; rlog = o.rlog; dbs = Hashtbl.create 8; db_list = Atomic.make dbs; retired = (let h = Hashtbl.create 8 in List.iter (fun i -> Hashtbl.replace h i ()) retired; h); term_a = Atomic.make 0;
       on_catalog = (fun ~index:_ _ -> Error "no catalog here"); waiters = Hashtbl.create 64;
       wc = Condition.create (); dq = Queue.create (); dm = Mutex.create (); dc = Condition.create (); pend = Hashtbl.create 64;
       pm = Mutex.create (); applied = Atomic.make (core.start - 1); ac = Condition.create ();
       serve_until = Atomic.make 0;
-      outs = Array.mapi (fun _ p -> { peer = p; oq = Queue.create (); om = Mutex.create (); oc = Condition.create (); link = None; thread = None }) (Array.of_list cfg.peers);
+      outs = Array.make (Array.length names) None;
       stopping = Atomic.make false; threads = []; failed = None; streams = Hashtbl.create 4; sm = Mutex.create (); damage = r.damage;
       seqs = Hashtbl.create 4; redo = []; stable = Atomic.make 0;
       fetching = Atomic.make false; fetch_after = 0.; fetch_wait = 0.; fetch_note = ""; files_note = "" }
@@ -1074,20 +1414,221 @@ let create ?(retired = []) (cfg : Config.t) (o : opened) (dbs : db list) =
   List.iter (fun d -> Hashtbl.replace t.dbs d.id d; d.live.propose <- propose t d.id) dbs;
   (* entries the recovery copied into the journals (up to the hint) are applied; the rest waits for the commit *)
   Atomic.set t.applied (max (core.start - 1) (min core.commit (Raftlog.next o.rlog - 1)));
-  (* the sequences of pieces open at that point, which the apply thread goes on with *)
-  Raftlog.iter o.rlog ~from:core.start ~upto:(Atomic.get t.applied) (fun i tm d ->
-      match decode_entry d with
-      | Some ((Records _ | Erase _) as e) -> ignore (track t.seqs i tm e); t.redo <- i :: t.redo
-      | Some e -> ignore (track t.seqs i tm e)
-      | None -> ());
+  let applied = Atomic.get t.applied in
+  (* the sequences of pieces open at that point, which the apply thread goes on with; the configurations of the log
+     after DATA/raft/members's, in force (committed or not: thesis 4.1) *)
+  Raftlog.iter o.rlog ~from:core.start (fun i tm d ->
+      if i <= applied then begin
+        match decode_entry d with
+        | Some ((Records _ | Erase _) as e) -> ignore (track t.seqs i tm e); t.redo <- i :: t.redo
+        | Some (Members ms as e) when i > fst base -> ignore (track t.seqs i tm e); set_members t i ms
+        | Some e -> ignore (track t.seqs i tm e)
+        | None -> ()
+      end
+      else if i > fst base && Bytes.length d > 0 && Bytes.get d 0 = '\006' then
+        match decode_entry d with Some (Members ms) -> set_members t i ms | _ -> ());
   t.redo <- List.rev t.redo;
   Atomic.set t.stable (min (Atomic.get t.applied) (open_first t.seqs - 1));
+  (* a configuration applied before a crash that did not write it: written now *)
+  (match List.find_opt (fun (j, _) -> j <= applied) t.mlog with
+   | Some (j, ms) when j > fst base -> apply_members t j ms
+   | _ -> ());
   t
+
+(* ---- the membership changes (cepheus cluster add, remove), on the leader ---- *)
+
+(* the configuration [ms] proposed: Ok with its index once committed and applied here. One change at a time: refused
+   while the newest is not committed (busy) *)
+let propose_members t ms =
+  let pending = Mutex.protect t.m (fun () -> if Raft.conf_committed t.core then None else Some (fst (List.hd t.mlog))) in
+  (* a server of peer protocol 6 or older stops at an entry of a kind it does not know: every member the change keeps
+     must speak 7 (one not reached since this server started is taken: a lost machine must stay removable) *)
+  let old = Mutex.protect t.m (fun () -> List.find_map (fun m -> match spoke t m.mname with v when v > 0 && v < 7 -> Some (m.mname, v) | _ -> None) ms) in
+  match pending, old with
+  | Some i, _ -> Error ("busy", Printf.sprintf "a change of the cluster's members (index %d) is not committed yet: try again once it is" i)
+  | None, Some (name, v) ->
+    Error ("version", Printf.sprintf "%s speaks peer protocol %d, which has no change of members (it would stop at its entry): upgrade every member first" name v)
+  | None, None -> (
+    match propose_at ~members:ms t [ encode_members ms ] with
+    | Error e -> Error (Wire.code_of_error e)
+    | Ok i ->
+      Mutex.protect t.m (fun () ->
+          while Atomic.get t.applied < i && t.failed = None && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done);
+      if Atomic.get t.applied >= i then Ok i else Error ("no_leader", "the server stops: the change is committed, applied at its next start"))
+
+(* the leader promotes a learner once it caught up (Raft.caught_up), one at a time *)
+let promote_loop t () =
+  while not (Atomic.get t.stopping) do
+    Thread.delay 0.05;
+    let ready =
+      Mutex.protect t.m (fun () ->
+          if ready_locked t && Raft.conf_committed t.core then
+            match Raft.caught_up t.core (now ()) with
+            | k :: _ -> Some (t.names.(k), latest t)
+            | [] -> None
+          else None)
+    in
+    match ready with
+    | None -> ()
+    | Some (name, ms) -> (
+      let ms' = List.map (fun m -> if m.mname = name then { m with learner = false } else m) ms in
+      match propose_members t ms' with
+      | Ok i -> log "Raft: %s caught up with the log: a voter from index %d" name i
+      | Error (_, m) -> log "Raft: %s caught up, its promotion is put off: %s" name m)
+  done
+
+let leads_now t = Mutex.protect t.m (fun () -> t.core.role = Raft.Leader && ready_locked t)
+
+(* the server at [address] (its peer port) joins as a learner, promoted by itself once it caught up: Ok once the
+   change is committed. Its name is its certificate's; it must speak peer protocol 7 and wait to join (cepheus
+   cluster join) *)
+let add_member t address =
+  match Config.host_port "the address" address with
+  | exception Config.Bad m -> Error ("invalid", m)
+  | _ when not (leads_now t) -> Error ("not_leader", "only the leader changes the cluster's members")
+  | _ -> (
+    match Replica.connect ~any_name:true t.cfg { Config.pname = ""; address; clients = None } with
+    | Error m -> Error ("unreachable", Printf.sprintf "%s: %s" address m)
+    | Ok l -> (
+      let name = Tls.peer_name l.tls and pv = l.pv and hello = l.hello in
+      Replica.close_link l;
+      let clients, raft = match hello with Some (c, r) -> c, r | None -> "", false in
+      let ms = Mutex.protect t.m (fun () -> latest t) in
+      if pv < 7 then Error ("version", Printf.sprintf "%s at %s speaks peer protocol %d: a member added while the cluster runs needs 7 (upgrade it)" name address pv)
+      else if name = t.cfg.me || List.exists (fun m -> m.mname = name) ms then
+        Error ("exists", Printf.sprintf "%s is a member already (cepheus cluster status)" name)
+      else if not raft then
+        Error ("invalid", Printf.sprintf "%s at %s does not wait to join a cluster (it runs alone, or as a primary or a replica): stop it, run cepheus cluster join --config FILE there, start it" name address)
+      else
+        let m = { mname = name; maddress = address; mclients = (if clients = "" then None else Some clients); learner = true } in
+        match propose_members t (ms @ [ m ]) with
+        | Error e -> Error e
+        | Ok i ->
+          log "Raft: %s (%s) joins the cluster as a learner (index %d)" name address i;
+          Ok [ "member", name; "address", address; "clients", clients; "role", "learner (a voter once it caught up)"; "raft.index", string_of_int i ]))
+
+(* member [name] leaves the cluster: Ok once the change is committed. The leader itself too: it steps down then *)
+let remove_member t name =
+  if not (leads_now t) then Error ("not_leader", "only the leader changes the cluster's members")
+  else
+    let ms = Mutex.protect t.m (fun () -> latest t) in
+    match List.find_opt (fun m -> m.mname = name) ms with
+    | None -> Error ("unknown", Printf.sprintf "%s is no member of the cluster (cepheus cluster status)" name)
+    | Some m when (not m.learner) && List.for_all (fun x -> x.learner || x.mname = name) ms ->
+      Error ("invalid", Printf.sprintf "%s is the cluster's last voter: add another first" name)
+    | Some _ -> (
+      match propose_members t (List.filter (fun m -> m.mname <> name) ms) with
+      | Error e -> Error e
+      | Ok i ->
+        log "Raft: %s left the cluster (index %d)" name i;
+        Ok ([ "member", name; "removed", "true"; "raft.index", string_of_int i ]
+            @ if name = t.cfg.me then [ "leader", "this server leaves: it hands its leadership over and serves nothing; stop it" ] else []))
+
+(* cepheus cluster status: the members (from this server's view; the leader adds how far each holds the log) *)
+let members_lines t =
+  Mutex.protect t.m (fun () ->
+      let c = t.core in
+      let ms = latest t in
+      let committed = Raft.conf_committed c in
+      let leader = if c.leader >= 0 then t.names.(c.leader) else "none" in
+      [ "cluster.id", t.cfg.id; "cluster.me", t.cfg.me; "cluster.leader", leader; "cluster.term", string_of_int c.term;
+        "cluster.commit", string_of_int c.commit;
+        "cluster.voters", string_of_int (List.length (List.filter (fun m -> not m.learner) ms));
+        "cluster.learners", string_of_int (List.length (List.filter (fun m -> m.learner) ms));
+        "cluster.change", (match t.mlog with (i, _) :: _ when not committed -> Printf.sprintf "index %d, not committed yet" i | _ -> "none") ]
+      @ (if removed t then [ "cluster.removed", "this server is no longer a member: stop it" ] else [])
+      @ (if joining t then [ "cluster.joining", "this server waits to be added (cepheus cluster add on the leader)" ] else [])
+      @ List.map
+          (fun m ->
+            let role = if m.learner then "learner" else "voter" in
+            let k = Hashtbl.find_opt t.ids m.mname in
+            let where =
+              if m.mname = t.cfg.me then ""
+              else match k with
+                | Some k when c.role = Raft.Leader ->
+                  let p = c.peers.(k) in
+                  Printf.sprintf ", match %d of %d%s" p.matched (Raft.last_index c) (if p.probing then ", probing" else "")
+                | _ -> ""
+            in
+            ( "member." ^ m.mname,
+              Printf.sprintf "%s%s, peer %s%s%s" role (if m.mname = leader then ", leader" else "") m.maddress
+                (match m.mclients with Some a -> ", clients " ^ a | None -> "") where ))
+          ms)
 
 let start t =
   let th f = Thread.create f () in
-  t.threads <- [ th (disk_loop t); th (apply_loop t); th (tick_loop t) ];
-  Array.iteri (fun k o -> if k <> t.me then o.thread <- Some (th (send_loop t k o))) t.outs
+  t.threads <- [ th (disk_loop t); th (apply_loop t); th (tick_loop t); th (promote_loop t) ]
+
+(* the members' addresses for programs (Wire.place), this server's left out with [others] *)
+let member_addresses t ~others =
+  Mutex.protect t.m (fun () ->
+      List.filter_map
+        (fun m ->
+          if others && m.mname = t.cfg.me then None
+          else
+            match List.find_opt (fun (p : Config.peer) -> p.pname = m.mname) t.cfg.peers with
+            | Some p when m.mname = t.cfg.me -> Some (Config.client_address t.cfg p)
+            | _ -> Some (Config.client_address t.cfg (peer_of_member m)))
+        (latest t))
+
+let describe t =
+  Mutex.protect t.m (fun () ->
+      match latest t with
+      | [] -> "none yet: this server waits to be added (cepheus cluster add on the leader)"
+      | ms -> describe_members ms)
+
+(* ---- a single server grown into a cluster, a server made ready to join ---- *)
+
+(* cepheus cluster init, asked of a running single server: done once it stopped cleanly (Net) *)
+let grow_asked = Atomic.make false
+
+(* the server stopped cleanly (its commit buffer emptied into the journals): its databases on the disk kept with their
+   own ids in DATA/databases.toml (Catalog: the ids a Raft cluster's servers check), a Raft log that starts at index 2
+   (entry 1, before it, is the databases as they are: a server added later takes a copy of them, Catchup), then
+   DATA/raft/members naming this server alone, a voter: the commit point (a crash before it leaves a single server,
+   which is_raft tells) *)
+let grow (cfg : Config.t) (dbs : (string * bool * string) list) =
+  (* a Raft member's journals take no commit buffer: it must be empty (every journal forced at the stop) *)
+  match List.find_opt (fun n -> Sys.file_exists (Filename.concat cfg.data n)) (Array.to_list Wal.names) with
+  | Some n -> Error (Printf.sprintf "the commit buffer %s was not emptied at the stop: start the server again and retry" (Filename.concat cfg.data n))
+  | None ->
+  match Catalog.load cfg.data with
+  | Error m -> Error m
+  | Ok cat -> (
+    match List.find_opt (fun (p : Config.peer) -> p.pname = cfg.me) cfg.peers with
+    | None -> Error "[cluster] me names no [[peer]]"
+    | Some me -> (
+      let secure p = try Unix.chmod p (if Sys.is_directory p then 0o700 else 0o600) with Unix.Unix_error _ | Sys_error _ -> () in
+      match
+        let cat = List.fold_left (fun cat (name, memory, id) -> if memory then cat else Catalog.add cat { Catalog.name; memory = false; id }) cat dbs in
+        Catalog.save cfg.data cat;
+        let dir = Filename.concat cfg.data "raft" in
+        (try Unix.mkdir dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+        Raftlog.install ~secure Disk.real dir ~cluster:cfg.id ~first:2 ~prev_term:0;
+        write_members cfg.data ~index:1 [ { mname = me.pname; maddress = me.address; mclients = Some (Config.client_address cfg me); learner = false } ]
+      with
+      | () -> Ok ()
+      | exception (Disk.Io m | Sys_error m | Failure m) -> Error m
+      | exception Unix.Unix_error (e, call, p) -> Error (Printf.sprintf "%s %s: %s" call p (Unix.error_message e))))
+
+(* cepheus cluster join, on a stopped server: DATA/raft/members with no member, so that it starts as a Raft server
+   that waits to be added (cepheus cluster add on the leader), and takes the cluster's databases then *)
+let join (cfg : Config.t) =
+  let raft = Filename.concat cfg.data "raft" in
+  if cfg.tls = None then Error (Printf.sprintf "a Raft cluster's servers reach one another over mutual TLS: %s needs [tls] (cepheus cluster cert)" cfg.file)
+  else if Sys.file_exists (members_path cfg.data) then
+    Error (Printf.sprintf "%s exists: this server is, or waits to be, a member of a cluster already (cepheus cluster status)" (members_path cfg.data))
+  else if Sys.file_exists raft && Array.exists (fun f -> String.length f > 4 && String.sub f 0 4 = "log.") (Sys.readdir raft) then
+    Error (Printf.sprintf "%s holds a Raft log: this server was a member of a cluster; a server joins with an empty data folder" raft)
+  else
+    match List.find_opt (fun n -> Sys.file_exists (Config.database_dir cfg n)) (Config.disk_databases cfg) with
+    | Some n ->
+      Error (Printf.sprintf "database %s is in %s: a server joins a cluster with no database of its own (it takes the cluster's); move it away first" n (Config.database_dir cfg n))
+    | None -> (
+      match (try Unix.mkdir cfg.data 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()); write_members cfg.data ~index:0 [] with
+      | () -> Ok ()
+      | exception (Disk.Io m | Sys_error m) -> Error m
+      | exception Unix.Unix_error (e, call, p) -> Error (Printf.sprintf "%s %s: %s" call p (Unix.error_message e)))
 
 (* every second: each journal forced, then the log's segments that every journal holds forced (and every peer
    holds, on a leader) removed *)
@@ -1149,10 +1690,11 @@ let stop t =
       Condition.broadcast t.wc;
       Condition.broadcast t.ac);
   Mutex.protect t.dm (fun () -> Condition.broadcast t.dc);
-  Array.iter (fun o -> Mutex.protect o.om (fun () -> Condition.broadcast o.oc); Option.iter Replica.shut o.link) t.outs;
+  let outs = Mutex.protect t.m (fun () -> List.filter_map Fun.id (Array.to_list t.outs)) in
+  List.iter (fun o -> Mutex.protect o.om (fun () -> Condition.broadcast o.oc); Option.iter Replica.shut o.link) outs;
   Mutex.protect t.sm (fun () -> Hashtbl.iter (fun _ ls -> List.iter Replica.shut ls) t.streams);
   List.iter Thread.join t.threads;
-  Array.iter (fun o -> Option.iter Thread.join o.thread) t.outs;
+  List.iter (fun o -> Option.iter Thread.join o.thread) outs;
   Raftlog.close t.rlog
 
 (* what cepheus status says *)
@@ -1169,11 +1711,15 @@ let status t =
       @ (if Atomic.get t.fetching then [ "raft.copy", Printf.sprintf "taking a copy of the databases (%d bytes so far)" (Atomic.get Catchup.received) ]
          else match Mutex.protect t.sm (fun () -> t.fetch_note) with "" -> [] | m -> [ "raft.copy", m ])
       @ (match t.failed with Some m -> [ "raft.failed", m ] | None -> [])
+      @ [ "raft.members", describe_members (latest t) ]
+      @ (if removed t then [ "raft.removed", "no longer a member of the cluster" ] else [])
       @
       if c.role = Raft.Leader then
-        List.concat
-          (List.mapi
-             (fun k (p : Raft.peer) ->
-               if k = t.me then [] else [ "raft.peer." ^ t.names.(k), Printf.sprintf "match %d, next %d%s" p.matched p.next (if p.probing then ", probing" else "") ])
-             (Array.to_list c.peers))
+        List.map
+          (fun k ->
+            let p = c.peers.(k) in
+            ( "raft.peer." ^ t.names.(k),
+              Printf.sprintf "match %d, next %d%s%s" p.matched p.next (if p.probing then ", probing" else "")
+                (if Raft.voter c k then "" else ", learner") ))
+          (Raft.others c)
       else [])
