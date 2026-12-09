@@ -1095,9 +1095,8 @@ let versions () =
     Wire.get_reply (Bytes.get_uint8 s 8) (Bytes.get_uint8 s 9) (Codec.reader s Wire.header (Wire.u32 s 0 - 6))
   in
   let welcome = function Wire.Welcome _ -> true | _ -> false in
-  check (welcome (hello 1) && welcome (hello 2) && welcome (hello 3) && welcome (hello 4) && welcome (hello 5) && welcome (hello 6) && welcome (hello 7)
-         && welcome (hello 8) && welcome (hello 9) && welcome (hello 10) && welcome (hello 11)) "versions: a server speaks 1 to 11";
-  check (match hello 12 with Wire.Err { code = "version"; _ } -> true | _ -> false) "versions: and refuses 12";
+  check (List.for_all (fun v -> welcome (hello v)) (List.init Wire.version (fun i -> i + 1))) "versions: a server speaks 1 to %d" Wire.version;
+  check (match hello (Wire.version + 1) with Wire.Err { code = "version"; _ } -> true | _ -> false) "versions: and refuses %d" (Wire.version + 1);
   (* a program against a server of protocol 1 *)
   let base = try Sys.getenv "CEPHEUS_TMP" with Not_found -> Filename.get_temp_dir_name () in
   let path = Filename.concat base (Printf.sprintf "cph-v1-%d.sock" (Unix.getpid ())) in
@@ -1138,7 +1137,7 @@ let versions () =
       done) () in
   (match Client.connect (Client.Unix_socket path) "cph_r" with
    | Ok c ->
-     check (c.spoken = 1 && List.rev !seen = [ 11; 10; 9; 8; 7; 6; 5; 4; 3; 2; 1 ]) "versions: a program connects again in 1 to a server of 1 (spoke %s)" (String.concat "," (List.map string_of_int (List.rev !seen)));
+     check (c.spoken = 1 && List.rev !seen = List.init Wire.version (fun i -> Wire.version - i)) "versions: a program connects again in 1 to a server of 1 (spoke %s)" (String.concat "," (List.map string_of_int (List.rev !seen)));
      (* an Incr to a server of protocol 3 or older is refused in the program, never sent; a write without it is sent *)
      let db = { Client.handle = 0; group = 0; props = []; local = None; wants_local = false; retry_at = 0. } in
      check (Client.write c db [ Resolve.Incr (65536, 16, 1, None) ] = Error { code = "invalid"; message = Client.no_incr } && c.serial = 0)
