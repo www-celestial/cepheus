@@ -289,7 +289,7 @@ io.Print(cepheus.Get(Client, ada, db))
 ```
 
 ```text
-65536
+65586
 Ok({Name: "Ada Martin", City: "Lyon", Email: "ada@example.com"})
 ```
 
@@ -317,7 +317,7 @@ io.Print(cepheus.Insert(Client, {Name: "Eve", Email: "ada@example.com"}, db))
 ```
 
 ```text
-Ok(8)
+Ok(59)
 Ok({Name: "Bo Lind", City: "Lyon", Email: "bo@example.com"})
 Err({Kind: "cepheus", Code: "unique", Message: "client/Email \"ada@example.com\" is taken"})
 ```
@@ -351,9 +351,9 @@ io.Print(cepheus.Write([cepheus.Add(cepheus.New(1), Client.Name, "Cy"), cepheus.
 ```
 
 ```text
-Ok({Group: 9, Things: []})
-Err({Kind: "cepheus", Code: "conflict", Message: "#65537 does not have \"unpaid\" for invoice/Status (property 21)"})
-Ok({Group: 10, Things: [65541, 65542]})
+Ok({Group: 60, Things: []})
+Err({Kind: "cepheus", Code: "conflict", Message: "#65587 does not have \"unpaid\" for invoice/Status (property 21)"})
+Ok({Group: 61, Things: [65591, 65592]})
 ```
 
 The second payment is refused: the first made the invoice paid. Each group is a **transaction** that sees the
@@ -381,7 +381,7 @@ io.Print(refused.Error.Code, cepheus.Get(Counter, counter, db))
 ```
 
 ```text
-Ok({Number: 1, Client: 65539}) Ok({Number: 2, Client: 65539})
+Ok({Number: 1, Client: 65589}) Ok({Number: 2, Client: 65589})
 conflict Ok({Last: 2})
 ```
 
@@ -411,7 +411,7 @@ io.Print(unpaid)
 ```
 
 ```text
-Ok([{Invoice: 65538, Total: 80.5}])
+Ok([{Invoice: 65588, Total: 80.5}])
 ```
 
 `n` is the number of the question's variables (here 3: `c`, `i` and `total`). Cesia does not let a package ask a
@@ -531,9 +531,9 @@ io.Print(some)
 ```
 
 ```text
-Ok([{Client: 65539}])
-Ok([{Client: 65541}, {Client: 65539}])
-Ok([{Invoice: 65537}, {Invoice: 65540}])
+Ok([{Client: 65589}])
+Ok([{Client: 65591}, {Client: 65589}])
+Ok([{Invoice: 65587}, {Invoice: 65590}])
 ```
 
 - `cepheus.Not(a, b, c, d)`: 1 to 4 patterns and conditions; the binding is kept when no value of the Not's own
@@ -583,7 +583,7 @@ io.Print(found)
 ```
 
 ```text
-Ok([{Client: 65539, Name: "Bo Lind"}])
+Ok([{Client: 65589, Name: "Bo Lind"}])
 ```
 
 - The comparison is of bytes: `"Ad"` matches "Ada", not "ada" nor "Ädam". A search without case keeps a field of its
@@ -683,8 +683,8 @@ io.Print(cepheus.Find(2, page(first[2]), db))
 ```
 
 ```text
-[{Invoice: 65537, Total: 1200.0}, {Invoice: 65538, Total: 80.5}]
-Ok([{Invoice: 65540, Total: 10.0}])
+[{Invoice: 65587, Total: 1200.0}, {Invoice: 65588, Total: 80.5}]
+Ok([{Invoice: 65590, Total: 10.0}])
 ```
 
 - `Sort: [key, ...]`: each key is a field of `Give`, its variable or its aggregate (`cepheus.Desc(cepheus.Sum(t))`
@@ -1102,9 +1102,9 @@ cepheus.Close(w)
 ```
 
 ```text
-Ok({Group: 14, Rows: [{Invoice: 65538, Total: 80.5}], Added: missing, Removed: missing})
-Ok({Group: 15, Rows: missing, Added: [{Invoice: 65546, Total: 45.0}], Removed: []})
-Ok({Group: 16, Rows: missing, Added: [], Removed: [{Invoice: 65546, Total: 45.0}]})
+Ok({Group: 65, Rows: [{Invoice: 65588, Total: 80.5}], Added: missing, Removed: missing})
+Ok({Group: 66, Rows: missing, Added: [{Invoice: 65596, Total: 45.0}], Removed: []})
+Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}]})
 ```
 
 - A change comes only when the rows change, and only once its group is on the server's disk (G1): a screen never
@@ -1145,7 +1145,7 @@ extremum went. Questions that differ only by their constants (the unpaid invoice
 **template**: a fact's change is computed once and its rows sent to the watches whose constants they match, so a
 group costs the same with 10 watches or 10,000.
 
-![Left, group 15 adds the unpaid invoice 65546 of Ada, of total 45, and group 16 marks it paid. Middle, the template unpaidOf(c) with its three patterns computes each change once (the delta query). Right, the watch of c = ada, shared by fibers A and B, gets the rows; the watch of c = bo gets nothing. Below, the three messages fiber A receives: the answer at group 14, then invoice 65546 added at group 15, then removed at group 16.](images/watch-flow.svg)
+![Left, group 66 adds the unpaid invoice 65596 of Ada, of total 45, and group 67 marks it paid. Middle, the template unpaidOf(c) with its three patterns computes each change once (the delta query). Right, the watch of c = ada, shared by fibers A and B, gets the rows; the watch of c = bo gets nothing. Below, the three messages fiber A receives: the answer at group 65, then invoice 65596 added at group 66, then removed at group 67.](images/watch-flow.svg)
 
 ### Sort and Limit in a watch
 
@@ -1173,9 +1173,9 @@ cepheus.Close(w)
 ```
 
 ```text
-Ok({Group: 16, Rows: [{Invoice: 65537, Total: 1200.0}, {Invoice: 65538, Total: 80.5}], Added: missing, Removed: missing})
-Ok({Group: 17, Rows: missing, Added: [{Invoice: 65547, Total: 500.0}], Removed: [{Invoice: 65538, Total: 80.5}]})
-Ok({Group: 18, Rows: missing, Added: [{Invoice: 65538, Total: 80.5}], Removed: [{Invoice: 65547, Total: 500.0}]})
+Ok({Group: 67, Rows: [{Invoice: 65587, Total: 1200.0}, {Invoice: 65588, Total: 80.5}], Added: missing, Removed: missing})
+Ok({Group: 68, Rows: missing, Added: [{Invoice: 65597, Total: 500.0}], Removed: [{Invoice: 65588, Total: 80.5}]})
+Ok({Group: 69, Rows: missing, Added: [{Invoice: 65588, Total: 80.5}], Removed: [{Invoice: 65597, Total: 500.0}]})
 ```
 
 - A row that comes before the window's last row comes in, and pushes out the rows past the k-th; a row of the window
@@ -1398,9 +1398,9 @@ io.Print(cepheus.Find(1, (l) -> {Where: [[l, Line.Order, order]], Give: {Line: l
 ```
 
 ```text
-order/Client links to client things only, and #65549 is not one
-the client #65536 cannot be deleted while the order #65549 links to it (order/Client: refuse)
-Ok(30)
+order/Client links to client things only, and #65599 is not one
+the client #65586 cannot be deleted while the order #65599 links to it (order/Client: refuse)
+Ok(81)
 Ok([])
 ```
 

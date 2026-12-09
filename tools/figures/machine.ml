@@ -204,8 +204,8 @@ let watch_flow docs =
   both docs "watch-flow.svg" (fun l f ->
       (* the writer's groups *)
       text f ~cls:"h" 16 22 (tr l "Groups, once on the disk" "Groupes, une fois sur le disque");
-      box f ~cls:"rowadd" 16 34 196 46 (tr l "group 15" "groupe 15") [ "code", "+ 65546 ada unpaid 45" ];
-      box f ~cls:"rowdel" 16 90 196 46 (tr l "group 16" "groupe 16") [ "code", "- 65546 unpaid, + paid" ];
+      box f ~cls:"rowadd" 16 34 196 46 (tr l "group 66" "groupe 66") [ "code", "+ 65596 ada unpaid 45" ];
+      box f ~cls:"rowdel" 16 90 196 46 (tr l "group 67" "groupe 67") [ "code", "- 65596 unpaid, + paid" ];
       (* the template *)
       text f ~cls:"h" 252 22 (tr l "One template, its constants" "Un template, ses constantes");
       rect f ~r:4 "cur" 252 34 222 102;
@@ -225,9 +225,9 @@ let watch_flow docs =
       let y = 172 in
       text f ~cls:"h" 16 y (tr l "What fiber A receives, in order (fiber B the same, a copy)" "Ce que reçoit la fiber A, dans l'ordre (la fiber B la même chose, une copie)");
       let msgs =
-        [ "row", "Ok({Group: 14, Rows: [{Invoice: 65538, Total: 80.5}], Added: missing, Removed: missing})";
-          "rowadd", "Ok({Group: 15, Rows: missing, Added: [{Invoice: 65546, Total: 45.0}], Removed: []})";
-          "rowdel", "Ok({Group: 16, Rows: missing, Added: [], Removed: [{Invoice: 65546, Total: 45.0}]})" ]
+        [ "row", "Ok({Group: 65, Rows: [{Invoice: 65588, Total: 80.5}], Added: missing, Removed: missing})";
+          "rowadd", "Ok({Group: 66, Rows: missing, Added: [{Invoice: 65596, Total: 45.0}], Removed: []})";
+          "rowdel", "Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}]})" ]
       in
       List.iteri (fun k (cls, s) -> rect f cls 16 (y + 12 + (k * 28)) 680 22; code f ~cls:"sm" 24 (y + 27 + (k * 28)) s) msgs;
       let yl = para f 16 (y + 12 + (3 * 28) + 18)

@@ -30,11 +30,11 @@ text{fill:#e6edf3}
 <rect class="bg" width="712" height="347"/>
 <text class="h" x="16" y="22">Groups, once on the disk</text>
 <rect class="rowadd" x="16" y="34" width="196" height="46" rx="4"/>
-<text class="h" x="26" y="52">group 15</text>
-<text class="c" xml:space="preserve" x="26" y="72">+ 65546 ada unpaid 45</text>
+<text class="h" x="26" y="52">group 66</text>
+<text class="c" xml:space="preserve" x="26" y="72">+ 65596 ada unpaid 45</text>
 <rect class="rowdel" x="16" y="90" width="196" height="46" rx="4"/>
-<text class="h" x="26" y="108">group 16</text>
-<text class="c" xml:space="preserve" x="26" y="128">- 65546 unpaid, + paid</text>
+<text class="h" x="26" y="108">group 67</text>
+<text class="c" xml:space="preserve" x="26" y="128">- 65596 unpaid, + paid</text>
 <text class="h" x="252" y="22">One template, its constants</text>
 <rect class="cur" x="252" y="34" width="222" height="102" rx="4"/>
 <text class="c a" xml:space="preserve" x="262" y="54">unpaidOf(c)</text>
@@ -57,11 +57,11 @@ text{fill:#e6edf3}
 <polygon class="fa" points="498.0,64.0 490.0,60.0 490.0,68.0"/>
 <text class="h" x="16" y="172">What fiber A receives, in order (fiber B the same, a copy)</text>
 <rect class="row" x="16" y="184" width="680" height="22"/>
-<text class="c sm" xml:space="preserve" x="24" y="199">Ok({Group: 14, Rows: [{Invoice: 65538, Total: 80.5}], Added: missing, Removed: missing})</text>
+<text class="c sm" xml:space="preserve" x="24" y="199">Ok({Group: 65, Rows: [{Invoice: 65588, Total: 80.5}], Added: missing, Removed: missing})</text>
 <rect class="rowadd" x="16" y="212" width="680" height="22"/>
-<text class="c sm" xml:space="preserve" x="24" y="227">Ok({Group: 15, Rows: missing, Added: [{Invoice: 65546, Total: 45.0}], Removed: []})</text>
+<text class="c sm" xml:space="preserve" x="24" y="227">Ok({Group: 66, Rows: missing, Added: [{Invoice: 65596, Total: 45.0}], Removed: []})</text>
 <rect class="rowdel" x="16" y="240" width="680" height="22"/>
-<text class="c sm" xml:space="preserve" x="24" y="255">Ok({Group: 16, Rows: missing, Added: [], Removed: [{Invoice: 65546, Total: 45.0}]})</text>
+<text class="c sm" xml:space="preserve" x="24" y="255">Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}]})</text>
 <text class="s" x="16" y="286">The first message is the answer at the watch's group; each next one, the rows that came and went with a</text>
 <text class="s" x="16" y="303">group, sent once that group is on the server's disk. A group costs the same with 10 watches of a template or</text>
 <text class="s" x="16" y="320">10,000.</text>
