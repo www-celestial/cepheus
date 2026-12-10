@@ -66,53 +66,40 @@ members are a group of their own, and a write of the ontology is a change of the
 schema.org's 17,515 triples ([rules](rules.md#changes-of-the-rules-in-the-background)). It is paid by a load that
 brings new predicates, once; the 1,281,238 triples of LUBM(10) load in about 5 s.
 
-From OCaml, the same in a fork (an ontology and data as Turtle text), a derived type, its proof, an inverse property,
-the properties of one predicate, and the dump with the derived facts:
+The same with an ontology and data of your own, two Turtle files, then two questions in SPARQL and the dump with the
+derived facts:
 
-```ocaml
-open Cepheus
-module R = Cepheus_rdf
-
-let onto = {|@prefix : <http://example.org/> .
+```turtle
+# onto.ttl
+@prefix : <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 :Professor rdfs:subClassOf :Person .
 :advisor rdfs:range :Professor ; owl:inverseOf :advises .
-:name rdfs:domain :Person .|}
-
-let data = {|@prefix : <http://example.org/> .
-:ada :name "Ada Lovelace"@en ; :advisor :babbage .
-:babbage :name "Charles Babbage" .|}
-
-let () =
-  let db = fork empty in
-  let vo = Result.get_ok (R.setup db) in
-  Result.get_ok (R.reason db vo);
-  let load s = ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) s)) in
-  load onto;
-  load data;
-  ignore (Result.get_ok (R.map_owl db vo));
-  let v = view db in
-  let thing iri = Option.get (R.thing v vo ("http://example.org/" ^ iri)) in
-  let name t = match R.iri v vo t with R.Iri s -> s | R.Blank b -> "_:" ^ b | R.Literal _ -> "?" in
-  let types t = List.filter_map (function Link c -> Some (name c) | _ -> None) (values v t vo.o.type_) in
-  Printf.printf "babbage: %s\n" (String.concat ", " (List.sort compare (types (thing "babbage"))));
-  (match why v (thing "babbage") vo.o.type_ (Link (thing "Person")) with
-   | Some (By b) -> Printf.printf "a Person by %s, from %d facts\n" b.rule (List.length b.from)
-   | _ -> ());
-  let advises = Option.get (R.property v vo ~pred:"http://example.org/advises" ~suffix:"") in
-  Printf.printf "babbage advises %s\n" (String.concat ", " (List.map (function Link t -> name t | _ -> "") (values v (thing "babbage") advises)));
-  List.iter (fun (sfx, p) -> Printf.printf "<name>%s is property %s\n" sfx (Option.get (describe v p)).name) (R.properties v vo "http://example.org/name");
-  let w = R.writer R.Turtle print_string in
-  ignore (R.dump ~derived:true v vo w)
+:name rdfs:domain :Person .
 ```
 
-```output
-babbage: http://example.org/Person, http://example.org/Professor
-a Person by owl/prp-dom, from 3 facts
-babbage advises http://example.org/ada
-<name> @en is property rdf/http://example.org/name @en
-<name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
+```turtle
+# data.ttl
+@prefix : <http://example.org/> .
+:ada :name "Ada Lovelace"@en ; :advisor :babbage .
+:babbage :name "Charles Babbage" .
+```
+
+```sh
+cepheus load people onto.ttl --reason --quiet
+cepheus load people data.ttl --quiet
+cepheus sparql people 'SELECT ?type WHERE { <http://example.org/babbage> a ?type } ORDER BY ?type' --format csv
+cepheus sparql people 'SELECT ?who WHERE { <http://example.org/babbage> <http://example.org/advises> ?who }' --format csv
+cepheus dump people --derived --format ttl
+```
+
+```text
+type
+http://example.org/Person
+http://example.org/Professor
+who
+http://example.org/ada
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -129,11 +116,11 @@ ns1:ada a ns1:Person ;
 ```
 
 - Babbage is a Professor by the range of `advisor`, and a Person twice over: by `Professor ⊑ Person` and by the domain
-  of `name`; `why` gives one proof (`prp-dom`, from the domain, the member's property and the name).
+  of `name`.
 - `advises` was never written: `owl:inverseOf` gives it.
 - `name` is two properties: one for texts in English, one for texts with no language. A predicate is one property a
   kind of object (below).
-- The dump with `~derived:true` holds the closure; without it, exactly the two documents again.
+- The dump with `--derived` holds the closure; without it, exactly the two documents again.
 
 ![A Turtle document on the left, on the right the facts a load makes of it (drawn from a real load): the thing of :ada with its rdf/iri, its owl/Type, its names in two properties (in English, with no language), its age an Int, its advisor a link; below, the mapping's own records: the member of :advisor and the load](images/rdf-mapping.svg)
 
@@ -233,11 +220,12 @@ gives the files back, and a [SPARQL](sparql.md) query sees RDF as it was written
 
 **What no rule reasons on is said, never dropped.** The last step lists it, with a count and the first subjects:
 `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` and a `maxCardinality` above 1 (outside OWL 2 RL),
-`owl:hasSelf` and `owl:ReflexiveProperty` (unless the [EL reasoner](reasoner.md)'s vocabulary is declared,
-`Cepheus.Dl.setup`: then they are its inputs `owl/HasSelf` and `owl/Reflexive`), data ranges (`owl:onDatatype`,
+`owl:hasSelf` and `owl:ReflexiveProperty` (unless the [EL reasoner](reasoner.md)'s vocabulary is declared: then they
+are its inputs `owl/HasSelf` and `owl/Reflexive`), data ranges (`owl:onDatatype`,
 `owl:withRestrictions`, a `oneOf` of literals),
 a `hasValue` of a literal (no rule of the library takes one), a key whose property has values of several kinds or
-none yet (run the last step again after the data: `Cepheus_rdf.map_owl`). Their triples are in the database; only the
+none yet (run the last step again after the data: each `cepheus load` runs it after its files). Their triples are in
+the database; only the
 reasoning leaves them.
 
 ## The syntaxes, and the W3C's test suites

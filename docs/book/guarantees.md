@@ -807,7 +807,7 @@ in the state, whose text the dictionary keeps), so none is left; the frames of t
 (1), are not of groups up to the erasure's. (4) The file of erasures is updated last: a crash before leaves it, and
 the next open does (1) to (4) again; (3) writes no segment where nothing is left to drop. Not covered: a copy made
 before (a backup), the file system's free blocks, the group's `why`, facts of other kinds, facts other things derived
-([erasing](api.md#erasing-the-right-to-be-forgotten)).
+([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)).
 
 *Tested by* `test/erase.ml` (a person, their order by cascade, an old and a new mail, a rule's fact derived from them:
 after the compaction no file holds any of their texts, the others' facts are whole, the database verifies, the history

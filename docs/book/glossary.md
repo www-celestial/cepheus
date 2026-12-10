@@ -80,7 +80,7 @@ the usual one, both are given.
   stops being of the kind (`onDelete`): `cascade` deletes the linking thing too, `clear` retracts the link, `refuse`
   (the default) refuses the group; SQL's `ON DELETE CASCADE`, `SET NULL` and `RESTRICT` (or `NO ACTION`).
   [Cesia](cesia.md#deleting-a-thing)
-- **cardinality** — how many values a thing may have for a property: one (the default) or many (`~many:true`).
+- **cardinality** — how many values a thing may have for a property: one (the default) or many (`many = true`).
   [concepts](concepts.md#properties-and-the-schema)
 - **certificate** — a public key and a name, signed by a certificate authority: what a server shows in a TLS handshake
   to prove it is the one the client meant. [server](server.md#tls)
@@ -333,7 +333,7 @@ the usual one, both are given.
   after their due date. Read from sorted values rather than as a cross product and a filter (Khayyat et al. 2015):
   `Less`. [Cesia](cesia.md#less-lessorequal-and-optional)
 - **index word** — the 64-bit form of a value in the indexes: the value itself, or a dictionary number for texts and
-  floats; what `fold` gives, and `decode` turns back into the value. [api](api.md#questions)
+  floats; what the engine's questions read, and turn back into the value. internals
 - **information bound** (entropy) — the fewest bits any coding needs for some data, from how many different values it
   could have taken: a status that is "paid" 70 % of the time, "unpaid" 20 % and "late" 10 % needs 1.16 bits on
   average, not 2. theory
@@ -361,7 +361,7 @@ the usual one, both are given.
   2002): walked over the index's words, it finds a misspelt word's candidates without comparing each one. internals
 - **link that names a kind**, **of a kind** — a link property with a kind (`cepheus/to`): its values are things of
   that kind. A thing is of a kind while it has a fact of one of the kind's properties that a write asserted.
-  [API](api.md#links-that-name-a-kind-foreign-keys)
+  [Cesia](cesia.md#deleting-a-thing)
 - **LEFT JOIN** (left outer join) — SQL's join that keeps each row of its left side even when the right side has
   nothing for it, the right side's columns then NULL; Cepheus's `Optional`, whose cell is then `missing`.
   [Cesia](cesia.md#less-lessorequal-and-optional)
@@ -420,8 +420,8 @@ the usual one, both are given.
   atomic (G12); `snapshot` is the full merge, of every run. [architecture](architecture.md#merges-a-leveled-log-structured-merge-tree)
 - **model checking** — visiting every reachable state of a bounded model and checking invariants in each; TLC does it
   for TLA+. testing
-- **missing** (cell) — the cell of a row where an `Optional` found no value: `missing` in Cesia, `Value.missing` in
-  OCaml, sorted after every value in both directions. [Cesia](cesia.md#less-lessorequal-and-optional)
+- **missing** (cell) — the cell of a row where an `Optional` found no value: `missing` in Cesia, sorted after every
+  value in both directions. [Cesia](cesia.md#less-lessorequal-and-optional)
 - **monotone sequence** — numbers that never decrease (offsets), stored in blocks of 128 as a frame of reference with
   each block's header apart, so that entry q is one header and one field.
   formats
@@ -618,9 +618,9 @@ the usual one, both are given.
 - **slice** — the candidates a pattern offers a variable when its other side is known: a thing's values of a
   property, or the things that hold one value. In a run it is a stretch of rows, sorted: two of them on one level are
   intersected by leapfrogging. theory
-- **snapshot** (the operation) — `Cepheus.snapshot`, the full merge: the delta and every run into one run, so that the
-  next open replays nothing. The file of earlier versions (format 4 and before, `<group>.snap`) held the whole base;
-  a run file has replaced it. [api](api.md#operations)
+- **snapshot** (the operation) — the full merge: the delta and every run into one run, so that the next open replays
+  nothing. The file of earlier versions (format 4 and before, `<group>.snap`) held the whole base; a run file has
+  replaced it. [operations](operations.md)
 - **snapshot** (the state), **view** — the exact state after one group. [concepts](concepts.md#views)
 - **snapshot isolation** — each transaction reads the state at its start, and fails if another wrote the same item
   meanwhile (first committer wins); it lets write skew through.

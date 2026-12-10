@@ -62,7 +62,7 @@ avec elle, la compilation fait aussi le moteur, `_build/default/cesia/native/cep
 qu'avec un Cesia compilé depuis ses sources ; avec une release de Cesia, ne la mettez pas. La compilation prend moins d'une minute sur 8 cœurs.
 `~/.local/bin` doit être dans votre `PATH` (la liste des dossiers où le shell cherche les commandes). `cepheus` est le
 seul fichier à installer : le code du [reasoner EL](reasoner.md), celui de [SPARQL](sparql.md) et celui de la
-[recherche plein texte](api.md#recherche--un-index-de-mots) sont des plugins (du code chargé par le programme pendant qu'il
+[recherche plein texte](cesia.md#match--une-recherche-classée) sont des plugins (du code chargé par le programme pendant qu'il
 tourne) qu'il porte en lui-même, chargés par le premier groupe qui classifie, la première requête SPARQL et la première
 recherche, si bien qu'un serveur qui n'en fait aucun n'en tient rien ([son code, un plugin](reasoner.md#son-code-un-plugin)).
 

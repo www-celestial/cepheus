@@ -1,7 +1,9 @@
 # Concepts
 
-What Cepheus stores, how a program writes and reads it, and what a reader can and cannot see. Every example on this
-page is a whole program: `dune test` compiles and runs each one and checks the output shown under it. How the engine
+What Cepheus stores, how a program writes and reads it, and what a reader can and cannot see. The examples are Cesia
+programs, written with the package of [Cepheus from Cesia](cesia.md), each on a **fork** (a database in the program's
+memory, [below](#forks)), so they need no server: each one runs with the blocks before it as one program, and
+`test/cesia.sh` checks that it prints what is shown under it. How the engine
 does it (the journal, the recovery, the merge, the cache) is in [architecture](architecture.md); the exact promises
 are in [guarantees](guarantees.md); every term is also in the [glossary](glossary.md).
 
@@ -26,47 +28,48 @@ facts that are true at its group.
   thing: a reference). There is no list and no structure inside a value: a list is several facts of a many-valued
   property, a structure is a thing with its own facts.
 
-```ocaml
-open Cepheus
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
 
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ name; client; total ]) =
-    declare db [ prop "client/name" Ttext; prop "invoice/client" Tlink; prop "invoice/total" (Tmoney 2) ]
-  in
-  let r = Result.get_ok (write db [ Add (-1, name, Text "Ada Martin"); Add (-2, client, Link (-1)); Add (-2, total, Money 120000) ]) in
-  let ada = thing r (-1) and invoice = thing r (-2) in
-  let v = view db in
-  let show e = List.iter (fun (p, x) -> Printf.printf "(%d, %d, %s)\n" e p (Value.to_string x)) (get v e) in
-  show invoice;
-  show ada;
-  show name (* a property is a thing too: its name, its type code, its two flags *)
+Client = cepheus.Kind("client", {Name: cepheus.Text(), City: cepheus.Text()})
+Invoice = cepheus.Kind("invoice", {Client: cepheus.Link(), Status: cepheus.Text(), Total: cepheus.Money(2)})
+shop = result.Unwrap(cepheus.Fork(cepheus.Empty, [Client, Invoice]))
+made = result.Unwrap(cepheus.Write([
+  cepheus.Add(cepheus.New(1), Client.Name, "Ada Martin"),
+  cepheus.Add(cepheus.New(2), Invoice.Client, cepheus.New(1)),
+  cepheus.Add(cepheus.New(2), Invoice.Total, 1200),
+], shop))
+io.Print(made)
+io.Print(cepheus.Get(Invoice, made.Things[2], shop))
+io.Print(cepheus.Get(Client, made.Things[1], shop))
 ```
 
-```output
-(65537, 17, #65536)
-(65537, 18, money 120000)
-(65536, 16, "Ada Martin")
-(16, 1, "client/name")
-(16, 2, 3)
-(16, 3, false)
-(16, 4, false)
+```text
+{Group: 3, Things: [65536, 65537]}
+Ok({Client: 65536, Status: missing, Total: 1200.0})
+Ok({Name: "Ada Martin", City: missing})
 ```
 
-`Money 120000` with two digits is 1,200.00. A link is printed `#65536`.
+One group wrote three facts: `(65536, client/Name, "Ada Martin")`, `(65537, invoice/Client, 65536)` and
+`(65537, invoice/Total, 1200.00)`. The invoice links to Ada by her number; its total is kept as 120000 minor units of
+two digits, 1,200.00, which Cesia reads back as a Float. A field with no fact is `missing`: there is no NULL stored.
+The fork's groups 1 and 2 declared the system's properties, then the kinds' (`client/Name` is property 16, a thing
+too: its name, its type and its two flags are facts of it).
 
 ## Properties and the schema
 
 A property is described by four facts about its thing: `cepheus/name` (1, a text, unique), `cepheus/type` (2, the
 type's code), `cepheus/many` (3) and `cepheus/unique` (4). So the **schema** (the list of properties and their types)
 is data like any other: declaring a property is writing these four facts, a change of schema is a group kept in the
-journal like every write, and the schema can be read and queried like the rest. `declare` returns the numbers of the
-properties it is given, declaring in one group those that do not exist yet; `property v name` and `describe v p`
-read the schema of a view.
+journal like every write, and the schema can be read and queried like the rest. `cepheus.Connect` (and
+`cepheus.Fork`) declares the properties of the kinds it is given that do not exist yet, in one group
+([kinds](cesia.md#kinds-and-the-values-they-hold)).
 
 - **one-valued** (the default; the **cardinality** is one): adding a value retracts the old one in the same group;
-- **many-valued** (`~many:true`): the property holds a set of values;
-- **unique** (`~unique:true`): no two things have the same value, checked on the state after each group.
+- **many-valued** (`many = true`, as `cepheus.Link(many = true)`): the property holds a set of values, a list in Cesia;
+- **unique** (`unique = true`): no two things have the same value, checked on the state after each group.
 
 The writer enforces these rules on property things: a property needs both a name and a type; its type and its
 cardinality never change (declare another property instead); it can become unique only if no two things share a
@@ -77,65 +80,41 @@ fills a new property, then gives it the name.
 ## Groups: a write is a transaction
 
 A **transaction** is a unit of work that a database applies entirely or not at all. In Cepheus a write is a **group**:
-a list of operations applied **atomically** (all or nothing), with who wrote it (`~by`, a number the application
-chooses, 0 by default) and why (`~why`, a text, empty by default). The writer gives each group the next number (1, 2,
+a list of operations applied **atomically** (all or nothing), with who wrote it (`by`, a number the application
+chooses, 0 by default) and why (`why`, a text, empty by default): `cepheus.Write(ops, db, by = 0, why = "")`, and
+`Insert`, `Update` and `Delete`, each one group. The writer gives each group the next number (1, 2,
 3, ... with no gap) and the database's clock, and resolves it into **changes**: additions and retractions of exact
 facts. The **journal**, a file the database only ever appends to, keeps those changes; replaying the journal applies
 them again and never recomputes anything.
 
-- `Add (thing, property, value)`: on a one-valued property, it also retracts the value the thing had;
-- `Retract (thing, property, value)`;
-- `Expect (thing, property, Some value)`: the group fails with `Conflict` unless the fact holds before the group;
-  `Expect (thing, property, None)`: unless the thing has no value for the property. Every `Expect` of a group is
-  checked against the state just before the group, wherever it sits in the list.
-- `Incr (thing, property, by, into)`: a counter that the group increments. The thing's value of a one-valued `Int`
-  property (none counts 0) grows by `by`, read by the writer at that point of the group, and `into = Some (thing',
-  property')` adds the new value there too; it resolves into the changes an `Add` of the new value makes. Groups that
-  increment one counter at the same time never conflict: each reads what the group before it left.
+- `cepheus.Add(thing, property, value)`: on a one-valued property, it also retracts the value the thing had;
+- `cepheus.Retract(thing, property, value)`;
+- `cepheus.Expect(thing, property, value)`: the group fails with Code `"conflict"` unless the fact holds before the
+  group; `cepheus.Expect(thing, property)`: unless the thing has no value for the property. Every `Expect` of a group
+  is checked against the state just before the group, wherever it sits in the list.
+- `cepheus.Incr(thing, property, by = 1, into = missing)`: a counter that the group increments. The thing's value of a
+  one-valued `Int` property (none counts 0) grows by `by`, read by the writer at that point of the group, and
+  `into = [thing2, property2]` adds the new value there too; it resolves into the changes an `Add` of the new value
+  makes. Groups that increment one counter at the same time never conflict: each reads what the group before it left.
 
-A negative number in a thing position or inside a `Link` is a **new thing** of this group: `-1`, `-2`, ... are given
-the next thing numbers in the order they first appear, and the receipt says which (`thing receipt (-1)`). An `Add` of
-a fact that already holds, or a `Retract` of one that does not, changes nothing; a group whose operations change
+`cepheus.New(k)` in a thing position or as a link's value is a **new thing** of this group: the new things are given
+the next thing numbers in the order they first appear, and the receipt says which (`Things[k]`, as above). An `Add`
+of a fact that already holds, or a `Retract` of one that does not, changes nothing; a group whose operations change
 nothing still takes a number.
 
 A retraction erases nothing: it is a change of a later group, and the journal keeps every group. (Taking a fact out of
-the history too is another operation, `Erase`, for the right to be forgotten: [erasing](api.md#erasing-the-right-to-be-forgotten).)
-Here the journal of a closed database, read with the internal `Journal.read`, shows a rename as the writer resolved it:
-
-```ocaml
-open Cepheus
-
-let () =
-  let db = Result.get_ok (open_ "shop") in
-  let[@warning "-8"] (Ok [ name ]) = declare db [ prop "client/name" Ttext ] in
-  let ada = thing (Result.get_ok (write db ~by:7 ~why:"signup" [ Add (-1, name, Text "Ada Martin") ])) (-1) in
-  ignore (write db ~by:7 ~why:"rename" [ Add (ada, name, Text "Ada Durand") ]);
-  close db;
-  let id = Engine.read_meta Disk.real "shop" in
-  Journal.read Disk.real "shop/journal" id (fun (g : Group.t) ->
-      if g.n >= 3 then begin
-        Printf.printf "group %d, by %d, %S:" g.n g.by g.why;
-        Array.iter
-          (fun (c : Group.change) -> Printf.printf " %s(#%d %d %s)" (if Group.present c then "+" else "-") c.e c.p (Value.to_string c.v))
-          g.changes;
-        print_newline ()
-      end)
-```
-
-```output
-group 3, by 7, "signup": +(#65536 16 "Ada Martin")
-group 4, by 7, "rename": -(#65536 16 "Ada Martin") +(#65536 16 "Ada Durand")
-```
-
-Who, when and why are kept with each group in the journal; they are not facts of the views (a question cannot ask
-"what did 7 change yesterday" yet).
+the history too is another operation, `cepheus.Erase`, for the right to be forgotten:
+[erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten).) A rename, an `Add` of a new name on a one-valued
+property, is resolved by the writer into two changes of its group, the old name retracted and the new one added, and
+the journal keeps both. Who, when and why are kept with each group in the journal; they are not facts of the views (a
+question cannot ask "what did 7 change yesterday" yet).
 
 ## Views
 
 A **view** is the exact state after one group: every fact that the groups 1 to n left true, and nothing of the groups
 after n. It never changes once taken, taking one is free (one atomic read), and reading it needs no lock, from any
 thread or domain (an OCaml 5 domain is a thread of execution that runs in parallel with the others on its own core).
-`view db` is the newest **durable** state: it holds only groups whose journal frame is on the disk. A view stays valid
+A read (`Get`, `Find`) reads the newest **durable** view: it holds only groups whose journal frame is on the disk. A view stays valid
 as long as it is held, however many groups come after it; the memory it keeps is only what differs from the newer
 views (a persistent data structure, [architecture](architecture.md#indexes-the-runs-and-the-delta)).
 
@@ -156,12 +135,12 @@ that finished before another started comes first). Cepheus gives these, exactly:
    moment it is applied.
 2. **A view is a snapshot of a committed prefix** (G5). Every read of one view sees the state after group n, all of
    it: no read sees half a group, two reads of the same view never disagree (no non-repeatable read, no phantom inside
-   a view), and a read never waits for a write nor makes one wait. A thread's successive `view db` never go back; after
-   `write` returned `Ok` for group n, every view taken afterwards holds n (read your writes).
+   a view), and a read never waits for a write nor makes one wait. A fiber's successive reads never go back; after
+   `cepheus.Write` returned `Ok` for group n, every read made afterwards sees n (read your writes).
 3. **A read-then-write (read a view, then write a group) is validated only by its `Expect`s.** This is optimistic
    concurrency control: read without locks, and let the writer check at the end that what was read still holds. If
-   the group states with `Expect` every fact it relied on (`Some v`) and every absence it relied on (`None`), the whole
-   read-then-write is serializable. What is not stated is not checked:
+   the group states with `Expect` every fact it relied on (`Expect(thing, property, value)`) and every absence it
+   relied on (`Expect(thing, property)`), the whole read-then-write is serializable. What is not stated is not checked:
    - a **lost update**: two clients read a balance of 100 and each writes 100 + x with no `Expect`; both groups
      succeed and one addition is lost. Snapshot isolation would refuse the second (first committer wins); Cepheus does
      not, because a one-valued `Add` replaces whatever value is there;
@@ -175,33 +154,30 @@ if the other stays. Under snapshot isolation (Oracle's SERIALIZABLE, PostgreSQL'
 see two doctors on call, write different rows, and both commit: nobody is on call. In Cepheus each writes its change
 with an `Expect` on the other's fact; the writer applies one, and the other's `Expect` no longer holds:
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ on_call ]) = declare db [ prop "doctor/on-call" Tbool ] in
-  let r = Result.get_ok (write db [ Add (-1, on_call, Bool true); Add (-2, on_call, Bool true) ]) in
-  let alice = thing r (-1) and bob = thing r (-2) in
-  let off me other = write db ~by:me [ Expect (other, on_call, Some (Bool true)); Add (me, on_call, Bool false) ] in
-  let show = function Ok r -> Printf.printf "group %d\n" r.group | Error e -> print_endline (message e) in
-  show (off alice bob);
-  show (off bob alice)
+```cesia norun
+Doctor = cepheus.Kind("doctor", {OnCall: cepheus.Bool()})
+ward = result.Unwrap(cepheus.Fork(cepheus.Empty, [Doctor]))
+both = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Doctor.OnCall, true), cepheus.Add(cepheus.New(2), Doctor.OnCall, true)], ward)).Things
+alice = both[1]
+bob = both[2]
+off = (me, other) -> cepheus.Write([cepheus.Expect(other, Doctor.OnCall, true), cepheus.Add(me, Doctor.OnCall, false)], ward, by = me)
+io.Print(off(alice, bob))
+io.Print(off(bob, alice))
 ```
 
-```output
-group 4
-conflict: #65536 does not have true for doctor/on-call (property 16)
+```text
+Ok({Group: 4, Things: []})
+Err({Kind: "cepheus", Code: "conflict", Message: "#65536 does not have true for doctor/OnCall (property 16)"})
 ```
 
 ## Questions
 
-A **question** is a **conjunctive query**: a list of **patterns** `(thing, property, value)` in which the thing and
-the value are either constants or **variables**, numbered from 0. The answer is every **binding** (a value for each
-variable) that makes every pattern a fact of the view, each binding once (G11). A variable in a thing position is a
-link; a variable's type comes from the properties it appears with. `ranges` keep `lo <= x <= hi` for a variable whose
-values are numbers (an int, a date, money, a bool as 0 and 1, a link as its thing number, a float in IEEE 754's
-totalOrder). Beside its patterns, a question may hold conditions (`Not`, `Or`, `In`, `Prefix`, `Less` between two
+A **question** is a **conjunctive query**: a list of **patterns** `[thing, property, value]` in which the thing and
+the value are either constants or **variables** (in Cesia, the parameters of the question's function). The answer is
+every **binding** (a value for each variable) that makes every pattern a fact of the view, each binding once (G11). A
+variable in a thing position is a link; a variable's type comes from the properties it appears with. `Above`, `Below`
+and `Between` keep a range of a variable whose values are numbers (an int, a date, money, a link as its thing number,
+a float in IEEE 754's totalOrder). Beside its patterns, a question may hold conditions (`Not`, `Or`, `In`, `Prefix`, `Less` between two
 variables) and `Optional` patterns, whose variable is **missing** in a row where the thing has no value of the
 property, as SQL's `LEFT JOIN` gives a NULL ([Cepheus from Cesia](cesia.md#less-lessorequal-and-optional)).
 
@@ -212,89 +188,59 @@ bounded by the largest answer the question could have on data of that size (the 
 such as triangles, where a plan of joins two at a time can build far more intermediate rows than the answer
 ([under the hood](architecture.md#questions)).
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ city; client; status; total ]) =
-    declare db [ prop "client/city" Ttext; prop "invoice/client" Tlink; prop "invoice/status" Ttext; prop "invoice/total" (Tmoney 2) ]
-  in
-  let r = Result.get_ok (write db [ Add (-1, city, Text "Lyon"); Add (-2, city, Text "Paris") ]) in
-  let lyon = thing r (-1) and paris = thing r (-2) in
-  List.iter
-    (fun (c, s, t) -> ignore (write db [ Add (-1, client, Link c); Add (-1, status, Text s); Add (-1, total, Money t) ]))
-    [ lyon, "unpaid", 12000; lyon, "paid", 5000; paris, "unpaid", 7000; lyon, "unpaid", 3000 ];
-  (* the unpaid invoices of the clients of Lyon, and their totals: variables 0 client, 1 invoice, 2 total *)
-  let q =
-    { vars = 3; ranges = [];
-      where = [ { e = Var 0; p = city; v = Val (Text "Lyon") }; { e = Var 1; p = client; v = Var 0 };
-                { e = Var 1; p = status; v = Val (Text "unpaid") }; { e = Var 1; p = total; v = Var 2 } ] }
-  in
-  let v = view db in
-  (match find v q with
-   | Ok rows -> List.iter (fun r -> Printf.printf "%s %s\n" (Value.to_string r.(1)) (Value.to_string r.(2))) (List.sort compare rows)
-   | Error e -> print_endline (message e));
-  (* the same question folded into a sum, with no value built: a money word is the amount itself *)
-  match fold v q ~init:(fun () -> 0) ~step:(fun s w -> s + w.(2)) ~merge:( + ) with
-  | Ok s -> Printf.printf "sum %d\n" s
-  | Error e -> print_endline (message e)
+```cesia norun
+books = result.Unwrap(cepheus.Fork(cepheus.Empty, [Client, Invoice]))
+cities = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Client.City, "Lyon"), cepheus.Add(cepheus.New(2), Client.City, "Paris")], books)).Things
+for x in [[cities[1], "unpaid", 120], [cities[1], "paid", 50], [cities[2], "unpaid", 70], [cities[1], "unpaid", 30]]
+  result.Unwrap(cepheus.Insert(Invoice, {Client: x[1], Status: x[2], Total: x[3]}, books))
+end
+(* the unpaid invoices of the clients of Lyon, and their totals *)
+unpaid = (c, i, total) -> {
+  Where: [[c, Client.City, "Lyon"], [i, Invoice.Client, c], [i, Invoice.Status, "unpaid"], [i, Invoice.Total, total]],
+  Give: {Invoice: i, Total: total},
+}
+io.Print(cepheus.Find(3, unpaid, books))
+(* the same patterns, their totals summed where the question runs: one row *)
+io.Print(cepheus.Find(3, (c, i, total) -> {Where: unpaid(c, i, total).Where, Give: {Sum: cepheus.Sum(total)}}, books))
 ```
 
-```output
-#65538 money 12000
-#65541 money 3000
-sum 15000
+```text
+Ok([{Invoice: 65538, Total: 120.0}, {Invoice: 65541, Total: 30.0}])
+Ok([{Sum: 150.0}])
 ```
 
 ![On the left, the 14 facts of the view, one a row (thing, property, value); on the right, the question's 4 patterns with the number of facts each matches alone, and its 2 answers. A number beside a fact names the answers that use it: the city of Lyon serves both, the 3 facts of invoice 65538 answer 1, those of invoice 65541 answer 2; the paid invoice and those of Paris match some patterns, not all.](images/facts-question.svg)
 
 ## Forks
 
-A **fork** is a temporary state that starts at a view: it is written to with the same `write`, under the same checks
-(the same function resolves its groups), and nothing it does reaches the journal or any file (G8). Making one copies
-nothing but, for a fork of a fork, one bit a thing the parent touched: a view is a persistent value, and the fork's
-writes make new versions beside it (structural sharing: the new version shares every part it did not change with the
-old one). `fork empty` is an empty database for a unit test; a
-fork of a fork works; a fork is never merged back (to keep what was tried, write the same operations to the
-database: one way to write).
+A **fork** is a temporary state that starts at a view: it is written with the same calls (`Insert`, `Update`,
+`Write`), under the same checks (the same function resolves its groups), and nothing it does reaches the journal or
+any file (G8). Making one copies nothing but, for a fork of a fork, one bit a thing the parent touched: a view is a
+persistent value, and the fork's writes make new versions beside it (structural sharing: the new version shares every
+part it did not change with the old one). `cepheus.Fork(cepheus.Empty, kinds)` is an empty database for a unit test;
+`cepheus.Fork(db)` forks a fork, or a database the program reads on the server's machine; a fork is never merged
+back (to keep what was tried, write the same operations to the database: one way to write).
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = Result.get_ok (open_ "shop") in
-  let[@warning "-8"] (Ok [ status ]) = declare db [ prop "invoice/status" Ttext ] in
-  let inv = thing (Result.get_ok (write db [ Add (-1, status, Text "unpaid") ])) (-1) in
-  let t = fork (view db) in
-  ignore (write t [ Add (inv, status, Text "paid") ]);
-  let show v = Value.to_string (List.hd (values v inv status)) in
-  Printf.printf "fork: %s, database: %s\n" (show (view t)) (show (view db));
-  close db
+```cesia norun
+start = result.Unwrap(cepheus.Fork(cepheus.Empty, [Client, Invoice]))
+inv = result.Unwrap(cepheus.Insert(Invoice, {Status: "unpaid"}, start))
+what = result.Unwrap(cepheus.Fork(start))
+result.Unwrap(cepheus.Update(Invoice, inv, {Status: "paid"}, what))
+io.Print("fork:", result.Unwrap(cepheus.Get(Invoice, inv, what)).Status, "database:", result.Unwrap(cepheus.Get(Invoice, inv, start)).Status)
 ```
 
-```output
-fork: "paid", database: "unpaid"
+```text
+fork: paid database: unpaid
 ```
 
 ## Databases
 
 A database is a directory: its journal, its runs (sorted copies of the state, in levels, that spare a restart most of
-the journal), and a lock. One process at a time opens it (G9); another open gets `Busy`. A server may hold many databases; what a
-database is for (an application, a customer, a data set) is the application's choice. A question reads one database.
-
-```ocaml
-open Cepheus
-
-let () =
-  let db = Result.get_ok (open_ "shop") in
-  (match open_ "shop" with Ok _ -> print_endline "opened twice" | Error e -> print_endline (message e));
-  close db
-```
-
-```output
-busy: shop is open in another process
-```
+the journal), and a lock. One process at a time opens it (G9): the server that holds it; a command that opens the
+directory itself (`cepheus load DIR`, `cepheus compact DIR`) while a server holds it gets `busy`. A server may hold
+many databases; what a database is for (an application, a customer, a data set) is the application's choice. A
+connection reaches one database, the one its address names (`cepheus://srv1:7400/shop`), and a question reads one
+database.
 
 ## Further reading
 

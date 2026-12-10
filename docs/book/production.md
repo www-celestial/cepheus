@@ -273,7 +273,7 @@ The journal keeps every group, so a restore can stop just before the one that di
 point-in-time recovery stops its WAL's replay at a target. `--to-group N` restores up to group N; `--to-time T`, up to
 the last group written at or before T (`2026-11-24T14:05`, or `14:05:30`, in the machine's local time, or UTC with a
 final `Z`; exactly these digits and a day of the calendar: `2026-02-31` or `14:05:60` is refused, never moved to
-another time). A write's receipt names its group (`Group` in Cesia, `receipt.group` in OCaml), and the restore prints the time and the token of the
+another time). A write's receipt names its group (`Group` in Cesia), and the restore prints the time and the token of the
 group it reached: restore to a scratch folder first, and look.
 
 ```sh

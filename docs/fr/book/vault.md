@@ -16,79 +16,66 @@ Les termes sont expliqués à leur première apparition et dans le [glossaire](g
 
 ```cesia norun
 use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/math
 use std/result
 use std/sys
+use std/text
+use std/value
 
 Person = cepheus.Kind("person", {Name: cepheus.Text()})
 Scans = cepheus.Files("scan")
-db = result.Unwrap(cepheus.Connect("cepheus://srv1:7400/shop", [Person, Scans], token = sys.Env("CEPHEUS_TOKEN"), ca = "/etc/cepheus/ca.pem"))
+db = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Person, Scans], token = sys.Env("CEPHEUS_TOKEN")))
 ada = result.Unwrap(cepheus.Insert(Person, {Name: "Ada Martin"}, db))
-f = result.Unwrap(cepheus.Put(Scans, "2026-11.pdf", result.Unwrap(sys.Read("2026-11.pdf")), db, type = "application/pdf", owner = ada))
-result.Unwrap(cepheus.Get(Scans, f, db))   (* {Name: "2026-11.pdf", Size: 2480311, Type: "application/pdf", Owner: ada, Content: "9c1e..."} *)
-all = result.Unwrap(cepheus.Read(Scans, f, db))   (* the whole file, a Text of its bytes *)
-page = result.Unwrap(cepheus.Read(Scans, f, db, from = 1_000_000, len = 65_536))   (* only the chunks under the range are read *)
-result.Unwrap(cepheus.List(Scans, db))   (* [{Id, Name, Size, Type}] *)
-result.Unwrap(cepheus.Delete(Scans, f, db))   (* its facts retracted; its bytes stay while the history cites them *)
-result.Unwrap(cepheus.Erase(ada, db))   (* ada's key destroyed: every file she owned is unreadable, everywhere *)
+log = text.Join("", ["line $(math.Mod(k, 100)) of the log\n" for k in 0..19999])
+f = result.Unwrap(cepheus.Put(Scans, "app.log", log, db, type = "text/plain", owner = ada))
+meta = result.Unwrap(cepheus.Get(Scans, f, db))
+io.Print(meta.Name, meta.Size, meta.Type, meta.Owner == ada, value.Len(meta.Content))
+io.Print(result.Unwrap(cepheus.Read(Scans, f, db)) == log)
+io.Print(cepheus.Read(Scans, f, db, from = 7, len = 10))
+(* the same bytes again: their chunks are found stored, the root is the same *)
+again = result.Unwrap(cepheus.Put(Scans, "copy.log", log, db, owner = ada))
+io.Print(result.Unwrap(cepheus.Get(Scans, again, db)).Content == meta.Content)
+io.Print(result.Unwrap(cepheus.List(Scans, db)))
+(* its facts retracted; its bytes stay while the history cites them *)
+result.Unwrap(cepheus.Delete(Scans, again, db))
+(* Ada's key destroyed: every file she owned is unreadable, everywhere *)
+result.Unwrap(cepheus.Erase(ada, db))
+io.Print(cepheus.Read(Scans, f, db, len = 10))
 ```
 
-- `cepheus.Files(name)` est un kind comme les autres, avec les champs `Name`, `Size`, `Type`, `Owner` et `Content` :
-  donnez-le à `Connect`, et posez des questions sur lui comme sur n'importe quel kind. `List(kind, db)` est la question
+```text
+app.log 378000 text/plain true 64
+true
+Ok("of the log")
+true
+[{Id: 65537, Name: "app.log", Size: 378000, Type: "text/plain"}, {Id: 65538, Name: "copy.log", Size: 378000, Type: "application/octet-stream"}]
+Err({Kind: "cepheus", Code: "erased", Message: "the files of domain 65536 were erased (its key is destroyed)"})
+```
+
+- `cepheus.Files(name)` est un kind comme les autres, avec les champs `Name`, `Size`, `Type`, `Owner` et `Content` (la
+  racine de ses octets, 32 octets en hexadécimal) : donnez-le à `Connect`, et posez des questions sur lui comme sur
+  n'importe quel kind. `List(kind, db)` est la question
   `Find(4, (f, n, s, t) -> {Where: [[f, kind.Name, n], [f, kind.Size, s], [f, kind.Type, t]], Give: {Id: f, Name: n, Size: s, Type: t}}, db)`.
+- `Put` rend la main une fois les octets et les faits sur le disque du serveur : le serveur prend les octets en
+  morceaux, en garde au plus quelques MiB, et rien du fichier n'est visible avant que chaque octet dont il a besoin soit
+  forcé sur le disque (forcé : écrit, puis confirmé par fsync, l'appel système qui attend que les octets soient
+  vraiment sur le disque) ; alors seulement un fait peut citer sa racine. Envoyé de nouveau après une connexion coupée,
+  il est appliqué une seule fois (G14) : ses octets sont trouvés déjà stockés, et la réponse de son groupe (son
+  écriture, appliquée tout entière ou pas du tout) est redonnée.
+- `Read` avec `from` et `len` ne lit que les chunks sous la plage, chacun vérifié à sa lecture.
 - **Les droits sont ceux du kind** ([G16](server.md#les-droits-g16)) : un token (la suite d'octets secrète qu'un
   programme présente pour prouver ses droits) qui peut ajouter à `scan` peut déposer un scan ; un token qui peut lire
   `scan` peut lire ses octets ; `Erase` demande un token qui écrit toute la base (l'effacement ne peut pas être
   annulé), et un propriétaire : la clé propre de la base, celle des fichiers sans propriétaire, n'est jamais effacée
   (`invalid`).
-- `Put` rend la main une fois les octets et les faits sur le disque du serveur ; envoyé de nouveau après une connexion
-  coupée, il est appliqué une seule fois (G14) : ses octets sont trouvés déjà stockés, et la réponse de son groupe (son
-  écriture, appliquée tout entière ou pas du tout) est redonnée.
 - `cold = true` stocke plus petit un fichier rarement lu (Zstandard au lieu de LZ4), au prix d'un put (le dépôt d'un
   fichier dans le vault) plus lent.
 - Un fork (un état temporaire qui part d'une vue de la base, où l'on écrit sans rien écrire sur le disque) ne tient
   aucun fichier : les fichiers sont gardés dans le vault d'un serveur (`Put` sur un fork est un Err de Code
   `invalid`).
 
-## Depuis OCaml
-
-Le vault est la bibliothèque `cepheus_vault` (module `Cepheus_vault.Vault`) ; le client OCaml du serveur a
-`Client.put`, `Client.load` et `Client.erase` pour les mêmes requêtes que le package Cesia.
-
-```ocaml
-open Cepheus
-open Cepheus_vault
-
-let () =
-  let dir = Filename.concat (try Sys.getenv "CEPHEUS_TMP" with Not_found -> Filename.get_temp_dir_name ()) "vault-doc" in
-  ignore (Sys.command ("rm -rf " ^ Filename.quote dir));
-  let master = String.make 32 'k' (* a server makes it at random, in vault.key *) in
-  let v = Result.get_ok (Vault.open_ Disk.real dir ~master) in
-  let text = Bytes.of_string (String.concat "" (List.init 20_000 (fun i -> Printf.sprintf "line %d of the log\n" (i mod 100)))) in
-  let w = Result.get_ok (Vault.writer v ~domain:7 ~cold:false) in
-  ignore (Vault.feed w text 0 (Bytes.length text));
-  let root, size = Result.get_ok (Vault.finish w) in
-  Printf.printf "%d bytes, named by a root of %d bytes\n" size (String.length root);
-  let part = Buffer.create 16 in
-  ignore (Vault.load v root ~from:7 ~len:10 (fun b o n -> Buffer.add_subbytes part b o n));
-  Printf.printf "bytes 7 to 16: %S\n" (Buffer.contents part);
-  Printf.printf "stored once: %b\n" (Vault.written v > 0 && Vault.stored v < size / 4);
-  ignore (Vault.erase v 7);
-  print_endline (match Vault.size v root with Error e -> Vault.message e | Ok _ -> "still readable");
-  Vault.close v
-```
-
-```output
-378000 bytes, named by a root of 32 bytes
-bytes 7 to 16: "of the log"
-stored once: true
-the files of domain 7 were erased (its key is destroyed)
-```
-
-Un `writer` prend les octets en morceaux de n'importe quelle taille et en garde au plus quelques MiB ; rien du fichier
-n'est visible avant que `finish` ne rende sa racine, une fois forcé sur le disque chaque octet dont il a besoin (forcé :
-écrit, puis confirmé par fsync, l'appel système qui attend que les octets soient vraiment sur le disque) : alors
-seulement un fait peut la citer. `load` donne les octets d'une plage en morceaux, en ne lisant que les chunks qui la
-couvrent.
+Dans le serveur, le vault est la bibliothèque `cepheus_vault` (module `Cepheus_vault.Vault`).
 
 ## Comment ça marche
 
@@ -247,10 +234,10 @@ propriétaire est alors scellé par une clé qui n'existe plus nulle part : illi
 copie de la base tenue à jour sur une autre machine), dans une sauvegarde des packs (le « crypto-shredding » : détruire
 des données en détruisant leur clé). Ce que cela n'efface pas : les faits des fichiers (leurs noms, tailles, types)
 restent dans le journal (le fichier où la base ne fait qu'ajouter ses écritures) comme tout fait, jusqu'à ce que les
-fichiers soient effacés comme des choses : un `Erase (file, kind)` de chacun, ou de leur propriétaire quand le champ
-`Owner` du kind de fichiers pointe vers le kind du propriétaire avec `on_delete = cascade`
-([effacer](api.md#effacer--le-droit-à-loubli)) ; un serveur détruit la clé de chaque chose qu'un `Erase` efface et qui
-possède des fichiers, donc effacer le propriétaire comme chose fait les deux. Les blocs de l'ancien fichier des clés peuvent rester sur un
+fichiers soient effacés comme des choses : `cepheus.Erase(file, db, kind = Scans)` de chacun
+([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)) ; un serveur détruit la clé de chaque chose qu'un `Erase`
+efface et qui possède des fichiers, donc effacer le propriétaire comme chose
+(`cepheus.Erase(ada, db, kind = Person)`) détruit aussi sa clé. Les blocs de l'ancien fichier des clés peuvent rester sur un
 disque flash ou sur un système de fichiers copy-on-write (qui écrit chaque changement ailleurs au lieu de réécrire en
 place) jusqu'à ce qu'ils soient réutilisés. Ce qui les détruit à coup sûr, c'est une nouvelle master key (les clés
 scellées de nouveau sous elle, l'ancienne détruite) : pas encore construit.

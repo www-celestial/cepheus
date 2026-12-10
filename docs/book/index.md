@@ -11,7 +11,7 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
   search as one types, a live dashboard, users with an accountant's token that reads invoices only, a rule and a
   constraint, CSV export and tests in Firefox.
 - [Changing your data](changes.md): rename a field, change its type, drop it, or alter a link, while the database
-  serves, from OCaml, Cesia and the command line; what a program that still has the old schema sees.
+  serves, from Cesia and the command line; what a program that still has the old schema sees.
 - [Tutorials](tutorials.md): business problems solved step by step, PostgreSQL beside: invoice numbers with no
   gap, a job queue where each job is taken once, test data that leaves nothing, pages that never skip a row, clients
   with no invoice this year, `In` and `Or`, a stock that never goes below zero, invoices paid late and ranges of
@@ -24,12 +24,12 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 2. [The server](server.md): `cepheus serve`, cluster.toml, tokens and rights, the wire protocol, sessions (writes
    applied once, G14), local reads in a program's own memory (linearizable, G15), rights (G16), a replica, a cluster
    of three with Raft.
-3. [Cepheus from Cesia](cesia.md): the Cesia client, a native package: `Connect`, kinds and their values, `Insert`,
-   `Get`, `Update`, `Write` with `Expect` and `Incr`, questions with `Find`, forks for tests, local reads, many fibers
-   on one connection, its errors.
+3. [Cepheus from Cesia](cesia.md): the API, a Cesia native package: `Connect`, kinds and their values, `Insert`,
+   `Get`, `Update`, `Write` with `Expect` and `Incr`, questions with `Find`, rules, files, deleting and erasing,
+   changes of the schema, forks for tests, local reads, many fibers on one connection, its errors.
 4. [Testing](testing.md): forks for an application's tests.
 5. [Rules](rules.md): Datalog rules kept by the writer — derived facts, semi-naive evaluation, Backward/Forward for
-   retractions, constraints, the budget, `why`.
+   retractions, constraints, the budget, OWL 2 RL.
 6. [The EL reasoner](reasoner.md): OWL 2 EL, the profile of the medical ontologies, by ELK's consequence-based
    calculus on several domains — classification, consistency, realisation, a justification for every answer,
    kept up to date at every group as derived facts.
@@ -40,11 +40,10 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
    loaded streaming and resumable, an ontology reasoned on by OWL 2 RL, a database written back as RDF; the exact
    mapping and the W3C's test suites.
 9. [SPARQL](sparql.md): SPARQL 1.1 Query and Update over a database's RDF, one engine and one store (a basic graph
-   pattern is Cepheus questions, an update one group), from Cesia, OCaml, the command line and HTTP; the W3C's suites
+   pattern is Cepheus questions, an update one group), from Cesia, the command line and HTTP; the W3C's suites
    feature by feature, rights and limits.
 
 **Reference**
-- [API](api.md): every public function and type, with its parameters, result, errors and an example.
 - [Errors](errors.md): every message, where it comes from, what it means, what to do.
 - [Limits and defaults](limits.md): every bound and default value, and where it is set.
 - [Guarantees](guarantees.md): G1 to G25 (G14 to G16 the server's, G17 to G20 the rules', G21 live questions', G22 to
@@ -56,5 +55,5 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 - [References](references.md): every work cited, with what Cepheus took from it.
 - [Glossary](glossary.md): every term, in plain words, with its page.
 
-Every OCaml example in these pages is a whole program that `dune test` compiles and runs, checking the output shown
-under it.
+Every Cesia program shown in these pages, the quick start's excepted, is run by `test/cesia.sh`, against a test server
+or on a fork, and its output checked against the one shown under it.

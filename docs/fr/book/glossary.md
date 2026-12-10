@@ -100,7 +100,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   le lien, `refuse` (par défaut) refuse le groupe ; les `ON DELETE CASCADE`, `SET NULL` et `RESTRICT` (ou `NO ACTION`)
   de SQL. [Cesia](cesia.md#supprimer-une-chose)
 - **cardinality** (la cardinalité) — combien de valeurs une chose peut avoir pour une propriété : une (le défaut) ou
-  plusieurs (`~many:true`). [concepts](concepts.md#les-propriétés-et-le-schéma)
+  plusieurs (`many = true`). [concepts](concepts.md#les-propriétés-et-le-schéma)
 - **certificate** (un certificat) — une clé publique et un nom, signés par une certificate authority : ce qu'un serveur
   montre dans un handshake TLS (l'échange qui ouvre une connexion chiffrée) pour prouver qu'il est celui que le client
   voulait joindre. [serveur](server.md#tls)
@@ -401,8 +401,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   l'égalité : les factures payées après leur échéance. Lu dans des valeurs triées plutôt que comme un produit
   cartésien suivi d'un filtre (Khayyat et al. 2015) : `Less`. [Cesia](cesia.md#less-lessorequal-et-optional)
 - **index word** — la forme sur 64 bits d'une valeur dans les index : la valeur elle-même, ou un numéro du dictionnaire
-  pour les textes et les floats ; ce que donne `fold`, et que `decode` change de nouveau en valeur.
-  [api](api.md#questions)
+  pour les textes et les floats ; ce que lisent les questions du moteur, et qu'elles changent de nouveau en valeur.
+  internals
 - **information bound** (entropy ; l'entropie) — le plus petit nombre de bits dont un codage quelconque a besoin pour
   des données, d'après le nombre de valeurs différentes qu'elles auraient pu prendre : un statut qui vaut "paid" 70 % du
   temps, "unpaid" 20 % et "late" 10 % demande 1,16 bit en moyenne, pas 2.
@@ -435,7 +435,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   mot mal écrit sans les comparer un par un. internals
 - **link that names a kind**, **of a kind** (un lien qui nomme un kind, d'un kind) — une propriété de lien avec un
   kind (`cepheus/to`) : ses valeurs sont des choses de ce kind. Une chose est d'un kind tant qu'elle a un fait d'une
-  des propriétés du kind qu'une écriture a affirmé. [API](api.md#les-liens-qui-nomment-un-kind--les-foreign-keys)
+  des propriétés du kind qu'une écriture a affirmé. [Cesia](cesia.md#supprimer-une-chose)
 - **LEFT JOIN** (left outer join) — le join de SQL qui garde chaque ligne de son côté gauche même quand le côté
   droit n'a rien pour elle, les colonnes du côté droit étant alors NULL ; l'`Optional` de Cepheus, dont la cellule est
   alors `missing`. [Cesia](cesia.md#less-lessorequal-et-optional)
@@ -504,7 +504,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **model checking** — visiter chaque état atteignable d'un modèle borné et vérifier des invariants dans chacun ; TLC
   le fait pour TLA+. tester
 - **missing** (une cellule absente) — la cellule d'une ligne où un `Optional` n'a pas trouvé de valeur : `missing` en
-  Cesia, `Value.missing` en OCaml, rangée après toute valeur dans les deux sens. [Cesia](cesia.md#less-lessorequal-et-optional)
+  Cesia, rangée après toute valeur dans les deux sens. [Cesia](cesia.md#less-lessorequal-et-optional)
 - **monotone sequence** (une suite monotone) — des nombres qui ne décroissent jamais (des offsets), rangés par blocs de
   128 sous forme de frame of reference avec l'en-tête de chaque bloc à part, pour que l'entrée q soit un en-tête et un
   champ. formats
@@ -743,9 +743,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **slice** — les candidats qu'un pattern offre à une variable quand son autre côté est connu : les valeurs d'une
   propriété pour une chose, ou les choses qui ont une valeur. Dans un run, c'est une suite de lignes, triée : deux
   d'entre elles à un même niveau sont intersectées par leapfrog. théorie
-- **snapshot** (l'opération) — `Cepheus.snapshot`, le merge complet : le delta et tous les runs en un seul run, pour
-  que l'ouverture suivante ne rejoue rien. Le fichier des versions antérieures (format 4 et avant, `<group>.snap`)
-  contenait toute la base ; un fichier de run l'a remplacé. [api](api.md#opérations)
+- **snapshot** (l'opération) — le merge complet : le delta et tous les runs en un seul run, pour que l'ouverture
+  suivante ne rejoue rien. Le fichier des versions antérieures (format 4 et avant, `<group>.snap`) contenait toute la
+  base ; un fichier de run l'a remplacé. [opérations](operations.md)
 - **snapshot** (l'état), **view** (une vue) — l'état exact après un groupe. [concepts](concepts.md#les-vues)
 - **snapshot isolation** — chaque transaction lit l'état à son début, et échoue si une autre a écrit la même donnée
   entre-temps (first committer wins, le premier qui valide gagne) ; elle laisse passer le write skew.

@@ -6,27 +6,57 @@ How to test an application with forks: a database for each test, made in no time
 
 A fork is a temporary database: the same reads, the same writes, the same checks as a real one, and nothing on disk.
 
-```ocaml
-open Cepheus
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
 
+Client = cepheus.Kind("client", {Name: cepheus.Text()})
 (* a fixture made once: a schema and one client *)
-let fixture =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ name; status ]) = declare db [ prop "client/name" Ttext; prop "invoice/status" Ttext ] in
-  ignore (write db [ Add (-1, name, Text "Ada") ]);
-  view db, name, status
-
-let () =
-  let v, name, _ = fixture in
-  (* each test forks the fixture: writes stay in the fork *)
-  let t1 = fork v and t2 = fork v in
-  ignore (write t1 [ Add (65536, name, Text "Ada Durand") ]);
-  let show t = Value.to_string (List.hd (values (view t) 65536 name)) in
-  Printf.printf "test 1 sees %s, test 2 sees %s\n" (show t1) (show t2)
+fixture = result.Unwrap(cepheus.Fork(cepheus.Empty, [Client]))
+ada = result.Unwrap(cepheus.Insert(Client, {Name: "Ada"}, fixture))
+(* each test forks the fixture: its writes stay in its fork *)
+t1 = result.Unwrap(cepheus.Fork(fixture))
+t2 = result.Unwrap(cepheus.Fork(fixture))
+result.Unwrap(cepheus.Update(Client, ada, {Name: "Ada Durand"}, t1))
+io.Print("test 1 sees", result.Unwrap(cepheus.Get(Client, ada, t1)).Name, "and test 2 sees", result.Unwrap(cepheus.Get(Client, ada, t2)).Name)
 ```
 
-```output
-test 1 sees "Ada Durand", test 2 sees "Ada"
+```text
+test 1 sees Ada Durand and test 2 sees Ada
+```
+
+In a test file of `cesia test` (`shop.test.ce` beside `shop.ce`), the fixture is a function, and each test forks what
+it gives:
+
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/result
+
+Client = cepheus.Kind("client", {Name: cepheus.Text(unique = true)})
+
+defn fixture()
+  (** A database of one client, Ada. *)
+  t = cepheus.Fork(cepheus.Empty, [Client])?
+  cepheus.Insert(Client, {Name: "Ada"}, t)?
+  result.Ok(t)
+end
+
+defn isRenamed()
+  t = cepheus.Fork(fixture()?)?
+  ada = cepheus.Find(1, (c) -> {Where: [[c, Client.Name, "Ada"]], Give: {C: c}}, t)?[1].C
+  cepheus.Update(Client, ada, {Name: "Ada Durand"}, t)?
+  cepheus.Get(Client, ada, t)?.Name == "Ada Durand"
+end
+
+defn isANameTakenOnce()
+  t = cepheus.Fork(fixture()?)?
+  cepheus.Insert(Client, {Name: "Ada"}, t).Error.Code == "unique"
+end
+```
+
+```text
+cesia test --allow native=cepheus
 ```
 
 Forks are free to make, so make one per test. A fork of a fork works, so a fixture can be prepared once and forked by

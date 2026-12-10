@@ -19,84 +19,21 @@ subsomption entre classes nommées : A ⊑ B, tout A est un B), vérifie la **co
 de l'ontologie), **réalise** (chaque classe de chaque individu) et donne une **justification** de chaque réponse (un
 ensemble minimal d'axiomes de l'ontologie qui l'implique, c'est-à-dire dont elle découle).
 
-L'ontologie est des données, comme pour les règles : des faits du vocabulaire de `Cepheus.Owl`, écrits dans des
-groupes, versionnés dans le journal. Le reasoner est une règle, `dl/el`, définie comme n'importe quelle règle. Ce qu'il
+L'ontologie est des données, comme pour les règles : des faits du vocabulaire d'OWL 2 RL
+([le vocabulaire](rules.md#le-vocabulaire)), écrits dans des groupes, versionnés dans le journal. Le reasoner est une
+règle de la bibliothèque du moteur, `dl/el`, définie comme n'importe quelle règle. Ce qu'il
 trouve, ce sont des **faits dérivés** de propriétés à lui (`dl/SubClassOf`, `dl/Type`, ...), tenus à jour à chaque
-groupe comme ceux des règles : une question les lit à la vitesse de n'importe quel fait, `why` donne leur
-justification, et le replay (la relecture du journal à l'ouverture) ne raisonne jamais.
+groupe comme ceux des règles : une question les lit à la vitesse de n'importe quel fait, les preuves du moteur donnent
+leur justification, et le replay (la relecture du journal à l'ouverture) ne raisonne jamais.
+
+Un programme Cesia ne peut pas encore définir `dl/el` : le `Define` du package prend les règles d'OWL 2 RL de la
+bibliothèque du moteur (`owl.Rl()`), pas le reasoner ([ce qui n'est pas encore construit](cesia.md#ce-qui-nest-pas-encore-construit)).
+Cette page dit ce que le moteur en fait.
 
 ## Une première ontologie
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = fork empty in
-  let d = Result.get_ok (Dl.setup db) in
-  let o = d.owl in
-  let[@warning "-8"] (Ok [ label; site; part_of ]) =
-    declare db [ prop "med/label" Ttext; prop ~many:true "med/findingSite" Tlink; prop ~many:true "med/partOf" Tlink ]
-  in
-  let names = [ "Heart"; "Organ"; "Endocardium"; "Disease"; "Inflammation"; "HeartDisease"; "Endocarditis" ] in
-  let r = Result.get_ok (write db (List.mapi (fun i n -> Add (-(i + 1), label, Text n)) names)) in
-  let c n = thing r (-(1 + Option.get (List.find_index (( = ) n) names))) in
-  (* Heart ⊑ Organ; Inflammation ⊑ Disease; Endocardium ⊑ ∃partOf.Heart;
-     HeartDisease ≡ Disease ⊓ ∃findingSite.Heart; Endocarditis ⊑ Inflammation ⊓ ∃findingSite.Endocardium;
-     partOf is transitive, and findingSite ∘ partOf ⊑ findingSite *)
-  let _ =
-    Result.get_ok
-      (write db
-         [ Add (c "Heart", o.sub_class_of, Link (c "Organ")); Add (c "Inflammation", o.sub_class_of, Link (c "Disease"));
-           Add (-1, o.on_property, Link part_of); Add (-1, o.some_values_from, Link (c "Heart"));
-           Add (c "Endocardium", o.sub_class_of, Link (-1));
-           Add (-2, o.on_property, Link site); Add (-2, o.some_values_from, Link (c "Heart"));
-           Add (-3, o.intersection_of, Link (c "Disease")); Add (-3, o.intersection_of, Link (-2));
-           Add (c "HeartDisease", o.equivalent_class, Link (-3));
-           Add (-4, o.on_property, Link site); Add (-4, o.some_values_from, Link (c "Endocardium"));
-           Add (c "Endocarditis", o.sub_class_of, Link (c "Inflammation")); Add (c "Endocarditis", o.sub_class_of, Link (-4));
-           Add (-5, o.property, Link part_of); Add (-5, o.transitive, Bool true);
-           Add (-6, o.chain_of, Link site); Add (-6, o.first, Link site); Add (-6, o.second, Link part_of) ])
-  in
-  (* the reasoner on: the ontology is classified in this group *)
-  ignore (Result.get_ok (define db [ Dl.el d ]));
-  let v = view db in
-  let name x = match values v x label with [ Text s ] -> s | _ -> if x = o.thing then "owl:Thing" else string_of_int x in
-  let show p x = String.concat ", " (List.sort compare (List.map (function Link y -> name y | x -> Value.to_string x) (values v x p))) in
-  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (c "Endocarditis"));
-  Printf.printf "its direct parents: %s\n" (show d.direct_sub_class_of (c "Endocarditis"));
-  (* why is Endocarditis a HeartDisease: a minimal set of the ontology's facts *)
-  (match why v (c "Endocarditis") d.sub_class_of (Link (c "HeartDisease")) with
-   | Some (By { rule; from; _ }) -> Printf.printf "by %s, from %d facts of the ontology\n" rule (List.length from)
-   | _ -> ());
-  (* a patient's finding: realised at once, as any write's derived facts *)
-  let r = Result.get_ok (write db [ Add (-1, o.type_, Link (c "Endocarditis")) ]) in
-  let v = view db in
-  let names p x = String.concat ", " (List.sort compare (List.map (function Link y -> name y | x -> Value.to_string x) (values v x p))) in
-  Printf.printf "the finding is a: %s; most specifically: %s\n" (names d.type_ (thing r (-1))) (names d.direct_type (thing r (-1)))
-```
-
-```output
-Endocarditis is a: Disease, HeartDisease, Inflammation
-its direct parents: HeartDisease, Inflammation
-by dl/el, from 16 facts of the ontology
-the finding is a: Disease, Endocarditis, HeartDisease, Inflammation; most specifically: Endocarditis
-```
-
-- **Endocarditis ⊑ HeartDisease** (toute endocardite est une maladie du cœur) n'est dit nulle part. Le reasoner l'a
-  trouvé : une endocardite a un finding site (dans SNOMED CT, le lieu où se trouve la maladie) dans un endocarde, qui
-  fait partie d'un cœur ; `findingSite ∘ partOf ⊑ findingSite` fait du cœur un finding site ; et une maladie qui a un
-  finding site dans un cœur est une maladie du cœur. Les règles de RL n'en voient rien : aucun fait ne dit qu'un
-  endocarde existe.
-- `why` a donné la **justification** : 16 faits de l'ontologie, les axiomes de la dérivation et les faits des
-  restrictions qu'ils nomment (les choses qui sont les restrictions -1, -2, -4, l'intersection -3, la chaîne -6). Pas un
-  axiome de plus : elle est minimale (si l'on retire l'un de ses axiomes, la subsomption, ce « tout A est un B », ne
-  tient plus). Ses feuilles sont les faits affirmés ; un fait qu'une règle a dérivé viendrait avec sa propre preuve.
-- Le finding (la constatation sur un patient) écrit ensuite a été **réalisé dans son propre groupe** : ses quatre
-  types, et son type le plus spécifique.
-
-**La même ontologie à côté d'un géant.** Dans la syntaxe fonctionnelle d'OWL (functional syntax), la forme
-qu'enregistre Protégé (l'éditeur d'ontologies le plus répandu) et que lisent ELK, HermiT et Konclude, l'ontologie
-ci-dessus est ces axiomes :
+Une petite ontologie de médecine, dans la syntaxe fonctionnelle d'OWL (functional syntax), la forme qu'enregistre
+Protégé (l'éditeur d'ontologies le plus répandu) et que lisent ELK, HermiT et Konclude :
 
 ```text
 Prefix(:=<http://example.org/med#>)
@@ -113,7 +50,28 @@ ClassAssertion(:Endocarditis :finding)
 )
 ```
 
-ELK 0.6.0, par l'OWL API 5.1.20 (la bibliothèque Java par laquelle Protégé appelle les reasoners), la classifie de la
+Dans Cepheus, ce sont des faits du vocabulaire : chaque classe une chose avec un nom, `[Heart owl/SubClassOf Organ]`,
+une restriction une chose à elle (`[r owl/OnProperty partOf] [r owl/SomeValuesFrom Heart]`, puis `[Endocardium
+owl/SubClassOf r]`), une intersection les valeurs de `owl/IntersectionOf`, la chaîne une chose avec `owl/ChainOf`,
+`owl/First` et `owl/Second`. Une fois la règle du reasoner définie, le groupe qui la définit classifie l'ontologie :
+Endocarditis est une Disease, une HeartDisease et une Inflammation (`dl/SubClassOf`), ses parents directs HeartDisease
+et Inflammation (`dl/DirectSubClassOf`) ; un finding (la constatation sur un patient) écrit ensuite, de type
+Endocarditis, est une Disease, une Endocarditis, une HeartDisease et une Inflammation (`dl/Type`), le plus
+spécifiquement une Endocarditis (`dl/DirectType`).
+
+- **Endocarditis ⊑ HeartDisease** (toute endocardite est une maladie du cœur) n'est dit nulle part. Le reasoner l'a
+  trouvé : une endocardite a un finding site (dans SNOMED CT, le lieu où se trouve la maladie) dans un endocarde, qui
+  fait partie d'un cœur ; `findingSite ∘ partOf ⊑ findingSite` fait du cœur un finding site ; et une maladie qui a un
+  finding site dans un cœur est une maladie du cœur. Les règles de RL n'en voient rien : aucun fait ne dit qu'un
+  endocarde existe.
+- La preuve qu'en donne le moteur est une **justification** : 16 faits de l'ontologie, les axiomes de la dérivation et
+  les faits des restrictions qu'ils nomment (les restrictions sur partOf et findingSite, l'intersection, la chaîne). Pas
+  un axiome de plus : elle est minimale (si l'on retire l'un de ses axiomes, la subsomption, ce « tout A est un B », ne
+  tient plus). Ses feuilles sont les faits affirmés ; un fait qu'une règle a dérivé viendrait avec sa propre preuve.
+- Le finding écrit ensuite a été **réalisé dans son propre groupe** : ses quatre types, et son type le plus
+  spécifique.
+
+**La même ontologie à côté d'un géant.** ELK 0.6.0, par l'OWL API 5.1.20 (la bibliothèque Java par laquelle Protégé appelle les reasoners), la classifie de la
 même façon : Endocarditis ⊑ Disease, HeartDisease, Inflammation ; HeartDisease ⊑ Disease ; Inflammation ⊑ Disease ;
 Heart ⊑ Organ ; et le finding a les quatre mêmes types. Les 16 faits de la justification
 sont six de ces axiomes : les deux d'Endocarditis, celui d'Endocardium, la définition de HeartDisease, la chaîne, et
@@ -123,15 +81,12 @@ Cepheus, des faits d'une base, classés dans le groupe qui les a changés, sa cl
 n'importe quelle question et gardée dans le journal.
 
 **La même ontologie depuis un fichier.** Un fichier d'ontologie (RDF/XML, la forme sous laquelle la plupart des
-ontologies sont publiées, Turtle, N-Triples, JSON-LD) devient ces faits par [Cepheus_rdf](rdf.md) : le chargement, sa
-dernière étape (`map_owl` : listes, chaînes) et les règles du mapping (la traduction du RDF en faits), puis la règle du
-reasoner. Ici l'ontologie ci-dessus en Turtle :
+ontologies sont publiées, Turtle, N-Triples, JSON-LD) devient ces faits par le chargeur de RDF ([RDF](rdf.md) : le
+chargement, sa dernière étape qui écrit les listes et les chaînes, et les règles du mapping, la traduction du RDF en
+faits) ; la règle du reasoner la classifie ensuite de la même façon. Ici l'ontologie ci-dessus en Turtle :
 
-```ocaml
-open Cepheus
-module R = Cepheus_rdf
-
-let onto = {|@prefix : <http://example.org/med#> .
+```turtle
+@prefix : <http://example.org/med#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 :Heart rdfs:subClassOf :Organ .
@@ -141,28 +96,7 @@ let onto = {|@prefix : <http://example.org/med#> .
 :Endocarditis rdfs:subClassOf :Inflammation , [ owl:onProperty :findingSite ; owl:someValuesFrom :Endocardium ] .
 :partOf a owl:ObjectProperty , owl:TransitiveProperty .
 :findingSite a owl:ObjectProperty ; owl:propertyChainAxiom ( :findingSite :partOf ) .
-:finding a owl:NamedIndividual , :Endocarditis .|}
-
-let () =
-  let db = fork empty in
-  let vo = Result.get_ok (R.setup db) in
-  let d = Result.get_ok (Dl.setup db) in
-  ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) onto));
-  ignore (Result.get_ok (R.map_owl db vo));
-  (* the mapping's rules (lists, chains, the predicates' properties), then the reasoner *)
-  ignore (Result.get_ok (define db (R.rules (view db) vo @ [ Dl.el d ])));
-  let v = view db in
-  let med = "http://example.org/med#" in
-  let thing n = Option.get (R.thing v vo (med ^ n)) in
-  let name t = match R.iri v vo t with R.Iri s -> String.sub s (String.length med) (String.length s - String.length med) | _ -> "_" in
-  let show p x = String.concat ", " (List.sort compare (List.filter_map (function Link c -> Some (name c) | _ -> None) (values v x p))) in
-  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (thing "Endocarditis"));
-  Printf.printf "the finding is a: %s\n" (show d.type_ (thing "finding"))
-```
-
-```output
-Endocarditis is a: Disease, HeartDisease, Inflammation
-the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
+:finding a owl:NamedIndividual , :Endocarditis .
 ```
 
 Un blank node (`[ owl:onProperty ... ]`, un nœud RDF sans IRI) est une expression anonyme ; une classe qui a une IRI
@@ -172,10 +106,10 @@ Ontology, 130 MB de RDF/XML, est classifié ainsi dans Ce que cela coûte.
 
 ## Le vocabulaire
 
-Le reasoner lit les faits du vocabulaire de [`Cepheus.Owl`](rules.md#le-vocabulaire), affirmés ou dérivés par
+Le reasoner lit les faits du [vocabulaire](rules.md#le-vocabulaire) d'OWL 2 RL, affirmés ou dérivés par
 n'importe quelle règle (pour qu'une traduction de RDF par des règles, ou les règles de schéma d'OWL 2 RL, l'alimentent ;
 RDF : le modèle de données du web sémantique, en triplets), et les faits des propriétés d'objets (celles qui lient deux
-choses) que nomme l'ontologie (les données). `Dl.setup` déclare deux entrées de plus, qu'OWL 2 EL a et qu'OWL 2 RL n'a
+choses) que nomme l'ontologie (les données). Son installation déclare deux entrées de plus, qu'OWL 2 EL a et qu'OWL 2 RL n'a
 pas, et les sorties du reasoner :
 
 | propriété | sur | valeur | veut dire |
@@ -192,10 +126,10 @@ pas, et les sorties du reasoner :
 - **Une classe nommée** est une chose en position de classe qui n'est pas une expression anonyme. **Une expression
   anonyme** est une chose avec un fait de définition (`owl/IntersectionOf`, `owl/UnionOf`, `owl/OneOf`,
   `owl/ComplementOf`, `owl/OnProperty`) et aucun fait hors du vocabulaire `owl/` : pas de nom, pas d'IRI (l'identifiant
-  du web sémantique, une sorte d'URL). Elle est lue comme son expression partout où elle est nommée (la restriction -2
-  plus haut est ∃findingSite.Heart) ; une classe nommée avec une définition (un nom et un `owl/IntersectionOf`) lui est
+  du web sémantique, une sorte d'URL). Elle est lue comme son expression partout où elle est nommée (la restriction sur
+  findingSite plus haut est ∃findingSite.Heart) ; une classe nommée avec une définition (un nom et un `owl/IntersectionOf`) lui est
   équivalente, comme le dit la traduction d'OWL en RDF.
-- **Une ontologie chargée depuis RDF** ([Cepheus_rdf](rdf.md)) : un blank node est anonyme et une chose qui a une IRI
+- **Une ontologie chargée depuis RDF** ([RDF](rdf.md)) : un blank node est anonyme et une chose qui a une IRI
   (`rdf/iri`) est nommée, quels que soient leurs autres faits : les propriétés propres du chargeur (`rdf/predicate`,
   `rdf/kind`, ...) et les triples des prédicats d'OWL, de RDF et de RDFS tels que chargés
   (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ... : les faits `owl/` les redisent) ne nomment rien. Un type dont
@@ -204,7 +138,7 @@ pas, et les sorties du reasoner :
   description (un chargement décrit chaque prédicat qu'il rencontre). Une expression que les faits `owl/` ne
   définissent pas (une restriction de données, une cardinalité : un blank node qui n'a que les triples du chargement)
   est une classe atomique repérée par ces triples, pour que la même restriction écrite deux fois soit une seule classe. `owl:ReflexiveProperty` et `owl:hasSelf true`
-  deviennent `owl/Reflexive` et `owl/HasSelf` quand `Dl.setup` les a déclarées avant que les règles du mapping soient
+  deviennent `owl/Reflexive` et `owl/HasSelf` quand l'installation du reasoner les a déclarées avant que les règles du mapping soient
   définies.
 - **Les classes classifiées** sont les classes nommées que nomment les axiomes de l'ontologie. Une classe que seules
   les données nomment (le type d'un individu et rien d'autre) est un type de ses individus, pas classifiée.
@@ -395,9 +329,8 @@ rien, lire les faits du reasoner non plus : ce sont des faits.
 - **Son coût, une fois par processus** : au premier groupe qui en a besoin, 0,68 ms pour faire son fichier, le
   vérifier et le charger, et 508 Ko de mémoire en plus ; 416 Ko de plus sur le disque pour `cepheus`,
   qu'aucun démarrage ne lit.
-- **Un programme à vous** qui lie la bibliothèque `cepheus_dl` (dune : `(libraries cepheus cepheus_dl)`) et appelle
-  `Cepheus_dl.El_view.install ()` a le reasoner dès son démarrage et ne charge aucun plugin : les tests et les
-  benchmarks du reasoner le font tourner ainsi. Un programme qui lie la bibliothèque `cepheus_plugins` porte les
+- **Un programme qui lie la bibliothèque** `cepheus_dl` et installe le reasoner à son démarrage ne charge aucun
+  plugin : les tests et les benchmarks du reasoner tournent ainsi. Un programme qui lie la bibliothèque `cepheus_plugins` porte les
   plugins comme `cepheus`.
 
 ## Ce qu'il promet, et comment c'est testé

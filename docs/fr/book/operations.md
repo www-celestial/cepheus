@@ -64,7 +64,7 @@ processus (le masque des droits qu'un processus retire aux fichiers qu'il crée)
 
 Le temps de recovery, c'est la vérification des runs plus le replay des groupes qui suivent le plus récent. Chaque
 merge écrit un run, donc le replay est d'au plus un seuil de merge de changements (et des groupes écrits pendant que
-le dernier merge tournait) ; `Cepheus.snapshot` fait le merge tout de suite, avant un arrêt prévu par exemple.
+le dernier merge tournait).
 
 ## Une base d'un serveur
 
@@ -225,13 +225,13 @@ buffer d'un serveur et pas fermée proprement est refusée : démarrez son serve
 0 : entière (la dernière ligne nomme le groupe) ; 1 : un dommage, une ligne `damaged:` chacun ; 2 : pas une base,
 illisible, ou refusée. Lancez-le sur les sauvegardes (`cepheus backup` le lance sur chaque copie) et de temps en temps
 sur les bases en service : c'est la seule vérification qui lit les anciens segments et chaque page, qu'une ouverture
-ne lit pas quand des runs les couvrent. `Cepheus.verify DIR`, l'appel OCaml, reste : il lit chaque frame du journal
-d'une base fermée et renvoie le nombre de groupes ou `Damaged`.
+ne lit pas quand des runs les couvrent. Dans le moteur, `Cepheus.verify` lit chaque frame du journal d'une base fermée
+et renvoie le nombre de groupes ou `Damaged` ; les tests le lancent.
 
 ## La mémoire
 
 Les runs d'une base (ses faits fusionnés, triés et codés, environ 5,4 octets par fait à 10 M de faits) sont lus par
-pages de 16 KiB à travers un seul cache pour le processus, `Cepheus.set_cache bytes` (1 GiB par défaut, ou un huitième de la mémoire que le processus peut prendre quand c'est
+pages de 16 KiB à travers un seul cache pour le processus (1 GiB par défaut, ou un huitième de la mémoire que le processus peut prendre quand c'est
 moins : le `memory.max` de ses control groups, la mémoire de la machine). Un run qui
 tient dans le cache est lu en entier à l'ouverture, chaque page vérifiée ; un run plus grand est lu page par page selon
 les besoins des questions, chaque page vérifiée contre son CRC à son arrivée. Les pages en mémoire restent sous

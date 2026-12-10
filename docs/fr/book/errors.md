@@ -1,55 +1,61 @@
 # Erreurs
 
 Chaque erreur que Cepheus renvoie ou lève, le message exact, d'où elle vient, ce qu'elle veut dire, et que faire. Un
-message du tableau est le texte à l'intérieur du constructeur ; `message e` ajoute la sorte devant (`"invalid: "`,
-`"conflict: "`...). Les messages sont en anglais, tels que les programmes les affichent. Dans les messages, `#E` est un
-numéro de chose, `P` un numéro de propriété, `NAME` le nom d'une propriété, `V` une valeur telle que l'affiche
-`Value.to_string` (un texte entre guillemets, un lien comme `#E`, `money 120000`, `date 1700000000000`), `T` un type
-(`int`, `float`, `bool`, `text`, `date`, `money(2)`, `link`), et `SEG` le nom de fichier d'un segment.
+programme Cesia reçoit chacune comme une valeur, un `result.Err` de `{Kind: "cepheus", Code, Message}` ([les erreurs en
+Cesia](cesia.md#erreurs)) : les titres ci-dessous nomment les sortes d'erreur du moteur, dont les Codes sont
+`"conflict"`, `"unique"` (`Not_unique`), `"invalid"`, `"damaged"`, `"io"`, `"busy"`, `"closed"` et `"timeout"`, et un
+message des tableaux est le `Message`. Les messages sont en anglais, tels que les programmes les affichent. Dans les
+messages, `#E` est un numéro de chose, `P` un numéro de propriété, `NAME` le nom d'une propriété (le nom d'un kind, une
+barre oblique et celui du champ), `V` une valeur (un texte entre guillemets, un lien comme `#E`, `money 120000`,
+`date 1700000000000`), `T` un type (`int`, `float`, `bool`, `text`, `date`, `money(2)`, `link`), et `SEG` le nom de
+fichier d'un segment.
 
-```ocaml
-open Cepheus
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
 
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ email; age ]) = declare db [ prop ~unique:true "client/email" Ttext; prop "client/age" Tint ] in
-  let ada = thing (Result.get_ok (write db [ Add (-1, email, Text "ada@example.com") ])) (-1) in
-  let try_ ops = match write db ops with Ok r -> Printf.printf "ok, group %d\n" r.group | Error e -> print_endline (message e) in
-  try_ [ Add (-1, email, Text "ada@example.com") ];
-  try_ [ Add (ada, age, Text "forty") ];
-  try_ [ Add (ada + 1, age, Int 40) ];
-  try_ [ Expect (ada, age, None); Add (ada, age, Int 40) ];
-  try_ [ Expect (ada, age, None); Add (ada, age, Int 41) ];
-  try_ [ Add (ada, 99, Int 1) ]
+Client = cepheus.Kind("client", {Email: cepheus.Text(unique = true), Age: cepheus.Int()})
+Supplier = cepheus.Kind("supplier", {Name: cepheus.Text()})
+db = result.Unwrap(cepheus.Fork(cepheus.Empty, [Client]))
+ada = result.Unwrap(cepheus.Insert(Client, {Email: "ada@example.com"}, db))
+io.Print(cepheus.Insert(Client, {Email: "ada@example.com"}, db))
+io.Print(cepheus.Write([cepheus.Add(ada + 1, Client.Age, 40)], db))
+once = [cepheus.Expect(ada, Client.Age), cepheus.Add(ada, Client.Age, 40)]
+io.Print(cepheus.Write(once, db))
+io.Print(cepheus.Write(once, db))
+io.Print(cepheus.Insert(Supplier, {Name: "Acme"}, db))
 ```
 
-```output
-not unique: client/email "ada@example.com" is taken
-invalid: "forty" is not a int (property client/age)
-invalid: no thing #65537
-ok, group 4
-conflict: #65536 has a value for client/age (property 17)
-invalid: no property 99
+```text
+Err({Kind: "cepheus", Code: "unique", Message: "client/Email \"ada@example.com\" is taken"})
+Err({Kind: "cepheus", Code: "invalid", Message: "no thing #65537"})
+Ok({Group: 4, Things: []})
+Err({Kind: "cepheus", Code: "conflict", Message: "#65536 has a value for client/Age (property 17)"})
+Err({Kind: "cepheus", Code: "invalid", Message: "supplier/Name is not declared in this database: give its kind to Connect (or Fork)"})
 ```
 
-Une écriture qui échoue ne change rien : aucun numéro de groupe n'est utilisé, aucun numéro de chose n'est pris.
+Une écriture qui échoue ne change rien : aucun numéro de groupe n'est utilisé, aucun numéro de chose n'est pris. Le
+package vérifie ce qu'il peut avant d'envoyer un appel (une valeur du mauvais type pour un champ, un champ que le kind
+n'a pas) : ce sont aussi des `"invalid"`, avec un message à lui, et les vérifications du moteur ci-dessous restent
+derrière.
 
 ## `Conflict` : un `Expect` n'a pas tenu
 
-Renvoyée par `write`. Le groupe a été vérifié contre l'état le plus récent et l'un de ses `Expect` était faux : un autre
-groupe a changé le fait depuis la vue que le client a lue. **Que faire** : prendre une nouvelle vue, décider à
+Renvoyée par une écriture (`Write`, `Update`, `Insert`). Le groupe a été vérifié contre l'état le plus récent et l'un de
+ses `Expect` était faux : un autre groupe a changé le fait depuis que le client l'a lu. **Que faire** : relire, décider à
 nouveau, écrire à nouveau (la boucle habituelle de l'optimistic concurrency, le contrôle de concurrence optimiste).
 
 | message | quand |
 |---|---|
-| `#E has a value for N (property P)` | `Expect (E, P, None)`, et E a une valeur pour P, dont le nom est N |
-| `#E does not have V for N (property P)` | `Expect (E, P, Some V)`, et le fait (E, P, V) ne tient pas ; N est le nom de P |
-| `the fill of N is not done: K things changed since their conversion` ; `Q: another change of N is under way` | les groupes d'un changement de type ([changer ses données](changes.md#comment-se-déroule-un-changement-de-type)) : `migrate` relit et continue de lui-même |
+| `#E has a value for N (property P)` | `Expect(E, P)`, et E a une valeur pour P, dont le nom est N |
+| `#E does not have V for N (property P)` | `Expect(E, P, V)`, et le fait (E, P, V) ne tient pas ; N est le nom de P |
+| `the fill of N is not done: K things changed since their conversion` ; `Q: another change of N is under way` | les groupes d'un changement de type ([changer ses données](changes.md#comment-se-déroule-un-changement-de-type)) : le changement relit et continue de lui-même |
 
 
 Un changement des règles ou de l'ontologie (les faits qui décrivent les classes et les propriétés, que lisent les
 règles) calculé en arrière-plan ([règles](rules.md#les-changements-des-règles-en-arrière-plan)) répond `Conflict` quand un
-groupe écrit entre-temps a interféré ; `define` réessaie de lui-même :
+groupe écrit entre-temps a interféré ; `Define` réessaie de lui-même :
 
 | message | quand |
 |---|---|
@@ -71,7 +77,7 @@ groupe écrit entre-temps a interféré ; `define` réessaie de lui-même :
 
 Rien n'a été écrit. **Que faire** : corriger la requête ; réessayer sans rien changer donne la même erreur.
 
-Depuis `write` (les vérifications du writer, les mêmes sur une base et sur un fork) :
+Depuis une écriture (les vérifications du writer, les mêmes sur une base et sur un fork) :
 
 | message | quand |
 |---|---|
@@ -97,7 +103,7 @@ Depuis `write` (les vérifications du writer, les mêmes sur une base et sur un 
 | `thing numbers end at 70368744177663: this group would make #N` | les nouvelles choses du groupe prendraient des numéros de chose au-delà de $2^{46} - 1$, le plus grand que crée une base large ([limites](limits.md#choses-propriétés-valeurs)) ; la base ne peut plus créer de choses |
 | `DIR is a Cepheus database of format N, newer than this binary, ...`, `DIR holds a run of format N, newer than this binary, ...` | un binaire plus récent a fait la base, ou ses runs (`Invalid`) ; rien n'a été changé : ouvrez-la avec ce binaire ou un plus récent ([les numéros de choses larges](production.md#les-numéros-de-choses-larges)) |
 
-Depuis `write`, les liens qui nomment un kind et `Delete` ([api](api.md#les-liens-qui-nomment-un-kind--les-foreign-keys)) :
+Depuis une écriture, les liens qui nomment un kind et `Delete` ([supprimer une chose](cesia.md#supprimer-une-chose)) :
 
 | message | quand |
 |---|---|
@@ -105,35 +111,35 @@ Depuis `write`, les liens qui nomment un kind et `Delete` ([api](api.md#les-lien
 | `the K #X cannot be deleted while the L #Y links to it (NAME: refuse)` | le groupe laisse X sans fait de K (un `Delete`, ou le retrait de son dernier fait de K) alors que Y, du kind L, pointe encore vers elle par NAME, dont les liens le refusent ; supprimez ou reliez Y d'abord, dans ce groupe ou avant |
 | `deleting the K #X (NAME: cascade): the links followed passed N facts, the work budget of a group of M operations: delete the things that link to it first, in groups of their own` | un `Delete` et les liens qu'il suit lisent ou retirent plus de $N = 10 \times (\mathit{base} + \mathit{per} \times M)$ faits (`work_budget`, `rule_budget`) ; rien n'est fait |
 | `Delete of a new thing`; `Delete: no thing #E`; `Delete: the kind K has no property in this database` | un `Delete` d'une chose négative (nouvelle), d'une chose jamais créée, ou d'un kind qu'aucune propriété de la vue n'a |
-| `N was renamed M (a change of the schema): this program's schema is older than the database's: start it with the new one` | `declare` d'un ancien nom d'une propriété ([changer ses données](changes.md#les-programmes-à-lancien-schéma)) ; aussi `N was dropped (...)`, `N is T since a change of the schema (it was T') (...)`, et `N was renamed M, and M ...` quand les deux ont eu lieu. La même chose, sans la déclaration, pour l'écriture d'une propriété retirée et une question qui la nomme |
+| `N was renamed M (a change of the schema): this program's schema is older than the database's: start it with the new one` | `Connect` (ou `Fork`) avec un kind qui déclare un ancien nom d'une propriété ([changer ses données](changes.md#les-programmes-à-lancien-schéma)) ; aussi `N was dropped (...)`, `N is T since a change of the schema (it was T') (...)`, et `N was renamed M, and M ...` quand les deux ont eu lieu. La même chose, sans la déclaration, pour l'écriture d'une propriété retirée et une question qui la nomme |
 | `rename A B: ...`, `migrate N: ...`, `drop N: ...`, `alter N: ...` | un changement du schéma refusé, avant tout groupe : `B was the name of P; a name is never given to another property`, `both are properties`, `the rule R names it; undefine it first`, `P is ordered within it; alter it first (within none)`, `a change of N into T is under way: it ends before another starts`, `a name with ~ is the database's, for its changes` ; ou arrêté : `the function raised E`, `the function gave V for #E (its value W), which is not T`, `#E would have K values (...) of a property of one value` (le remplissage reste, et le `migrate` suivant reprend de là) |
 | `a sweep retracts the facts of retired properties only, not of N` ; `a sweep's group holds retractions only` | un groupe dont le why commence par `cepheus: sweep` (celui du balayage) qui fait autre chose |
-| `Erase of a new thing`; `Erase: no thing #E`; `Erase: the kind K has no property in this database` | la même chose pour un `Erase` ([effacer](api.md#effacer--le-droit-à-loubli)) ; un lien en `refuse` refuse un `Erase` avec le message d'un `Delete` |
+| `Erase of a new thing`; `Erase: no thing #E`; `Erase: the kind K has no property in this database` | la même chose pour un `Erase` ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)) ; un lien en `refuse` refuse un `Erase` avec le message d'un `Delete` |
 | `NAME: cepheus/keep is a number of days, 1 or more, not D`; `property P keeps cepheus/keep without a name and a type` | une rétention écrite à la main en dessous d'un jour, ou laissée sur une chose de propriété sans nom ni type (`keep` l'écrit bien) |
 | `NAME is a T: cepheus/to is for a link` | `cepheus/to` sur une propriété qui n'est pas un lien |
-| `NAME: cepheus/to is the name of a kind, without '/', not "S"`; `NAME: cepheus/delete is refuse, cascade or clear, not "S"`; `NAME has cepheus/delete without cepheus/to, the kind it links to` | les deux faits d'un lien mal écrits (à la main : `link_to` les écrit bien) |
+| `NAME: cepheus/to is the name of a kind, without '/', not "S"`; `NAME: cepheus/delete is refuse, cascade or clear, not "S"`; `NAME has cepheus/delete without cepheus/to, the kind it links to` | les deux faits d'un lien mal écrits (à la main : `Connect` les écrit bien à partir du `Link(to = ...)` d'un kind) |
 | `property P keeps cepheus/to or cepheus/delete without a name and a type` | un groupe a laissé la chose propriété P avec l'un d'eux mais ni nom ni type |
 | `NAME links to the kind K, which has no property` | un lien nomme un kind qu'aucune propriété de la base n'a (un nom mal tapé) |
 | `NAME cannot link to K things only: #E links to #T, which is not one` | un lien qui nomme un kind pour la première fois (ou un autre) alors qu'une valeur qu'il tient n'est pas une chose du kind |
-| `rule R gives NAME, a link that names a kind: no rule gives one` | `define` d'une règle dont la tête est un tel lien, un lien qui reçoit ce nom alors qu'une règle le donne, ou une règle sur une propriété variable qui en donnerait un |
+| `rule R gives NAME, a link that names a kind: no rule gives one` | `Define` d'une règle dont la tête est un tel lien, un lien qui reçoit ce nom alors qu'une règle le donne, ou une règle sur une propriété variable qui en donnerait un |
 | `a group written meanwhile links NAME of #E to #T, which is no K thing under the change`; `a group written meanwhile leaves #Y linked by NAME to #X, which is no K thing any more` | (comme `Conflict`) un changement des règles en arrière-plan dont le groupe a déclaré un lien, pendant que des groupes écrits entre-temps le cassaient : refaites le changement |
 
-Depuis `write` avec des règles (le raisonnement du writer, le même sur une base et sur un fork ; [règles](rules.md)) :
+Depuis une écriture avec des règles (le raisonnement du writer, le même sur une base et sur un fork ; [règles](rules.md)) :
 
 | message | quand |
 |---|---|
 | `[#E P V] is derived by rule R from F and G: retract one of those` | un `Retract` d'un fait qui n'est que dérivé : ses prémisses le dériveraient à nouveau ; retirez les faits affirmés qu'il nomme (les faits d'une preuve) |
 | `[#E dl/Type #C] is derived by rule dl/el from F and G: retract one of those` | un `Retract` d'un fait que donne le reasoner EL (le moteur qui calcule ce qu'implique une ontologie OWL 2 EL) : F et G sont les faits de sa justification, un ensemble minimal de faits de l'ontologie qui l'implique ; retirez l'un d'eux (un axiome, un type, un lien) ([reasoner](reasoner.md#dans-la-base)) |
 | `dl/Type is given by the reasoner dl/el only` (ou toute propriété `dl/`) | un `Add` ou un `Retract` d'un fait des propriétés du reasoner : seul le reasoner les donne |
-| `rule R reads dl/Type, which the reasoner dl/el gives: a rule may not read the reasoner's facts yet` | `define` d'une règle dont le corps lit une propriété `dl/` pendant que le reasoner est en marche (ou le reasoner défini à côté d'une telle règle) : le reasoner est le top stratum (la couche calculée en dernier, au-dessus de toutes les règles), et un stratum au-dessus de lui n'est pas construit |
+| `rule R reads dl/Type, which the reasoner dl/el gives: a rule may not read the reasoner's facts yet` | `Define` d'une règle dont le corps lit une propriété `dl/` pendant que le reasoner est en marche (ou le reasoner défini à côté d'une telle règle) : le reasoner est le top stratum (la couche calculée en dernier, au-dessus de toutes les règles), et un stratum au-dessus de lui n'est pas construit |
 | `the reasoner dl/el stopped: more than N conclusions` (ou `more than S s`) | la saturation du reasoner EL (l'application de ses règles de calcul jusqu'à ce que rien de nouveau ne vienne) a dépassé ses plafonds (`El_view.caps`, 200 millions de conclusions et 600 s par défaut) : le groupe est refusé, la vue est celle d'avant. Une ontologie qui a besoin de plus les relève |
-| `the reasoner dl/el needs its plugin cepheus_dl, which did not load: this program does not carry it (...)` (ou la raison du refus : `the interface of M differs from the program's: it is not of this build of Cepheus`, `made by another OCaml: it is not of this build of Cepheus`, `its file could not be made: ...`) | un groupe avait besoin du reasoner EL et ce programme n'a pas son plugin : la commande `cepheus` le porte, un programme OCaml à vous lie la bibliothèque `cepheus_plugins`, ou `cepheus_dl` et appelle `Cepheus_dl.El_view.install ()` ([le reasoner](reasoner.md#son-code-un-plugin)). Le groupe est refusé, la vue est celle d'avant, le programme continue ; le refus reste jusqu'au redémarrage du programme |
-| `full-text search needs its plugin cepheus_search, which did not load: this program does not carry it (...)` (ou la raison du refus : `the interface of M differs from the program's: it is not of this build of Cepheus`, `made by another OCaml`) | `Invalid` : un groupe d'une base qui a une propriété cherchable, un Match, un snapshot ou l'ouverture d'une base dont le journal a besoin de l'analyse, dans un programme OCaml qui n'a le moteur de la recherche plein texte ni porté ni lié : le groupe est refusé, la vue est celle d'avant, le programme continue. Liez `cepheus_plugins` (le programme porte le plugin, comme la commande `cepheus`) ou `cepheus_search` et appelez `Cepheus_search.Search.install ()` ([l'API](api.md)) ; un refus est gardé : le plugin n'est jamais essayé deux fois dans un processus |
+| `the reasoner dl/el needs its plugin cepheus_dl, which did not load: this program does not carry it (...)` (ou la raison du refus : `the interface of M differs from the program's: it is not of this build of Cepheus`, `made by another OCaml: it is not of this build of Cepheus`, `its file could not be made: ...`) | un groupe avait besoin du reasoner EL et ce programme n'a pas son plugin : la commande `cepheus` le porte ([le reasoner](reasoner.md#son-code-un-plugin)). Le groupe est refusé, la vue est celle d'avant, le programme continue ; le refus reste jusqu'au redémarrage du programme |
+| `full-text search needs its plugin cepheus_search, which did not load: this program does not carry it (...)` (ou la raison du refus : `the interface of M differs from the program's: it is not of this build of Cepheus`, `made by another OCaml`) | `Invalid` : un groupe d'une base qui a une propriété cherchable, un Match, un snapshot ou l'ouverture d'une base dont le journal a besoin de l'analyse, dans un programme qui n'a le moteur de la recherche plein texte ni porté ni lié (la commande `cepheus` le porte ; le moteur d'un programme Cesia l'a à côté de lui : la ligne suivante) : le groupe est refusé, la vue est celle d'avant, le programme continue ([la recherche](cesia.md#match--une-recherche-classée)) ; un refus est gardé : le plugin n'est jamais essayé deux fois dans un processus |
 | `full-text search needs its plugin cepheus_search, which did not load: DIR/native/cepheus_search-TAG.cmxs is missing` (ou `is not the plugin cepheus-TAG.cmxs was built with (their BLAKE2 digests differ)`, `is not a regular file`, `is larger than a plugin can be (64 MB)`) | Dans un programme Cesia, `Err` de `Snippet` et de ce qui a besoin de la recherche sur un fork ; un Match sur une base d'un serveur va au serveur, une base qui a une propriété cherchable est lue au serveur. `cesia pkg install` remet celui de la release, verrouillé avec le moteur ; avec un moteur compilé ici, copiez `_build/default/plugins/cepheus_search.cmxs` du même build à côté de lui, en `native/cepheus_search-TAG.cmxs`, puis `cesia pkg install` ([le démarrage rapide](quickstart.md#3-un-projet-pour-le-programme)) |
 | `the reasoner dl/el derived more than N facts from a group of K facts` | les faits du reasoner dans un groupe dépassent le budget du groupe (celui d'un changement quand l'ontologie a changé), comme ceux d'une règle |
 | `the reasoner dl/el: the universal property with data is not reasoned yet` | `owl:topObjectProperty` dans une ontologie avec des individus : pas construit |
 | `[#E P V] is derived by a rule` | la même chose, quand aucune preuve n'a pu en être affichée |
-| `rule R derived more than N facts from a group of K facts` | les changements dérivés du groupe dépassent le budget, $N = \mathit{base} + \mathit{per} \times K$ ([api](api.md#règles), `rule_budget`) ; R est celle qui a le plus dérivé. Découpez l'écriture, ou relevez le budget |
+| `rule R derived more than N facts from a group of K facts` | les changements dérivés du groupe dépassent le budget, $N = \mathit{base} + \mathit{per} \times K$ ([le budget](rules.md#le-budget), `rule_budget`) ; R est celle qui a le plus dérivé. Découpez l'écriture, ou relevez le budget |
 | `rule R derived more than N facts from a change of the rules or the ontology` | les faits dérivés d'un changement dépassent son budget, $N = \mathit{base} + \mathit{per} \times K + 4 \times$ les faits de la base (`change_budget`) ; R est celle qui a le plus dérivé |
 | `a change of the rules or the ontology derived more than N facts` | la même chose, trouvée à l'installation du changement, après les groupes qu'il a rattrapés |
 | `rule R read more than N candidates of its patterns for a group of K facts` | les candidats que lisent les règles du groupe (chaque fait qu'énumère un pattern d'un corps, d'un Not ou d'une contrainte) dépassent le budget de travail, $N = 10 \times (\mathit{base} + \mathit{per} \times K)$ (`work_budget`) ; R est celle qui a lu le dernier. Un corps dont les patterns partagent une valeur parcourt leur produit (trois choses d'un même tag : $n^3$). Joignez d'abord sur un pattern plus sélectif, découpez l'écriture, ou relevez le budget |
@@ -147,11 +153,11 @@ Depuis `write` avec des règles (le raisonnement du writer, le même sur une bas
 | `rule R gives NAME a value of another type` | une tête donne une valeur lue sous une propriété variable à une propriété d'un autre type |
 | `rule R gives a fact about a value that is not a thing` | la chose d'une tête est une variable lue sous une propriété variable dont les valeurs ne sont pas des liens |
 
-Depuis `define`, ou une écriture des faits d'une règle (une règle est vérifiée quand elle est écrite) :
+Depuis `Define`, ou une écriture des faits d'une règle (une règle est vérifiée quand elle est écrite) :
 
 | message | quand |
 |---|---|
-| `NAME is the name of a property` | `define` avec une règle nommée comme une propriété |
+| `NAME is the name of a property` | `Define` avec une règle nommée comme une propriété |
 | `rule NAME: its body has no pattern` | `where` est vide |
 | `rule NAME: N variables (at most 64)` | `vars` au-dessus de 64 |
 | `rule NAME: variable ?K out of range` | un pattern ou la tête utilise K hors de 0 à `vars - 1` |
@@ -169,16 +175,15 @@ Depuis `define`, ou une écriture des faits d'une règle (une règle est vérifi
 | `rule R takes a name and a definition only` / `rule R needs a name and a definition, and no type` | une chose règle avec `cepheus/many`, `cepheus/unique` ou `cepheus/type`, ou sans son nom |
 | `NAME is a property: it never becomes a rule` / `a rule never becomes a property (NAME)` | une chose du schéma changée d'une sorte en l'autre |
 
-Depuis `declare`, `link_to` et `snapshot` :
+Depuis `Connect` (les kinds qu'il déclare) et les snapshots :
 
 | message | quand |
 |---|---|
-| `NAME is declared already as another kind of property` | `declare` avec un nom qui existe avec un autre type, une autre cardinalité ou un autre drapeau unique |
-| `NAME links to K things in this database, with on delete D, not to L things with E` | `link_to` (ou un kind donné à Connect) d'une propriété qui nomme déjà un autre kind, ou un autre `on_delete` : les changer est une migration |
-| `no property P` | `link_to` d'une propriété qui n'existe pas |
+| `NAME is declared already as another kind of property` | `Connect` (ou `Fork`) avec un champ dont la propriété existe avec un autre type, une autre cardinalité ou un autre drapeau unique |
+| `NAME links to K things in this database, with on delete D, not to L things with E` | un kind donné à `Connect` (ou `Fork`) dont le lien a une propriété qui nomme déjà un autre kind, ou un autre `onDelete` : les changer est une migration |
 | `a fork has no files` | `snapshot` sur un fork |
 
-Depuis `find` et `fold` (la question est mal formée) :
+Depuis `Find` et `Watch` (la question est mal formée) :
 
 | message | quand |
 |---|---|
@@ -190,7 +195,7 @@ Depuis `find` et `fold` (la question est mal formée) :
 | `a range needs an int, float, date or money variable` | un intervalle sur une variable texte, ou sur une variable hors de 0 à `vars - 1` (les intervalles acceptent aussi les variables bool et link) |
 | `a range of a float variable has float bounds, not V and W` | un intervalle sur une variable float dont les bornes ne sont pas des floats |
 
-De `ask`, à côté de ceux-là (`Less`, `Less_or_equal`, `Optional`) :
+De `Find`, à côté de ceux-là (`Less`, `LessOrEqual`, `Optional`) :
 
 | message | quand |
 |---|---|
@@ -202,7 +207,7 @@ De `ask`, à côté de ceux-là (`Less`, `Less_or_equal`, `Optional`) :
 | `Not takes patterns and conditions: no Not, Or or Optional inside it`; `an alternative of Or takes patterns and conditions: no Not, Or or Optional inside it` | un `Optional` (ou un `Not`, un `Or`) dans un `Not` ou une alternative |
 | `Sum, Min and Max take a variable of a pattern, not an Optional's, which may be missing: give its values, or Count the rows` | un agrégat de la variable d'un `Optional` (`Count` compte ses lignes) |
 
-De `ask` et d'un rapport (`Trunc`, et les agrégats du protocole 9 par le serveur et Cesia) :
+De `Find` et d'un rapport (`Trunc`, et les agrégats du protocole 9 par le serveur et Cesia) :
 
 | message | quand |
 |---|---|
@@ -259,8 +264,8 @@ le dossier endommagé). Ne coupez un journal à
 la main que si vous savez que la frame endommagée n'a jamais été confirmée
 ([opérations](operations.md#quand-la-recovery-dit-damaged)).
 
-Depuis `open_` (la recovery, la remise en état à l'ouverture) et `verify` ; `SEG` est le nom du segment, un offset est
-en octets depuis le début du segment :
+Depuis l'ouverture d'une base (sa recovery, la remise en état à l'ouverture, au démarrage d'un serveur) et
+`cepheus verify` ; `SEG` est le nom du segment, un offset est en octets depuis le début du segment :
 
 | message | ce qu'il veut dire |
 |---|---|
@@ -309,8 +314,8 @@ dommages) :
 | `SEG: the trailer of the frame at O is damaged` | une frame dont l'en-tête et le corps se vérifient, mais pas son trailer |
 | `SEG: the frame at O does not check` | la frame la plus récente ne se vérifie pas (une fin torn, ou un dommage de la frame la plus récente : le cas résiduel de G6) |
 
-Depuis les lectures des runs (`find`, `fold`, `write` et `snapshot` renvoient `Damaged` ; `get`, `values`, `things` et
-le `write` d'un fork lèvent `Unreadable` avec le même message) :
+Depuis les lectures des runs (une lecture, une question ou une écriture reçoit `Damaged` ; dans le moteur, les lectures
+d'un fork lèvent `Unreadable` avec le même message) :
 
 | message | ce qu'il veut dire | que faire |
 |---|---|---|
@@ -351,25 +356,27 @@ premier échec).
 | erreur | message | quand | que faire |
 |---|---|---|---|
 | `Busy` | `DIR is open in another process` | un autre processus tient `DIR/lock`, ou ce processus a déjà la base ouverte, sous ce chemin ou n'importe quel autre qui nomme le même répertoire (un lien symbolique, `DIR/.`, `x/../DIR`) | fermer l'autre ; un seul moteur par base |
-| `Busy` | `DIR was written through a server's commit buffer and not closed cleanly: its newest writes may be in the server's DATA/server.wal.1 or .2 alone; start the server on its data directory, which writes them into the journal, and stop it` | `open_` dans le processus même d'un programme, d'une base que tenait un serveur quand il a crashé (`DIR/shared` et pas de `DIR/closed`) | démarrer le serveur et l'arrêter ; la base s'ouvre ensuite n'importe où ([opérations](operations.md#une-base-dun-serveur)) |
-| `Closed` | `the database is closed` | `write` ou `snapshot` après `close` | ouvrir la base à nouveau |
+| `Busy` | `DIR was written through a server's commit buffer and not closed cleanly: its newest writes may be in the server's DATA/server.wal.1 or .2 alone; start the server on its data directory, which writes them into the journal, and stop it` | une commande qui ouvre le répertoire dans son propre processus (`cepheus load DIR`, `cepheus compact DIR`) sur une base que tenait un serveur quand il a crashé (`DIR/shared` et pas de `DIR/closed`) | démarrer le serveur et l'arrêter ; la base s'ouvre ensuite n'importe où ([opérations](operations.md#une-base-dun-serveur)) |
+| `Closed` | `the database is closed` | un appel après `Close` | se connecter à nouveau |
 
 ## `Timeout` : une question a dépassé son temps
 
 | erreur | message | quand | que faire |
 |---|---|---|---|
-| `Timeout` | `the question took more than N s, its time: ask a narrower one, or give it more time` | `find`, `ask` ou `fold` avec `~timeout:N` a dépassé N secondes (regardé tous les 1 024 candidats de chaque domain : elle finit à quelques millisecondes de son temps) ; rien n'en est rendu ([limites](limits.md#les-questions)) | une question plus étroite (un pattern sélectif d'abord, un intervalle, des pages avec Sort et Limit), ou plus de temps |
+| `Timeout` | `the question took more than N s, its time: ask a narrower one, or give it more time` | `Find` avec `timeout = N` a dépassé N secondes (regardé tous les 1 024 candidats de chaque domain : elle finit à quelques millisecondes de son temps) ; rien n'en est rendu ([limites](limits.md#les-questions)) | une question plus étroite (un pattern sélectif d'abord, un intervalle, des pages avec Sort et Limit), ou plus de temps |
 
-`find`, `ask` et `fold` lèvent `Invalid_argument` pour un timeout de 0 ou moins, ou NaN : une erreur du programme.
+Un `timeout` de 0 ou moins, ou NaN, est une erreur du programme : elle arrête la fiber, en nommant ce que `Find`
+attendait.
 
 ## Exceptions
 
+Dans le moteur (le serveur, la commande `cepheus`, le moteur du package), levées plutôt que renvoyées :
+
 | exception | levée par | quand |
 |---|---|---|
-| `Unreadable of string` | `get`, `values`, `things`, le `write` d'un fork | une page d'un run ne peut pas être lue ou ne se vérifie pas (plus haut) |
-| `Not_found` | `thing r k` | k n'est pas une nouvelle chose du groupe du reçu r |
+| `Unreadable of string` | les lectures d'un fork | une page d'un run ne peut pas être lue ou ne se vérifie pas (plus haut) |
 | `Failure "Cepheus needs the processor's CRC-32C instruction (SSE4.2 on x86-64, CRC32 on arm64), and this processor has none"` | le démarrage du programme, avant que son propre code tourne (l'initialisation de `Crc32c`) | le processeur n'a pas l'instruction qu'utilise chaque checksum ([limites](limits.md#les-fichiers-et-la-plateforme)) : un x86-64 plus ancien que le niveau x86-64-v2, ou un arm64 ARMv8.0 sans les instructions CRC32 optionnelles. Lancez-le sur une autre machine ; rien n'a été lu ni écrit |
-| `Failure "bootstrap: ..."` | `open_` d'une nouvelle base | le premier groupe, qui décrit les propriétés système, a été refusé : un bug |
+| `Failure "bootstrap: ..."` | l'ouverture d'une nouvelle base | le premier groupe, qui décrit les propriétés système, a été refusé : un bug |
 | `Invalid_argument` | internals | un invariant cassé, ce qui est un bug : `Journal.append: groups out of order`, `Engine.install: not durable`, `Snapshot.merge: ...` (une section qui déborde ou dont les comptes ne tombent pas juste, un retrait sans rien en dessous, un fait d'un grand groupe au-delà des choses, la position du journal après la vue, plus de runs que n'en a la vue) ; `Pages: a page of a base built in memory is missing` ; ou un mauvais usage d'une fonction interne (`Codec.reader`, `Codec.put_varint` d'un nombre négatif, `Crc32c.bytes`, `Crc32c.extend`, `Rng.int`) ; `Journal.append: frame too large` (le writer ne fait jamais de frame au-delà de 256 MiB, c'est donc un bug) ; et `Cepheus.decode: variable X out of range` ou `Cepheus.decode: MSG` (une question que `fold` refuse), un mauvais usage de `decode` |
 
 ## À travers le serveur
@@ -380,9 +387,9 @@ Un programme connecté au serveur reçoit chaque erreur ci-dessus comme une vale
 replica, une copie de la base tenue à jour sur une autre machine, qui ne prend pas d'écritures), et, dans un cluster
 Raft (des serveurs qui gardent les mêmes bases et le même log, la liste ordonnée des écritures, par l'algorithme de
 consensus Raft), `not_leader` (ce serveur suit un leader, le serveur du cluster qui reçoit les écritures : son message
-le nomme, et son corps porte l'adresse du leader, que la bibliothèque OCaml suit d'elle-même) et `no_leader` (une
-élection, le vote qui choisit un leader, est en cours, ou le nouveau leader n'est pas prêt : réessayer ; la
-bibliothèque OCaml le fait, dans son budget de nouvelles tentatives). Chacun, quand il arrive et que faire :
+le nomme, et son corps porte l'adresse du leader, que le package Cesia suit de lui-même) et `no_leader` (une
+élection, le vote qui choisit un leader, est en cours, ou le nouveau leader n'est pas prêt : réessayer ; le package le
+fait, pendant 30 s). Chacun, quand il arrive et que faire :
 [le serveur](server.md#erreurs).
 
 Celles du vault de fichiers (là où Cepheus garde les octets des fichiers : [le vault](vault.md)), à travers le serveur

@@ -1569,9 +1569,45 @@ g = cepheus.Erase(order, db, kind = Order, why = "a request to be forgotten")?  
 cepheus.Get(Order, order, db)?                                                     # missing, at once
 ```
 
-Une sauvegarde prise avant le compactage tient encore les champs effacés : ce qui est effacé, quand, et ce qui reste
-(le `why` du groupe, les blocs libres du système de fichiers, les faits des autres kinds) :
-[effacer](api.md#effacer--le-droit-à-loubli).
+Un retrait cache une valeur de l'état, et l'historique la garde ; `Erase` la sort aussi de l'historique, comme le droit
+à l'effacement du RGPD (article 17) le demande pour les données d'une personne. Une fois son groupe durable,
+l'effacement est noté (`DIR/erasures`), et au compactage suivant chaque valeur d'une chose effacée, d'un champ de son
+kind, dans chaque groupe jusqu'à celui de l'effacement, quitte :
+
+- le **journal** : chaque segment plus ancien qui tient un tel changement est réécrit sans lui, à côté de l'ancien, puis
+  renommé par-dessus (une panne laisse l'ancien segment ou le nouveau, entier). Chaque groupe reste, avec son numéro,
+  son heure, `by` et `why` ; un groupe qui a perdu des changements en garde une trace ;
+- les **runs** : un merge complet les réécrit en un seul, dont le dictionnaire ne tient aucun texte que seules des
+  valeurs effacées tenaient ; l'index de recherche perd leurs mots dans le même merge ;
+- la **copie d'un replica** et chaque membre d'un **cluster Raft**, qui compactent leurs propres fichiers ; le log Raft
+  et le commit buffer du serveur lâchent les frames une fois que chaque membre tient ce qui suit
+  ([serveur](server.md#effacement-et-rétention)) ;
+- le **vault** : la clé de chaque chose effacée qui possède des fichiers est détruite tout de suite, sur chaque serveur
+  qui applique le groupe : ses fichiers sont illisibles partout où leurs octets sont allés ([le vault](vault.md)).
+
+Le compactage a lieu après le premier merge qui suit l'effacement, dans les `erase_within` secondes au plus tard, au
+démarrage suivant du serveur, ou à `cepheus compact DIR` sur une base qu'aucun serveur ne tient. Comme le `DELETE` et
+le `VACUUM` de PostgreSQL, les octets partent quand les fichiers sont réécrits, pas quand l'effacement reçoit sa
+réponse.
+
+**Ce qui n'est pas effacé**, dit clairement :
+
+- **Une sauvegarde prise avant le compactage** tient les valeurs, entières : Cepheus ne peut pas atteindre une copie
+  hors de son répertoire de données. Une sauvegarde prise entre l'effacement et son compactage tient les valeurs et
+  l'effacement : restaurée jusqu'à sa fin, son premier démarrage les compacte ; restaurée à un groupe d'avant
+  l'effacement, elles reviennent. Ne gardez pas les sauvegardes plus longtemps que le délai que vous promettez, ou
+  effacez de nouveau après une restauration. Une copie faite autrement (un export, un log, le cache d'un programme) est
+  au programme d'effacer.
+- **Les blocs libres du système de fichiers** : les anciens segments et runs sont supprimés, pas écrasés ; leurs octets
+  restent sur le disque jusqu'à ce qu'il réutilise les blocs (un disque chiffré les rend illisibles une fois sa clé
+  partie).
+- **Le groupe** : son numéro, son heure, `by` et `why` restent (n'écrivez aucune donnée personnelle dans `why`), et le
+  numéro de la chose aussi, que les liens d'autres choses peuvent encore nommer.
+- **Les autres kinds et les liens** : les champs de la chose d'un autre kind restent (`Erase` de nouveau avec ce kind).
+  Un lien vers elle depuis une autre chose suit son `onDelete` : `"refuse"` refuse l'effacement, `"cascade"` efface
+  aussi la chose qui pointe, `"clear"` retire le lien, dont l'ancienne valeur (un nombre) reste dans l'historique.
+- **Les valeurs que des règles ont dérivées de valeurs effacées sur d'autres choses** : elles quittent l'état à
+  l'effacement (les règles ne les donnent plus) ; leurs anciennes entrées dans l'historique restent.
 
 Un kind peut être **gardé** un nombre de jours, comme `Visit` plus haut : `Connect` le déclare (le fait
 `cepheus/keep` de chacune de ses propriétés), et toutes les heures le serveur efface les choses du kind faites il y a
@@ -1756,9 +1792,12 @@ attendu.
 - Un changement du kind qu'un lien nomme, ou de son `onDelete`, sur une base qui l'a (une migration) ; `Delete` comme
   opération de `Write`, à côté d'autres dans un même groupe ; une valeur par défaut pour un lien (le `SET DEFAULT` de
   SQL).
-- `Erase` d'une chose supprimée avant, depuis Cesia (`Erase` d'un kind demande les champs du kind : le `Erase (thing,
-  kind)` d'OCaml prend n'importe quelle chose) ; une rétention de moins d'un jour ; `Connect` avec un kind qui n'est
-  plus gardé (le `Cepheus.keep db [ (kind, 0) ]` d'OCaml l'enlève).
+- `Erase` d'une chose supprimée avant ; une rétention de moins d'un jour ; enlever la rétention d'un kind (`Connect`
+  avec le kind sans `keep` le laisse gardé).
+- Lire l'historique : une vue à un groupe passé, les groupes du journal et leurs changements ; la preuve d'une valeur
+  dérivée (un retrait refusé nomme la règle et les faits d'une preuve).
+- Les règles dont la propriété est une variable, autres que celles d'OWL 2 RL de `owl.Rl()` ; le raisonneur EL `dl/el`
+  ([le raisonneur EL](reasoner.md)), que `Define` ne prend pas.
 - La recherche : d'autres langues que le français et l'anglais (chacune est une liste de stop words et un stemmer à
   ajouter), les synonymes, un champ cherchable dans deux langues, un score qu'une écriture du champ met à jour dans un
   `Watch`.

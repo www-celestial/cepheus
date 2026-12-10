@@ -56,7 +56,7 @@ usage: cepheus serve|stop --config FILE
 with it, the build also makes the engine, `_build/default/cesia/native/cepheus.cmxs`, which step 3 needs only with a
 Cesia built from its sources; with a release of Cesia, leave it out. The build takes under a minute on 8 cores. `~/.local/bin` must be
 in your `PATH`. `cepheus` is the one file to install: the code of the [EL reasoner](reasoner.md), of [SPARQL](sparql.md)
-and of [full-text search](api.md#search-an-index-of-words) are plugins it carries inside itself, loaded by the first
+and of [full-text search](cesia.md#match-search-ranked) are plugins it carries inside itself, loaded by the first
 group that classifies, the first SPARQL request and the first search, so that a server that does none of them holds none
 of it ([its code, a plugin](reasoner.md#its-code-a-plugin)).
 

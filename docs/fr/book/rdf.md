@@ -73,53 +73,40 @@ nouveau sur les 17 515 triples de schema.org ([règles](rules.md#les-changements
 chargement qui apporte de nouveaux prédicats le paie, une fois ; les 1 281 238 triples de LUBM(10) se chargent en
 5 s environ.
 
-En OCaml, la même chose dans un fork (une ontologie et des données en texte Turtle), un type dérivé, sa preuve, une
-propriété inverse, les propriétés d'un prédicat, et le dump avec les faits dérivés :
+La même chose avec une ontologie et des données à vous, deux fichiers Turtle, puis deux questions en SPARQL et le dump
+avec les faits dérivés :
 
-```ocaml
-open Cepheus
-module R = Cepheus_rdf
-
-let onto = {|@prefix : <http://example.org/> .
+```turtle
+# onto.ttl
+@prefix : <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 :Professor rdfs:subClassOf :Person .
 :advisor rdfs:range :Professor ; owl:inverseOf :advises .
-:name rdfs:domain :Person .|}
-
-let data = {|@prefix : <http://example.org/> .
-:ada :name "Ada Lovelace"@en ; :advisor :babbage .
-:babbage :name "Charles Babbage" .|}
-
-let () =
-  let db = fork empty in
-  let vo = Result.get_ok (R.setup db) in
-  Result.get_ok (R.reason db vo);
-  let load s = ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) s)) in
-  load onto;
-  load data;
-  ignore (Result.get_ok (R.map_owl db vo));
-  let v = view db in
-  let thing iri = Option.get (R.thing v vo ("http://example.org/" ^ iri)) in
-  let name t = match R.iri v vo t with R.Iri s -> s | R.Blank b -> "_:" ^ b | R.Literal _ -> "?" in
-  let types t = List.filter_map (function Link c -> Some (name c) | _ -> None) (values v t vo.o.type_) in
-  Printf.printf "babbage: %s\n" (String.concat ", " (List.sort compare (types (thing "babbage"))));
-  (match why v (thing "babbage") vo.o.type_ (Link (thing "Person")) with
-   | Some (By b) -> Printf.printf "a Person by %s, from %d facts\n" b.rule (List.length b.from)
-   | _ -> ());
-  let advises = Option.get (R.property v vo ~pred:"http://example.org/advises" ~suffix:"") in
-  Printf.printf "babbage advises %s\n" (String.concat ", " (List.map (function Link t -> name t | _ -> "") (values v (thing "babbage") advises)));
-  List.iter (fun (sfx, p) -> Printf.printf "<name>%s is property %s\n" sfx (Option.get (describe v p)).name) (R.properties v vo "http://example.org/name");
-  let w = R.writer R.Turtle print_string in
-  ignore (R.dump ~derived:true v vo w)
+:name rdfs:domain :Person .
 ```
 
-```output
-babbage: http://example.org/Person, http://example.org/Professor
-a Person by owl/prp-dom, from 3 facts
-babbage advises http://example.org/ada
-<name> @en is property rdf/http://example.org/name @en
-<name> ^^http://www.w3.org/2001/XMLSchema#string is property rdf/http://example.org/name ^^http://www.w3.org/2001/XMLSchema#string
+```turtle
+# data.ttl
+@prefix : <http://example.org/> .
+:ada :name "Ada Lovelace"@en ; :advisor :babbage .
+:babbage :name "Charles Babbage" .
+```
+
+```sh
+cepheus load people onto.ttl --reason --quiet
+cepheus load people data.ttl --quiet
+cepheus sparql people 'SELECT ?type WHERE { <http://example.org/babbage> a ?type } ORDER BY ?type' --format csv
+cepheus sparql people 'SELECT ?who WHERE { <http://example.org/babbage> <http://example.org/advises> ?who }' --format csv
+cepheus dump people --derived --format ttl
+```
+
+```text
+type
+http://example.org/Person
+http://example.org/Professor
+who
+http://example.org/ada
 @prefix ns1: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -136,12 +123,11 @@ ns1:ada a ns1:Person ;
 ```
 
 - Babbage est un Professor par le range (le type de la valeur) de `advisor`, et une Person deux fois : par
-  `Professor ⊑ Person` et par le domain (le type du sujet) de `name` ; `why` donne une preuve (`prp-dom`, à partir du
-  domain, de la propriété du membre et du nom).
+  `Professor ⊑ Person` et par le domain (le type du sujet) de `name`.
 - `advises` n'a jamais été écrit : `owl:inverseOf` le donne.
 - `name` est deux propriétés : une pour les textes en anglais, une pour les textes sans langue. Un prédicat est une
   propriété par sorte d'objet (ci-dessous).
-- Le dump avec `~derived:true` contient la clôture ; sans lui, exactement les deux documents.
+- Le dump avec `--derived` contient la clôture ; sans lui, exactement les deux documents.
 
 ![Un document Turtle à gauche, à droite les faits qu'un chargement en fait (tirés d'un vrai chargement) : la chose de :ada avec son rdf/iri, son owl/Type, ses noms dans deux propriétés (en anglais, sans langue), son âge en Int, son advisor en lien ; en dessous, les enregistrements du mapping : le membre de :advisor et le chargement](images/rdf-mapping.svg)
 
@@ -246,11 +232,11 @@ Tout est aussi gardé tel que chargé (le `rdf:first` et le `rdf:rest` des liste
 **Ce sur quoi aucune règle ne raisonne est dit, jamais jeté.** La dernière étape le liste, avec un compte et les
 premiers sujets : `owl:minCardinality`, `owl:cardinality`, `owl:qualifiedCardinality` et un `maxCardinality` au-dessus
 de 1 (hors d'OWL 2 RL), `owl:hasSelf` et `owl:ReflexiveProperty` (sauf si le vocabulaire du [reasoner
-EL](reasoner.md) est déclaré, `Cepheus.Dl.setup` : ils sont alors ses entrées `owl/HasSelf` et `owl/Reflexive`), les
+EL](reasoner.md) est déclaré : ils sont alors ses entrées `owl/HasSelf` et `owl/Reflexive`), les
 data ranges (`owl:onDatatype`,
 `owl:withRestrictions`, un `oneOf` de literals), un `hasValue` d'un literal (aucune règle de la bibliothèque n'en
 prend), une clé dont la propriété a des valeurs de plusieurs sortes ou pas encore (relancez la dernière étape après
-les données : `Cepheus_rdf.map_owl`). Leurs triples sont dans la base ; seul le raisonnement les laisse.
+les données : chaque `cepheus load` la lance après ses fichiers). Leurs triples sont dans la base ; seul le raisonnement les laisse.
 
 ## Les syntaxes, et les suites de tests du W3C
 

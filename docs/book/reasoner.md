@@ -12,80 +12,19 @@ calculus (Kazakov, Krötzsch and Simančík [Kazakov 2014]), run on several doma
 (every class of each individual) and gives a **justification** of each answer (a minimal set of the ontology's
 axioms that entails it).
 
-The ontology is data, as for the rules: facts of `Cepheus.Owl`'s vocabulary, written in groups, versioned in the
-journal. The reasoner is a rule, `dl/el`, defined as any rule. What it finds are **derived facts** of properties of
-its own (`dl/SubClassOf`, `dl/Type`, ...), kept up to date at every group as the rules' are: a question reads them at
-the speed of any fact, `why` gives their justification, and replay never reasons.
+The ontology is data, as for the rules: facts of OWL 2 RL's vocabulary ([the vocabulary](rules.md#the-vocabulary)),
+written in groups, versioned in the journal. The reasoner is a rule of the engine's library, `dl/el`, defined as any
+rule. What it finds are **derived facts** of properties of its own (`dl/SubClassOf`, `dl/Type`, ...), kept up to date
+at every group as the rules' are: a question reads them at the speed of any fact, the engine's proofs give their
+justification, and replay never reasons.
+
+A Cesia program cannot define `dl/el` yet: the package's `Define` takes the rules of OWL 2 RL from the engine's
+library (`owl.Rl()`), not the reasoner ([what is not built yet](cesia.md#what-is-not-built-yet)). This page tells what
+the engine does with it.
 
 ## A first ontology
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = fork empty in
-  let d = Result.get_ok (Dl.setup db) in
-  let o = d.owl in
-  let[@warning "-8"] (Ok [ label; site; part_of ]) =
-    declare db [ prop "med/label" Ttext; prop ~many:true "med/findingSite" Tlink; prop ~many:true "med/partOf" Tlink ]
-  in
-  let names = [ "Heart"; "Organ"; "Endocardium"; "Disease"; "Inflammation"; "HeartDisease"; "Endocarditis" ] in
-  let r = Result.get_ok (write db (List.mapi (fun i n -> Add (-(i + 1), label, Text n)) names)) in
-  let c n = thing r (-(1 + Option.get (List.find_index (( = ) n) names))) in
-  (* Heart ⊑ Organ; Inflammation ⊑ Disease; Endocardium ⊑ ∃partOf.Heart;
-     HeartDisease ≡ Disease ⊓ ∃findingSite.Heart; Endocarditis ⊑ Inflammation ⊓ ∃findingSite.Endocardium;
-     partOf is transitive, and findingSite ∘ partOf ⊑ findingSite *)
-  let _ =
-    Result.get_ok
-      (write db
-         [ Add (c "Heart", o.sub_class_of, Link (c "Organ")); Add (c "Inflammation", o.sub_class_of, Link (c "Disease"));
-           Add (-1, o.on_property, Link part_of); Add (-1, o.some_values_from, Link (c "Heart"));
-           Add (c "Endocardium", o.sub_class_of, Link (-1));
-           Add (-2, o.on_property, Link site); Add (-2, o.some_values_from, Link (c "Heart"));
-           Add (-3, o.intersection_of, Link (c "Disease")); Add (-3, o.intersection_of, Link (-2));
-           Add (c "HeartDisease", o.equivalent_class, Link (-3));
-           Add (-4, o.on_property, Link site); Add (-4, o.some_values_from, Link (c "Endocardium"));
-           Add (c "Endocarditis", o.sub_class_of, Link (c "Inflammation")); Add (c "Endocarditis", o.sub_class_of, Link (-4));
-           Add (-5, o.property, Link part_of); Add (-5, o.transitive, Bool true);
-           Add (-6, o.chain_of, Link site); Add (-6, o.first, Link site); Add (-6, o.second, Link part_of) ])
-  in
-  (* the reasoner on: the ontology is classified in this group *)
-  ignore (Result.get_ok (define db [ Dl.el d ]));
-  let v = view db in
-  let name x = match values v x label with [ Text s ] -> s | _ -> if x = o.thing then "owl:Thing" else string_of_int x in
-  let show p x = String.concat ", " (List.sort compare (List.map (function Link y -> name y | x -> Value.to_string x) (values v x p))) in
-  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (c "Endocarditis"));
-  Printf.printf "its direct parents: %s\n" (show d.direct_sub_class_of (c "Endocarditis"));
-  (* why is Endocarditis a HeartDisease: a minimal set of the ontology's facts *)
-  (match why v (c "Endocarditis") d.sub_class_of (Link (c "HeartDisease")) with
-   | Some (By { rule; from; _ }) -> Printf.printf "by %s, from %d facts of the ontology\n" rule (List.length from)
-   | _ -> ());
-  (* a patient's finding: realised at once, as any write's derived facts *)
-  let r = Result.get_ok (write db [ Add (-1, o.type_, Link (c "Endocarditis")) ]) in
-  let v = view db in
-  let names p x = String.concat ", " (List.sort compare (List.map (function Link y -> name y | x -> Value.to_string x) (values v x p))) in
-  Printf.printf "the finding is a: %s; most specifically: %s\n" (names d.type_ (thing r (-1))) (names d.direct_type (thing r (-1)))
-```
-
-```output
-Endocarditis is a: Disease, HeartDisease, Inflammation
-its direct parents: HeartDisease, Inflammation
-by dl/el, from 16 facts of the ontology
-the finding is a: Disease, Endocarditis, HeartDisease, Inflammation; most specifically: Endocarditis
-```
-
-- **Endocarditis ⊑ HeartDisease** is told nowhere. The reasoner found it: an endocarditis has a finding site in an
-  endocardium, which is part of a heart; `findingSite ∘ partOf ⊑ findingSite` makes the heart a finding site; and a
-  disease with a finding site in a heart is a heart disease. RL's rules see none of it: no fact says that some
-  endocardium exists.
-- `why` gave the **justification**: 16 facts of the ontology, the axioms of the derivation and the facts of the
-  restrictions they name (the restriction things -1, -2, -4, the intersection -3, the chain -6). No axiom more: it is
-  minimal (each of its axioms removed, the subsumption no longer holds). Its leaves are the asserted facts; a fact a
-  rule derived would come with its own proof.
-- The finding written after was **realised in its own group**: its four types, and its most specific one.
-
-**The same ontology beside a giant.** In OWL's functional syntax, the form Protégé saves and ELK, HermiT and
-Konclude read, the ontology above is these axioms:
+A small ontology of medicine, in OWL's functional syntax, the form Protégé saves and ELK, HermiT and Konclude read:
 
 ```text
 Prefix(:=<http://example.org/med#>)
@@ -102,23 +41,39 @@ ClassAssertion(:Endocarditis :finding)
 )
 ```
 
-ELK 0.6.0, through the OWL API 5.1.20 as Protégé runs it, classifies it the same: Endocarditis ⊑ Disease,
-HeartDisease, Inflammation; HeartDisease ⊑ Disease; Inflammation ⊑ Disease; Heart ⊑ Organ; and the finding has the
-same four types. The 16 facts of the justification are six of these axioms: the two of Endocarditis, the one of
+In Cepheus it is facts of the vocabulary: each class a thing with a label, `[Heart owl/SubClassOf Organ]`, a
+restriction a thing of its own (`[r owl/OnProperty partOf] [r owl/SomeValuesFrom Heart]`, then `[Endocardium
+owl/SubClassOf r]`), an intersection the values of `owl/IntersectionOf`, the chain a thing with `owl/ChainOf`,
+`owl/First` and `owl/Second`. Once the reasoner's rule is defined, the group that defines it classifies the ontology:
+Endocarditis is a Disease, a HeartDisease and an Inflammation (`dl/SubClassOf`), its direct parents HeartDisease and
+Inflammation (`dl/DirectSubClassOf`); a finding written after, of type Endocarditis, is a Disease, an Endocarditis, a
+HeartDisease and an Inflammation (`dl/Type`), most specifically an Endocarditis (`dl/DirectType`).
+
+- **Endocarditis ⊑ HeartDisease** is told nowhere. The reasoner found it: an endocarditis has a finding site in an
+  endocardium, which is part of a heart; `findingSite ∘ partOf ⊑ findingSite` makes the heart a finding site; and a
+  disease with a finding site in a heart is a heart disease. RL's rules see none of it: no fact says that some
+  endocardium exists.
+- The engine's proof of it is a **justification**: 16 facts of the ontology, the axioms of the derivation and the
+  facts of the restrictions they name (the restrictions on partOf and findingSite, the intersection, the chain). No
+  axiom more: it is minimal (each of its axioms removed, the subsumption no longer holds). Its leaves are the asserted
+  facts; a fact a rule derived would come with its own proof.
+- The finding written after was **realised in its own group**: its four types, and its most specific one.
+
+**The same ontology beside a giant.** ELK 0.6.0, through the OWL API 5.1.20 as Protégé runs it, classifies it the
+same: Endocarditis ⊑ Disease, HeartDisease, Inflammation; HeartDisease ⊑ Disease; Inflammation ⊑ Disease; Heart ⊑
+Organ; and the finding has the same four types. The 16 facts of the justification are six of these axioms: the two of Endocarditis, the one of
 Endocardium, the definition of HeartDisease, the chain, and Inflammation ⊑ Disease; Heart ⊑ Organ and the
 transitivity of partOf are not needed. The difference is where the ontology lives: for ELK, an object in a program's
 memory, loaded from its file at each start; in Cepheus, facts of a database, classified in the group that changed
 them, its classification read as facts by any question and kept in the journal.
 
 **The same ontology from a file.** An ontology file (RDF/XML, the form most ontologies are published in, Turtle,
-N-Triples, JSON-LD) becomes these facts through [Cepheus_rdf](rdf.md): the load, its last step (`map_owl`: lists,
-chains) and the mapping's rules, then the reasoner's rule. Here the ontology above in Turtle:
+N-Triples, JSON-LD) becomes these facts through the RDF loader ([RDF](rdf.md): the load, its last step that writes
+lists and chains, and the mapping's rules); the reasoner's rule then classifies it the same. Here the ontology above in
+Turtle:
 
-```ocaml
-open Cepheus
-module R = Cepheus_rdf
-
-let onto = {|@prefix : <http://example.org/med#> .
+```turtle
+@prefix : <http://example.org/med#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 :Heart rdfs:subClassOf :Organ .
@@ -128,28 +83,7 @@ let onto = {|@prefix : <http://example.org/med#> .
 :Endocarditis rdfs:subClassOf :Inflammation , [ owl:onProperty :findingSite ; owl:someValuesFrom :Endocardium ] .
 :partOf a owl:ObjectProperty , owl:TransitiveProperty .
 :findingSite a owl:ObjectProperty ; owl:propertyChainAxiom ( :findingSite :partOf ) .
-:finding a owl:NamedIndividual , :Endocarditis .|}
-
-let () =
-  let db = fork empty in
-  let vo = Result.get_ok (R.setup db) in
-  let d = Result.get_ok (Dl.setup db) in
-  ignore (Result.get_ok (R.load_string db vo (R.options R.Turtle) onto));
-  ignore (Result.get_ok (R.map_owl db vo));
-  (* the mapping's rules (lists, chains, the predicates' properties), then the reasoner *)
-  ignore (Result.get_ok (define db (R.rules (view db) vo @ [ Dl.el d ])));
-  let v = view db in
-  let med = "http://example.org/med#" in
-  let thing n = Option.get (R.thing v vo (med ^ n)) in
-  let name t = match R.iri v vo t with R.Iri s -> String.sub s (String.length med) (String.length s - String.length med) | _ -> "_" in
-  let show p x = String.concat ", " (List.sort compare (List.filter_map (function Link c -> Some (name c) | _ -> None) (values v x p))) in
-  Printf.printf "Endocarditis is a: %s\n" (show d.sub_class_of (thing "Endocarditis"));
-  Printf.printf "the finding is a: %s\n" (show d.type_ (thing "finding"))
-```
-
-```output
-Endocarditis is a: Disease, HeartDisease, Inflammation
-the finding is a: Disease, Endocarditis, HeartDisease, Inflammation
+:finding a owl:NamedIndividual , :Endocarditis .
 ```
 
 A blank node (`[ owl:onProperty ... ]`) is an anonymous expression; a class with an IRI is named; `rdf:type
@@ -159,9 +93,9 @@ classified this way in What it costs.
 
 ## The vocabulary
 
-The reasoner reads the facts of [`Cepheus.Owl`](rules.md#the-vocabulary)'s vocabulary, asserted or derived by any
+The reasoner reads the facts of OWL 2 RL's [vocabulary](rules.md#the-vocabulary), asserted or derived by any
 rule (so that a mapping of RDF by rules, or OWL 2 RL's schema rules, feed it), and the facts of the object
-properties the ontology names (the data). `Dl.setup` declares two inputs more, which OWL 2 EL has and OWL 2 RL has
+properties the ontology names (the data). Its setup declares two inputs more, which OWL 2 EL has and OWL 2 RL has
 not, and the reasoner's outputs:
 
 | property | on | value | means |
@@ -178,9 +112,9 @@ not, and the reasoner's outputs:
 - **A named class** is a thing in a class position that is not an anonymous expression. **An anonymous
   expression** is a thing with a defining fact (`owl/IntersectionOf`, `owl/UnionOf`, `owl/OneOf`, `owl/ComplementOf`,
   `owl/OnProperty`) and no fact outside the `owl/` vocabulary: no name, no IRI. It is read as its expression wherever
-  it is named (the restriction -2 above is ∃findingSite.Heart); a named class with a definition (a name and an
+  it is named (the restriction on findingSite above is ∃findingSite.Heart); a named class with a definition (a name and an
   `owl/IntersectionOf`) is equivalent to it, as OWL's mapping to RDF says.
-- **An ontology loaded from RDF** ([Cepheus_rdf](rdf.md)): a blank node is anonymous and a thing with an IRI
+- **An ontology loaded from RDF** ([RDF](rdf.md)): a blank node is anonymous and a thing with an IRI
   (`rdf/iri`) named, whatever their other facts: the loader's own properties (`rdf/predicate`, `rdf/kind`, ...) and the
   triples of the OWL, RDF and RDFS predicates as loaded (`rdf/http://www.w3.org/2002/07/owl#onProperty`, ...: the `owl/`
   facts say them again) name nothing. A type whose class is of those vocabularies (`owl:Class`,
@@ -188,8 +122,8 @@ not, and the reasoner's outputs:
   restriction, a chain or an axiom of its description names (a load describes every predicate it meets). An
   expression the `owl/` facts do not define (a data restriction, a cardinality: a blank node with only the load's
   triples) is an atomic class keyed by those triples, so that the same restriction written twice is one class.
-  `owl:ReflexiveProperty` and `owl:hasSelf true` become `owl/Reflexive` and `owl/HasSelf` when `Dl.setup` declared
-  them before the mapping's rules were defined.
+  `owl:ReflexiveProperty` and `owl:hasSelf true` become `owl/Reflexive` and `owl/HasSelf` when the reasoner's setup
+  declared them before the mapping's rules were defined.
 - **The classes classified** are the named classes the ontology's axioms name. A class only the data names (an
   individual's type and nothing else) is a type of its individuals, not classified.
 - **An inconsistent ontology** (an individual in two disjoint classes, ⊤ ⊑ ⊥) has a single output fact,
@@ -352,9 +286,9 @@ database whose reasoner is on loads nothing, nor does reading the reasoner's fac
 - **Its cost, once a process**: at the first group that needs it, 0.68 ms to make its file, check and load it, and
   508 KB more memory; 416 KB more on the disk for `cepheus`, which no start reads
  .
-- **A program of yours** that links the library `cepheus_dl` (dune: `(libraries cepheus cepheus_dl)`) and calls
-  `Cepheus_dl.El_view.install ()` has the reasoner from its start and loads no plugin: the reasoner's own tests and
-  benches run it so. One that links the library `cepheus_plugins` carries the plugins as `cepheus` does.
+- **A program that links the library** `cepheus_dl` and installs the reasoner at its start loads no plugin: the
+  reasoner's own tests and benches run so. One that links the library `cepheus_plugins` carries the plugins as
+  `cepheus` does.
 
 ## What it promises, and how it is tested
 

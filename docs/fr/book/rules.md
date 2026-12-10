@@ -17,71 +17,57 @@ son corps. C'est du **Datalog**, le langage de règles des bases de données dé
 que chaque fois que B1 à Bn sont des faits pour certaines valeurs des variables, H est un fait pour les mêmes valeurs
 (Abiteboul, Hull, Vianu, *Foundations of Databases*, 1995, chapitres 12-13 [Abiteboul 1995]).
 
-```ocaml
-open Cepheus
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/cepheus/cesia/cepheus/owl
+use std/io
+use std/list
+use std/result
+use std/sys
 
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ ty; parent ]) = declare db [ prop ~many:true "thing/type" Tlink; prop ~many:true "class/parent" Tlink ] in
-  (* three classes, each a thing: an invoice is a kind of document, a document a kind of record *)
-  let r = Result.get_ok (write db [ Add (-1, parent, Link (-2)); Add (-2, parent, Link (-3)) ]) in
-  let invoice = thing r (-1) and document = thing r (-2) and record = thing r (-3) in
-  (* x has type c, c is a kind of d: x has type d *)
-  let is_a =
-    { name = "is-a"; vars = 3; where = [ { e = Var 0; p = ty; v = Var 1 }; { e = Var 1; p = parent; v = Var 2 } ];
-      ranges = []; head = Give { e = Var 0; p = ty; v = Var 2 } }
-  in
-  ignore (Result.get_ok (define db [ is_a ]));
-  let r = Result.get_ok (write db [ Add (-1, ty, Link invoice) ]) in
-  let x = thing r (-1) in
-  let v = view db in
-  List.iter (fun t -> Printf.printf "x has type %s\n" (Value.to_string t)) (values v x ty);
-  let rec show indent = function
-    | Given g -> Printf.printf "%sgiven [#%d %d %s]\n" indent g.e g.p (Value.to_string g.v)
-    | By b ->
-      Printf.printf "%s[#%d %d %s] by %s, from\n" indent b.e b.p (Value.to_string b.v) b.rule;
-      List.iter (show (indent ^ "  ")) b.from
-  in
-  Option.iter (show "") (why v x ty (Link record));
-  (* a fact only derived cannot be retracted: its premises would derive it again *)
-  (match write db [ Retract (x, ty, Link document) ] with
-   | Error e -> print_endline (message e)
-   | Ok _ -> ());
-  (* retract the premise: what it alone gave goes *)
-  ignore (Result.get_ok (write db [ Retract (x, ty, Link invoice) ]));
-  Printf.printf "x has %d types\n" (List.length (values (view db) x ty))
+Item = cepheus.Kind("thing", {Type: cepheus.Link(many = true)})
+Class = cepheus.Kind("class", {Parent: cepheus.Link(many = true)})
+db = result.Unwrap(cepheus.Fork(cepheus.Empty, [Item, Class]))
+(* three classes, each a thing: an invoice is a kind of document, a document a kind of record *)
+c = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Class.Parent, cepheus.New(2)), cepheus.Add(cepheus.New(2), Class.Parent, cepheus.New(3))], db)).Things
+invoice = c[1]
+document = c[2]
+(* x has type a, a is a kind of b: x has type b *)
+isA = cepheus.Rule("is-a", 3, (x, a, b) -> {Where: [[x, Item.Type, a], [a, Class.Parent, b]], Then: [x, Item.Type, b]})
+result.Unwrap(cepheus.Define([isA], db))
+x = result.Unwrap(cepheus.Insert(Item, {Type: [invoice]}, db))
+io.Print("x has the types", list.Sort(result.Unwrap(cepheus.Get(Item, x, db)).Type))
+(* a fact only derived cannot be retracted: its premises would derive it again *)
+io.Print(cepheus.Write([cepheus.Retract(x, Item.Type, document)], db))
+(* retract the premise: what it alone gave goes *)
+result.Unwrap(cepheus.Write([cepheus.Retract(x, Item.Type, invoice)], db))
+io.Print(cepheus.Get(Item, x, db))
 ```
 
-```output
-x has type #65536
-x has type #65537
-x has type #65538
-[#65539 16 #65538] by is-a, from
-  [#65539 16 #65537] by is-a, from
-    given [#65539 16 #65536]
-    given [#65536 17 #65537]
-  given [#65537 17 #65538]
-invalid: [#65539 thing/type #65537] is derived by rule is-a from [#65539 thing/type #65536] and [#65536 class/parent #65537]: retract one of those
-x has 0 types
+```text
+x has the types [65536, 65537, 65538]
+Err({Kind: "cepheus", Code: "invalid", Message: "[#65539 thing/Type #65537] is derived by rule is-a from [#65539 thing/Type #65536] and [#65536 class/Parent #65537]: retract one of those"})
+Ok(missing)
 ```
 
-![La règle is-a au-dessus de deux colonnes. À gauche, le groupe 5 ajoute que la chose #65539 a le type #65536 (invoice) : avec les deux faits class/parent, le writer dérive ses types #65537 (document) et #65538 (record), marqués dérivés par is-a. À droite, le groupe 6 retire le type invoice : les deux types dérivés n'ont plus de preuve et partent avec lui, barrés en rouge. En dessous, la preuve que donne why pour le type record, et l'erreur qu'obtient le retrait d'un fait dérivé seul.](images/rules-derive.svg)
+![La règle is-a au-dessus de deux colonnes. À gauche, le groupe 5 ajoute que la chose #65539 a le type #65536 (invoice) : avec les deux faits class/parent, le writer dérive ses types #65537 (document) et #65538 (record), marqués dérivés par is-a. À droite, le groupe 6 retire le type invoice : les deux types dérivés n'ont plus de preuve et partent avec lui, barrés en rouge. En dessous, la preuve du type record, et l'erreur qu'obtient le retrait d'un fait dérivé seul.](images/rules-derive.svg)
 
 - La règle est **récursive** : la propriété de sa tête, `thing/type`, est aussi dans son corps, donc un fait dérivé
   (x est un document) peut relancer la règle (x est un enregistrement). La récursion est ce
   qu'une question seule ne sait pas faire : « chaque sorte de document », à n'importe quelle profondeur.
 Les classes sont des choses (65536 la classe facture, 65537 la classe document, 65538 la classe enregistrement) ; x est 65539 ;
-la propriété 16 est `thing/type`, 17 `class/parent`.
+la propriété 16 est `thing/Type`, 17 `class/Parent`. Les groupes 3 et 4 du fork ont écrit les classes et défini la règle.
 
 - Le writer a dérivé les deux types de x **dans le propre groupe de x**, avant que l'écriture revienne : la frame du
   groupe sur le disque les tient (G1, G2), et chaque vue à partir de ce groupe les montre.
-- **Why** a donné une preuve : x est un enregistrement par `is-a`, d'après « x est un document » (lui-même par `is-a`, d'après
-  deux faits affirmés) et « un document est un enregistrement » (affirmé).
 - Retirer « x est un document » est refusé : une règle le dérive, et le dériverait à nouveau ; le message nomme la
-  règle et les faits affirmés à retirer à la place. Retirer la prémisse « x est une facture » enlève les deux types
-  qu'elle seule donnait, dans le même groupe.
+  règle et les faits d'une preuve, ceux à retirer à la place. Retirer la prémisse « x est une facture » enlève les deux
+  types qu'elle seule donnait, dans le même groupe : x n'a plus aucun fait du kind, et `Get` donne `missing`.
+- Le writer connaît toute la preuve : x est un enregistrement par `is-a`, d'après « x est un document » (lui-même par
+  `is-a`, d'après deux faits affirmés) et « un document est un enregistrement » (affirmé) ([why](#why)).
 
-Les règles d'une règle, vérifiées quand elle est écrite (une erreur est `Invalid`, qui nomme la règle) :
+Les règles d'une règle, vérifiées quand elle est écrite (une erreur est un `Err` de Code `"invalid"`, qui nomme la
+règle) :
 - **Range restriction** (qu'on appelle aussi *safety*) : chaque variable de la tête apparaît dans un pattern du corps.
   Une règle ne donne donc des faits que sur des choses et des valeurs que la base tient déjà, et l'ensemble des faits
   dérivés est fini.
@@ -90,7 +76,8 @@ Les règles d'une règle, vérifiées quand elle est écrite (une erreur est `In
 - **Aucune nouvelle chose** : une tête nomme des variables du corps ou des choses existantes. (Le Datalog avec de
   nouvelles choses dans les têtes, les *existential rules*, peut dériver sans fin ; le Datalog sans elles finit
   toujours : son *least model* ci-dessous est fini.)
-- La propriété d'un pattern est une constante, comme dans une question, ou une variable liée par un autre pattern
+- La propriété d'un pattern est une constante, comme dans une question (en Cesia, le champ d'un kind), ou, dans les
+  règles de la bibliothèque OWL 2 RL du moteur, une variable liée par un autre pattern
   ([plus bas](#une-propriété-comme-variable--la-forme-des-règles-dowl-du-w3c)) ; un corps peut tenir des `Not` et une tête un
   agrégat (`Sum`, `Count`, `Min`, `Max`), avec leurs propres règles ([plus bas](#la-négation-et-les-agrégats--les-strata)).
 
@@ -213,8 +200,10 @@ unique. Une autre règle sur la même propriété tourne comme une règle à cô
 Les règles d'OWL 2 RL (la partie d'OWL, le langage d'ontologies du W3C, que des règles calculent entièrement, plus
 bas) s'écrivent sur les faits de l'ontologie (les faits qui décrivent les classes
 et les propriétés, comme « un professeur est une personne »), avec la propriété en variable : `prp-dom` dit « si le
-domaine de $p$ est $c$ et que $x$ a une valeur de $p$, $x$ est un $c$ » ([W3C 2012], §4.3). La propriété d'un pattern
-peut être une variable, `prop_var k` pour `?k` :
+domaine de $p$ est $c$ et que $x$ a une valeur de $p$, $x$ est un $c$ » ([W3C 2012], §4.3). Dans le moteur, la
+propriété d'un pattern peut être une variable, `?k` ; les règles de sa bibliothèque OWL 2 RL s'écrivent ainsi, et un
+programme Cesia les définit avec `owl.Rl()` ([plus bas](#owl-2-rl-une-bibliothèque-de-règles)) ; une règle propre à
+un programme nomme ses propriétés, les champs d'un kind :
 
 ```text
 [c, domainOf, ?p] [x, ?p, y] -> [x, type, c]          prp-dom
@@ -233,47 +222,31 @@ peut être une variable, `prop_var k` pour `?k` :
   `[Person, domainOf, advisor]`, et « `headOf` est une sous-propriété de `worksFor` » est une chose à elle,
   `[a, subProperty, headOf] [a, superProperty, worksFor]`.
 
-```ocaml
-open Cepheus
+Ici `prp-dom` tel que la bibliothèque l'a (son `domainOf` est `owl.Domain`, sur la description de la propriété), à
+côté d'une règle transitive propre au programme :
 
-let () =
-  let db = fork empty in
-  let[@warning "-8"] (Ok [ ty; domain_of; advisor; part_of ]) =
-    declare db [ prop ~many:true "thing/type" Tlink; prop ~many:true "onto/domainOf" Tlink;
-                 prop ~many:true "person/advisor" Tlink; prop ~many:true "org/partOf" Tlink ]
-  in
-  let x = Var 0 and y = Var 1 and z = Var 2 in
-  (* prp-dom over the ontology's facts: c is the domain of ?2, x has a value of ?2: x is a c *)
-  let prp_dom =
-    { name = "prp-dom"; vars = 4; where = [ { e = Var 3; p = domain_of; v = Var 2 }; { e = x; p = prop_var 2; v = y } ];
-      ranges = []; head = Give { e = x; p = ty; v = Var 3 } }
-  in
-  (* a transitive property: the closure module keeps it *)
-  let part = { name = "part-of"; vars = 3; where = [ { e = x; p = part_of; v = y }; { e = y; p = part_of; v = z } ];
-               ranges = []; head = Give { e = x; p = part_of; v = z } } in
-  ignore (Result.get_ok (define db [ prp_dom; part ]));
-  (* the class Person, and an axiom about a property: its domain *)
-  let person = thing (Result.get_ok (write db [ Add (-1, domain_of, Link advisor) ])) (-1) in
-  let r = Result.get_ok (write db [ Add (-1, advisor, Link (-2)) ]) in
-  let ada = thing r (-1) in
-  let r = Result.get_ok (write db [ Add (-1, part_of, Link (-2)); Add (-2, part_of, Link (-3)) ]) in
-  let group = thing r (-1) in
-  let v = view db in
-  let show l = String.concat ", " (List.map Value.to_string l) in
-  Printf.printf "ada's types: %s (Person is %d)\n" (show (values v ada ty)) person;
-  Printf.printf "the group is part of: %s\n" (show (List.sort compare (values v group part_of)));
-  match why v ada ty (Link person) with
-  | Some (By { rule; from; _ }) ->
-    let leaf = function Given g -> Printf.sprintf "[#%d %d %s]" g.e g.p (Value.to_string g.v) | By b -> b.rule in
-    Printf.printf "by %s, from %s\n" rule (String.concat " and " (List.map leaf from))
-  | _ -> ()
+```cesia norun
+Person = cepheus.Kind("person", {Advisor: cepheus.Link(many = true)})
+Org = cepheus.Kind("org", {PartOf: cepheus.Link(many = true)})
+onto = result.Unwrap(cepheus.Fork(cepheus.Empty, [owl.Vocabulary, Person, Org]))
+(* OWL 2 RL's rules, prp-dom among them, and a transitive property of the program's own: the closure module keeps it *)
+partOf = cepheus.Rule("part-of", 3, (x, y, z) -> {Where: [[x, Org.PartOf, y], [y, Org.PartOf, z]], Then: [x, Org.PartOf, z]})
+result.Unwrap(cepheus.Define(list.Concat(owl.Rl(), [partOf]), onto))
+(* the class Person, and an axiom about a property: the domain of person/Advisor *)
+person = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), owl.Property, Person.Advisor), cepheus.Add(cepheus.New(1), owl.Domain, cepheus.New(2))], onto)).Things[2]
+ada = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Person.Advisor, cepheus.New(2))], onto)).Things[1]
+group = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Org.PartOf, cepheus.New(2)), cepheus.Add(cepheus.New(2), Org.PartOf, cepheus.New(3))], onto)).Things[1]
+io.Print("ada's types:", result.Unwrap(cepheus.Get(owl.Vocabulary, ada, onto)).Type, "(Person is $person)")
+io.Print("the group is part of:", list.Sort(result.Unwrap(cepheus.Get(Org, group, onto)).PartOf))
 ```
 
-```output
-ada's types: #65536 (Person is 65536)
-the group is part of: #65540, #65541
-by prp-dom, from [#65536 17 #18] and [#65537 18 #65538]
+```text
+ada's types: [65539] (Person is 65539)
+the group is part of: [65543, 65544]
 ```
+
+Ada est une personne par `owl/prp-dom`, d'après le domaine de `person/Advisor` et son directeur. Le groupe, 65542, fait
+partie de 65543 tel qu'écrit, et de 65544 par le module de fermeture.
 
 ## La spécialisation par petites relations
 
@@ -362,12 +335,16 @@ aucun changement pour lui.
 
 Une règle dont la tête est `Never` est une **contrainte** : une réponse de son corps refuse le groupe, en entier (G18).
 
+```cesia norun
+(* a client is a class too, and nothing is both an invoice and a client *)
+client = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Class.Parent, c[3])], db)).Things[1]
+notBoth = cepheus.Rule("invoice-is-not-client", 1, (y) -> {Where: [[y, Item.Type, invoice], [y, Item.Type, client]], Then: cepheus.Never})
+result.Unwrap(cepheus.Define([isA, notBoth], db))
+io.Print(cepheus.Write([cepheus.Add(x, Item.Type, invoice), cepheus.Add(x, Item.Type, client)], db))
+```
+
 ```text
-{ name = "invoice-is-not-client"; vars = 1;
-  where = [ { e = Var 0; p = ty; v = Thing invoice }; { e = Var 0; p = ty; v = Thing client } ];
-  ranges = []; head = Never }
-write db [ Add (x, ty, Link client) ]   (* x is an invoice *)
-→ Error (Invalid "constraint invoice-is-not-client: [#65541 thing/type #65536] [#65541 thing/type #65537]")
+Err({Kind: "cepheus", Code: "invalid", Message: "constraint invoice-is-not-client: [#65539 thing/Type #65536] [#65539 thing/Type #65540]"})
 ```
 
 Après le point fixe du groupe, les plans des contraintes tournent sur chaque fait que le groupe a rendu présent : sans
@@ -387,24 +364,20 @@ Un pattern d'un corps peut être dans un **`Not`** : la réponse de la règle ne
 termes de bases de données, c'est un *anti-join* (un join qui ne garde que les réponses auxquelles rien ne
 correspond). Une tête peut donner un **agrégat** des réponses du corps : pour chaque chose de la tête, un fait dont la
 valeur est la somme, le nombre, la plus petite ou la plus grande valeur d'une variable sur les réponses de cette
-chose. En OCaml, les deux s'écrivent dans la propriété d'un pattern, pour qu'une règle garde ses champs : `absent k p`
-est la propriété `p` dans le `k`-ième Not de la règle, `aggregate f p` la propriété `p` donnée par l'agrégat `f`.
+chose. En Cesia, `cepheus.Not(...)` dans `Where`, et `cepheus.Sum(x)`, `Min(x)`, `Max(x)` ou `Count()` comme valeur
+de `Then` ([les règles depuis Cesia](cesia.md#règles)) :
 
 ```text
-(* an invoice without any payment is unpaid: ?1 is the Not's own, "there is no ?1 such that [?0 paid_on ?1]" *)
-{ name = "unpaid"; vars = 2;
-  where = [ { e = Var 0; p = ty; v = Thing invoice }; { e = Var 0; p = absent 0 paid_on; v = Var 1 } ];
-  ranges = []; head = Give { e = Var 0; p = status; v = Val (Text "unpaid") } }
+(* an invoice without any payment is unpaid: p is the Not's own, "there is no p such that [i, Invoice.PaidOn, p]" *)
+cepheus.Rule("unpaid", 2, (i, p) -> {Where: [[i, Item.Type, invoice], cepheus.Not([i, Invoice.PaidOn, p])], Then: [i, Invoice.Status, "unpaid"]})
 
 (* an invoice's total: the sum of its lines' amounts, one answer a line *)
-{ name = "total"; vars = 3;
-  where = [ { e = Var 1; p = line_of; v = Var 0 }; { e = Var 1; p = amount; v = Var 2 } ];
-  ranges = []; head = Give { e = Var 0; p = aggregate `Sum total; v = Var 2 } }
+cepheus.Rule("total", 3, (i, l, x) -> {Where: [[l, Line.Invoice, i], [l, Line.Amount, x]], Then: [i, Invoice.Total, cepheus.Sum(x)]})
 ```
 
-Leur texte canonique ajoute `; not [E P V] ...` avant la tête et `give sum [E P V]` (ou `count`, `min`, `max`) ; une
-règle sans eux a le texte qu'elle avait avant. En Cesia : `cepheus.Not(...)` dans `Where`, et `cepheus.Sum(x)`,
-`Min(x)`, `Max(x)` ou `Count()` comme valeur de `Then` ([les règles depuis Cesia](cesia.md#règles)).
+Dans le moteur, les deux s'écrivent dans la propriété d'un pattern, pour qu'une règle garde ses champs (une propriété
+dans le k-ième Not de la règle, une propriété donnée par un agrégat) ; leur texte canonique ajoute `; not [E P V] ...`
+avant la tête et `give sum [E P V]` (ou `count`, `min`, `max`) ; une règle sans eux a le texte qu'elle avait avant.
 
 **Ce qu'ils veulent dire.** Une règle qui lit une propriété sous `Not` a besoin que cette propriété soit d'abord
 complète, et un agrégat aussi. Les règles sont rangées en **strata** (un stratum : une couche de règles) : une règle ne
@@ -412,7 +385,7 @@ lit sous `Not` ou n'agrège que ce que donnent des strata plus bas, et les strat
 faits tenus sont alors le **perfect model** (le « modèle parfait ») des règles, l'unique modèle d'un programme
 stratifié qui ne dépend pas de l'ordre de ses règles ([Apt 1988], [Przymusinski 1988]) ; les agrégats sont stratifiés
 de la même façon ([Mumick 1990]). Un ensemble de règles où une propriété dépend de sa propre absence, ou de son propre
-agrégat, n'a pas un tel ordre : `define` le refuse et nomme le cycle ; une règle `R` qui donne `status` et le lit sous
+agrégat, n'a pas un tel ordre : `Define` le refuse et nomme le cycle ; une règle `R` qui donne `status` et le lit sous
 `Not` est refusée avec `Invalid "rule R: status depends on its own absence (R -> not R)"`. Les strata viennent du
 graphe des règles (une arête d'une règle vers chaque règle qui lit sa tête ; négative quand elle la lit sous `Not` ou
 l'agrège), dont les strong components sont trouvées par [Tarjan 1972] : une arête négative à l'intérieur d'une
@@ -420,7 +393,7 @@ composante est un cycle à travers `Not` ; le stratum d'une règle est le plus g
 chemin qui mène à elle. Un nœud est une propriété précisée par une valeur constante, pour que `[?x type Invoice]` et
 `[?x type Client]` soient séparés, et qu'un `Not` sur une classe puisse dépendre d'une autre.
 
-**Leurs règles**, vérifiées à `define` :
+**Leurs règles**, vérifiées à `Define` :
 - Un `Not` tient de 1 à 4 patterns dont les propriétés sont des constantes ; une règle en a au plus 16. Une variable
   qui n'est dans aucun pattern hors d'un `Not` est la variable propre d'un seul `Not`, et les variables de la tête sont
   hors de chaque `Not` (range restriction).
@@ -485,13 +458,14 @@ déterministe (les étapes du writer que pilote la simulation), pour qu'un fork 
 
 ## Why
 
-`why view thing property value` rend une **preuve** : un arbre dont les feuilles sont des faits affirmés et dont les
+Le moteur donne une **preuve** d'un fait dérivé (son `why`) : un arbre dont les feuilles sont des faits affirmés et dont les
 nœuds sont des instances de règles, les enfants de chaque nœud étant les faits de son corps (G20). Elle est calculée à
 la demande, par la vérification en arrière de B/F sur la vue (rien de supprimé), en gardant l'instance qui a prouvé
 chaque fait ; rien n'est rangé au moment de l'écriture. La preuve est **bien fondée** : chaque fait du corps a été
 prouvé avant sa tête, donc aucun nœud ne repose sur lui-même. C'est une preuve, pas la plus courte, et c'est la même
 pour une vue donnée. Une vue passée (`AsOf`, une vue gardée) donne la preuve qui tenait alors : le passé tient déjà ses
-faits dérivés.
+faits dérivés. Un programme Cesia n'a pas encore d'appel pour l'arbre entier ; le refus du retrait d'un fait dérivé
+nomme la règle et les faits d'une preuve ([plus haut](#une-règle-est-une-question-avec-une-conclusion)).
 
 La provenance de Soufflé (Zhao, Subotić, Scholz 2020 [Zhao 2020]) range, pour chaque fait dérivé, sa règle et la hauteur
 d'une preuve minimale, pour des preuves de hauteur minimale à un temps d'exécution publié de 1,31× en moyenne ; Cepheus
@@ -571,12 +545,12 @@ Ce qui peut mettre fin à un changement à la place, et ce qu'il répond :
 | un groupe écrit pendant ce temps | le changement répond |
 |---|---|
 | affirme ou retire un fait que le changement affirme ou retire (ils ne commuteraient pas : leur ordre changerait le résultat) | `Conflict` |
-| rend fausse l'`Expect` du changement (un autre writer a pris le numéro de la règle : `define` réessaie) | `Conflict` |
+| rend fausse l'`Expect` du changement (un autre writer a pris le numéro de la règle : `Define` réessaie) | `Conflict` |
 | change lui-même les règles (un changement qui fait de nouvelles choses, calculé dans son groupe) | `Conflict` |
 | casse, sous les nouvelles règles, une contrainte, une propriété à une valeur ou unique, ou le budget du changement | `Conflict` |
 | enlève une propriété que lisent les nouvelles règles | `Invalid` (la vérification des règles au switch) |
 
-`Conflict` veut dire qu'un groupe ordonné avant le changement a interféré : `define` relit le schéma et réessaie, et
+`Conflict` veut dire qu'un groupe ordonné avant le changement a interféré : `Define` relit le schéma et réessaie, et
 le nouvel essai décide sur l'état plus récent, où un problème durable donne son `Invalid` à la construction (une
 contrainte que les données cassent : `Invalid "constraint NAME: …"`). Un changement au-delà de son budget est
 `Invalid` à la construction. Une fermeture de la base annule un changement en cours : il reçoit `Closed`, et rien de
@@ -588,7 +562,7 @@ leader, et son groupe est proposé comme la frame de n'importe quelle écriture,
 pendant que le changement tourne (une frame qu'il a écrite est reprise, ou il applique la frame d'un autre leader), le
 changement reçoit `not_leader` et rien de lui n'est écrit : sa vue pourrait tenir un groupe qui n'a jamais été validé
 (committed : confirmé par une majorité des serveurs), ou manquer un groupe qu'a écrit le nouveau leader. Le programme
-l'envoie à nouveau (le client OCaml le fait, vers le nouveau leader). Dans un cluster, un groupe fait au plus 8 MiB,
+l'envoie à nouveau (le package Cesia le fait, vers le nouveau leader). Dans un cluster, un groupe fait au plus 8 MiB,
 une entrée du log : un changement dont le groupe, ses faits dérivés compris, dépasse cette taille est refusé
 (`invalid`, au-delà de la limite d'une frame).
 
@@ -743,71 +717,17 @@ groupe ajoute lui-même se trouve parmi les nouveaux textes du groupe, que la ma
 une personne »), des propriétés et ce qu'elles veulent dire (« un directeur de thèse est un professeur », « un e-mail
 identifie une seule personne »). **OWL 2 RL** est la partie de ce langage que des règles peuvent calculer
 entièrement : le W3C la donne sous forme de 78 règles, en six tableaux (OWL 2 Profiles, section 4.3 [W3C 2012]).
-Cepheus n'a pas d'interrupteur pour elle : `Cepheus.Owl` est une bibliothèque de règles sur un vocabulaire de
-propriétés à elle, et une base obtient OWL 2 RL en définissant ces règles, comme elle définit n'importe quelles règles.
+Cepheus n'a pas d'interrupteur pour elle : le moteur a une bibliothèque de règles sur un vocabulaire de propriétés à
+elle, et une base obtient OWL 2 RL en définissant ces règles, comme elle définit n'importe quelles règles.
 L'ontologie est alors des données : des faits écrits dans des groupes, versionnés dans le journal, et les règles sont
 dépliées sur eux ([spécialisation](#la-spécialisation-par-petites-relations)).
 
-```ocaml
-open Cepheus
-
-let () =
-  let db = fork empty in
-  let o = Result.get_ok (Owl.setup db) in
-  ignore (Result.get_ok (define db (Owl.rl o)));
-  let[@warning "-8"] (Ok [ name; email; advisor ]) =
-    declare db [ prop "person/name" Ttext; prop ~many:true "person/email" Ttext; prop ~many:true "person/advisor" Tlink ]
-  in
-  (* the ontology: a professor is a person; an advisor is a professor; an e-mail is one person's *)
-  let r =
-    Result.get_ok
-      (write db
-         [ Add (-1, name, Text "Person"); Add (-2, name, Text "Professor"); Add (-2, o.sub_class_of, Link (-1));
-           Add (-3, o.property, Link advisor); Add (-3, o.range, Link (-2));
-           Add (-4, o.property, Link email); Add (-4, o.inverse_functional, Bool true) ])
-  in
-  let person = thing r (-1) and professor = thing r (-2) in
-  (* two records of one professor, the same e-mail in both, and a student whose advisor is the first *)
-  let r =
-    Result.get_ok
-      (write db
-         [ Add (-1, email, Text "ada@uni.org"); Add (-2, email, Text "ada@uni.org"); Add (-2, name, Text "Ada");
-           Add (-3, advisor, Link (-1)) ])
-  in
-  let a1 = thing r (-1) and a2 = thing r (-2) in
-  let v = view db in
-  let ids l = String.concat ", " (List.map string_of_int l) and show l = String.concat ", " (List.map Value.to_string l) in
-  Printf.printf "the records %d and %d are one thing: %s\n" a1 a2 (ids (same v a1));
-  Printf.printf "its types: %s (Professor is %d, Person %d); its name: %s\n" (show (values v a1 o.type_)) professor person
-    (show (values v a1 name));
-  (match why v a2 o.type_ (Link person) with
-   | Some (By b) -> Printf.printf "a person by %s, from %d facts\n" b.rule (List.length b.from)
-   | _ -> ());
-  (* one record's e-mail retracted: two things again *)
-  ignore (Result.get_ok (write db [ Retract (a2, email, Text "ada@uni.org") ]));
-  Printf.printf "after: %s; %s\n" (ids (same (view db) a1)) (ids (same (view db) a2))
-```
-
-```output
-the records 65542 and 65543 are one thing: 65542, 65543
-its types: #65538, #65539 (Professor is 65539, Person 65538); its name: "Ada"
-a person by owl/prp-rng, from 3 facts
-after: 65542; 65543
-```
-
-Depuis Cesia, la même chose par un serveur ([Cepheus depuis Cesia](cesia.md#owl-2-rl)) : le vocabulaire est le kind
-`owl.Vocabulary`, donné à `Connect`, et `owl.Rl()` les règles comme données, que `cepheus.Define` prend de cette
-bibliothèque (le travail de `Owl.setup` compris) ; une propriété d'un kind, là où va un lien, est son numéro
-(`[d, owl.Property, Person.Advisor]`) :
+Depuis Cesia ([Cepheus depuis Cesia](cesia.md#owl-2-rl)), le vocabulaire est le kind `owl.Vocabulary`, donné à
+`Connect` (ou `Fork`), et `owl.Rl()` les règles comme données, que `cepheus.Define` prend de cette bibliothèque ; une
+propriété d'un kind, là où va un lien, est son numéro (`[d, owl.Property, Person.Advisor]`). Ici sur une base d'un
+serveur :
 
 ```cesia norun
-use deps/www-celestial/cepheus/cesia/cepheus
-use deps/www-celestial/cepheus/cesia/cepheus/owl
-use std/io
-use std/list
-use std/result
-use std/sys
-
 Person = cepheus.Kind("person", {Name: cepheus.Text(), Email: cepheus.Text(many = true), Advisor: cepheus.Link(many = true)})
 db = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [owl.Vocabulary, Person], token = sys.Env("CEPHEUS_TOKEN")))
 result.Unwrap(cepheus.Define(owl.Rl(), db))
@@ -836,12 +756,9 @@ its types: [65538, 65539] (Professor is 65539, Person 65538); its name: Ada
 after: [65542] [65543]
 ```
 
-Les mêmes choses, les mêmes numéros : la bibliothèque du moteur, définie depuis l'un ou l'autre langage. `why` n'est
-pour l'instant qu'en OCaml.
-
 - Le nom écrit sur le second enregistrement est lu sur le premier, 65542, le représentant de la classe : les lectures
-  nomment une chose par son représentant, et `why` du type du second enregistrement prouve celui du représentant. Il
-  donne une preuve, pas la plus courte : Person par prp-rng, sur le range (la classe des valeurs d'une propriété) qu'a
+  nomment une chose par son représentant. Ses types sont Person et Professor : Professor par prp-rng (c'est un
+  directeur de thèse, dont le range, la classe des valeurs d'une propriété, est Professor), Person sur le range qu'a
   dérivé scm-rng1 (le range de advisor est Professor, et un Professor est une Person).
 - Les règles sont celles du W3C, écrites sous sa forme : des règles génériques sur les faits de l'ontologie, avec la
   propriété en variable ([plus haut](#une-propriété-comme-variable--la-forme-des-règles-dowl-du-w3c)). Le writer les exécute
@@ -849,7 +766,7 @@ pour l'instant qu'en OCaml.
   `[x advisor y] -> [y type Professor]`) ; une écriture de l'ontologie est un changement des règles, calculé comme tel
   ([en arrière-plan](#les-changements-des-règles-en-arrière-plan) sur une base sur le disque).
 - Les deux enregistrements ont été rendus **une seule chose** par `owl/prp-ifp` (une propriété inverse fonctionnelle :
-  une valeur, une chose) : leurs faits sont gardés sur l'un d'eux, le **représentant**, et `same` liste la classe ; les
+  une valeur, une chose) : leurs faits sont gardés sur l'un d'eux, le **représentant**, et `cepheus.Same` liste la classe ; les
   lectures nomment une chose par le représentant de sa classe ([l'égalité](#légalité--des-classes-de-choses-égales) plus
   bas).
 - Retirer l'e-mail qui les rendait une seule chose les sépare à nouveau : la classe est défaite et dérivée à nouveau.
@@ -871,9 +788,8 @@ donc de la forme RDF d'OWL de quatre façons, chacune la plus petite qui garde l
 - Une **chaîne de propriétés** (p1 puis p2 donne p, prp-spo2) est une chose avec deux liens : `[ch, owl/ChainOf, p]`,
   `[ch, owl/First, p1]`, `[ch, owl/Second, p2]` ; une chaîne de trois ou plus s'écrit comme des chaînes de deux, par
   une propriété propre au programme pour chaque étape du milieu (p1, p2, p3 donne p : p1, p2 donne q ; q, p3 donne p).
-- AllDifferent, AllDisjointClasses et AllDisjointProperties s'écrivent comme leurs paires (`Owl.all_different`,
-  `Owl.disjoint_classes`, `Owl.disjoint_properties` les font) : ce que veulent dire, deux à deux, les formes n-aires
-  du W3C.
+- AllDifferent, AllDisjointClasses et AllDisjointProperties s'écrivent comme leurs paires (un chargement de RDF les
+  fait) : ce que veulent dire, deux à deux, les formes n-aires du W3C.
 
 | propriété | sur | valeur | OWL |
 |---|---|---|---|
@@ -895,9 +811,10 @@ donc de la forme RDF d'OWL de quatre façons, chacune la plus petite qui garde l
 | `owl/SourceIndividual`, `owl/AssertionProperty`, `owl/TargetIndividual`, `owl/TargetValue` | une assertion négative | une chose, une propriété, une chose, un texte | owl:NegativePropertyAssertion |
 | `owl/Builtin` | owl:Thing, owl:Nothing | "Thing", "Nothing" | les deux classes qu'a toute ontologie |
 
-`Owl.setup db` déclare ces propriétés et fait les choses owl:Thing et owl:Nothing, une seule fois (une base qui les a
-les garde) ; `Owl.rl` donne les règles, nommées `owl/` et le nom du W3C (`owl/cax-sco` ; une règle du W3C à deux têtes
-est deux règles, la seconde nommée avec un `b` : `owl/scm-eqc1b`).
+`owl.Vocabulary`, donné à `Connect` (ou `Fork`), déclare ces propriétés, et le premier `cepheus.Define` de `owl.Rl()`
+fait les choses owl:Thing et owl:Nothing, une seule fois (une base qui les a les garde) ; `owl.Rl()` donne les règles,
+nommées `owl/` et le nom du W3C (`owl/cax-sco` ; une règle du W3C à deux têtes est deux règles, la seconde nommée avec
+un `b` : `owl/scm-eqc1b`).
 
 ### Chacune des 78 règles
 
@@ -914,7 +831,7 @@ est deux règles, la seconde nommée avec un `b` : `owl/scm-eqc1b`).
 | | cls-int1 | un template sur les membres de l'intersection |
 | | cls-maxc2, cls-maxqc3, cls-maxqc4 | des règles qui rendent des choses identiques |
 | | cls-nothing2, cls-com, cls-maxc1, cls-maxqc1, cls-maxqc2 | des contraintes |
-| | cls-thing, cls-nothing1 | les deux choses que fait `Owl.setup` |
+| | cls-thing, cls-nothing1 | les deux choses que fait le premier `Define` de `owl.Rl()` |
 | 7, axiomes de classes (5) | cax-sco, cax-eqc1, cax-eqc2 | des règles |
 | | cax-dw | une contrainte ; cax-adc : AllDisjointClasses comme des paires de cax-dw |
 | 8, types de données (5) | dt-type1, dt-type2, dt-eq, dt-diff, dt-not-type | tenues par les valeurs typées : une valeur a un type et un mot ([concepts](concepts.md)), une valeur mal typée n'entre jamais, des valeurs égales sont un seul fait |
@@ -929,7 +846,7 @@ arrière-plan), chaque vue comparée au sens des règles calculé de zéro ([tes
 
 `cls-int1` dit : quand y a le type de chaque membre de l'intersection de C, y est un C. Son corps a autant de patterns
 que l'intersection a de membres : le W3C l'écrit sur une liste, `LIST[?x, ?c1, …, ?cn]`. Dans Cepheus, un pattern
-`[c, every L, m]` (en OCaml `Cepheus.every L` ; dans le texte canonique `[?0 *40 ?1]`) se lit « pour chaque valeur m
+`[c, every L, m]` (dans le texte canonique `[?0 *40 ?1]`) se lit « pour chaque valeur m
 du L de c » : les patterns qui nomment m sont écrits une fois pour chaque membre, et les variables qu'eux seuls tiennent
 sont nouvelles dans chaque copie.
 
@@ -972,8 +889,8 @@ sameAs, dérivés 2n³ + n² + n fois, et chaque fait de chacune est copié sur 
   comme le fait l'évaluation fait par fait (fact-at-a-time) de RDFox : les faits qu'elles rendent périmés ne lancent
   rien. Une propriété fonctionnelle avec n valeurs sur une chose coûte O(n) instances de règle, pas les n² paires
   qu'énumérerait un tour (mesuré : 3 000 choses rendues une seule en 0,05 s ; 3,95 s avant).
-- **Les lectures.** Une question, `get`, `values` et `things` lisent une chose qu'elles nomment comme le représentant
-  de sa classe (une recherche) ; `same v x` liste la classe. Une réponse lie le représentant pour les faits dérivés ;
+- **Les lectures.** Une question et `Get` lisent une chose qu'ils nomment comme le représentant de sa classe (une
+  recherche) ; `cepheus.Same` liste la classe. Une réponse lie le représentant pour les faits dérivés ;
   un fait qu'un programme a affirmé sur un autre membre est aussi là, tel qu'écrit.
 - **Le retrait.** Un retrait qui peut défaire une égalité défait la classe et la dérive à nouveau (Delete-Rederive pour
   la classe, [Gupta 1993]) : quand une instance de règle qui donnait une égalité perd un fait, quand B/F rencontre un

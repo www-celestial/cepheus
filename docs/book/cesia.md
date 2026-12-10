@@ -1453,8 +1453,42 @@ g = cepheus.Erase(order, db, kind = Order, why = "a request to be forgotten")?  
 cepheus.Get(Order, order, db)?                                                     # missing, at once
 ```
 
-A backup taken before the compaction still holds the erased fields: what is erased, when, and what stays (the
-group's `why`, the file system's free blocks, the facts of other kinds): [erasing](api.md#erasing-the-right-to-be-forgotten).
+A retraction hides a value from the state, and the history keeps it; `Erase` takes it out of the history too, as the
+GDPR's right to erasure (article 17) asks of a person's data. Once its group is durable the erasure is recorded
+(`DIR/erasures`), and at the next compaction every value of an erased thing, of a field of its kind, in every group up
+to the erasure's, leaves:
+
+- the **journal**: each older segment that holds such a change is written again without it, beside the old one, and
+  renamed over it (a crash leaves the old segment or the new one, whole). Every group stays, with its number, its
+  time, `by` and `why`; a group that lost changes holds a trace of it;
+- the **runs**: a full merge writes them again into one, whose dictionary holds no text that only erased values held;
+  the search index loses their words in the same merge;
+- a **replica's copy** and each member of a **Raft cluster**, which compact their own files; the Raft log and the
+  server's commit buffer drop the frames once every member holds what follows
+  ([server](server.md#erasure-and-retention));
+- the **vault**: the key of each erased thing that owns files is destroyed at once, on every server that applies the
+  group: its files are unreadable wherever their bytes went ([the vault](vault.md)).
+
+The compaction runs after the first merge that follows the erasure, within `erase_within` seconds at the latest, at
+the server's next start, or at `cepheus compact DIR` on a database no server holds. As PostgreSQL's `DELETE` and
+`VACUUM`, the bytes leave when the files are written again, not when the erasure is answered.
+
+**What is not erased**, said plainly:
+
+- **A backup taken before the compaction** holds the values, whole: Cepheus cannot reach a copy outside its data
+  directory. A backup taken between the erasure and its compaction holds the values and the erasure: restored to its
+  end, its first start compacts them; restored to a group before the erasure, they are back. Keep backups no longer
+  than the delay you promise, or erase again after a restore. A copy made otherwise (an export, a log, a program's
+  cache) is the program's to erase.
+- **The file system's free blocks**: the old segments and runs are removed, not overwritten; their bytes stay on the
+  device until it reuses the blocks (an encrypted disk makes them unreadable once its key is gone).
+- **The group**: its number, its time, `by` and `why` stay (write no personal data in `why`), and so does the thing's
+  number, which other things' links may still name.
+- **Other kinds and links**: the thing's fields of another kind stay (`Erase` it again with that kind). A link to it
+  from another thing follows its `onDelete`: `"refuse"` refuses the erasure, `"cascade"` erases the linking thing too,
+  `"clear"` retracts the link, whose old value (a number) stays in the history.
+- **Values that rules derived from erased ones on other things**: they leave the state at the erasure (the rules no
+  longer give them); their old entries in the history stay.
 
 A kind may be **kept** a number of days, as `Visit` above: `Connect` declares it (the fact `cepheus/keep` of each of
 its properties), and every hour the server erases the things of the kind made more than 30 days ago, as `Erase` does:
@@ -1627,9 +1661,12 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
   fact, then `Connect` with the new one); `within` on a `Text` (in the order of its bytes) or a `Float`.
 - A change of the kind a link names, or of its `onDelete`, on a database that has it (a migration); `Delete` as an
   operation of `Write`, beside others in one group; a default value for a link (SQL's `SET DEFAULT`).
-- `Erase` of a thing deleted before, from Cesia (`Erase` of a kind needs the kind's fields known: the OCaml
-  `Erase (thing, kind)` takes any thing); a retention shorter than a day; `Connect` with a kind no longer kept (the
-  OCaml `Cepheus.keep db [ (kind, 0) ]` takes it away).
+- `Erase` of a thing deleted before; a retention shorter than a day; taking a kind's retention away (`Connect` with
+  the kind without `keep` leaves it kept).
+- Reading the history: a view at a past group, the journal's groups and their changes; the proof of a derived value
+  (a refused retraction names the rule and the facts of one proof).
+- Rules whose property is a variable, other than OWL 2 RL's from `owl.Rl()`; the EL reasoner `dl/el`
+  ([the EL reasoner](reasoner.md)), which `Define` does not take.
 - Search: languages other than French and English (each is a stop list and a stemmer to add), synonyms, a field
   searchable in two languages, a score that a write of the field updates in a `Watch`.
 - Windows: `RANGE` frames (rows equal in the order counted together, and frames of a span of dates), `Next` (SQL's

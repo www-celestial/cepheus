@@ -132,7 +132,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   texts only they held), a replica's copy, a Raft member's journal and log, and the commit buffer. The server destroys
   the vault key of each erased thing that owns files. A view of the history replayed from a rewritten journal proves a
   fact derived from erased ones by `cepheus/erased` instead of failing. A backup taken before the compaction still
-  holds them, as the docs say ([erasing](docs/book/api.md#erasing-the-right-to-be-forgotten), G25).
+  holds them, as the docs say ([erasing](docs/book/cesia.md#erasing-a-thing-the-right-to-be-forgotten), G25).
 - **Retention by kind**: `Cepheus.keep db [ ("visit", 30) ]`, Cesia's `Kind(name, fields, keep = 30)` (the fact
   `cepheus/keep`, property 12): every hour a server erases the things of the kind made more than that many days ago
   (`Cepheus.expire`), and their facts leave the disk at the compaction that follows. `cepheus compact DIR`.
@@ -247,7 +247,7 @@ stay as they are, or a later version reads and speaks both the old and the new.
   once loaded gave its /proc/self/fd/N to the next one, refused then as the one already loaded). An OCaml program
   links `cepheus_plugins` to carry it, or `cepheus_search` and calls `Cepheus_search.Search.install ()`; one that has
   it neither way refuses those with `Invalid`, saying why, and its client sends its Matches to the server. Its load:
-  1.1 ms and 0.95 MB of resident memory, once a process (11 runs) ([the API](docs/book/api.md),
+  1.1 ms and 0.95 MB of resident memory, once a process (11 runs) ([the API](docs/book/cesia.md#match-search-ranked),
   [internals](https://github.com/www-celestial/cepheus/blob/d332cfbcee14/docs/book/internals.md#full-text-search-analyze-postings-sread-sbuild-search-the-plugin-cepheus_search)).
   Cesia's engine holds none of it on Linux (Cesia reads and fingerprints the whole engine at each program's first
   call): it carries the plugin's digest, and the plugin is the file `native/cepheus_search-TAG.cmxs` beside it, read

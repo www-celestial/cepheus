@@ -113,14 +113,14 @@ name = "stock"
   its Hello, whatever `idle_timeout` is (0 included); a program's client gives up after 5 s. Bytes that trickle in
   without making a request do not keep a connection open: the clock is checked after every read, inside the TLS
   handshake and inside a TLS record too, so a peer that sends a byte at a time, each within the socket's timeout, is
-  closed (Slowloris, R. Hansen 2009). A program's library keeps its connection alive with `Ping`, or connects again: the OCaml
-  client sends a read (Open, Get, Find, Ping, status) again on a new connection after a broken one, within its retry
-  budget, as it does for writes (G14). PostgreSQL's `idle_session_timeout` is off by default and its
+  closed (Slowloris, R. Hansen 2009). A program's library keeps its connection alive with `Ping`, or connects again: the
+  client (the Cesia package's engine) sends a read (Open, Get, Find, Ping, status) again on a new connection after a
+  broken one, within its retry budget, as it does for writes (G14). PostgreSQL's `idle_session_timeout` is off by default and its
   `authentication_timeout` is one minute; Redis's `timeout` is off by default.
 - `question_timeout`: a question (a Find, the first answer of a Watch) ends with the error `timeout` once it has run
   this many seconds, its message naming the time; the work stops there (it is looked at every 1,024 candidates of
   each of its domains, a read of the monotonic clock, which costs a question under 1 % measured). A program may give a
-  question a shorter time (`timeout` in Cesia, `?timeout` in OCaml: protocol 6); a longer one counts only from an
+  question a shorter time (`timeout` in Cesia: protocol 6); a longer one counts only from an
   admin token, so that a token that may read cannot take more of the server's cores than the server gives every
   program. A question whose program closed its connection stops too, its domains given back (the connection is
   looked at with `poll`'s `POLLRDHUP` at most every 10 ms of the question: PostgreSQL's
@@ -325,20 +325,20 @@ MemoryMax=8G
 
 ### Erasure and retention
 
-An `Erase` (Cesia's `cepheus.Erase(thing, db, kind = K)`, OCaml's `Erase (thing, kind)`) is a write as any: it takes
+An `Erase` (Cesia's `cepheus.Erase(thing, db, kind = K)`) is a write as any: it takes
 the right a `Delete` takes, goes to the primary (or the Raft leader), and is applied by every server that applies the
 group. Each of them then:
 
 - destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once;
 - records the erasure (`DIR/erasures`), and compacts it after the first merge that follows, or once it has waited
   `erase_within` seconds, or at its next start: the erased facts leave its journal and its runs
-  ([erasing](api.md#erasing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its
+  ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its
   Raft log starts a new segment, the older ones being cut once every member holds what follows;
 - after the compaction, its commit buffer's next round goes to the other file, and the file it leaves, which may hold
   the erase group's frames and those before, is removed once its journals are forced.
 
 Every hour, each database runs its retention: the things of a kind kept so many days (`cepheus.Kind(name, fields,
-keep = 30)`, `Cepheus.keep`) and made before are erased, in groups of a thousand (by 0, why `"cepheus: keep
+keep = 30)`) and made before are erased, in groups of a thousand (by 0, why `"cepheus: keep
 KIND"`), and the log says how many. A replica, and a Raft follower, leave it to the primary or the leader, whose groups
 they apply. `cepheus compact DIR` does both at once on a database no server holds; `cepheus erase DIR THING KIND`
 erases a thing there ([commands](#commands)).
@@ -347,8 +347,7 @@ erases a thing there ([commands](#commands)).
 
 `cepheus db add NAME` makes a database while the server serves, `cepheus db drop NAME` removes one, `cepheus db list`
 names them: an admin token in `CEPHEUS_TOKEN`; over the protocol, the Admin requests `db add NAME [memory]`, `db drop
-NAME [force]` and `db list`; `Client.add_database`, `Client.drop_database` and `Client.databases` in OCaml,
-`cepheus.AddDatabase` and `cepheus.DropDatabase` in Cesia. They are PostgreSQL's `CREATE DATABASE` and `DROP DATABASE
+NAME [force]` and `db list`; `cepheus.AddDatabase` and `cepheus.DropDatabase` in Cesia. They are PostgreSQL's `CREATE DATABASE` and `DROP DATABASE
 [WITH (FORCE)]`:
 
 - **Where it is kept.** `cluster.toml` stays the source at a start; what was added or dropped since is in the server's
@@ -497,7 +496,7 @@ On a follow stream the server pushes (request id 0):
 | 13 durable | number: the frames sent under this number and below are durable (the reader's live questions give their changes); a reader that does not know the kind skips it |
 
 - A **question** is data: variables, patterns (thing, property, value, each a variable, a thing or a value) and ranges,
-  as `Cepheus.query` ([API](api.md)); no code crosses the wire, and every property is checked against the database's
+  as a Cesia program's `Find` ([Cepheus from Cesia](cesia.md#find-questions)); no code crosses the wire, and every property is checked against the database's
   schema.
 - **select**: `Give [x...]` gives those variables of each answer, in this order (none: all); `Group ([k...], [a...])`
   gives one row a distinct key: the key's variables, then the aggregates `Count`, `Sum x` (int, money), `Min x`, `Max x`
@@ -572,7 +571,7 @@ On a follow stream the server pushes (request id 0):
   counter's kind and to `into`'s ([rights](#rights-g16)). 5 Delete (version 8): the thing (zigzag), then the kind's
   name (a string of at most 255 bytes): the thing's facts of that kind retracted at the writer, and the links that
   name the kind followed ([deleting a thing](cesia.md#deleting-a-thing)). 6 Erase (version 12): as Delete, and the
-  things it deletes erased ([erasing](api.md#erasing-the-right-to-be-forgotten)); a token's rights are checked as for a
+  things it deletes erased ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)); a token's rights are checked as for a
   Delete.
 - Every read names the group of the view it was answered from, every receipt its group: a program can check what it
   read against what it wrote.
@@ -651,17 +650,17 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 | `unknown_database` | a name or handle the server does not hold | declare it in cluster.toml |
 | `stopping` | the server is stopping | connect again: the library does |
 | `too_many_connections` | a new connection over the Unix socket while the server holds `max_connections` (request id 0; over TCP the connection is closed without a word) | connect later, or raise the limit |
-| `idle` | no whole request for `idle_timeout` seconds, or no Hello within 10 s of the connection (request id 0, then the server closes the connection) | send `Ping` meanwhile, or connect again: the OCaml client does |
+| `idle` | no whole request for `idle_timeout` seconds, or no Hello within 10 s of the connection (request id 0, then the server closes the connection) | send `Ping` meanwhile, or connect again: the Cesia client does |
 | `timeout` | a question (a Find, a Watch's first answer) ran past its time: the server's `question_timeout`, or the shorter one its program gave it; a streamed Find's frames sent before end with it ([limits](limits.md#questions)) | ask a narrower question, or pages; give a longer `timeout` (an admin token past the server's) |
 | `refused` | a write sent again after a later write of its session was applied, whose first error was lost when the server started again (its error, when the same server refused it, is given again instead) | it was not applied: decide again |
 | `missing` | Load of a thing that has no file of the kind; a chunk the vault does not hold | |
 | `erased` | Load, or Put, of an owner whose key was erased | |
 | `invalid` | a malformed request (the connection closes), a question that does not check, a serial below its session's floor, a why that starts with the server's marker, `Follow` on a connection with writes in flight | fix the request |
-| `denied` (Follow) | `Follow` over TCP: local reads are for programs on the server's machine, over its Unix socket | read through the server; the OCaml client does by itself |
-| `busy` (Follow) | `Follow` when the run files could not be opened eight times in a row (merges removing them meanwhile) | follow again: the OCaml client does, within 100 ms |
-| `internal` | the server failed on a request, or in another task of the connection (a write's reply, a push), with what it did not expect: a bug, or memory that ran out. On the request's id, or on id 0; then the connection closes, its writes in flight answered first ([below](#a-request-that-makes-the-server-fail)) | connect again (the OCaml client does); report the server's log line |
+| `denied` (Follow) | `Follow` over TCP: local reads are for programs on the server's machine, over its Unix socket | read through the server; the Cesia client does by itself |
+| `busy` (Follow) | `Follow` when the run files could not be opened eight times in a row (merges removing them meanwhile) | follow again: the Cesia client does, within 100 ms |
+| `internal` | the server failed on a request, or in another task of the connection (a write's reply, a push), with what it did not expect: a bug, or memory that ran out. On the request's id, or on id 0; then the connection closes, its writes in flight answered first ([below](#a-request-that-makes-the-server-fail)) | connect again (the Cesia client does); report the server's log line |
 | `read_only` | `Write`, `Put` or `Erase` on a replica; the message names its primary and the primary's address, and the primary's address for programs follows the message, as `not_leader`'s | write to the primary: a client given several servers goes there by itself ([failover](#failover-what-a-program-sees)) |
-| `denied` (Follow, replica) | `Follow` on a replica: its state is behind its primary's | read through the socket; the OCaml client does by itself |
+| `denied` (Follow, replica) | `Follow` on a replica: its state is behind its primary's | read through the socket; the Cesia client does by itself |
 | `invalid` (promote) | `promote` on a primary, while the primary still sends, or without its handover and without `--force` | stop the primary cleanly, then promote; `--force` once it cannot write any more |
 | `busy` (promote) | a promotion under way, or a visibility page held by another server of this machine | promote again once it ends |
 | `unreachable` (promote) | the connection broke before the answer: the promotion was made once or not at all | `cepheus status` says which |
@@ -716,7 +715,7 @@ acknowledged missing); `server_unit` (the table: in flight, done, floors, the ch
 A program on the server's machine can read a database in its own memory, with no round trip: a **local read**. It
 costs 0.22 µs where a read through the Unix socket costs 10.2 µs, and it sees
 every write confirmed before it started, exactly as a read at the server does (G15). The program's code is the
-same: the OCaml client follows a database it opens over the Unix socket by itself, and reads through the server
+same: the Cesia client follows a database it opens over the Unix socket by itself, and reads through the server
 when it cannot (over TCP, or while its follower is being made again).
 
 ### What the program holds, and what it is sent
@@ -965,7 +964,7 @@ Reads (`Open`, `Get`, `Find`, `Watch`): the state after one of its groups, every
 group its primary did not make durable. A read on a replica is not linearizable: it may miss a write the primary
 confirmed a moment ago (G15 holds on the primary's machine). `Write`, `Put` and `Erase` get `Err read_only`, whose
 message names the primary and its address, and whose body carries the primary's address for programs after the
-message, as `not_leader`'s. `Follow` (local reads) gets `denied`: the OCaml and Cesia clients then read through the
+message, as `not_leader`'s. `Follow` (local reads) gets `denied`: the Cesia client then reads through the
 socket. `Load` gives a file's bytes: the replica holds them before the group that names the file
 ([above](#the-vaults-files-on-a-replica)).
 
@@ -1184,8 +1183,7 @@ member.srv4: voter, peer 10.0.4.11:7401, clients 10.0.4.11:7400, match 48236 of 
 ```
 
 The same from a program, with an admin token: the Admin requests `cluster add HOST:PORT`, `cluster remove NAME`,
-`cluster status` and `cluster init` ([the protocol](#requests-and-replies)); `Client.cluster_add`,
-`Client.cluster_remove`, `Client.cluster_status` and `Client.cluster_init` in OCaml; `cepheus.ClusterAdd`,
+`cluster status` and `cluster init` ([the protocol](#requests-and-replies)); `cepheus.ClusterAdd`,
 `ClusterRemove` and `ClusterStatus` in Cesia ([Cepheus from Cesia](cesia.md#a-clusters-members-clusteradd-clusterremove-clusterstatus)).
 
 **A change is an entry of the log** (kind 6) that holds the whole new list of members, each a name, its peer address,
@@ -1389,8 +1387,8 @@ follows it, and serves the read once it applied that index (**ReadIndex**, thesi
 share one round. It costs one round trip to a majority a read (or a group of reads); a cluster on machines whose
 clocks or pauses cannot be trusted (some virtual machines) should take it.
 
-**Reads at any member.** A program may ask for its reads at the member it is connected to: `Client.connect
-~read:Client.Follower` in OCaml, `read = "follower"` in Cesia's `Connect` or `?read=follower` in the URL
+**Reads at any member.** A program may ask for its reads at the member it is connected to: `read = "follower"` in
+Cesia's `Connect` or `?read=follower` in the URL
 ([Cepheus from Cesia](cesia.md#reads-at-any-member-of-a-raft-cluster)). The library connects to the first address
 that answers, whatever its role, and says so after the handshake (`Reads`, wire protocol 14). Each read there (a
 question, a `Get`, an `Open`, a `Watch`, a file's `Load`) first asks the leader for a read index (`Read_index`, on
@@ -1671,8 +1669,6 @@ export CEPHEUS_URL=cepheus://srv1:7400,srv2:7400/shop CEPHEUS_CA=/etc/cepheus/ca
 cesia run --allow native=cepheus,env,read src/main.ce      # writes on while srv1 is killed and srv2 promoted
 ```
 
-and the OCaml library: `Client.connect ~ca ~also:[ Tcp ("srv2", 7400) ] (Tcp ("srv1", 7400)) token`.
-
 *Tested by* `server_unit` (the place in `Welcome`: none from an older server, with and without the members; read
 back as written), `server_raft` (a program connected to a follower writes through the leader; the leader killed under
 writes), `server_replica`, and `test/cesia.sh` (a Cesia program through a leader killed, then through a primary killed
@@ -1891,9 +1887,8 @@ memory = true
   through the log, and a server that becomes the leader holds it empty, as after a restart. A replica sends its
   programs to its primary for it (`not_leader` with the primary's address, which a client given every server's
   address follows).
-- **Expire.** A thing's time to live, in seconds from its write's commit: `Client.expire c db thing seconds`, or
-  `Client.write ~expire:[ thing, seconds ]` for the things of a write (a new one by its negative number); in Cesia
-  `cepheus.Expire(id, seconds, db)` and `cepheus.Insert(kind, fields, db, expire = seconds)`. A new time replaces the
+- **Expire.** A thing's time to live, in seconds from its write's commit: `cepheus.Expire(id, seconds, db)`, or
+  `cepheus.Insert(kind, fields, db, expire = seconds)` for a new thing. A new time replaces the
   old; a negative number of seconds takes it away (Redis's `PERSIST`). Once past, the thing is deleted as by `Delete`
   of each of its kinds (the links that name the kind followed), in a group whose `why` is `cepheus: expire`. It is gone
   at once from every answer: before a request on the database, the server deletes the things that are due (Redis's

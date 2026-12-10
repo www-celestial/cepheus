@@ -6,7 +6,7 @@ derived), with no second store and no second engine: a **basic graph pattern** (
 schema:name ?n`) is Cepheus questions, answered by the engine's Generic Join over its indexes; an **update** (`INSERT
 DATA`, `DELETE ... WHERE`) is one Cepheus group, all or nothing, with its who and why, in the journal for ever. Every
 form, pattern, function, aggregate and path of SPARQL 1.1 Query and Update, its four results formats, and its protocol
-over HTTP on the server; from Cesia, from OCaml, from the command line.
+over HTTP on the server; from Cesia and from the command line.
 
 ## A tutorial: ask, change, look back, share
 
@@ -142,25 +142,19 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/sparql-upda
 cepheus token add analyst --database 'kb=read:rdf,owl;graphs:default,http://example.org/public' --config cluster.toml
 ```
 
-From OCaml, in a fork (a test's database), an update and a query with a parameter:
+In a fork (a test's database, no server), the same calls: an update, then a query with a parameter.
 
-```ocaml
-open Cepheus
-module S = Cepheus_sparql
-
-let () =
-  let db = fork empty in
-  let up = "PREFIX : <http://example.org/> INSERT DATA { :ada :name \"Ada\" ; :born 1815 . :bob :name \"Bob\" ; :born 1950 }" in
-  (match S.update (Cepheus_rdf.backend db) up with
-   | Ok s -> Printf.printf "%d triples added in one group\n" s.added
-   | Error e -> print_endline (S.Sparql_update.error_message e));
-  let q = "SELECT ?n WHERE { ?p <http://example.org/name> ?n ; <http://example.org/born> ?y FILTER(?y < ?limit) }" in
-  match S.query ~params:[ "limit", S.int 1900 ] (view db) q with
-  | Ok (S.Rows r) -> List.iter (fun row -> match row with [ Some (S.Lit l) ] -> print_endline l.lex | _ -> ()) r.rows
-  | _ -> ()
+```cesia norun
+test = result.Unwrap(cepheus.Fork(cepheus.Empty))
+two = "PREFIX : <http://example.org/> INSERT DATA { :ada :name \"Ada\" ; :born 1815 . :bob :name \"Bob\" ; :born 1950 }"
+io.Print(result.Unwrap(cepheus.SparqlUpdate(two, test)).Added, "triples added in one group")
+old = "SELECT ?n WHERE { ?p <http://example.org/name> ?n ; <http://example.org/born> ?y FILTER(?y < ?limit) }"
+for row in result.Unwrap(cepheus.Sparql(old, test, params = {limit: 1900})).Rows
+  io.Print(row.n)
+end
 ```
 
-```output
+```text
 4 triples added in one group
 Ada
 ```

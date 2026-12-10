@@ -55,8 +55,7 @@ is made 0600 and every folder 0700, whatever the process's umask: they hold the 
    `cepheus/rule` existed lacks the description of that one: its rules work all the same).
 
 Recovery time is the runs' check plus the replay of the groups after the newest one. Every merge writes a run, so
-the replay is at most a merge threshold of changes (and the groups written while the last merge ran); `Cepheus.snapshot`
-merges now, before a planned stop for example.
+the replay is at most a merge threshold of changes (and the groups written while the last merge ran).
 
 ## A database of a server
 
@@ -198,14 +197,14 @@ after it is damage, in every state. A database written through a server's commit
 refused: start its server and stop it first. Exit status 0: whole (the last line names the group); 1: damage, one
 `damaged:` line each; 2: not a database, unreadable, or refused. Run it on the backups (`cepheus backup` runs it on
 each copy) and now and then on the live databases: it is the only check that reads the old segments and every page,
-which an open does not read when runs cover them. `Cepheus.verify DIR`, the OCaml call, stays: it reads every frame of
-a closed database's journal and returns the number of groups or `Damaged`.
+which an open does not read when runs cover them. Inside the engine, `Cepheus.verify` reads every frame of a closed
+database's journal and returns the number of groups or `Damaged`; the tests run it.
 
 ## Memory
 
 A database's runs (its facts merged, sorted and coded, about 5.4 bytes a fact at 10 M facts) are read in pages of 16
 KiB through one cache
-for the process, `Cepheus.set_cache bytes` (1 GiB by default, or an eighth of the memory the process may use when
+for the process (1 GiB by default, or an eighth of the memory the process may use when
 that is less: its control groups' `memory.max`, the machine's memory). A run that fits in the cache is read whole at open,
 every page checked; a larger one is read page by page as questions need it, each page checked against its CRC when it
 arrives. Pages in memory stay under 1.25 times the cache: a full collection runs after each quarter of the cache has

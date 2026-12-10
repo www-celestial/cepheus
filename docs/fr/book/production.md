@@ -299,7 +299,7 @@ restauration à un instant donné de PostgreSQL (point-in-time recovery) arrête
 cible. `--to-group N` restaure jusqu'au groupe N ; `--to-time T`, jusqu'au dernier groupe écrit à T ou avant
 (`2026-11-24T14:05`, ou `14:05:30`, à l'heure locale de la machine, ou en UTC avec un `Z` final ; exactement ces
 chiffres et un jour du calendrier : `2026-02-31` ou `14:05:60` est refusé, jamais déplacé vers une autre heure). Le reçu d'une
-écriture nomme son groupe (`Group` en Cesia, `receipt.group` en OCaml), et la restauration affiche l'heure et le token
+écriture nomme son groupe (`Group` en Cesia), et la restauration affiche l'heure et le token
 du groupe atteint : restaurez d'abord dans un dossier d'essai, et regardez.
 
 ```sh

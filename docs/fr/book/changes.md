@@ -2,17 +2,17 @@
 
 Une application vit plus longtemps que son premier schéma : un champ prend un meilleur nom, un nombre gardé en texte
 devient un nombre, un champ que personne ne lit s'en va, un lien apprend vers quel kind il pointe. Cepheus fait ces
-changements pendant que la base sert, depuis OCaml, depuis Cesia et en ligne de commande, et un programme qui tourne
+changements pendant que la base sert, depuis Cesia et en ligne de commande, et un programme qui tourne
 encore avec l'ancien schéma reçoit une erreur claire plutôt que des données fausses.
 
 Il y a quatre changements :
 
 | Changement | Ce qu'il fait | Combien de temps |
 |---|---|---|
-| `Rename (old, new)` | la propriété prend le nouveau nom ; son id et ses faits restent | un groupe |
-| `Migrate (prop, f)` | la propriété prend un autre type (ou cardinalité, ou drapeau unique), chaque valeur convertie par `f` | un remplissage par groupes, pendant que les écritures continuent, puis un groupe |
-| `Drop name` | la propriété est retirée tout de suite ; ses faits sont retirés ensuite | un groupe, puis un balayage par groupes |
-| `Alter {...}` | unique ou non, le kind que nomme un lien et son `on_delete`, `within`, `search` | un groupe |
+| `cepheus.Rename(from, to)` | la propriété prend le nouveau nom ; son id et ses faits restent | un groupe |
+| `cepheus.Migrate(field, fn)` | la propriété prend un autre type (ou cardinalité, ou drapeau unique), chaque valeur convertie par `fn` | un remplissage par groupes, pendant que les écritures continuent, puis un groupe |
+| `cepheus.Drop(kind, name)` | la propriété est retirée tout de suite ; ses faits sont retirés ensuite | un groupe, puis un balayage par groupes |
+| `cepheus.Alter(field)` | unique ou non, le kind que nomme un lien et son `onDelete`, `within`, `search` | un groupe |
 
 Chaque changement est **idempotent** : il fait ce que demande l'état qu'il trouve, et rien une fois fait. Un programme
 donne donc ses changements à chaque démarrage, avant de déclarer ses kinds, et le premier programme qui démarre les
@@ -28,97 +28,57 @@ la copie par lots de [gh-ost](https://github.com/github/gh-ost) pendant que les 
 renommé garde ses faits ; et les noms réservés de Protocol Buffers, où un nom une fois utilisé n'est jamais donné à un
 autre champ. Le code est celui de Cepheus.
 
-## Depuis OCaml
-
-Une base `shop` dont `client/name` devient `client/full_name`, dont `client/age`, un texte, devient un entier, dont
-`client/fax` part, et dont `client/home` devient un lien vers les villes :
-
-```ocaml
-open Cepheus
-
-let () =
-  let db = Result.get_ok (open_ "shop") in
-  let[@warning "-8"] (Ok [ name; age; fax; home; town ]) =
-    declare db
-      [ prop "client/name" Ttext; prop "client/age" Ttext; prop "client/fax" Ttext; prop "client/home" Tlink; prop "town/name" Ttext ]
-  in
-  let r =
-    Result.get_ok
-      (write db
-         [ Add (-1, town, Text "Lyon");
-           Add (-2, name, Text "Ada"); Add (-2, age, Text "36"); Add (-2, fax, Text "04 78 00 00 00"); Add (-2, home, Link (-1));
-           Add (-3, name, Text "Bo"); Add (-3, age, Text "unknown") ])
-  in
-  let ada = thing r (-2) and bo = thing r (-3) in
-  (* the changes of this version of the program: given at every start *)
-  let to_int = function Text s -> Option.map (fun n -> Int n) (int_of_string_opt s) | _ -> None in
-  let changes =
-    [ Rename ("client/name", "client/full_name");
-      Migrate (prop "client/age" Tint, to_int);
-      Drop "client/fax";
-      Alter { name = "client/home"; unique = false; link = Some ("town", Clear); within = None; search = None } ]
-  in
-  Result.get_ok (migrate db changes);
-  Result.get_ok (migrate db changes) (* the next start: all done, nothing to do *);
-  let v = view db in
-  let age' = Option.get (property v "client/age") in
-  Printf.printf "renamed in place: %b\n" (property v "client/full_name" = Some name);
-  Printf.printf "Ada's age: %s, Bo's: %s\n"
-    (String.concat ", " (List.map Value.to_string (values v ada age')))
-    (match values v bo age' with [] -> "none" | l -> String.concat ", " (List.map Value.to_string l));
-  Printf.printf "the fax: %s\n" (match property v "client/fax" with None -> "gone" | Some _ -> "still there");
-  (* a program with the old schema *)
-  (match declare db [ prop "client/name" Ttext ] with Error e -> print_endline (message e) | Ok _ -> ());
-  (match declare db [ prop "client/age" Ttext ] with Error e -> print_endline (message e) | Ok _ -> ());
-  (match write db [ Add (ada, age, Text "37") ] with Error e -> print_endline (message e) | Ok _ -> ());
-  close db
-```
-
-```output
-renamed in place: true
-Ada's age: 36, Bo's: none
-the fax: gone
-invalid: client/name was renamed client/full_name (a change of the schema): this program's schema is older than the database's: start it with the new one
-invalid: client/age is an int since a change of the schema (it was a text): this program's schema is older than the database's: start it with the new one
-invalid: client/age is an int since a change of the schema (it was a text): this program's schema is older than the database's: start it with the new one
-```
-
-```ocaml signature
-type change =
-  | Rename of string * string
-  | Migrate of prop * (value -> value option)
-  | Drop of string
-  | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
-
-val migrate : db -> change list -> (unit, error) result   (* each change to its end, in order, then the sweep *)
-val sweep : db -> (int, error) result                     (* the retired properties' facts retracted: their number *)
-```
-
-Un programme connecté à un serveur fait les mêmes changements avec `Client.migrate c "shop" changes` (les changements
-en `Migrate.change`, chacun avec sa fonction) : il lit par des questions et écrit comme tout programme ; le serveur
-balaie de lui-même.
-
 ## Depuis Cesia
 
 Les changements vont dans `migrations` de `Connect` (ou `Fork`) : ils sont faits avant que les kinds soient déclarés,
-pour qu'un champ renommé ne soit pas déclaré de nouveau, vide.
+pour qu'un champ renommé ne soit pas déclaré de nouveau, vide. Ici une première version d'un programme écrit deux
+clients ; la version suivante, à son démarrage, renomme un champ, change un texte en entier, abandonne un champ et fait
+nommer son kind à un lien :
 
 ```cesia norun
 use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
+use std/sys
 use std/text
 
 Town = cepheus.Kind("town", {Name: cepheus.Text()})
-Client = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town", onDelete = "clear")})
+(* the first version of the program *)
+Old = cepheus.Kind("client", {Name: cepheus.Text(), Age: cepheus.Text(), Fax: cepheus.Text(), Home: cepheus.Link()})
+first = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Town, Old], token = sys.Env("CEPHEUS_TOKEN")))
+lyon = result.Unwrap(cepheus.Insert(Town, {Name: "Lyon"}, first))
+ada = result.Unwrap(cepheus.Insert(Old, {Name: "Ada", Age: "36", Fax: "04 78 00 00 00", Home: lyon}, first))
+bo = result.Unwrap(cepheus.Insert(Old, {Name: "Bo", Age: "unknown"}, first))
+cepheus.Close(first)
 
+(* the next version: its kinds, and the changes that lead to them, given at every start *)
+Client = cepheus.Kind("client", {FullName: cepheus.Text(), Age: cepheus.Int(), Home: cepheus.Link(to = "town", onDelete = "clear")})
 Changes = [
   cepheus.Rename("Name", Client.FullName),          (* the field was Name *)
   cepheus.Migrate(Client.Age, (x) -> text.Number(x)), (* a Text, now an Int; missing: no value *)
   cepheus.Drop(Client, "Fax"),
   cepheus.Alter(Client.Home),                       (* a link to towns now *)
 ]
-
-db = cepheus.Connect("cepheus://localhost:7400/shop", [Town, Client], token = "...", migrations = Changes)?
+db = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Town, Client], token = sys.Env("CEPHEUS_TOKEN"), migrations = Changes))
+io.Print(cepheus.Get(Client, ada, db))
+io.Print(cepheus.Get(Client, bo, db))
+(* the next start: every change done, nothing to do *)
+io.Print(result.IsOk(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Town, Client], token = sys.Env("CEPHEUS_TOKEN"), migrations = Changes)))
+(* a program still at the first version *)
+io.Print(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Town, Old], token = sys.Env("CEPHEUS_TOKEN")))
 ```
+
+```text
+Ok({FullName: "Ada", Age: 36, Home: 65536})
+Ok({FullName: "Bo", Age: missing, Home: missing})
+true
+Err({Kind: "cepheus", Code: "invalid", Message: "client/Name was renamed client/FullName (a change of the schema): this program's schema is older than the database's: start it with the new one"})
+```
+
+`Name` est devenu `FullName` sur place : la chose d'Ada et ses autres faits n'ont pas bougé. Son âge est maintenant un
+entier ; le `"unknown"` de Bo, que `text.Number` ne lit pas, est devenu aucune valeur. Le fax n'est plus dans le kind,
+et ses faits sont retirés par le balayage. Un programme qui déclare encore `Name` est refusé à `Connect`, qui lui dit
+ce qu'est devenu le nom.
 
 `Rename(from, to)` : `to` est le champ tel que le kind le déclare maintenant, `from` son ancien nom dans le kind (ou
 le nom entier d'une propriété, `"person/Name"`). `Migrate(field, fn)` : le champ devient ce que le kind déclare (type,
@@ -172,7 +132,7 @@ second programme qui démarre le même changement attend tant que le bail tient,
 bail échu : le premier a été tué. Un remplissage tué (kill -9, une coupure de courant) reprend à son curseur au
 démarrage suivant, ses groupes étant entiers ou absents comme ceux de tout groupe (`test/migrate.ml` tue un processus
 qui remplit et vérifie que le démarrage suivant reprend et convertit chaque valeur). Un remplissage dont la fonction a
-échoué reste où il s'est arrêté : le `migrate` suivant, avec une fonction réparée, reprend de là. Il n'y a pas
+échoué reste où il s'est arrêté : le démarrage suivant, avec une fonction réparée, reprend de là. Il n'y a pas
 d'abandon : un changement de type se termine, par le même programme ou le suivant.
 
 Seul le drapeau unique change, et rien d'autre : pas de remplissage, un groupe, que l'écrivain refuse si deux choses
@@ -182,26 +142,26 @@ partagent une valeur. Un passage de plusieurs valeurs à une seule est refusé q
 
 L'ancien nom d'une propriété renommée, d'une propriété abandonnée, ou d'une dont le type a changé, reste réservé : il
 est gardé en `cepheus/was` de la propriété, et aucune propriété ne le prend jamais, pour qu'aucun programme ne puisse
-lire une autre propriété sous un nom qu'il connaissait. Un programme qui démarre avec l'ancien schéma reçoit `Invalid`
-à sa déclaration, qui dit ce qu'est devenu le nom : `client/name was renamed client/full_name`, `client/fax was
-dropped`, `client/age is an int since a change of the schema (it was a text)`. Un programme qui tournait déjà et tient
+lire une autre propriété sous un nom qu'il connaissait. Un programme qui démarre avec l'ancien schéma reçoit un `Err`
+de Code `"invalid"` à `Connect`, qui dit ce qu'est devenu le nom : `client/Name was renamed client/FullName`,
+`client/Fax was dropped`, `client/Age is an int since a change of the schema (it was a text)`. Un programme qui tournait déjà et tient
 encore l'id de l'ancienne propriété :
 
 - lit et écrit une propriété **renommée** comme avant (son id n'a pas changé) ;
 - est refusé à l'écriture d'une propriété **retirée** (abandonnée, ou l'ancienne d'un changement de type), avec le même
   message ;
 - est refusé à une question qui la nomme ;
-- voit `get` la laisser de côté.
+- voit `Get` la laisser de côté.
 
 Un programme ne lit donc jamais de données à moitié converties, et n'écrit jamais une valeur qu'un changement perdrait.
 
 ## Abandonner : retiré, gardé dans l'historique
 
 Une propriété abandonnée est cachée tout de suite ; ses faits sont ensuite retirés par le balayage (un serveur balaie
-toutes les dix secondes, un programme qui ouvre la base à la fin de `migrate`). Ils restent dans l'historique, comme
+toutes les dix secondes, `cepheus migrate` à sa fin). Ils restent dans l'historique, comme
 ceux de tout retrait : une vue d'un groupe d'avant l'abandon les lit encore, et une sauvegarde les tient encore. Pour
-sortir aussi des faits de l'historique, effacez-les d'abord ([effacer](api.md#effacer--le-droit-à-loubli)). Un fait
-qu'un lien en `on_delete = Refuse` garde (la propriété abandonnée était le dernier fait de la chose dans son kind)
+sortir aussi des faits de l'historique, effacez-les d'abord ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)).
+Un fait qu'un lien en `onDelete = "refuse"` garde (la propriété abandonnée était le dernier fait de la chose dans son kind)
 reste, et le balayage le laisse.
 
 ## Limites

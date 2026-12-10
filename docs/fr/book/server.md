@@ -131,8 +131,8 @@ name = "stock"
   un record TLS (un bloc chiffré du flux TLS), si bien que l'autre bout qui envoie un octet à la fois, chacun dans le
   timeout du socket, est fermé (l'attaque Slowloris, R. Hansen 2009 : tenir les connexions d'un serveur en envoyant
   très lentement). La bibliothèque d'un
-  programme garde sa connexion en vie avec `Ping`, ou se reconnecte : le client OCaml renvoie une lecture (Open, Get,
-  Find, Ping, status) sur une nouvelle connexion après une connexion rompue, dans son budget de retries (le nombre de
+  programme garde sa connexion en vie avec `Ping`, ou se reconnecte : le client (le moteur du package Cesia) renvoie
+  une lecture (Open, Get, Find, Ping, status) sur une nouvelle connexion après une connexion rompue, dans son budget de retries (le nombre de
   nouvelles tentatives permis), comme il le fait pour les écritures (G14). Le `idle_session_timeout` de PostgreSQL est
   désactivé par défaut et son `authentication_timeout` est d'une minute ; le `timeout` de Redis est désactivé par
   défaut.
@@ -140,7 +140,7 @@ name = "stock"
   qu'elle a tourné ce nombre de secondes, son message nommant le temps ; le travail s'arrête là (il est regardé tous
   les 1 024 candidats de chacun de ses domains, une lecture de l'horloge monotone, celle qu'un changement de l'heure ne
   fait pas bouger, ce qui coûte moins de 1 % à une question, mesuré). Un programme peut donner à une question un temps
-  plus court (`timeout` en Cesia, `?timeout` en OCaml : protocole 6) ; un plus long ne compte que d'un token admin,
+  plus court (`timeout` en Cesia : protocole 6) ; un plus long ne compte que d'un token admin,
   pour qu'un token qui peut lire ne prenne pas plus des cœurs du serveur que le serveur n'en donne à chaque programme.
   Une question dont le programme a fermé sa connexion s'arrête aussi, ses domains rendus (la connexion est regardée
   avec le `POLLRDHUP` de `poll` au plus toutes les 10 ms de la question : le `client_connection_check_interval` de
@@ -358,20 +358,20 @@ MemoryMax=8G
 
 ### Effacement et rétention
 
-Un `Erase` (le `cepheus.Erase(thing, db, kind = K)` de Cesia, le `Erase (thing, kind)` d'OCaml) est une écriture comme
+Un `Erase` (le `cepheus.Erase(thing, db, kind = K)` de Cesia) est une écriture comme
 une autre : il prend le droit que prend un `Delete`, va au primary (ou au leader Raft), et est appliqué par chaque
 serveur qui applique le groupe. Chacun d'eux alors :
 
 - détruit la clé du vault de chaque chose effacée qui possède des fichiers (`DIR/vault` ; G24), tout de suite ;
 - note l'effacement (`DIR/erasures`), et le compacte après le premier merge qui suit, ou une fois qu'il a attendu
   `erase_within` secondes, ou à son démarrage suivant : les faits effacés quittent son journal et ses runs
-  ([effacer](api.md#effacer--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et
+  ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et
   son log Raft commence un nouveau segment, les plus anciens étant coupés dès que chaque membre tient ce qui suit ;
 - après le compactage, le round suivant de son commit buffer va à l'autre fichier, et le fichier qu'il quitte, qui
   peut tenir les frames du groupe d'effacement et celles d'avant, est supprimé une fois ses journaux forcés.
 
 Toutes les heures, chaque base applique sa rétention : les choses d'un kind gardé tant de jours (`cepheus.Kind(name,
-fields, keep = 30)`, `Cepheus.keep`) et faites avant sont effacées, par groupes de mille (by 0, why `"cepheus: keep
+fields, keep = 30)`) et faites avant sont effacées, par groupes de mille (by 0, why `"cepheus: keep
 KIND"`), et le log dit combien. Un replica, et un follower Raft, le laissent au primary ou au leader, dont ils
 appliquent les groupes. `cepheus compact DIR` fait les deux d'un coup sur une base qu'aucun serveur ne tient ;
 `cepheus erase DIR THING KIND` y efface une chose ([les commandes](#les-commandes)).
@@ -380,8 +380,7 @@ appliquent les groupes. `cepheus compact DIR` fait les deux d'un coup sur une ba
 
 `cepheus db add NOM` crée une base pendant que le serveur sert, `cepheus db drop NOM` en supprime une, `cepheus db
 list` les nomme : un token admin dans `CEPHEUS_TOKEN` ; par le protocole, les requêtes Admin `db add NOM [memory]`,
-`db drop NOM [force]` et `db list` ; `Client.add_database`, `Client.drop_database` et `Client.databases` en OCaml,
-`cepheus.AddDatabase` et `cepheus.DropDatabase` en Cesia. Ce sont `CREATE DATABASE` et `DROP DATABASE [WITH (FORCE)]`
+`db drop NOM [force]` et `db list` ; `cepheus.AddDatabase` et `cepheus.DropDatabase` en Cesia. Ce sont `CREATE DATABASE` et `DROP DATABASE [WITH (FORCE)]`
 de PostgreSQL :
 
 - **Où c'est gardé.** `cluster.toml` reste la source au démarrage ; ce qui a été ajouté ou supprimé depuis est dans
@@ -542,7 +541,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
 | 13 durable | le numéro : les frames envoyées sous ce numéro et en dessous sont durables (les questions vivantes du lecteur donnent leurs changements) ; un lecteur qui ne connaît pas ce kind le saute |
 
 - Une **question** est une donnée : des variables, des patterns (chose, propriété, valeur, chacune une variable, une
-  chose ou une valeur) et des intervalles (ranges), comme `Cepheus.query` ([API](api.md)) ; aucun code ne traverse le
+  chose ou une valeur) et des intervalles (ranges), comme le `Find` d'un programme Cesia ([Cepheus depuis Cesia](cesia.md#find--les-questions)) ; aucun code ne traverse le
   réseau, et chaque propriété est vérifiée contre le schéma de la base.
 - **select** : `Give [x...]` donne ces variables de chaque réponse, dans cet ordre (aucune : toutes) ;
   `Group ([k...], [a...])` donne une ligne par clé distincte : les variables de la clé, puis les agrégats `Count`,
@@ -625,7 +624,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   `Incr` quand il peut ajouter au kind du compteur et à celui d'`into` ([les droits](#les-droits-g16)). 5 Delete
   (version 8) : la chose (zigzag), puis le nom du kind (une string d'au plus 255 octets) : les faits de la chose de ce
   kind retirés au writer, et les liens qui nomment le kind suivis ([supprimer une chose](cesia.md#supprimer-une-chose)).
-  6 Erase (version 12) : comme Delete, et les choses qu'il supprime effacées ([effacer](api.md#effacer--le-droit-à-loubli)) ;
+  6 Erase (version 12) : comme Delete, et les choses qu'il supprime effacées ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)) ;
   les droits d'un token sont vérifiés comme pour un Delete.
 - Chaque lecture nomme le groupe de la vue qui lui a répondu, chaque reçu (Receipt, la réponse à une écriture) son
   groupe : un programme peut vérifier ce qu'il a lu contre ce qu'il a écrit.
@@ -716,17 +715,17 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
 | `too_many_connections` | une nouvelle connexion sur le Unix socket alors que le serveur tient `max_connections` connexions (id de requête 0 ; sur TCP la connexion est fermée sans un mot) | se connecter plus tard, ou relever la limite |
-| `idle` | aucune requête entière pendant `idle_timeout` secondes, ou aucun Hello dans les 10 s qui suivent la connexion (id de requête 0, puis le serveur ferme la connexion) | envoyer `Ping` entre-temps, ou se reconnecter : le client OCaml le fait |
+| `idle` | aucune requête entière pendant `idle_timeout` secondes, ou aucun Hello dans les 10 s qui suivent la connexion (id de requête 0, puis le serveur ferme la connexion) | envoyer `Ping` entre-temps, ou se reconnecter : le client Cesia le fait |
 | `timeout` | une question (un Find, la première réponse d'un Watch) a dépassé son temps : le `question_timeout` du serveur, ou le temps plus court que son programme lui a donné ; les frames déjà envoyées d'un Find en flux finissent par elle ([limites](limits.md#les-questions)) | poser une question plus étroite, ou demander des pages ; donner un `timeout` plus long (un token admin au-delà de celui du serveur) |
 | `refused` | une écriture renvoyée après qu'une écriture plus tardive de sa session a été appliquée, et dont la première erreur s'est perdue quand le serveur a redémarré (si c'est le même serveur qui l'a refusée, son erreur est redonnée à la place) | elle n'a pas été appliquée : décider à nouveau |
 | `missing` | Load d'une chose qui n'a pas de fichier de ce kind ; un chunk (un morceau d'un fichier) que le vault ne tient pas | |
 | `erased` | Load, ou Put, d'un propriétaire dont la clé a été effacée | |
 | `invalid` | une requête mal formée (la connexion se ferme), une question qui ne passe pas la vérification, un numéro de série sous le floor de sa session, un why qui commence par le marqueur du serveur, `Follow` sur une connexion qui a des écritures en cours | corriger la requête |
-| `denied` (Follow) | `Follow` sur TCP : les lectures locales sont pour les programmes de la machine du serveur, par son Unix socket | lire à travers le serveur ; le client OCaml le fait de lui-même |
-| `busy` (Follow) | `Follow` quand les fichiers de runs n'ont pas pu être ouverts huit fois de suite (des merges les supprimant entre-temps) | suivre à nouveau : le client OCaml le fait, en moins de 100 ms |
-| `internal` | le serveur a échoué sur une requête, ou dans une autre tâche de la connexion (la réponse d'une écriture, un push), sur ce qu'il n'attendait pas : un bug, ou de la mémoire qui a manqué. Sur l'id de la requête, ou sur l'id 0 ; puis la connexion se ferme, ses écritures en cours recevant d'abord leur réponse ([plus bas](#une-requête-qui-fait-échouer-le-serveur)) | se reconnecter (le client OCaml le fait) ; signaler la ligne du log du serveur |
+| `denied` (Follow) | `Follow` sur TCP : les lectures locales sont pour les programmes de la machine du serveur, par son Unix socket | lire à travers le serveur ; le client Cesia le fait de lui-même |
+| `busy` (Follow) | `Follow` quand les fichiers de runs n'ont pas pu être ouverts huit fois de suite (des merges les supprimant entre-temps) | suivre à nouveau : le client Cesia le fait, en moins de 100 ms |
+| `internal` | le serveur a échoué sur une requête, ou dans une autre tâche de la connexion (la réponse d'une écriture, un push), sur ce qu'il n'attendait pas : un bug, ou de la mémoire qui a manqué. Sur l'id de la requête, ou sur l'id 0 ; puis la connexion se ferme, ses écritures en cours recevant d'abord leur réponse ([plus bas](#une-requête-qui-fait-échouer-le-serveur)) | se reconnecter (le client Cesia le fait) ; signaler la ligne du log du serveur |
 | `read_only` | `Write`, `Put` ou `Erase` sur une replica ; le message nomme son primary (le serveur qui prend les écritures) et l'adresse du primary, et l'adresse du primary pour les programmes suit le message, comme pour `not_leader` | écrire au primary : un client à qui l'on donne plusieurs serveurs y va de lui-même ([failover](#le-failover--ce-que-voit-un-programme)) |
-| `denied` (Follow, replica) | `Follow` sur une replica : son état est en retard sur celui de son primary | lire par le socket ; le client OCaml le fait de lui-même |
+| `denied` (Follow, replica) | `Follow` sur une replica : son état est en retard sur celui de son primary | lire par le socket ; le client Cesia le fait de lui-même |
 | `invalid` (promote) | `promote` (qui fait d'une replica un primary : la promotion) sur un primary, pendant que le primary envoie encore, ou sans son handover (la passation que fait l'arrêt propre du primary) et sans `--force` | arrêter proprement le primary, puis promouvoir ; `--force` une fois qu'il ne peut plus écrire |
 | `busy` (promote) | une promotion en cours, ou une page de visibilité tenue par un autre serveur de cette machine | promouvoir à nouveau une fois qu'elle s'est terminée |
 | `unreachable` (promote) | la connexion a rompu avant la réponse : la promotion a été faite une fois ou pas du tout | `cepheus status` dit laquelle des deux |
@@ -791,7 +790,7 @@ faite, les floors, le checkpoint et son CRC).
 Un programme sur la machine du serveur peut lire une base dans sa propre mémoire, sans round trip (l'aller-retour
 d'une requête et de sa réponse) : c'est une **lecture locale**. Elle coûte 0,22 µs là où une lecture par le Unix
 socket coûte 10,2 µs, et elle voit chaque écriture confirmée avant qu'elle ne
-commence, exactement comme une lecture au serveur (G15). Le code du programme est le même : le client OCaml suit de
+commence, exactement comme une lecture au serveur (G15). Le code du programme est le même : le client Cesia suit de
 lui-même une base qu'il ouvre par le Unix socket, et lit à travers le serveur quand il ne le peut pas (sur TCP, ou
 pendant que son follower est refait).
 
@@ -1077,8 +1076,8 @@ un groupe que son primary n'a pas rendu durable. Une lecture sur une replica n'e
 forcément chaque écriture confirmée avant son début) : elle peut manquer une écriture que le primary a confirmée un
 instant plus tôt (G15 tient sur la machine du primary). `Write`, `Put` et `Erase` reçoivent `Err read_only`, dont le
 message nomme le primary et son adresse, et dont le corps porte, après le message, l'adresse du primary pour les
-programmes, comme celui de `not_leader`. `Follow` (les lectures locales) reçoit `denied` : les clients OCaml et Cesia
-lisent alors par le socket. `Load` donne les octets d'un fichier : la replica les tient avant le groupe qui nomme le
+programmes, comme celui de `not_leader`. `Follow` (les lectures locales) reçoit `denied` : le client Cesia
+lit alors par le socket. `Load` donne les octets d'un fichier : la replica les tient avant le groupe qui nomme le
 fichier ([plus haut](#les-fichiers-du-vault-sur-une-replica)).
 
 `cepheus status` dit `role: replica of srv1` et, pour chaque base, `replica_of`, `replica.connected`,
@@ -1316,8 +1315,7 @@ member.srv4: voter, peer 10.0.4.11:7401, clients 10.0.4.11:7400, match 48236 of 
 ```
 
 La même chose depuis un programme, avec un token admin : les requêtes Admin `cluster add HOST:PORT`, `cluster remove
-NOM`, `cluster status` et `cluster init` ([le protocole](#requêtes-et-réponses)) ; `Client.cluster_add`,
-`Client.cluster_remove`, `Client.cluster_status` et `Client.cluster_init` en OCaml ; `cepheus.ClusterAdd`,
+NOM`, `cluster status` et `cluster init` ([le protocole](#requêtes-et-réponses)) ; `cepheus.ClusterAdd`,
 `ClusterRemove` et `ClusterStatus` en Cesia ([Cepheus depuis Cesia](cesia.md#les-membres-dun-cluster--clusteradd-clusterremove-clusterstatus)).
 
 **Un changement est une entrée du log** (de sorte 6) qui tient toute la nouvelle liste des membres, chacun avec un
@@ -1544,7 +1542,7 @@ cluster sur des machines dont les horloges ou les pauses ne sont pas fiables (ce
 le prendre.
 
 **Des lectures sur n'importe quel membre.** Un programme peut demander ses lectures au membre auquel il est connecté :
-`Client.connect ~read:Client.Follower` en OCaml, `read = "follower"` dans le `Connect` de Cesia ou `?read=follower`
+`read = "follower"` dans le `Connect` de Cesia ou `?read=follower`
 dans l'URL ([Cepheus depuis Cesia](cesia.md#des-lectures-sur-nimporte-quel-membre-dun-cluster-raft)). La bibliothèque
 se connecte à la première adresse qui répond, quel que soit son rôle, et le dit après la poignée de main (`Reads`,
 protocole wire 14). Chaque lecture là-bas (une question, un `Get`, un `Open`, un `Watch`, le `Load` d'un fichier)
@@ -1868,8 +1866,6 @@ export CEPHEUS_URL=cepheus://srv1:7400,srv2:7400/shop CEPHEUS_CA=/etc/cepheus/ca
 cesia run --allow native=cepheus,env,read src/main.ce      # writes on while srv1 is killed and srv2 promoted
 ```
 
-et la bibliothèque OCaml : `Client.connect ~ca ~also:[ Tcp ("srv2", 7400) ] (Tcp ("srv1", 7400)) token`.
-
 *Testé par* `server_unit` (la place dans le `Welcome` : aucune d'un serveur plus ancien, avec et sans les membres ;
 relue telle qu'écrite), `server_raft` (un programme connecté à un follower écrit par le leader ; le leader tué pendant
 des écritures), `server_replica`, et `test/cesia.sh` (un programme Cesia à travers un leader tué, puis à travers un
@@ -2116,9 +2112,8 @@ memory = true
   ses écritures ne passent pas par le log, et un serveur qui devient leader la tient vide, comme après un redémarrage.
   Une replica envoie ses programmes à son primary pour elle (`not_leader` avec l'adresse du primary, que suit un
   client à qui on a donné l'adresse de chaque serveur).
-- **Expire.** La durée de vie d'une chose, en secondes depuis le commit de son écriture : `Client.expire c db thing
-  seconds`, ou `Client.write ~expire:[ thing, seconds ]` pour les choses d'une écriture (une nouvelle par son numéro
-  négatif) ; en Cesia `cepheus.Expire(id, seconds, db)` et `cepheus.Insert(kind, fields, db, expire = seconds)`. Une
+- **Expire.** La durée de vie d'une chose, en secondes depuis le commit de son écriture : `cepheus.Expire(id,
+  seconds, db)`, ou `cepheus.Insert(kind, fields, db, expire = seconds)` pour une nouvelle chose. Une
   nouvelle durée remplace l'ancienne ; un nombre négatif de secondes l'enlève (le `PERSIST` de Redis). Une fois
   passée, la chose est supprimée comme par `Delete` de chacun de ses kinds (les liens qui nomment le kind suivis), dans
   un groupe dont le `why` est `cepheus: expire`. Elle disparaît tout de suite de chaque réponse : avant une requête sur

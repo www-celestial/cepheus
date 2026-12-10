@@ -75,7 +75,6 @@ le code, et [Ceti](https://www-celestial.github.io/ceti/) teste les apps web dan
 - [Les règles](docs/fr/book/rules.md), [le vault de fichiers](docs/fr/book/vault.md), [RDF](docs/fr/book/rdf.md) et
   [SPARQL](docs/fr/book/sparql.md).
 - [Les garanties](docs/fr/book/guarantees.md) : ce qu'elle promet, exactement, et sous quelles pannes.
-- Un programme OCaml peut aussi se servir de Cepheus comme d'une bibliothèque : [l'API](docs/fr/book/api.md).
 
 ## Licence
 

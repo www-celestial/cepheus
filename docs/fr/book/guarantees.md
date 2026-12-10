@@ -948,7 +948,7 @@ récent, ajoutées après (1), ne sont pas celles de groupes jusqu'à celui de l
 effacements est mis à jour en dernier : un crash avant le laisse, et l'ouverture suivante refait (1) à (4) ; (3)
 n'écrit aucun segment où il ne reste rien à laisser. Non couvert : une copie faite avant (une sauvegarde), les blocs
 libres du système de fichiers, le `why` du groupe, les faits des autres kinds, les faits que d'autres choses ont
-dérivés ([effacer](api.md#effacer--le-droit-à-loubli)).
+dérivés ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)).
 
 *Testé par* `test/erase.ml` (une personne, sa commande par cascade, un ancien et un nouveau mail, le fait d'une règle
 dérivé d'eux : après le compactage aucun fichier ne tient aucun de leurs textes, les faits des autres sont entiers, la

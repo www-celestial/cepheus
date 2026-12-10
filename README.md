@@ -73,7 +73,6 @@ change live. [Cemacs](https://www-celestial.github.io/cemacs/) edits the code, a
 - [Rules](docs/book/rules.md), [the file vault](docs/book/vault.md), [RDF](docs/book/rdf.md) and
   [SPARQL](docs/book/sparql.md).
 - [Guarantees](docs/book/guarantees.md): what it promises, exactly, and under which faults.
-- An OCaml program can use Cepheus as a library too: [the API](docs/book/api.md).
 
 ## Licence
 
