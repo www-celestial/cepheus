@@ -79,6 +79,7 @@ let hosts = ref []
 let wait = ref 3600.
 let force = ref false
 let memory = ref false
+let details = ref false
 let format = ref "text"
 
 (* --config FILE, --database X (repeated), --admin, --dir DIR, --host H (repeated); the rest positional *)
@@ -92,6 +93,7 @@ let parse args =
     | "--admin" :: r -> admin := true; go r
     | "--force" :: r -> force := true; go r
     | "--memory" :: r -> memory := true; go r
+    | "--details" :: r -> details := true; go r
     | "--format" :: f :: r -> format := f; go r
     | "--dir" :: d :: r -> dir := Some d; go r
     | x :: _ when String.length x > 1 && x.[0] = '-' -> die "unknown option %s" x
@@ -181,7 +183,7 @@ let db cfg what =
       match what with
       | [ "add"; name ] -> Client.add_database ~memory:!memory c name
       | [ "drop"; name ] -> Client.drop_database ~force:!force c name
-      | [ "list" ] -> Client.databases c
+      | [ "list" ] -> if !details then Client.database_details c else Client.databases c
       | _ -> usage ()
     in
     match r with

@@ -93,6 +93,17 @@ refusée tant qu'un programme a la base ouverte (`busy`) ; `--force` en coupe ce
 serveurs d'un cluster Raft prennent le changement de leur primary ou de leur log ([bases ajoutées et
 supprimées](server.md#des-bases-ajoutées-et-supprimées-pendant-que-le-serveur-tourne)).
 
+Des milliers de tenants, la plupart oisifs : `[storage] idle_close = 600` ferme chaque base que personne n'a tenue
+depuis dix minutes et la rouvre à sa connexion suivante, pour que seuls les tenants au travail prennent de la mémoire,
+des descripteurs et des threads ([des bases fermées quand personne ne s'en sert](server.md#des-bases-fermées-quand-personne-ne-sen-sert)).
+Un token du motif `t-*` atteint toute base dont le nom commence par `t-`, le motif le plus long l'emportant, un nom
+exact avant tout motif ([tokens.toml](server.md#tokenstoml)) :
+
+```sh
+cepheus token add app --database 't-*=write' --config /etc/cepheus/cluster.toml
+cepheus db list --details --config /etc/cepheus/cluster.toml    # état, dernier usage, taille, dernière sauvegarde de chacune
+```
+
 Un programme de cette machine n'atteint le socket que si son utilisateur est dans le groupe `cepheus` (`sudo usermod -aG cepheus
 USER`) ; son token reste nécessaire ([qui peut atteindre le socket](server.md#qui-peut-atteindre-le-socket)). Les programmes
 d'autres machines se connectent par TCP avec TLS, avec le `ca.pem` du cluster.

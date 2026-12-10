@@ -71,6 +71,11 @@ type t = {
   timed_out : int Atomic.t;  (* questions ended by their time *)
   cancelled : int Atomic.t;  (* questions ended because their connection closed *)
   timings : Timings.t;  (* the times of the questions and writes, by database, and the log of the slow ones *)
+  closed_dbs : (int, string) Hashtbl.t;
+      (* the databases closed because nobody held them ([storage] idle_close), by index, with their names (under cm):
+         their slot of the registry is empty, and the next Open of the name or request on the index opens them again *)
+  used : (int, int) Hashtbl.t;  (* the last use of each database, by index (ms): an Open, or the end of a connection that had it open (under cm) *)
+  mutable wake_db : string -> (db, string * string) result;  (* a closed database opened again (Net), once however many ask *)
 }
 
 and conn = {
@@ -129,7 +134,8 @@ let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight 
   { server_id; cluster_id; reg = Atomic.make { arr = Array.map Option.some dbs; by_name }; tokens = Atomic.make tokens; stopping = Atomic.make false; now; new_session;
     max_inflight; more; read_only; lead; reads = (match reads with Some f -> f | None -> fun ~follower:_ -> lead ()); raft; files_commit; files_erase; members; primary; peers; ops; memory_gate; sweep; started = now (); served = Atomic.make 0; conns = Hashtbl.create 64; cm = Mutex.create (); next_conn = 1;
     watches = Atomic.make 0; kept = Atomic.make 0; question_timeout; timed_out = Atomic.make 0; cancelled = Atomic.make 0;
-    timings = Timings.create ~slow_ms (Array.map (fun d -> d.name) dbs) }
+    timings = Timings.create ~slow_ms (Array.map (fun d -> d.name) dbs); closed_dbs = Hashtbl.create 8; used = Hashtbl.create 64;
+    wake_db = (fun name -> Error ("unknown_database", Printf.sprintf "no database %S on this server" name)) }
 
 let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~flush ~submit =
   Mutex.protect srv.cm (fun () ->
@@ -171,6 +177,48 @@ let remove srv (d : db) =
 let users srv ?(but = -1) i =
   Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun _ c n -> if c.cid <> but && List.mem i c.opened then n + 1 else n) srv.conns 0)
 
+(* ---- databases closed when nobody holds them ([storage] idle_close) ---- *)
+
+(* when database [i] was last used (ms): its last Open, or the end of the last connection that had it open; the start
+   of the server for one nobody used yet *)
+let last_use srv i = Mutex.protect srv.cm (fun () -> Option.value (Hashtbl.find_opt srv.used i) ~default:srv.started)
+
+(* the index of closed database [name] *)
+let closed_index srv name = Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun i n acc -> if n = name then Some i else acc) srv.closed_dbs None)
+
+(* the closed databases: (index, name) *)
+let closed_databases srv = Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun i n acc -> (i, n) :: acc) srv.closed_dbs [])
+
+(* database [d] taken out of the registry to be closed, when no connection holds it: true if taken. Under cm, as an
+   Open records its connection under cm and then checks that its database is still there (open_named): either the
+   Open comes first and nothing is closed, or it finds the database closed and opens it again. *)
+let close_db srv (d : db) =
+  Mutex.protect srv.cm (fun () ->
+      let held = Hashtbl.fold (fun _ c n -> if List.mem d.index c.opened then n + 1 else n) srv.conns 0 in
+      let r = Atomic.get srv.reg in
+      match r.arr.(d.index) with
+      | Some d' when d' == d && held = 0 ->
+        let by_name = Hashtbl.copy r.by_name in
+        Hashtbl.remove by_name d.name;
+        let arr = Array.copy r.arr in
+        arr.(d.index) <- None;
+        Hashtbl.replace srv.closed_dbs d.index d.name;
+        Atomic.set srv.reg { arr; by_name };
+        true
+      | _ -> false)
+
+(* closed database [d] opened again, at its index *)
+let reopen_db srv (d : db) =
+  Mutex.protect srv.cm (fun () ->
+      let r = Atomic.get srv.reg in
+      let by_name = Hashtbl.copy r.by_name in
+      Hashtbl.replace by_name d.name d;
+      let arr = Array.copy r.arr in
+      arr.(d.index) <- Some d;
+      Hashtbl.remove srv.closed_dbs d.index;
+      Hashtbl.replace srv.used d.index (srv.now ());
+      Atomic.set srv.reg { arr; by_name })
+
 (* a watch no longer held by the connection: out of the server's counts *)
 let let_go c cells = ignore (Atomic.fetch_and_add c.srv.watches (-1)); ignore (Atomic.fetch_and_add c.srv.kept (-cells)); c.kept_cells <- c.kept_cells - cells
 
@@ -189,6 +237,7 @@ let disconnect c =
   Hashtbl.reset c.puts;
   Mutex.protect c.srv.cm (fun () ->
       Hashtbl.remove c.srv.conns c.cid;
+      if c.opened <> [] then (let now = c.srv.now () in List.iter (fun i -> Hashtbl.replace c.srv.used i now) c.opened);
       ignore (Atomic.fetch_and_add c.srv.served c.requests))
 
 (* ---- replies ---- *)
@@ -292,13 +341,21 @@ let refresh_rights c =
         c.kinds <- kinds)
   end
 
-let db_of c ~id ~kind i =
+(* the database of a request's index: a closed one ([storage] idle_close) opened again *)
+let rec db_of ?(again = true) c ~id ~kind i =
   let arr = c.seen_reg.arr in
   if i < 0 || i >= Array.length arr then (err c ~id ~kind "unknown_database" "no database %d on this server" i; None)
   else
     match arr.(i) with
     | Some d when not (Atomic.get d.gone) -> Some d
-    | _ -> err c ~id ~kind "unknown_database" "database %d was dropped" i; None
+    | _ when again && Atomic.get c.srv.reg != c.seen_reg -> refresh_rights c; db_of ~again:false c ~id ~kind i
+    | _ -> (
+      match Mutex.protect c.srv.cm (fun () -> Hashtbl.find_opt c.srv.closed_dbs i) with
+      | Some name when again -> (
+        match c.srv.wake_db name with
+        | Ok _ -> refresh_rights c; db_of ~again:false c ~id ~kind i
+        | Error (code, m) -> err c ~id ~kind code "%s" m; None)
+      | _ -> err c ~id ~kind "unknown_database" "database %d was dropped" i; None)
 
 let readable c ~id ~kind i =
   match db_of c ~id ~kind i with
@@ -1220,7 +1277,20 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
             | None -> err c ~id ~kind "invalid" "unknown admin operation %S" what);
           Continue
         | _, Wire.Open name ->
-          (match Hashtbl.find_opt c.seen_reg.by_name name with
+          (* a closed database ([storage] idle_close) is opened again, and one closed between the lookup and the
+             record of this connection as well: the record is made under cm, where Core.close_db looks *)
+          let rec opening tries =
+            let found =
+              match Hashtbl.find_opt c.seen_reg.by_name name with
+              | Some d -> Some d
+              | None when Atomic.get c.srv.reg != c.seen_reg -> refresh_rights c; Hashtbl.find_opt c.seen_reg.by_name name
+              | None -> None
+            in
+          match found with
+           | None when tries > 0 && closed_index c.srv name <> None -> (
+             match c.srv.wake_db name with
+             | Ok _ -> refresh_rights c; opening (tries - 1)
+             | Error (code, m) -> err c ~id ~kind code "%s" m)
            | None when c.srv.raft && c.srv.lead () <> None ->
              (* a Raft cluster's member that does not lead: the leader answers (a database added a moment ago may
                 not be open here yet) *)
@@ -1228,8 +1298,18 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
            | None -> err c ~id ~kind "unknown_database" "no database %S on this server" name
            | Some d when c.rights.(d.index) = None -> err c ~id ~kind "denied" "this token may not read %s" name
            | Some d when not (here ~read:true c ~id ~kind d) -> ()
+           | Some d when
+               not
+                 (Mutex.protect c.srv.cm (fun () ->
+                      match (Atomic.get c.srv.reg).arr.(d.index) with
+                      | Some d' when d' == d ->
+                        if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened;
+                        Hashtbl.replace c.srv.used d.index (c.srv.now ());
+                        true
+                      | _ -> false)) ->
+             if tries > 0 then (refresh_rights c; opening (tries - 1))
+             else err c ~id ~kind "unknown_database" "database %s was closed while it was opened: open it again" name
            | Some d ->
-             if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened;
              let v = d.view () in
              let props = ref [] and size = ref 0 in
              for p = Schema.count v.schema - 1 downto 1 do
@@ -1237,7 +1317,9 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
              done;
              let one = Buffer.create 64 in
              send_items c ~id ~kind ~head:(fun b -> Codec.put_varint b d.index; Codec.put_varint b v.group) ~count:(List.length !props) ~size:!size
-               (fun k -> List.iter (fun x -> Buffer.clear one; Wire.put_prop one x; k one) !props));
+               (fun k -> List.iter (fun x -> Buffer.clear one; Wire.put_prop one x; k one) !props)
+          in
+          opening 3;
           Continue
         | _, Wire.Get g ->
           (match readable c ~id ~kind g.db with

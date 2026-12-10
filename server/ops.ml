@@ -342,6 +342,33 @@ let copy_database ?keep ?keep_seg src dst =
 
 (* ---- backup ---- *)
 
+(* The last backup of each database: DATA/backups.toml, `name = "2026-12-10T12:00:00Z"`, written by cepheus backup
+   when its copy is whole (beside the file, forced, renamed over), read by `cepheus db list details`. *)
+let backups_path data = data // "backups.toml"
+
+let last_backups data =
+  match In_channel.with_open_bin (backups_path data) In_channel.input_all with
+  | text -> ( match Toml.parse text with doc -> List.filter_map (function k, Toml.String v -> Some (k, v) | _ -> None) doc | exception _ -> [])
+  | exception Sys_error _ -> []
+
+let iso_utc ms =
+  let t = Unix.gmtime (float_of_int ms /. 1000.) in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ" (t.tm_year + 1900) (t.tm_mon + 1) t.tm_mday t.tm_hour t.tm_min t.tm_sec
+
+let record_backups data names ~at =
+  let kept = List.filter (fun (k, _) -> not (List.mem k names)) (last_backups data) in
+  let all = kept @ List.map (fun n -> n, at) names in
+  let b = Buffer.create 256 in
+  Buffer.add_string b "# Written by cepheus backup: the last whole copy of each database.\n";
+  List.iter (fun (k, v) -> Printf.bprintf b "%s = %s\n" (Toml.quote k) (Toml.quote v)) all;
+  let tmp = backups_path data ^ ".tmp" in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC; Unix.O_CLOEXEC ] 0o600 in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+      let s = Buffer.contents b in
+      ignore (Unix.write_substring fd s 0 (String.length s));
+      Unix.fsync fd);
+  Unix.rename tmp (backups_path data)
+
 let stamp () =
   let t = Unix.localtime (Unix.time ()) in
   Printf.sprintf "%04d-%02d-%02dT%02d%02d%02d" (t.tm_year + 1900) (t.tm_mon + 1) t.tm_mday t.tm_hour t.tm_min t.tm_sec
@@ -434,9 +461,12 @@ let backup (cfg : Config.t) dest =
       | None -> say "%s: no database yet (made at the server's first start)" db
       | Some st ->
         let t1 = Unix.gettimeofday () in
-        let live = st = Open in
         let out = partial // db in
         let c = copy_database src out in
+        (* a database closed when idle ([storage] idle_close) may be opened again by its server while it is copied:
+           its copy is then read as an open one's *)
+        let st = if st = Closed && state src = Open then Open else st in
+        let live = st = Open in
         (* the copy's end read as the source's: one being written may end in the frame being written *)
         let tail = match st with Open -> Journal.Copy | Closed -> Journal.Strict | Crashed -> Journal.Crash in
         let r = check ~tail ~live:false out in
@@ -480,6 +510,8 @@ let backup (cfg : Config.t) dest =
     let final = dest // name in
     Unix.rename partial final;
     sync_dir dest;
+    (try record_backups cfg.data (List.filter_map (fun (db, _, st) -> if st = None then None else Some db) dbs) ~at:(iso_utc (int_of_float (Unix.gettimeofday () *. 1000.)))
+     with e -> say "note: %s not written: %s" (backups_path cfg.data) (Printexc.to_string e));
     say "%s (%s)" final (since t0);
     exit_ok
   end

@@ -87,6 +87,16 @@ folder, and keep `cluster.toml` for those every start must have. A drop is refus
 open (`busy`); `--force` cuts those programs off it. A replica and a Raft cluster's servers take the change from their
 primary or their log ([databases added and dropped](server.md#databases-added-and-dropped-while-the-server-runs)).
 
+Thousands of tenants, most of them idle: `[storage] idle_close = 600` closes each database nobody held for ten minutes
+and opens it again at its next connection, so that only the tenants at work take memory, descriptors and threads
+([databases closed when idle](server.md#databases-closed-when-idle)). A token of the pattern `t-*` reaches every
+database whose name starts with `t-`, the longest pattern winning, an exact name before any pattern ([tokens.toml](server.md#tokenstoml)):
+
+```sh
+cepheus token add app --database 't-*=write' --config /etc/cepheus/cluster.toml
+cepheus db list --details --config /etc/cepheus/cluster.toml    # state, last use, size, last backup of each
+```
+
 A program on this machine reaches the socket only if its user is in the group `cepheus` (`sudo usermod -aG cepheus
 USER`); its token is still needed ([who may reach the socket](server.md#who-may-reach-the-socket)). Programs on other
 machines connect over TCP with TLS, with the cluster's `ca.pem`.

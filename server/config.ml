@@ -33,6 +33,9 @@ type t = {
   data : string;
   cache : int option;  (* bytes of run pages kept in memory; None: Pages' default (1 GiB, or an eighth of the memory limit) *)
   erase_within : int;  (* seconds an erasure waits at most for a merge before its compaction (Engine.erase_within) *)
+  idle_close : int;
+      (* seconds a database on the disk that no program holds stays open before the server closes it (reopened at the
+         next connection, as PgBouncer's server_idle_timeout closes a server connection); 0: never *)
   domains : int;  (* I/O domains *)
   max_connections : int;  (* connections open at once, the local readers' included *)
   idle_timeout : int;  (* seconds a connection may go without a whole request (from its accept); 0: no limit *)
@@ -49,6 +52,7 @@ let default_max_connections = 512
 let default_idle_timeout = 600
 let default_question_timeout = 30
 let default_erase_within = 3600
+let max_idle_close = 604_800
 let default_slow_ms = 200
 let max_slow_ms = 3_600_000
 
@@ -233,7 +237,7 @@ let of_toml file (doc : (string * Toml.value) list) =
   if List.length peers > 1 && tls = None then
     bad "%d peers need [tls]: servers reach one another over TCP with mutual TLS only (a replica and its primary)" (List.length peers);
   let st = match table "storage" with Some t -> t | None -> bad "[storage] is missing" in
-  known "storage" st [ "data"; "cache"; "erase_within" ];
+  known "storage" st [ "data"; "cache"; "erase_within"; "idle_close" ];
   let data = path (need "storage" st "data") in
   let cache =
     match str "storage" st "cache" with
@@ -245,6 +249,12 @@ let of_toml file (doc : (string * Toml.value) list) =
     | Some (Toml.Int n) when n >= 0 && n <= 2_592_000 -> n
     | Some _ -> bad "[storage] erase_within must be a number of seconds from 0 (at the next second) to 2592000 (30 days)"
     | None -> default_erase_within
+  in
+  let idle_close =
+    match List.assoc_opt "idle_close" st with
+    | Some (Toml.Int n) when n >= 0 && n <= max_idle_close -> n
+    | Some _ -> bad "[storage] idle_close must be a number of seconds from 0 (never) to 604800 (a week)"
+    | None -> 0
   in
   let lg = Option.value (table "log") ~default:[] in
   known "log" lg [ "slow_ms" ];
@@ -291,7 +301,7 @@ let of_toml file (doc : (string * Toml.value) list) =
         { listen; public; service; max_rows = int "max_rows" 1 1_000_000_000 1_000_000; max_body = int "max_body" 1024 (1 lsl 30) (16 lsl 20);
           rate = int "rate" 0 1_000_000 0; max_connections = int "max_connections" 1 65536 256 }
   in
-  { file; name; id; me; peers; lease; listen; socket; port; tls; data; cache; erase_within; domains; max_connections; idle_timeout;
+  { file; name; id; me; peers; lease; listen; socket; port; tls; data; cache; erase_within; idle_close; domains; max_connections; idle_timeout;
     question_timeout; slow_ms; databases; memory; declared = databases, memory; sparql }
 
 (* the databases the server holds: cluster.toml's less those dropped while it ran, then those added (Catalog, the

@@ -874,6 +874,7 @@ let drop_database ?(force = false) c name = admin_leader c ("db drop " ^ name ^ 
 
 (* the databases the server holds now: ("db.NAME", "disk|memory, index I, group G, open on N connections") *)
 let databases c = admin c "db list"
+let database_details c = admin c "db list details"
 
 (* ---- a Raft cluster's members (an admin token) ---- *)
 

@@ -92,6 +92,7 @@ key = "/etc/cepheus/srv1.key"      # its private key, readable by the server's u
 data = "/var/lib/cepheus"          # one directory a database inside it, and the server's own files
 cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G, or 1/8 of the memory limit
 erase_within = 3600                # seconds an erasure waits at most for a merge before its compaction; 0 to 2592000; default 3600
+idle_close = 0                     # seconds a database nobody holds stays open before it is closed; 0 to 604800; default 0: never
 
 [log]
 slow_ms = 200                      # a question or a write of this many ms or more gets a line; 0: none; default 200
@@ -157,6 +158,9 @@ name = "stock"
 - `erase_within` : un effacement ([plus bas](#effacement-et-rétention)) est compacté après le premier merge qui le
   suit, et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
   la seconde suivante, au prix d'un merge complet de la base à chaque fois.
+- `idle_close` : une base sur le disque qu'aucune connexion ne tient et que personne n'a utilisée depuis ce nombre de
+  secondes est fermée, puis rouverte à la connexion suivante ([plus bas](#des-bases-fermées-quand-personne-ne-sen-sert)) ;
+  0, le défaut, garde toutes les bases ouvertes.
 
 ### tokens.toml
 
@@ -184,6 +188,11 @@ admin = true
 - **Les droits par kind**, `{ read = [...], add = [...] }` : le droit de lire, et d'ajouter, seulement les kinds
   nommés. Le **kind** d'une propriété (sa sorte) est son nom jusqu'à son premier `/` : `invoice/Total` est du kind
   `invoice`, comme le nomme le `cepheus.Kind("invoice", ...)` du client Cesia. Voir [les droits](#les-droits-g16).
+- **Un motif de noms**, `"t-*" = "write"` : un préfixe suivi d'une seule `*` à sa fin atteint toute base dont le nom
+  commence par le préfixe et continue (`t-*` atteint `t-42`, pas `t-`), y compris celles ajoutées plus tard, comme une
+  ligne du `pg_hba.conf` de PostgreSQL nomme des bases. Une base nommée exactement l'emporte sur tout motif, et le
+  motif le plus long sur les autres. `cepheus token add app --database 't-*=write'` ; un motif ailleurs qu'à la fin, ou
+  seul (`*`), est refusé.
 - Le serveur relit le fichier dans la seconde qui suit un changement (de sa date de modification, de sa taille ou de
   son inode) ; un token retiré, ou dont les droits ont été réduits, prend effet à la requête suivante de chaque
   connexion qui le tient (G16). Un fichier qui ne se lit pas comme du TOML valide n'est pas chargé (le serveur dit
@@ -236,7 +245,9 @@ cepheus db add NAME [--memory] --config FILE
 cepheus db drop NAME [--force] --config FILE
                                          a database dropped from the running server, its files removed; refused while
                                          other connections have it open, unless --force
-cepheus db list --config FILE            the databases the running server holds
+cepheus db list [--details] --config FILE
+                                         the databases the running server holds; --details: each one's state (open,
+                                         closed), last use, size and last backup
 cepheus import DB FILE --kind KIND [--map COL=FIELD]... [--link FIELD=KIND/KEY|id]... [--skip-bad] [--upsert] --config FILE
                                          the things of FILE (CSV or JSON lines), checked whole, then written; a token
                                          that writes DB in CEPHEUS_TOKEN ([import and export](operations.md#import-and-export))
@@ -411,7 +422,36 @@ de PostgreSQL :
   un nom supprimé puis ajouté de nouveau est une autre base, et les frames du log qui nomment une base supprimée sont
   sautées. Un serveur qui démarre applique les entrées de son log que son catalogue ne tient pas encore ; une copie des
   bases ([plus bas](#un-serveur-en-retard-sur-le-début-du-log--une-copie-des-bases)) emporte le catalogue.
-- `cepheus db list` : une ligne par base, `db.NOM: disk|memory, index I, group G, open on N connections`.
+- `cepheus db list` : une ligne par base, `db.NOM: disk|memory, index I, group G, open on N connections`, et pour une
+  base fermée faute d'usage `db.NOM: disk, index I, closed`. `cepheus db list --details` (la requête Admin `db list
+  details`) : quatre lignes par base, `db.NOM.state` (`open` ou `closed`), `db.NOM.last_use` (son dernier Open, ou la
+  fin de la dernière connexion qui l'avait ouverte, en UTC), `db.NOM.size` (les octets de son dossier) et
+  `db.NOM.last_backup` (l'heure du dernier `cepheus backup` qui l'a copiée entière, lue dans `DATA/backups.toml`, ou
+  `never`).
+
+### Des bases fermées quand personne ne s'en sert
+
+Un serveur d'une base par tenant tient beaucoup de bases dont personne ne se sert pendant des heures. Avec `[storage]
+idle_close = N` (en secondes, de 1 à 604 800), le ticker ferme, une fois par seconde, chaque base sur le disque
+qu'aucune connexion n'a ouverte, qu'aucun watch ni lecteur local ne suit, et que personne n'a utilisée depuis N
+secondes : son writer s'arrête comme à un arrêt (son journal forcé, sa table des sessions écrite), son coffre et sa page
+de suivi se ferment, et elle ne coûte plus que son disque (`database NOM closed: ...` dans le log). Son index et son
+entrée au catalogue restent : le prochain Open de son nom, ou la prochaine requête sur son index, la rouvre au même
+index (`database NOM opened again`), comme à un démarrage ; deux connexions qui l'ouvrent en même temps attendent une
+seule ouverture, la seconde la trouvant ouverte (comme le `singleflight` de Go). PgBouncer ferme ainsi une connexion
+serveur oisive après `server_idle_timeout`, et HikariCP une connexion oisive après `idleTimeout`.
+
+- **Ce qui garde une base ouverte.** Une connexion qui l'a ouverte (même une qui n'envoie rien), un watch sur elle, un
+  lecteur local qui la suit ; une base en mémoire n'est jamais fermée (la fermer la viderait). Le temps compte depuis
+  son dernier Open ou la fin de la dernière connexion qui l'avait ouverte.
+- **Une course.** Un Open inscrit sa connexion sous le verrou où la fermeture cherche les connexions, puis vérifie que
+  la base est toujours là : soit l'Open passe d'abord et rien n'est fermé, soit il trouve la base fermée et la rouvre.
+  Une requête qui atteint une base fermée un instant plus tôt la rouvre de la même façon.
+- **Ce pour quoi ce n'est pas fait.** Le primary d'une replica et un cluster Raft gardent toutes leurs bases ouvertes
+  (leurs logs et leurs copies suivent chacune) : `idle_close` est celui d'un serveur seul.
+- **Une sauvegarde** copie une base fermée comme une base arrêtée ; une base rouverte pendant sa copie est lue comme
+  une base ouverte ([sauvegardes](production.md#les-sauvegardes)). Une suppression rouvre d'abord une base fermée, puis la
+  supprime comme toute autre ; l'ajout d'un nom fermé est `exists`.
 
 ## Plusieurs bases, un seul fsync : le commit buffer
 

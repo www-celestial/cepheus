@@ -276,6 +276,9 @@ let drain t f =
         l
       end)
 
+(* the local readers following the database now *)
+let readers t = Mutex.protect t.fm (fun () -> List.length t.followers)
+
 (* for `cepheus status`: local readers, frames sent, the hooks' mean time a frame (ns) *)
 let status t =
   Mutex.protect t.fm (fun () ->

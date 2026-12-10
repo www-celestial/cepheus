@@ -81,6 +81,7 @@ key = "/etc/cepheus/srv1.key"      # its private key, readable by the server's u
 data = "/var/lib/cepheus"          # one directory a database inside it, and the server's own files
 cache = "4G"                       # the page cache of the runs: K, M, G or bytes; default 1G, or 1/8 of the memory limit
 erase_within = 3600                # seconds an erasure waits at most for a merge before its compaction; 0 to 2592000; default 3600
+idle_close = 0                     # seconds a database nobody holds stays open before it is closed; 0 to 604800; default 0: never
 
 [log]
 slow_ms = 200                      # a question or a write of this many ms or more gets a line; 0: none; default 200
@@ -136,6 +137,9 @@ name = "stock"
 - `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it,
   and at the latest at the first tick (every second) once it has waited this many seconds: 0 compacts at the next
   second, at the price of a full merge of the database each time.
+- `idle_close`: a database on the disk that no connection holds and that nobody used for this many seconds is closed,
+  and opened again at the next connection ([below](#databases-closed-when-idle)); 0, the default, keeps every database
+  open.
 
 ### tokens.toml
 
@@ -162,6 +166,11 @@ admin = true
 - **Rights per kind**, `{ read = [...], add = [...] }`: the right to read, and to add to, only the kinds named. A
   property's **kind** is its name up to its first `/`: `invoice/Total` is of the kind `invoice`, as the Cesia client's
   `cepheus.Kind("invoice", ...)` names it. See [Rights](#rights-g16).
+- **A name pattern**, `"t-*" = "write"`: a prefix followed by one `*` at its end reaches every database whose name
+  starts with the prefix and goes on (`t-*` reaches `t-42`, not `t-`), those added later included, as a line of
+  PostgreSQL's `pg_hba.conf` names databases. A database named exactly wins over every pattern, and the longest
+  pattern over the others. `cepheus token add app --database 't-*=write'`; a pattern elsewhere than at the end, or
+  alone (`*`), is refused.
 - The server reads the file again within a second of a change (its time, size or inode); a token removed, or whose
   rights shrank, takes effect at the next request of every connection that holds it (G16). A file that does not
   parse is not loaded (the server says why, and keeps the tokens it had).
@@ -213,7 +222,9 @@ cepheus db add NAME [--memory] --config FILE
 cepheus db drop NAME [--force] --config FILE
                                          a database dropped from the running server, its files removed; refused while
                                          other connections have it open, unless --force
-cepheus db list --config FILE            the databases the running server holds
+cepheus db list [--details] --config FILE
+                                         the databases the running server holds; --details: each one's state (open,
+                                         closed), last use, size and last backup
 cepheus import DB FILE --kind KIND [--map COL=FIELD]... [--link FIELD=KIND/KEY|id]... [--skip-bad] [--upsert] --config FILE
                                          the things of FILE (CSV or JSON lines), checked whole, then written; a token
                                          that writes DB in CEPHEUS_TOKEN ([import and export](operations.md#import-and-export))
@@ -377,7 +388,34 @@ NAME [force]` and `db list`; `cepheus.AddDatabase` and `cepheus.DropDatabase` in
   dropped and added again is another database, and the frames of the log that name a dropped one are skipped. A
   server that starts applies the entries of its log that its catalog does not hold yet; a copy of the databases
   ([below](#a-server-behind-the-logs-start-a-copy-of-the-databases)) carries the catalog.
-- `cepheus db list`: a line a database, `db.NAME: disk|memory, index I, group G, open on N connections`.
+- `cepheus db list`: a line a database, `db.NAME: disk|memory, index I, group G, open on N connections`, and for a
+  database closed when idle `db.NAME: disk, index I, closed`. `cepheus db list --details` (the Admin request `db list
+  details`): four lines a database, `db.NAME.state` (`open` or `closed`), `db.NAME.last_use` (its last Open, or the end
+  of the last connection that had it open, in UTC), `db.NAME.size` (the bytes of its folder) and `db.NAME.last_backup`
+  (the time of the last `cepheus backup` that copied it whole, from `DATA/backups.toml`, or `never`).
+
+### Databases closed when idle
+
+A server of one database a tenant holds many databases that nobody uses for hours. With `[storage] idle_close = N`
+(seconds, 1 to 604,800), the ticker closes, once a second, each database on the disk that no connection has open, that
+no watch and no local reader follows, and that nobody used for N seconds: its writer stops as at a stop (its journal
+forced, its session table written), its vault and follow page close, and it costs its disk only (`database NAME
+closed: ...` in the log). Its index and its catalog entry stay: the next Open of its name, or request on its index,
+opens it again at the same index (`database NAME opened again`), as at a start; two connections that open it at once
+wait for one open, the second finding it open (as Go's `singleflight`). PgBouncer closes an idle server connection
+after `server_idle_timeout` the same way, and HikariCP an idle connection after `idleTimeout`.
+
+- **What keeps a database open.** A connection that opened it (even one that sends nothing), a watch on it, a local
+  reader that follows it; a memory database is never closed (closing it would empty it). The time counts from its last
+  Open or the end of the last connection that had it open.
+- **A race.** An Open records its connection under the lock where the closing looks for connections, then checks that
+  the database is still there: either the Open comes first and nothing is closed, or it finds the database closed and
+  opens it again. A request that reaches a database closed a moment before opens it again the same way.
+- **What it is not for.** A replica's primary and a Raft cluster keep every database open (their logs and copies follow
+  each one): `idle_close` is a single server's.
+- **A backup** copies a closed database as one stopped; one opened again while it is copied is read as an open one's
+  ([backups](production.md#backups)). A drop opens a closed database first, then drops it as any; an add of a closed
+  name is `exists`.
 
 ## Many databases, one fsync: the commit buffer
 

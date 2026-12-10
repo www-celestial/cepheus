@@ -111,6 +111,9 @@ let stop t code message =
       | Some h -> Live.stop h code message; Queue.clear t.q; Queue.push Quit t.q; Condition.signal t.c
       | None -> ())
 
+(* the watches the database has now (0 before the first) *)
+let active t = match Mutex.protect t.m (fun () -> t.hub) with None -> 0 | Some h -> Live.watches h
+
 let status t =
   match Mutex.protect t.m (fun () -> t.hub) with
   | None -> [ "watches", "0" ]

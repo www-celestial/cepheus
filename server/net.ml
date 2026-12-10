@@ -933,11 +933,92 @@ let save_catalog ch cat =
 
 let find ch name = Hashtbl.find_opt (Atomic.get ch.ch_srv.reg).by_name name
 
+(* ---- databases closed when nobody holds them ([storage] idle_close) ----
+   A database on the disk of a single server that no connection holds, that no watch and no local reader follows, and
+   that no program used for idle_close seconds is closed: its engine stopped, its vault and follow page closed, its
+   index and its catalog entry kept (Core.close_db empties its slot). The next Open of its name, or request on its
+   index, opens it again at the same index (Core's wake_db), once however many ask at once: under the changes' lock,
+   the second finds it open (as golang.org/x/sync/singleflight). PgBouncer closes an idle server connection after
+   server_idle_timeout the same way; a closed database costs its disk only. *)
+
+let closable ch = ch.ch_cluster = None && ch.ch_primary = None && List.length ch.ch_base.peers = 1
+
+let park ch (d : database) =
+  Mutex.protect ch.ch_m (fun () ->
+      let here = match (Atomic.get ch.ch_reg).(d.core.index) with Some d' -> d' == d | None -> false in
+      if here && (not ch.ch_stopped) && (not d.core.memory) && Watch.active d.watch = 0 && Follow.readers d.follow = 0
+         && Core.close_db ch.ch_srv d.core
+      then begin
+        let arr = Array.copy (Atomic.get ch.ch_reg) in
+        arr.(d.core.index) <- None;
+        Atomic.set ch.ch_reg arr;
+        (* what a connection's older view of the registry still holds is refused, and that connection looks again *)
+        Atomic.set d.core.gone true;
+        Watch.stop d.watch "unknown_database" (Printf.sprintf "database %s was closed: open it again" d.core.name);
+        Follow.wake d.follow;
+        Replica.remove_db ch.ch_rep d.core.name;
+        Engine.stop d.live;
+        Wal.detach ch.ch_wal d.live.e.id;
+        Files.close d.core.files;
+        Option.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) d.page;
+        d.page <- None;
+        (try Unix.unlink (Follow.page_path d.live.e.id) with Unix.Unix_error _ -> ());
+        log "database %s closed: nobody used it for %d s ([storage] idle_close)" d.core.name ch.ch_base.idle_close
+      end)
+
+let wake ch name =
+  Mutex.protect ch.ch_m (fun () ->
+      match find ch name with
+      | Some cd -> Ok cd  (* opened again by the one that asked first *)
+      | None -> (
+        match Core.closed_index ch.ch_srv name with
+        | None -> Error ("unknown_database", Printf.sprintf "no database %S on this server" name)
+        | Some i -> (
+          match open_one ~replica:ch.ch_primary !(ch.ch_cfg) ch.ch_wal ~raft_id:"" i name with
+          | Error m ->
+            log "database %s could not be opened again: %s" name m;
+            Error ("unavailable", Printf.sprintf "database %s could not be opened again: %s" name m)
+          | Ok (d, lines) -> (
+            match
+              let rd = Replica.make_db ~name ~dir:d.core.dir ~live:d.live ~follow:d.follow ~sessions:d.core.sessions ~files:d.core.files in
+              Wal.attach ch.ch_wal d.live.e.id d.live.e.journal;
+              lines := (fun () -> Replica.status_lines ch.ch_rep rd);
+              Replica.add_db ch.ch_rep rd
+            with
+            | exception e -> Engine.stop d.live; Error ("unavailable", Printf.sprintf "database %s could not be opened again: %s" name (io_message e))
+            | () ->
+              let arr = Array.copy (Atomic.get ch.ch_reg) in
+              arr.(i) <- Some d;
+              Atomic.set ch.ch_reg arr;
+              Core.reopen_db ch.ch_srv d.core;
+              log "database %s opened again" name;
+              Ok d.core))))
+
+(* every database nobody held for idle_close seconds closed: the ticker's, once a second *)
+let park_idle ch =
+  if ch.ch_base.idle_close > 0 && closable ch then begin
+    let now = Disk.real.now () in
+    List.iter
+      (fun d ->
+        if (not d.core.memory) && Core.users ch.ch_srv d.core.index = 0 && now - Core.last_use ch.ch_srv d.core.index >= ch.ch_base.idle_close * 1000
+        then park ch d)
+      (databases ch.ch_reg)
+  end
+
+(* the size of a folder's files, in bytes *)
+let rec dir_size p =
+  match Unix.lstat p with
+  | { st_kind = Unix.S_DIR; _ } -> Array.fold_left (fun n f -> n + dir_size (Filename.concat p f)) 0 (try Sys.readdir p with Sys_error _ -> [||])
+  | { st_kind = Unix.S_REG; st_size; _ } -> st_size
+  | _ -> 0
+  | exception Unix.Unix_error _ -> 0
+
+
 let check_add ch name memory =
   let declared, declared_memory = ch.ch_base.declared in
   let dir = Config.database_dir ch.ch_base name in
   if not (Config.valid_name name) then Error ("invalid", "a database's name is of lower-case letters, digits, '_' and '-', 64 at most")
-  else if find ch name <> None then Error ("exists", Printf.sprintf "database %s exists" name)
+  else if find ch name <> None || Core.closed_index ch.ch_srv name <> None then Error ("exists", Printf.sprintf "database %s exists" name)
   else if List.mem name declared && List.mem name declared_memory <> memory then
     Error ("invalid", Printf.sprintf "cluster.toml declares %s %s: add it so" name (if memory then "on the disk" else "with memory = true"))
   else if (not memory) && Sys.file_exists dir then begin
@@ -1002,6 +1083,8 @@ let drop_database ch (c : Core.conn) name ~force =
     Ok [ "database", name; "dropped", "true"; "connections", string_of_int n; "raft.index", string_of_int i ])
   | None ->
     let* () = not_replica ch in
+    (* a closed database ([storage] idle_close) is opened first, then dropped as any *)
+    let* () = if Core.closed_index ch.ch_srv name <> None then Result.map ignore (wake ch name) else Ok () in
     Mutex.protect ch.ch_m (fun () ->
         let* () = if ch.ch_stopped then Error ("stopping", "the server is stopping") else Ok () in
         let* cd, n = check_drop ch c name ~force in
@@ -1018,9 +1101,21 @@ let list_databases ch =
           (Atomic.get d.live.e.published).group (Core.users ch.ch_srv d.core.index) ))
     (databases ch.ch_reg)
 
+(* db list details: each database's state (open, closed), last use, size and last backup, open ones first *)
+let database_details ch =
+  let backups = Ops.last_backups ch.ch_base.data in
+  let one name i state dir =
+    [ "db." ^ name ^ ".state", state; "db." ^ name ^ ".last_use", Ops.iso_utc (Core.last_use ch.ch_srv i);
+      "db." ^ name ^ ".size", string_of_int (match dir with Some d -> dir_size d | None -> 0);
+      "db." ^ name ^ ".last_backup", Option.value (List.assoc_opt name backups) ~default:"never" ]
+  in
+  List.concat_map (fun d -> one d.core.name d.core.index "open" (if d.core.memory then None else Some d.core.dir)) (databases ch.ch_reg)
+  @ List.concat_map (fun (i, name) -> one name i "closed" (Some (Config.database_dir !(ch.ch_cfg) name))) (List.sort compare (Core.closed_databases ch.ch_srv))
+
 (* the Admin operations "db ..." *)
 let admin_changes ch (c : Core.conn) = function
-  | [ "list" ] -> Some (Ok (list_databases ch))
+  | [ "list" ] -> Some (Ok (list_databases ch @ List.map (fun (i, name) -> "db." ^ name, Printf.sprintf "disk, index %d, closed" i) (List.sort compare (Core.closed_databases ch.ch_srv))))
+  | [ "list"; "details" ] -> Some (Ok (database_details ch))
   | [ "add"; name ] -> Some (add_database ch name false)
   | [ "add"; name; "memory" ] -> Some (add_database ch name true)
   | [ "drop"; name ] -> Some (drop_database ch c name ~force:false)
@@ -1346,6 +1441,7 @@ let serve (cfg : Config.t) =
             ch_cluster = cluster; ch_raft = (match raft_log with Some (Ok o) -> Some o | _ -> None); ch_primary = primary; ch_stopped = false }
         in
         changes := admin_changes ch;
+        srv.wake_db <- wake ch;
         Option.iter (fun c -> c.Cluster.on_catalog <- apply_catalog ch) cluster;
         rep.on_catalog <- follow_catalog ch;
         (* TLS for TCP: the server's certificate and key; programs show no certificate (a token) *)
@@ -1533,7 +1629,9 @@ let serve (cfg : Config.t) =
                      Atomic.set failed (Some (Printf.sprintf "database %s stopped: %s" d.core.name (Engine.message e)));
                      Unix.kill (Unix.getpid ()) Sys.sigterm
                    | _ -> ())
-                dbs
+                dbs;
+              (* last, so that nothing above meets a database closed this second *)
+              park_idle ch
             done
           in
           let tk = Thread.create ticker () in
