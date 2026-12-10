@@ -5,6 +5,9 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
 **Start**
 - [Quick start](quickstart.md): build Cepheus, start a server, and run a first Cesia program that writes and asks, in
   about ten minutes.
+- [Basics](basics.md): the simplest things one at a time, in Cesia on a fork with no server: a kind and its fields,
+  `Insert`, `Get`, `Update`, `Delete`, `Find` with a `Where`, a link between two kinds, `Write` for several at once,
+  then the one line that changes for a server.
 - [Production](production.md): a systemd service, nightly backups and a restore drill, what to watch in the status
   and the log (the times of questions and writes, the slow ones, Prometheus), upgrades, and what to do after a crash or a power loss.
 - [A real app](app.md): invoices and clients in Cesia, step by step from `cesia new` to production: lists in pages,

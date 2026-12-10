@@ -6,6 +6,9 @@ exacte.
 **Commencer**
 - [Démarrage rapide](quickstart.md) : construire Cepheus, lancer un serveur, et faire tourner un premier programme
   Cesia qui écrit et pose une question, en une dizaine de minutes.
+- [Les bases](basics.md) : les choses les plus simples une à une, en Cesia sur un fork sans serveur : un kind et ses
+  champs, `Insert`, `Get`, `Update`, `Delete`, `Find` avec un `Where`, un lien entre deux kinds, `Write` pour plusieurs
+  à la fois, puis la seule ligne qui change pour un serveur.
 - [En production](production.md) : un service systemd, une sauvegarde chaque nuit et un exercice de restauration, ce
   qu'il faut surveiller dans le status et le log (les temps des questions et des écritures, les lentes, Prometheus), les mises à jour, et que faire après une panne ou une coupure de
   courant.

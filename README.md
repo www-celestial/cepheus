@@ -65,6 +65,8 @@ change live. [Cemacs](https://www-celestial.github.io/cemacs/) edits the code, a
 ## Learn more
 
 - [Quick start](docs/book/quickstart.md): build Cepheus, start a server and run a first program on it.
+- [Basics](docs/book/basics.md): a kind, `Insert`, `Get`, `Update`, `Delete`, `Find`, a link, `Write`, one at a time,
+  with no server.
 - [Concepts](docs/book/concepts.md): facts, groups, views, questions and forks, in plain words.
 - [Cepheus from Cesia](docs/book/cesia.md): every call of the package, and [a real app](docs/book/app.md) of invoices
   and clients, from `cesia new` to production.

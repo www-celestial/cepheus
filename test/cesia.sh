@@ -18,7 +18,7 @@ mkdir -p "$tmp"
 B=$root/_build/default/bin/main.exe
 tag=$(cesia run tools/tag.ce)
 # each page of the book with Cesia examples, and the prefix of its databases' names: one database an example
-pages="cesia:doc rules:rules tutorials:tut sparql:sparql concepts:concepts changes:changes errors:errors testing:testing vault:vault"
+pages="basics:basics cesia:doc rules:rules tutorials:tut sparql:sparql concepts:concepts changes:changes errors:errors testing:testing vault:vault"
 examples=""
 for p in $pages; do
   examples="$examples $(seq "$(grep -c '^```cesia norun$' "docs/book/${p%%:*}.md")" | sed "s/^/${p#*:}/")"

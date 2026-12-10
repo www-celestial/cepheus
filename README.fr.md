@@ -67,6 +67,8 @@ le code, et [Ceti](https://www-celestial.github.io/ceti/) teste les apps web dan
 
 - [Démarrage rapide](docs/fr/book/quickstart.md) : construire Cepheus, lancer un serveur et y faire tourner un premier
   programme.
+- [Les bases](docs/fr/book/basics.md) : un kind, `Insert`, `Get`, `Update`, `Delete`, `Find`, un lien, `Write`, un à un,
+  sans serveur.
 - [Concepts](docs/fr/book/concepts.md) : les faits, les groupes, les vues, les questions et les forks, en mots simples.
 - [Cepheus depuis Cesia](docs/fr/book/cesia.md) : chaque appel du package, et [une vraie application](docs/fr/book/app.md)
   de factures et de clients, de `cesia new` jusqu'à la production.
