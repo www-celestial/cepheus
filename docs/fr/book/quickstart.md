@@ -36,12 +36,25 @@ cepheus
 ```
 
 ```text
-usage: cepheus serve|stop|status --config FILE
+usage: cepheus serve|stop --config FILE
+       cepheus status [--format text|prometheus] --config FILE
        cepheus token add NAME [--database DB=read|write|read:KIND,...;add:KIND,...]... [--admin] --config FILE
        cepheus token list|remove [NAME] --config FILE
        cepheus cluster init|cert NAME --dir DIR [--host H]...
+       cepheus cluster init|join|status | cluster add HOST:PORT [--wait S] | cluster remove NAME --config FILE
        cepheus replicate PEER --config FILE
        cepheus promote [--force] --config FILE
+       cepheus db add NAME [--memory] | db drop NAME [--force] | db list --config FILE
+       cepheus import|export DB ... --config FILE (cepheus import --help)
+       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)
+       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)
+       cepheus erase DIR THING KIND [--why TEXT] | cepheus compact DIR (cepheus erase --help)
+       cepheus widen DIR
+       cepheus migrate DIR rename|retype|drop|alter ... (cepheus migrate --help)
+       cepheus verify DIR
+       cepheus backup --config FILE DEST
+       cepheus restore SRC DIR [--to-group N | --to-time T] [--replace]
+       cepheus verify|backup|restore --help
 ```
 
 `v0.1.0` est la release de ce livre. `CESIA_NATIVE` nomme le dossier de l'interface native d'un Cesia (`cesia_v1.cmi`) :
@@ -188,25 +201,57 @@ CEPHEUS_TOKEN=$(cat ~/shop/ops.token) cepheus status --config ~/shop/cluster.tom
 ```text
 server: cph-s-1145b71ef8b792d9
 cluster: cph-c-fb63d087d53d9a15
-uptime_ms: 31666
+uptime_ms: 21832
 connections: 1
-requests: 19
+requests: 20
 gc_minor: 2
 gc_major: 0
 stopping: false
+questions.timed_out: 0
+questions.cancelled: 0
+questions.helpers: 0
+domains: 7
+domains.cap: 128
 commit_buffer.rounds: 0
 commit_buffer.frames: 0
 commit_buffer.alone: 7
 role: primary
+disk.free_bytes: 9275858944
+disk.size_bytes: 240065183744
+slow_ms: 200
+latency_window_s: 60
+cache.capacity_bytes: 1073741824
+cache.resident_bytes: 0
+cache.hits: 0
+cache.misses: 0
 database.main.group: 8
 database.main.facts: 36
 database.main.resent: 0
 database.main.followers: 0
 database.main.frames: 7
-database.main.follow_ns_a_frame: 6471
+database.main.follow_ns_a_frame: 8992
 database.main.visible: 9
 database.main.watches: 0
 database.main.epoch: 1
+database.main.journal_bytes: 1048
+database.main.runs_bytes: 0
+database.main.merges: 0
+database.main.merge_us_sum: 0
+database.main.merge_bytes: 0
+database.main.questions: 1
+database.main.questions_slow: 0
+database.main.question_us_sum: 77
+database.main.question_us_p50: 77
+database.main.question_us_p99: 77
+database.main.question_us_max: 77
+database.main.question_samples: 1
+database.main.writes: 7
+database.main.writes_slow: 0
+database.main.write_us_sum: 16892
+database.main.write_us_p50: 2175
+database.main.write_us_p99: 3724
+database.main.write_us_max: 3724
+database.main.write_samples: 7
 ```
 
 Huit groupes : la description que le système fait de ses propriétés, la déclaration des deux propriétés du kind, et
