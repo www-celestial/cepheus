@@ -124,9 +124,17 @@ jobs:
             sort "old/$name-engines.txt" > "engines/$name-engines.txt"
             cat "engines/$name-engines.txt"
           done
-          # The notes: the section of CHANGELOG.md for this version.
-          awk -v v="## ${TAG_NAME#v}" '$0 == v || index($0, v " (") == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section ## ${TAG_NAME#v}."; exit 1; }
+          # The notes: the section of CHANGELOG.md for this version. A section that opens with lines of its own before its
+          # first ### gives those and a link to the whole: short notes.
+          awk -v v="## ${TAG_NAME#v}" '$0 == v || index($0, v " (") == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > section.md
+          [ -s section.md ] || { echo "::error::CHANGELOG.md has no section ## ${TAG_NAME#v}."; exit 1; }
+          if grep -q '^### ' section.md && awk '/^### / { exit } NF { found = 1 } END { exit !found }' section.md; then
+            awk '/^### / { exit } { print }' section.md > notes.md
+            echo "Everything in $TAG_NAME, part by part: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG_NAME/CHANGELOG.md)." >> notes.md
+          else
+            cp section.md notes.md
+          fi
+          cat notes.md
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then
             gh release upload "$TAG_NAME" engines/* --clobber
           else

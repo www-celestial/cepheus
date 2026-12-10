@@ -1,10 +1,23 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-10)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and
 of the Cesia packages `cepheus` and `owl`, the wire protocol, the files on the disk, the commands and `cluster.toml`
 stay as they are, or a later version reads and speaks both the old and the new.
+
+- **Facts kept for ever**: each write a group of facts, all or nothing, with who made it and why; a reader sees one
+  exact state, never half a write.
+- **Questions** from Cesia or OCaml, Datalog rules whose facts stay up to date, full-text search, RDF and SPARQL, and a
+  vault for files.
+- **A server** with tokens and rights, backups, a replica, and a Raft cluster whose members change while it runs.
+- **From Cesia**: `cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus` brings the package and its
+  engine, checked and locked.
+- **Licence**: [FSL-1.1-ALv2](https://github.com/www-celestial/cepheus/blob/main/LICENSE). Free to use and to build
+  your apps on; not to sell as Cepheus or as a service in its place. Each version is also under the Apache License 2.0
+  two years after it comes out.
+
+### Added last
 
 - **The release**: `cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus` takes the Cesia package, with
   its engine, which the release holds for each release of Cesia (`[native] engines` in `cesia.toml`, the list
