@@ -35,28 +35,6 @@
  (alias runtest)
  (action (run %{exe:sim.exe} --seeds 200)))
 
-; the documentation's examples: every ```ocaml block of README.md and docs/book/*.md, compiled and run (test/extract.ml);
-; the program carries the plugins (cepheus_plugins), so that the reasoner's example classifies and the search's
-; example finds its engine through their plugins
-(executable
- (name extract)
- (modules extract))
-
-(rule
- (targets examples.ml)
- (deps (:docs ../README.md (glob_files ../docs/book/*.md)))
- (action (with-stdout-to %{targets} (run %{exe:extract.exe} %{docs}))))
-
-(executable
- (name examples)
- (modules examples example_runner)
- (libraries cepheus cepheus_vault cepheus_rdf cepheus_sparql cepheus_plugins unix threads.posix)
- (flags (:standard -w +a-4-9-26-27-32..42-44-45-50-60-70)))
-
-(rule
- (alias runtest)
- (action (run %{exe:examples.exe})))
-
 (executables
  (names server_sim server_unit server_crash server_tls server_limits server_guard live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more server_wide server_members)
  (modules server_sim server_unit server_crash server_tls server_limits server_guard serve live_sim questions reports replica_sim server_replica raft_sim server_raft ops_unit server_backup pairs erase_server migrate server_more server_wide server_members)

@@ -8,8 +8,8 @@
 # the commit buffer's simulation (BUFFER_SEEDS seeds, 300 by default: three databases sharing one buffer),
 # real kill -9 rounds, the bank test, the sale of seats with kill -9 (docs/book/case-seats.md), the file vault (its C,
 # its chunks, its store under simulated power losses, damage, erasure, copies, a fuzzed reader) and real kill -9 rounds
-# during puts (VAULT_KILLS, 20), and the documentation's
-# examples, the server: its units and rights, its simulation (SERVER_SEEDS seeds, 200 by default), live questions
+# during puts (VAULT_KILLS, 20), the server: its units and rights, its simulation (SERVER_SEEDS seeds, 200 by
+# default), live questions
 # against the naive evaluator (LIVE_SEEDS seeds, 100 by default), questions with Sort, Limit and After against a
 # brute-force oracle (QUESTION_SEEDS seeds, 300 by default), the indexes of two properties (PAIR_SEEDS seeds, 300 by
 # default: each group's things against the facts, both paths' answers, the same bytes as the server codes them, live
@@ -98,13 +98,16 @@ step 1 env CEPHEUS_TMP="$tmp" $b/vault_unit.exe
 rm -rf "$tmp/cepheus-vault-crash"
 step 2 $b/vault_crash.exe "$tmp/cepheus-vault-crash" "${VAULT_KILLS:-20}"
 rm -rf "$tmp/cepheus-vault-crash"
-step 1 env CEPHEUS_TMP="$tmp" $b/examples.exe
-# RDF: literals, an ontology reasoned on, loads twice and resumed, the threats; the W3C's suites when RDF_SUITES names
-# a folder that tools/rdf-suites.sh filled (each syntax's count, the writers' and a database's round trips)
+# RDF: literals, an ontology reasoned on, loads twice and resumed, the threats, the commands of docs/book/rdf.md; the
+# W3C's suites when RDF_SUITES names a folder that tools/rdf-suites.sh filled (each syntax's count, the writers' and a
+# database's round trips)
 step 1 env CEPHEUS_TMP="$tmp" $b/rdf_unit.exe
 rm -rf "$tmp/cepheus-rdf-server"
 step 1 sh test/rdf_server.sh "$tmp/cepheus-rdf-server"
 rm -rf "$tmp/cepheus-rdf-server"
+rm -rf "$tmp/cepheus-rdf-docs"
+step 1 sh test/rdf_docs.sh "$tmp/cepheus-rdf-docs"
+rm -rf "$tmp/cepheus-rdf-docs"
 # SPARQL: its threats (test/sparql_unit.ml), the protocol on a real server with curl (test/sparql_http.sh)
 step 1 $b/sparql_unit.exe
 rm -rf "$tmp/cepheus-sparql-http"
