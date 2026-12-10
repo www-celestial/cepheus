@@ -15,7 +15,7 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
   constraint, CSV export and tests in Firefox.
 - [Changing your data](changes.md): rename a field, change its type, drop it, or alter a link, while the database
   serves, from Cesia and the command line; what a program that still has the old schema sees.
-- [Tutorials](tutorials.md): business problems solved step by step, PostgreSQL beside: invoice numbers with no
+- [Tutorials](tutorials.md): business problems solved step by step: invoice numbers with no
   gap, a job queue where each job is taken once, test data that leaves nothing, pages that never skip a row, clients
   with no invoice this year, `In` and `Or`, a stock that never goes below zero, invoices paid late and ranges of
   floats, clients with their phone if they have one, a client with invoices kept, a monthly report in the company's

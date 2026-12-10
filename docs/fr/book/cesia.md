@@ -5,7 +5,7 @@ programme Cesia atteint une base Cepheus, y écrit, la lit et lui pose des quest
 coûte, et ce qu'il garantit. Les exemples ci-dessous tournent tels qu'ils sont écrits, contre un vrai serveur, à
 chaque passage des tests (`test/cesia.sh`) : ce qui suit chacun est ce qu'il a affiché.
 
-Un programme Cesia atteint une base comme un programme atteint PostgreSQL : par un serveur, `cepheus serve`
+Un programme Cesia atteint une base par un serveur, `cepheus serve`
 ([serveur](server.md)). Il y a une seule façon : `cepheus.Connect`. Sur la machine du serveur, le même appel lit dans la
 propre mémoire du programme ; ailleurs, il va au serveur par TLS. Le code du programme est le même aux deux endroits.
 

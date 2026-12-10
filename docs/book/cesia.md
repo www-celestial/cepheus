@@ -5,7 +5,7 @@ reaches a Cepheus database, writes to it, reads it and asks it questions, what e
 what it guarantees. The examples below run as written, against a real server, each time the tests run
 (`test/cesia.sh`): what follows each one is what it printed.
 
-A Cesia program reaches a database the way a program reaches PostgreSQL: through a server, `cepheus serve`
+A Cesia program reaches a database through a server, `cepheus serve`
 ([server](server.md)). There is one way: `cepheus.Connect`. On the server's machine the same call reads in the
 program's own memory; elsewhere it goes to the server over TLS. The program's code is the same in both places.
 

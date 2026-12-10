@@ -1,14 +1,12 @@
-# Tutorials: business problems solved step by step, PostgreSQL beside
+# Tutorials: business problems solved step by step
 
 Each tutorial takes one problem that business software meets every day, and solves it with Cepheus step by step: the
-problem, the Cepheus solution, what PostgreSQL writes for the same thing, and the difference, measured or guaranteed.
-The words are explained where they first appear, and in the [glossary](glossary.md); every call is described exactly
+problem, the Cepheus solution, and why it holds. The words are explained where they first appear, and in the [glossary](glossary.md); every call is described exactly
 in [Cepheus from Cesia](cesia.md).
 
 **How to read the code.** The Cesia blocks run as written, against a real server, each time the tests run
 (`test/cesia.sh`): each block runs with every block before it, as one program, and what follows it is what it printed.
-So the tutorials share one database, as the parts of one application do. The SQL is PostgreSQL 18.6, run with `psql`
-on the same tables holding the same rows; what follows it is what PostgreSQL answered.
+So the tutorials share one database, as the parts of one application do.
 
 ## The tutorials' database
 
@@ -50,18 +48,6 @@ io.Print(ada, bo, cy, di)
 
 ```text
 65536 65537 65538 65539
-```
-
-The same tables in PostgreSQL, as a PostgreSQL user writes them (a client's phones in a table of their own, since a
-client may have several):
-
-```sql
-CREATE TABLE client (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, city text NOT NULL,
-                     closed bool NOT NULL DEFAULT false);
-CREATE TABLE phone (client bigint NOT NULL REFERENCES client, number text NOT NULL);
-CREATE TABLE invoice (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, client bigint NOT NULL REFERENCES client,
-                      number bigint UNIQUE, total numeric(12,2) NOT NULL, status text NOT NULL,
-                      date timestamptz NOT NULL, due timestamptz, paid_at timestamptz);
 ```
 
 ## 1. Invoice numbers with no gap
@@ -120,43 +106,9 @@ Ok({Last: 20})
 (Ada's invoices are dated 2 March 2026, Bo's 2 June 2025: `when` gives seconds since 1970, as `sys.Now()` does.) The
 20 invoices written hold the numbers 1 to 20, whatever order the fibers ran in, and the 10 refused took none.
 
-**PostgreSQL** gives numbers with a **sequence**, `nextval`, which never goes back: a transaction that takes a number
-and is then rolled back leaves a gap. The same 20 invoices took the numbers 1 to 20 from it; then:
-
-```sql
-CREATE SEQUENCE invoice_number;
-BEGIN;
-INSERT INTO invoice (client, number, total, status, date) VALUES (1, nextval('invoice_number'), 10, 'unpaid', now());
-ROLLBACK;
-INSERT INTO invoice (client, number, total, status, date)
-  VALUES (1, nextval('invoice_number'), 20, 'unpaid', now()) RETURNING number;
-```
-
-```text
- number
---------
-     22
-```
-
-Number 21 went with the transaction rolled back. This is by design: PostgreSQL's documentation says that a value
-`nextval` gave is not taken back when its transaction aborts, so that transactions numbering at the same time never
-wait for each other, and that aborts and crashes therefore leave gaps ([Sequence Manipulation
-Functions](https://www.postgresql.org/docs/18/functions-sequence.html)). The way without a gap in PostgreSQL is a
-counter row that each invoice's transaction updates:
-
-```sql
-CREATE TABLE counter (id int PRIMARY KEY, last bigint NOT NULL);
--- the counter row stays locked until the transaction ends
-WITH n AS (UPDATE counter SET last = last + 1 WHERE id = 1 RETURNING last)
-INSERT INTO invoice (client, number, total, status, date) SELECT 1, last, 30, 'unpaid', now() FROM n;
-```
-
-**The difference.** Both give no gap that way; the cost differs. PostgreSQL's `UPDATE` locks the counter row until
-the transaction ends, and a transaction ends after its commit is on the disk (an fsync): every invoice waits for the
-one before it to be written, so invoices are made one fsync at a time, whatever the number of clerks. Cepheus takes no
-lock: its one writer applies the groups in order, reading the counter at each, and the groups that arrive while the
-disk works share the next fsync (group commit), so 30 clerks wait for about one fsync together, not 30 one after the
-other.
+**Why it holds.** Cepheus takes no lock: its one writer applies the groups in order, reading the counter at each,
+and the groups that arrive while the disk works share the next fsync (group commit), so 30 clerks wait for about one
+fsync together, not 30 one after the other.
 
 ## 2. A job queue where each job is taken once
 
@@ -242,27 +194,10 @@ true
 queued
 ```
 
-**PostgreSQL** takes a job with a row lock, `FOR UPDATE`, and `SKIP LOCKED` lets a worker pass over the rows other
-workers have locked instead of waiting for them:
-
-```sql
-CREATE TABLE job (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, task text NOT NULL, state text NOT NULL,
-                  worker int, since timestamptz);
-UPDATE job SET state = 'taken', worker = 1, since = now()
- WHERE id = (SELECT id FROM job WHERE state = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
- RETURNING id;
-UPDATE job SET state = 'queued' WHERE state = 'taken' AND since < now() - interval '5 minutes';
-```
-
-**The difference.** Both take each job once: PostgreSQL by the row lock (the second worker skips the row, or, without
-`SKIP LOCKED`, waits and finds it taken), Cepheus by `Expect` in a strictly serializable order
-([G4](guarantees.md#g4-strict-serializability)). PostgreSQL's documentation warns that skipping locked rows gives an
-inconsistent view of the data, fit for a table used as a queue and not for general work ([SELECT, the locking
-clause](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE)); a job kept locked for the whole of
-its work holds a connection and an open transaction for that time, which holds back `VACUUM`'s cleaning of the table.
-Cepheus holds nothing during the work: a job's state is a fact, its history kept (who took it, when, why it went
-back). What PostgreSQL does that Cepheus does not: a lock held by a worker that dies goes with its connection, so its
-job comes back by itself; with Cepheus the sweep above does it.
+**Why it holds.** Each job is taken once, by `Expect`, in a strictly serializable order
+([G4](guarantees.md#g4-strict-serializability)). Nothing is held during the work: a job's state is a fact, its history
+kept (who took it, when, why it went back). A worker that stops in the middle of a job leaves it taken: the sweep above
+brings it back.
 
 ## 3. Test data that leaves nothing
 
@@ -314,28 +249,11 @@ end
 cesia test --allow native=cepheus
 ```
 
-**PostgreSQL** runs a test inside a transaction that it rolls back:
-
-```sql
-BEGIN;
-INSERT INTO invoice (client, number, total, status, date) VALUES (2, nextval('invoice_number'), 1000, 'unpaid', now());
-ROLLBACK;
-SELECT last_value FROM invoice_number;
-```
-
-```text
- last_value
-------------
-         23
-```
-
-**The difference.** The rolled-back transaction left its sequence moved on (`last_value` 23: tutorial 1's gap again),
-and while such a transaction is open, the rows it changed stay locked against every other writer; code under test that commits by
-itself ends the test's transaction, and its data stays. A fork leaves nothing anywhere, guaranteed: the database it
-starts from and its history do not change ([G8](guarantees.md#g8-forks)), no lock is taken, and any number of forks of one
-database live at once, each its own. What PostgreSQL does that a fork does not: a transaction's writes go to its disk,
-where a fork's stay in the program's memory, so a test that writes gigabytes needs that memory; and a fork of a
-database read at the server (a program on another machine) is not built yet ([cesia](cesia.md#what-is-not-built-yet)).
+**Why it holds.** A fork leaves nothing anywhere, guaranteed: the database it starts from and its history do not
+change ([G8](guarantees.md#g8-forks)), no lock is taken, and any number of forks of one database live at once, each its
+own. A fork's writes stay in the program's memory, so a test that writes gigabytes needs that memory; and a fork of a
+database read at the server (a program on another machine) is not built yet
+([cesia](cesia.md#what-is-not-built-yet)).
 
 ## 4. Pages that never skip a row
 
@@ -368,31 +286,9 @@ Ok([{Total: 250.0, Client: "Bo Lind"}, {Total: 240.0, Client: "Ada Martin"}, {To
 The second page goes on after 270, whatever came before it meanwhile; the new invoice is on the first page, for whoever
 reads it next.
 
-**PostgreSQL** pages with `OFFSET`, the rows to skip:
-
-```sql
-SELECT total FROM invoice ORDER BY total DESC LIMIT 3;            -- 300.00, 280.00, 270.00
-INSERT INTO invoice (client, number, total, status, date) VALUES (1, nextval('invoice_number'), 1000, 'unpaid', now());
-SELECT total FROM invoice ORDER BY total DESC LIMIT 3 OFFSET 3;
-```
-
-```text
- total
---------
- 270.00
- 250.00
- 240.00
-```
-
-**The difference.** With `OFFSET` the invoice written between the pages pushed every row down by one: 270 shows twice,
-and a row deleted between pages would hide one. `OFFSET 12000` also reads and drops 12,000 rows before the page, so a
-deep page costs what all the pages before it cost. PostgreSQL's answer to both is **keyset pagination**, `WHERE
-(total, id) < (270.00, 18) ORDER BY total DESC, id DESC`, with an index on `(total, id)` and the tie-breaking column
-written by hand. `After` is that, built in: it breaks ties by the other fields of the row itself, so two rows are equal
-in the order only when they are the same row, and needs no index chosen for it; the page after a row costs the same at
-any depth ([how it is answered](cesia.md#sort-limit-and-after-pages)).
-
-![Two lists of invoices sorted by total, the largest first. Left, page 1 at its group: 300.00, 280.00 and 270.00, the last one the cursor. Right, the order after a new invoice of 1,000.00 written between the pages, in green at the top: After the cursor gives 250.00, 240.00 and 220.00; OFFSET 3 gives 270.00, 250.00 and 240.00, and shows 270.00 twice.](images/pages-after.svg)
+**Why it holds.** `After` breaks ties by the other fields of the row itself, so two rows are equal in the order only
+when they are the same row, and it needs no index chosen for it; the page after a row costs the same at any depth
+([how it is answered](cesia.md#sort-limit-and-after-pages)).
 
 **A list of the clients by their ids**, as an admin page shows a kind: the same question, sorted by the thing; `Above`
 on a thing keeps the ones made after it.
@@ -417,15 +313,8 @@ Ok([{Id: 65538, Name: "Cy Moreau"}, {Id: 65539, Name: "Di Weber"}])
 Ok([{Id: 65539, Name: "Di Weber"}])
 ```
 
-```sql
-SELECT id, name FROM client ORDER BY id LIMIT 2;                       -- 1 Ada Martin, 2 Bo Lind
-SELECT id, name FROM client WHERE id > 2 ORDER BY id LIMIT 2;          -- 3 Cy Moreau, 4 Di Weber
-SELECT id, name FROM client WHERE city = 'Lyon' AND id > 1 ORDER BY id; -- 4 Di Weber
-```
-
-Both read a page from its cursor on: PostgreSQL its primary key's index, Cepheus the column of `Client.Name`, which
-keeps the things in the order of their ids; a page of 51 of a million things costs what a page of 51 of ten thousand
-costs.
+It reads a page from its cursor on: the column of `Client.Name` keeps the things in the order of their ids, so a
+page of 51 of a million things costs what a page of 51 of ten thousand costs.
 
 ## 5. Clients with no invoice this year
 
@@ -466,20 +355,9 @@ cepheus.Close(w)
 [{Name: "Bo Lind"}]
 ```
 
-**PostgreSQL** writes `NOT EXISTS`:
-
-```sql
-SELECT name FROM client c
- WHERE NOT EXISTS (SELECT 1 FROM invoice i WHERE i.client = c.id
-                   AND i.date >= '2026-01-01' AND i.date < '2027-01-01')
- ORDER BY name;
-```
-
-**The difference.** Both run an **anti-join**: for each client, one lookup that must find nothing (PostgreSQL's plan
-says `Hash Anti Join` or `Nested Loop Anti Join`). Two differences remain. SQL's `NOT IN`, the form many people write
-first, gives no row at all as soon as its subquery gives one `NULL` (`x NOT IN (1, NULL)` is unknown, never true);
-Cepheus has no `NULL`, and `Not` has one meaning. And a `Watch` keeps the answer live, each change computed from the
-facts that changed ([Not, Or and In](cesia.md#not-or-and-in)), where PostgreSQL's screen asks again.
+**Why it holds.** For each client, `Not` is one lookup that must find nothing (an **anti-join**). Cepheus has no
+`NULL`, so `Not` has one meaning: a missing value never empties the answer. And a `Watch` keeps the answer live, each
+change computed from the facts that changed ([Not, Or and In](cesia.md#not-or-and-in)).
 
 ## 6. Invoices of Lyon or Paris, unpaid or disputed
 
@@ -524,24 +402,10 @@ Ok([{Name: "Ada Martin", Total: 90.0, Status: "disputed"}, {Name: "Bo Lind", Tot
 
 Cy's disputed invoice is in Nice: out of the first question, in the second.
 
-**PostgreSQL** writes `IN` and `OR`, the same words:
-
-```sql
-SELECT c.city, i.status, count(*) FROM invoice i JOIN client c ON c.id = i.client
- WHERE c.city IN ('Lyon', 'Paris') AND i.status IN ('unpaid', 'disputed')
- GROUP BY c.city, i.status ORDER BY c.city, i.status;
-SELECT c.name, i.total, i.status FROM invoice i JOIN client c ON c.id = i.client
- WHERE (c.city = 'Paris' AND i.status = 'unpaid' AND i.total > 200) OR i.status = 'disputed'
- ORDER BY c.name, i.total;
-```
-
-**The difference.** The words are the same; the way differs. Each alternative of Cepheus's `Or` is asked as a question
-of its own, from the index that gives it the fewest candidates (here the disputed invoices, read from the index of
-`Status`), with the alternatives before it as `Not`s, so their answers never overlap and none is kept to remove
-copies; each answer comes once, guaranteed ([G11](guarantees.md#g11-exact-answers)). PostgreSQL reads an `OR` over two tables of a
-join as a filter on the joined rows (its plan here: a `Hash Join` whose `Join Filter` is the `OR`, over every
-invoice), unless it rewrites it (a `BitmapOr` works within one table); the rewrite by hand
-is a `UNION`, which sorts or hashes every row to remove copies. `In` is a list of values in both.
+**Why it holds.** Each alternative of `Or` is asked as a question of its own, from the index that gives it the
+fewest candidates (here the disputed invoices, read from the index of `Status`), with the alternatives before it as
+`Not`s, so their answers never overlap and none is kept to remove copies; each answer comes once, guaranteed
+([G11](guarantees.md#g11-exact-answers)).
 
 ## 7. A stock that never goes below zero
 
@@ -573,26 +437,9 @@ Ok({Name: "desk lamp", Stock: 0})
 Twelve buyers, ten lamps: ten orders written, two refused, the stock at 0. An order's other facts (its lines, its
 client) go in the same group as the `Incr`, so a refused order leaves none of them.
 
-**PostgreSQL** writes a `CHECK` and an `UPDATE` that counts down:
-
-```sql
-CREATE TABLE item (id int PRIMARY KEY, name text NOT NULL, stock int NOT NULL CHECK (stock >= 0));
-INSERT INTO item VALUES (1, 'desk lamp', 0);
-UPDATE item SET stock = stock - 1 WHERE id = 1;
-```
-
-```text
-ERROR:  new row for relation "item" violates check constraint "item_stock_check"
-DETAIL:  Failing row contains (1, desk lamp, -1).
-```
-
-**The difference.** Both keep the stock at zero or more, guaranteed. A `CHECK` sees one row; a constraint of Cepheus is
-a question over any facts ("the lamps reserved never exceed the lamps in stock", over the order lines), where
-PostgreSQL needs a trigger, and a trigger that reads other rows is fooled by two transactions at once (each reads
-the other's rows as they were before it) unless it runs under `SERIALIZABLE` or takes locks; Cepheus's one writer
-checks each group against the database the groups before it made. And the
-cost, as for tutorial 1's counter: each `UPDATE` of the lamp's row waits for the one before it to commit, 154
-orders a second at most with 64 buyers, against 5,890 for Cepheus.
+**Why it holds.** The stock stays at zero or more, guaranteed. A constraint of Cepheus is a question over any facts
+("the lamps reserved never exceed the lamps in stock", over the order lines), and its one writer checks each group
+against the database the groups before it made, so two orders at once never both take the last lamp.
 
 ## 8. Invoices paid late, loans between 2.5 and 3 %
 
@@ -633,20 +480,10 @@ Ok([{Client: "Bo Lind", Rate: 2.5}, {Client: "Cy Moreau", Rate: 2.75}, {Client: 
 
 The invoice of 150 was paid on its due date: `Less` is strict, so it is not late (`LessOrEqual` would keep it).
 
-**PostgreSQL** writes the comparison and the range in `WHERE`:
-
-```sql
-SELECT c.name, i.total, i.due, i.paid_at FROM invoice i JOIN client c ON c.id = i.client
- WHERE i.due < i.paid_at ORDER BY i.total;
-SELECT c.name, l.rate FROM loan l JOIN client c ON c.id = l.client
- WHERE l.rate BETWEEN 2.5 AND 3.0 ORDER BY l.rate;
-```
-
-**The difference.** The same answers. Two dates of one invoice are compared row by row in both. Between two things
-(the invoices dated after a client's last payment, say), Cepheus reads the second side as a range of its sorted index
-once the first is bound, the inequality join of [Khayyat 2015](references.md#joins). On floats, Cepheus orders as its
-`Sort` does, IEEE 754's totalOrder: $-0$ comes before $0$, so `Below(r, 0)` keeps a $-0$; PostgreSQL's `float8`
-holds $-0 = 0$, so `r < 0` leaves it out. Both put NaN after every number.
+**Why it holds.** Two dates of one invoice are compared row by row. Between two things (the invoices dated after a
+client's last payment, say), Cepheus reads the second side as a range of its sorted index once the first is bound, the
+inequality join of [Khayyat 2015](references.md#joins). On floats, Cepheus orders as its `Sort` does, IEEE 754's
+totalOrder: $-0$ comes before $0$, so `Below(r, 0)` keeps a $-0$, and NaN comes after every number.
 
 ## 9. Clients with their phone, if they have one
 
@@ -684,27 +521,10 @@ cepheus.Close(w)
 [{Name: "Cy Moreau", Phone: "04 00 00 00 03"}] [{Name: "Cy Moreau", Phone: missing}]
 ```
 
-**PostgreSQL** writes a `LEFT JOIN`:
-
-```sql
-SELECT c.name, p.number FROM client c LEFT JOIN phone p ON p.client = c.id ORDER BY p.number DESC;
-```
-
-```text
-    name    |     number
-------------+----------------
- Di Weber   |
- Cy Moreau  |
- Ada Martin | 06 00 00 00 01
- Ada Martin | 04 00 00 00 01
- Bo Lind    | 01 00 00 00 02
-```
-
-**The difference.** PostgreSQL puts its `NULL`s last ascending and *first* descending, so the call center's list by
-phone, largest first, starts with the clients who have none, unless the query says `NULLS LAST`; Cepheus puts a
-missing value last in both directions. The meaning is SQL's `LEFT JOIN`, and SPARQL's `OPTIONAL`, for one pattern
-([Pérez, Arenas and Gutierrez 2009](references.md#joins)), with one rule PostgreSQL does not need: the optional
-variable is in no other part of the question, so the question has one meaning whatever the order of its parts.
+**Why it holds.** A missing value comes last in both directions, so the list by phone, largest first, ends with the
+clients who have none. The meaning is SPARQL's `OPTIONAL` for one pattern
+([Pérez, Arenas and Gutierrez 2009](references.md#joins)), with one rule: the optional variable is in no other part of
+the question, so the question has one meaning whatever the order of its parts.
 
 ## 10. A client with invoices cannot be deleted; an invoice's lines go with it
 
@@ -774,76 +594,13 @@ it as one change that takes both lines away. Eve then had no invoice left, and i
 history: the journal keeps every group, this one too, with who and why ([Cepheus from Cesia](cesia.md#deleting-a-thing));
 `cepheus.Erase(eve, db, kind = Client)` would take her out of the history too ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)).
 
-**PostgreSQL** declares the same with `REFERENCES … ON DELETE`:
-
-```sql
-CREATE TABLE line (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                   invoice bigint NOT NULL REFERENCES invoice ON DELETE CASCADE,
-                   label text NOT NULL, amount numeric(12,2) NOT NULL);
-CREATE TABLE note (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                   invoice bigint REFERENCES invoice ON DELETE SET NULL, text text NOT NULL);
-INSERT INTO invoice (client, total, status, date) VALUES (99, 5, 'draft', now());
-DELETE FROM client WHERE name = 'Ada Martin';
-```
-
-```text
-ERROR:  insert or update on table "invoice" violates foreign key constraint "invoice_client_fkey"
-DETAIL:  Key (client)=(99) is not present in table "client".
-ERROR:  update or delete on table "client" violates foreign key constraint "invoice_client_fkey" on table "invoice"
-DETAIL:  Key (id)=(1) is still referenced from table "invoice".
-```
-
-```sql
-INSERT INTO client (name, city) VALUES ('Eve Roux', 'Lille') RETURNING id;
-INSERT INTO invoice (client, total, status, date) VALUES (5, 120, 'draft', now()) RETURNING id;
-INSERT INTO line (invoice, label, amount) VALUES (22, 'paper', 20), (22, 'ink', 100);
-INSERT INTO note (invoice, text) VALUES (22, 'Eve asked for a discount');
-DELETE FROM invoice WHERE id = 22;
-SELECT count(*) AS lines FROM line WHERE invoice = 22;
-SELECT invoice, text FROM note;
-DELETE FROM client WHERE name = 'Eve Roux';
-```
-
-```text
- id
-----
-  5
-
- id
-----
- 22
-
-DELETE 1
- lines
--------
-     0
-
- invoice |           text
----------+--------------------------
-         | Eve asked for a discount
-
-DELETE 1
-```
-
-`REFERENCES client` with no `ON DELETE` is `NO ACTION`, which refuses as `RESTRICT` does (it checks at the end of the
-statement, or of the transaction when the constraint is deferred); `SET NULL` is Cepheus's `clear`, and PostgreSQL also
-has `SET DEFAULT`, which Cepheus has not: a link has no default value.
-
-**The difference.** The same three answers, and four differences. Finding the lines of an invoice to delete is a
-search by value in the lines: PostgreSQL does not index the referencing column by itself ("the declaration of a
-foreign key constraint does not automatically create an index on the referencing columns", [Foreign
-Keys](https://www.postgresql.org/docs/18/ddl-constraints.html#DDL-CONSTRAINTS-FK)), so without a `CREATE INDEX ON line
-(invoice)` each deleted invoice reads every line; Cepheus indexes every fact both ways, by its value too, so the things
-that link to a thing are always one lookup away. PostgreSQL runs a cascade with the rights of the tables' owner: a role
-that may delete invoices, and may not delete lines, deletes their lines all the same (run on PostgreSQL 18.6: its
-`DELETE FROM line` refused, its `DELETE FROM invoice` then took the line with it); a Cepheus token deletes only if it
-may write every kind its deletion can reach, and is refused whole otherwise. A cascade in Cepheus is bounded: past the
-group's work budget (a million facts for one `Delete`) it is refused whole, nothing done, where PostgreSQL deletes any
-number of rows, in one transaction that holds their locks. And a deleted client stays in Cepheus's history, where
-PostgreSQL's row is gone once `VACUUM` passes; erasing a thing from the history is another operation, `Erase`, whose
-facts leave the disk at the next compaction as PostgreSQL's leave at `VACUUM` ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A
-thing also stops being a client when its last client fact is retracted, by `Retract` as by `Delete`, and the links to
-it follow their `onDelete` all the same.
+**Why it holds.** Cepheus indexes every fact both ways, by its value too, so the things that link to a thing, an
+invoice's lines, are always one lookup away. A token deletes only if it may write every kind its deletion can reach,
+and is refused whole otherwise. A cascade is bounded: past the group's work budget (a million facts for one `Delete`)
+it is refused whole, nothing done. A deleted client stays in the history; erasing a thing from the history is another
+operation, `Erase`, whose facts leave the disk at the next compaction
+([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A thing also stops being a client when its last client
+fact is retracted, by `Retract` as by `Delete`, and the links to it follow their `onDelete` all the same.
 
 ## 11. A monthly report of sales, by client, in the company's time zone
 
@@ -940,39 +697,15 @@ cepheus.Close(w)
 [{Month: "2027-03-31T22:00:00Z", Total: 350.0, Mean: 116.67, Clients: 3}] [{Month: "2027-03-31T22:00:00Z", Total: 260.0, Mean: 130.0, Clients: 2}]
 ```
 
-**PostgreSQL** groups by `date_trunc` with the zone, and counts the different clients with `COUNT(DISTINCT ...)`:
-
-```sql
-SELECT date_trunc('month', date, 'Europe/Paris') AS month, sum(total) AS total, avg(total) AS mean,
-       count(DISTINCT client) AS clients, count(*) AS invoices
-  FROM invoice WHERE date BETWEEN '2027-01-01 00:00 Europe/Paris' AND '2027-04-30 23:59:59 Europe/Paris'
- GROUP BY 1 ORDER BY 1;
-```
-
-```text
-         month          | total  |         mean         | clients | invoices
-------------------------+--------+----------------------+---------+----------
- 2027-01-01 00:00:00+01 | 100.00 | 100.0000000000000000 |       1 |        1
- 2027-02-01 00:00:00+01 | 370.00 | 123.3333333333333333 |       3 |        3
- 2027-03-01 00:00:00+01 | 120.00 | 120.0000000000000000 |       1 |        1
- 2027-04-01 00:00:00+02 | 260.00 | 130.0000000000000000 |       2 |        2
-```
-
-(The session's zone is Europe/Paris here: PostgreSQL prints each month's start with its offset, +01 in winter and +02 in
-summer.)
-
-**The difference.** The same months, the same totals and counts: PostgreSQL 18.6 and Cepheus read the same zone
-database (the system's, `/usr/share/zoneinfo`), and their starts of a day, a week, a month or a year agree on every one
-of 55,784 instants tried (`bench/pg/trunc.sql`), summer time days included. Three differences. The mean: PostgreSQL's
-`avg` of a `numeric` gives 16 decimals (123.3333333333333333), Cepheus's `Avg` of money is money, rounded half away from
-zero to the cent (123.33), from the exact sum; of ints and floats it is a float. The zone: PostgreSQL's `timestamptz`
-prints in the session's zone, Cepheus gives the instant (seconds since 1970, UTC) and the program prints it as it
-wants. And a zone that moves by half an hour (Lord Howe Island, in Australia): for an hour, PostgreSQL keeps the
-instant's own offset, so the hour that a half-hour fall-back repeats starts 30 minutes before the change, when the
-clocks showed another time; Cepheus starts it at the change, so that the hours, like the days, are one after the other
-on the time line ([Trunc](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)). The watch's change is
-computed by difference: the sums, the mean's exact sum and the bag of clients of April subtract and add; nothing else
-is asked again.
+**Why it holds.** Cepheus reads the system's zone database (`/usr/share/zoneinfo`), so a month starts when the zone
+says, summer time days included. A
+mean of money is money, rounded half away from zero to the cent (123.33), from the exact sum; of ints and floats it is a
+float. Cepheus gives the instant (seconds since 1970, UTC), and the program prints it as it wants. In a zone that moves
+by half an hour (Lord Howe Island, in Australia), the hour that a half-hour fall-back repeats starts at the change, so
+that the hours, like the days, are one after the other on the time line
+([Trunc](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)). The watch's change is computed by
+difference: the sums, the mean's exact sum and the bag of clients of April subtract and add; nothing else is asked
+again.
 
 ## 12. The median and spread of payment delays, the list of products of each invoice
 
@@ -981,7 +714,7 @@ come sooner, half later), the delay that 90 % of the payments meet, the mean and
 and the order desk wants each invoice with the list of its products.
 
 **The Cepheus solution.** `cepheus.Median(x)`, which is `cepheus.Quantile(x, 0.5)`, the value between the two middle
-ones as PostgreSQL's `percentile_cont` (Hyndman and Fan's definition 7); `cepheus.Quantile(x, 0.9)`;
+ones (Hyndman and Fan's definition 7); `cepheus.Quantile(x, 0.9)`;
 `cepheus.Stddev(x)`, the standard deviation of the sample; and `cepheus.Values(n)`, the different values of a group as
 a list, in order, SQL's `array_agg(DISTINCT ...)`, joined in Cesia with `text.Join` (SQL's `string_agg`). A payment
 keeps its delay in days, which the program computes when the payment comes: a question has no arithmetic yet (batch
@@ -1015,10 +748,9 @@ Ok([{Median: 12.0, Late90: 51.00000000000001, Spread: 23.348294523216403, Middle
 
 Step by step: Ada paid after 0, 12 and 3 days, so her median is 3; Bo after 30 and 45, so his median is between them,
 37.5, as the 90 % one is 43.5 (30 + 0.9 × 15); Cy's spread is the largest. Over all seven payments, the median is the
-fourth delay in order, 12, and the 90 % one is 51.00000000000001 in both systems: 0.9 × 6 is a little more than 5.4 in
-floats, and both interpolate as Hyndman and Fan say, between the sixth and seventh delays. With `discrete = true` the
-quantile is one of the delays, PostgreSQL's `percentile_disc`. A
-mean and a spread of ints are floats; `Stddev` of one payment is `missing`, as PostgreSQL's `stddev` is `NULL`. The
+fourth delay in order, 12, and the 90 % one is 51.00000000000001: 0.9 × 6 is a little more than 5.4 in floats, and
+the quantile interpolates as Hyndman and Fan say, between the sixth and seventh delays. With `discrete = true` the
+quantile is one of the delays. A mean and a spread of ints are floats; `Stddev` of one payment is `missing`. The
 products of each invoice:
 
 ```cesia norun
@@ -1044,47 +776,11 @@ end
 Each invoice is one row: `Values` gives its products as a list, sorted, each once (`Sort`'s order: texts by their
 bytes), and `text.Join` makes the text of a printed invoice.
 
-**PostgreSQL** writes the quantiles as ordered-set aggregates, `WITHIN GROUP (ORDER BY ...)`, and the lists with
-`array_agg` and `string_agg`:
-
-```sql
-SELECT c.name, percentile_cont(0.5) WITHIN GROUP (ORDER BY p.days) AS median,
-       percentile_cont(0.9) WITHIN GROUP (ORDER BY p.days) AS late90, avg(p.days) AS mean,
-       stddev(p.days) AS spread, count(*) AS payments
-  FROM payment p JOIN invoice i ON i.id = p.invoice JOIN client c ON c.id = i.client
- GROUP BY c.name ORDER BY c.name;
-SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY days) AS median, percentile_cont(0.9) WITHIN GROUP (ORDER BY days) AS late90,
-       stddev(days) AS spread, percentile_disc(0.5) WITHIN GROUP (ORDER BY days) AS middle FROM payment;
-SELECT invoice, array_agg(DISTINCT label ORDER BY label) AS products, string_agg(DISTINCT label, ', ' ORDER BY label) AS text,
-       count(*) AS lines, sum(amount) AS amount
-  FROM line GROUP BY invoice ORDER BY invoice;
-```
-
-```text
-    name    | median | late90 |        mean         |       spread        | payments
-------------+--------+--------+---------------------+---------------------+----------
- Ada Martin |      3 |   10.2 |  5.0000000000000000 |  6.2449979983983982 |        3
- Bo Lind    |   37.5 |   43.5 | 37.5000000000000000 | 10.6066017177982129 |        2
- Cy Moreau  |   32.5 |   54.5 | 32.5000000000000000 | 38.8908729652601138 |        2
-
- median |      late90       |       spread        | middle
---------+-------------------+---------------------+--------
-     12 | 51.00000000000001 | 23.3482945232164044 |     12
-
- invoice |     products      |       text        | lines | amount
----------+-------------------+-------------------+-------+--------
-       1 | {ink,paper}       | ink, paper        |     2 | 100.00
-       2 | {ink,paper,toner} | ink, paper, toner |     3 | 250.00
-       4 | {paper}           | paper             |     1 |  40.00
-```
-
-**The difference.** The same medians, quantiles and lists. PostgreSQL's `avg` and `stddev` of an integer are
-`numeric`, of 16 to 20 digits; Cepheus's are floats, computed from exact sums (the sum of the delays and of their
-squares, kept as integers), so they are the same whatever the order of the rows and the number of cores that read them,
-and a watch's mean is exactly Find's. PostgreSQL sorts each group to find its quantile; Cepheus keeps each group's
-different values with their counts and selects the k-th (Hoare's selection, about linear), so a group of a million
-payments with a hundred different delays holds a hundred entries. PostgreSQL computes the delay from the dates in the
-question (`paid_at - due`); Cepheus needs it as a fact until a question has arithmetic.
+**Why it holds.** Means and spreads are floats computed from exact sums (the sum of the delays and of their squares,
+kept as integers), so they are the same whatever the order of the rows and the number of cores that read them, and a
+watch's mean is exactly Find's. Each group keeps its different values with their counts and selects the k-th (Hoare's
+selection, about linear), so a group of a million payments with a hundred different delays holds a hundred entries.
+The delay is a fact the program writes, until a question has arithmetic.
 
 ## 13. A monthly balance with a running total, the change from last month and a 3-month moving average
 
@@ -1173,63 +869,10 @@ every row before the page, then `After` and `Limit` cut the page. Cepheus does n
 over them gives their sum, and the page itself is read from the index of the dates, as a page without windows is
 ([how it is answered](cesia.md#windows-running-rank-prev-each)).
 
-**PostgreSQL** writes the same windows with `OVER`, and a window over a report's groups with an aggregate inside
-another:
-
-```sql
-SELECT date_trunc('month', date) AS month, sum(total) AS billed,
-       sum(sum(total)) OVER w AS so_far, lag(sum(total)) OVER w AS before,
-       sum(total) - lag(sum(total)) OVER w AS change,
-       avg(sum(total)) OVER (w ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS mean3
-  FROM invoice WHERE date >= '2028-01-01' AND date < '2029-01-01'
- GROUP BY 1 WINDOW w AS (ORDER BY date_trunc('month', date)) ORDER BY 1;
-```
-
-```text
-         month          | billed  | so_far  | before  | change  |         mean3
-------------------------+---------+---------+---------+---------+-----------------------
- 2028-01-01 00:00:00+00 | 1200.00 | 1200.00 |         |         | 1200.0000000000000000
- 2028-02-01 00:00:00+00 |  800.00 | 2000.00 | 1200.00 | -400.00 | 1000.0000000000000000
- 2028-03-01 00:00:00+00 | 1500.00 | 3500.00 |  800.00 |  700.00 | 1166.6666666666666667
- 2028-04-01 00:00:00+00 |  900.00 | 4400.00 | 1500.00 | -600.00 | 1066.6666666666666667
- 2028-05-01 00:00:00+00 | 1100.00 | 5500.00 |  900.00 |  200.00 | 1166.6666666666666667
- 2028-06-01 00:00:00+00 | 1500.00 | 7000.00 | 1100.00 |  400.00 | 1166.6666666666666667
-```
-
-(The session's zone is UTC here, as the months of `Trunc(d, "month")` are.) The statement's second page, after Ada's
-invoice of 17 February (its id is 4 in PostgreSQL): the keyset condition
-must stay outside the window, or the balance starts again at the page (the first query below), so the window goes in
-a subquery that reads every row before the page (the second):
-
-```sql
-SELECT date::date, total, sum(total) OVER (ORDER BY date, id ROWS UNBOUNDED PRECEDING) AS balance
-  FROM invoice WHERE client = 1 AND date >= '2028-01-01' AND (date, id) > ('2028-02-17 09:00+00', 4)
- ORDER BY date, id LIMIT 2;
-SELECT date::date, total, balance FROM (SELECT date, total, id, sum(total) OVER (ORDER BY date, id ROWS UNBOUNDED PRECEDING) AS balance
-                 FROM invoice WHERE client = 1 AND date >= '2028-01-01') s
- WHERE (date, id) > ('2028-02-17 09:00+00', 4) ORDER BY date, id LIMIT 2;
-```
-
-```text
-    date    |  total  | balance
-------------+---------+---------
- 2028-03-15 |  600.00 |  600.00
- 2028-05-12 | 1100.00 | 1700.00
-
-    date    |  total  | balance
-------------+---------+---------
- 2028-03-15 |  600.00 | 1800.00
- 2028-05-12 | 1100.00 | 2900.00
-```
-
-**The difference.** The same months, totals, changes and means. Three differences. PostgreSQL's `avg` of a `numeric`
-gives 16 decimals (1166.6666666666666667), Cepheus's mean of money is money, to the cent, from the exact sum, the same
-whatever the order of the rows. PostgreSQL's default frame for `sum(...) OVER (ORDER BY ...)` is `RANGE`: rows equal in
-the `ORDER BY` share one total, the one after the last of them; `Running` counts the rows one by one (`ROWS`), and
-since `Sort` breaks ties by every other field, its order and its totals are the same at each run (with a unique order,
-as months, both frames give the same). And the page after a cursor: in SQL the cursor must be kept out of the window
-by hand, else the balance restarts on each page, a mistake no error shows; with `After` the window always reads the
-rows before the page.
+**Why it holds.** A mean of money is money, to the cent, from the exact sum, the same whatever the order of the
+rows. `Running` counts the rows one by one, and since `Sort` breaks ties by every other field, its order and its totals
+are the same at each run. And with `After` the window always reads the rows before the page, so a page's balance goes
+on from the page before.
 
 ## 14. The 3 latest invoices of each client, the last one of each, a leaderboard of clients by revenue
 
@@ -1295,71 +938,10 @@ end
 
 ![Three clients sorted by revenue, the largest first: Ada and Bo both 2,900, Cy 1,200. Rank gives 1, 1, 3; Rank(dense = true) 1, 1, 2; Running(Count()), the row's number, 1, 2, 3.](images/windows-rank.svg)
 
-**PostgreSQL** writes the 3 latest of each with `LATERAL` (an index on `(client, date)` makes it read 3 rows a
-client) or with `row_number()` in a subquery, the last one with `DISTINCT ON`, and the places with `rank()`:
-
-```sql
-SELECT c.name, l.date::date, l.total FROM client c
-  CROSS JOIN LATERAL (SELECT date, total FROM invoice i WHERE i.client = c.id AND date >= '2028-01-01'
-                      ORDER BY date DESC LIMIT 3) l
- ORDER BY c.name, l.date DESC;
-SELECT name, date::date, total FROM (
-  SELECT c.name, i.date, i.total, row_number() OVER (PARTITION BY c.name ORDER BY i.date DESC) AS n
-    FROM invoice i JOIN client c ON c.id = i.client WHERE i.date >= '2028-01-01') s
- WHERE n <= 3 ORDER BY name, date DESC;
-SELECT DISTINCT ON (c.name) c.name, i.date::date FROM invoice i JOIN client c ON c.id = i.client
- WHERE i.date >= '2028-01-01' ORDER BY c.name, i.date DESC;
-SELECT rank() OVER w AS place, dense_rank() OVER w AS dense, row_number() OVER w AS row, c.name, sum(i.total) AS revenue
-  FROM invoice i JOIN client c ON c.id = i.client WHERE i.date >= '2028-01-01'
- GROUP BY c.name WINDOW w AS (ORDER BY sum(i.total) DESC) ORDER BY 1, 4;
-```
-
-```text
-    name    |    date    |  total
-------------+------------+---------
- Ada Martin | 2028-05-12 | 1100.00
- Ada Martin | 2028-03-15 |  600.00
- Ada Martin | 2028-02-17 |  500.00
- Bo Lind    | 2028-06-01 | 1000.00
- Bo Lind    | 2028-04-22 |  500.00
- Bo Lind    | 2028-03-02 |  900.00
- Cy Moreau  | 2028-06-19 |  500.00
- Cy Moreau  | 2028-04-08 |  400.00
- Cy Moreau  | 2028-02-03 |  300.00
-
-    name    |    date    |  total
-------------+------------+---------
- Ada Martin | 2028-05-12 | 1100.00
- Ada Martin | 2028-03-15 |  600.00
- Ada Martin | 2028-02-17 |  500.00
- Bo Lind    | 2028-06-01 | 1000.00
- Bo Lind    | 2028-04-22 |  500.00
- Bo Lind    | 2028-03-02 |  900.00
- Cy Moreau  | 2028-06-19 |  500.00
- Cy Moreau  | 2028-04-08 |  400.00
- Cy Moreau  | 2028-02-03 |  300.00
-
-    name    |    date
-------------+------------
- Ada Martin | 2028-05-12
- Bo Lind    | 2028-06-01
- Cy Moreau  | 2028-06-19
-
- place | dense | row |    name    | revenue
--------+-------+-----+------------+---------
-     1 |     1 |   1 | Ada Martin | 2900.00
-     1 |     1 |   2 | Bo Lind    | 2900.00
-     3 |     2 |   3 | Cy Moreau  | 1200.00
-```
-
-**The difference.** The same invoices and the same places, and one thing PostgreSQL leaves open. Its `DISTINCT ON`
-orders the rows by the client (its `DISTINCT ON` must lead the `ORDER BY`), so the last invoices come by client;
-`Each` keeps `Sort`'s order, here the latest first. Its `row_number()` numbers Ada and Bo, of the same revenue, in an
-order it does not promise (the `ORDER BY 1, 4` above sorts the output after it): `Rank` and `Running(Count())` follow
-`Sort`, then every other field of the row, so Ada comes before Bo at each run. `LATERAL` needs the clients' table to
-start from and an index on `(client, date)` for its 3 rows a client; `Each` needs neither: it keeps each client's 3
-latest in their order while it reads the invoices once, an invoice past a client's third latest set aside after one
-comparison, before it is made a row.
+**Why it holds.** `Each` keeps `Sort`'s order, here the latest first. `Rank` and `Running(Count())` follow `Sort`,
+then every other field of the row, so Ada comes before Bo, of the same revenue, at each run. `Each` needs no table of
+clients to start from and no index: it keeps each client's 3 latest in their order while it reads the invoices once, an
+invoice past a client's third latest set aside after one comparison, before it is made a row.
 
 ## 15. The latest invoices of each client, read off an index of two fields
 
@@ -1426,53 +1008,9 @@ question is answered without it, with the same rows. Each write of an invoice's 
 recent changes, 0.5 to 0.9 µs a fact (a new invoice 5.5 to 6.5 µs, a date changed 2.9 to 4.6 µs); a write of its
 other fields pays nothing.
 
-**PostgreSQL** makes the index on `(client, date)` and writes the 3 latest of each with `LATERAL`, which reads 3 rows
-of the index a client, and a client's page by a keyset condition on the date:
-
-```sql
-CREATE INDEX invoice_client_date ON invoice (client, date DESC);
-SELECT c.name, l.date::date, l.total FROM client c
-  CROSS JOIN LATERAL (SELECT date, total FROM invoice i WHERE i.client = c.id AND date >= '2028-01-01' AND date < '2029-01-01'
-                      ORDER BY date DESC LIMIT 3) l
- ORDER BY l.date DESC;
-SELECT date::date, total FROM invoice WHERE client = 1 AND date >= '2028-01-01' AND date < '2029-01-01'
- ORDER BY date DESC LIMIT 2;
-SELECT date::date, total FROM invoice WHERE client = 1 AND date >= '2028-01-01' AND date < '2028-03-15 09:00:00+00'
- ORDER BY date DESC LIMIT 2;
-```
-
-```text
-    name    |    date    |  total
-------------+------------+---------
- Cy Moreau  | 2028-06-19 |  500.00
- Bo Lind    | 2028-06-01 | 1000.00
- Ada Martin | 2028-05-12 | 1100.00
- Bo Lind    | 2028-04-22 |  500.00
- Cy Moreau  | 2028-04-08 |  400.00
- Ada Martin | 2028-03-15 |  600.00
- Bo Lind    | 2028-03-02 |  900.00
- Ada Martin | 2028-02-17 |  500.00
- Cy Moreau  | 2028-02-03 |  300.00
-
-    date    |  total
-------------+---------
- 2028-05-12 | 1100.00
- 2028-03-15 |  600.00
-
-    date    | total
-------------+--------
- 2028-02-17 | 500.00
- 2028-01-05 | 700.00
-```
-
-**The difference.** The same rows, and the same index: a key of two columns, kept sorted (Graefe 2011). PostgreSQL's
-`LATERAL` needs the clients' table to start from (a client with no invoice is a row it reads too) and its keyset page
-a condition written by hand on the last row's date; Cepheus's question is tutorial 14's, and its page's `After` is the
-last row.
-
-**Where PostgreSQL still wins**: it makes as many indexes of a table as it is asked, on any columns, three or more in
-one key; Cepheus orders a field within one other field at most, so a second order of the dates (within the zone, say)
-reads every invoice, as tutorial 14 does.
+**Why it holds.** The index is a key of two fields, kept sorted (Graefe 2011). The question is tutorial 14's, and
+its page's `After` is the last row. A field is ordered within one other field at most, so a second order of the dates
+(within the zone, say) reads every invoice, as tutorial 14 does.
 
 ## 16. Search the invoices' notes and the clients' names, ranked, with highlights and facets
 
@@ -1574,72 +1112,28 @@ paid 1
 unpaid 2
 ```
 
-**PostgreSQL** keeps a `tsvector` of each note (its stems and their positions) in a generated column, a GIN index on
-it, and reads a query in the same syntax with `websearch_to_tsquery`; `ts_rank_cd` ranks, `ts_headline` marks the
-words:
-
-```sql
-ALTER TABLE invoice ADD COLUMN notes text,
-  ADD COLUMN notes_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(notes, ''))) STORED;
-CREATE INDEX invoice_notes ON invoice USING gin (notes_tsv);
-SELECT c.name, round(ts_rank_cd(i.notes_tsv, q)::numeric, 3) AS rank,
-       ts_headline('english', i.notes, q, 'StartSel=**, StopSel=**, HighlightAll=true') AS notes
-  FROM invoice i JOIN client c ON c.id = i.client, websearch_to_tsquery('english', 'late payment') q
- WHERE i.notes_tsv @@ q ORDER BY rank DESC LIMIT 3;
-SELECT name FROM client WHERE to_tsvector('simple', name) @@ to_tsquery('simple', 'mor:*');
-SELECT status, count(*) FROM invoice WHERE notes_tsv @@ websearch_to_tsquery('english', 'late or delayed')
- GROUP BY status ORDER BY status;
-```
-
-```text
-   name    | rank  |                                                   notes
------------+-------+------------------------------------------------------------------------------------------------------------
- Cy Moreau | 0.114 | **Late** **payment** again. Third reminder sent, and a **late** fee of 40 euros added to the next invoice.
- Cy Moreau | 0.014 | **Payment** promised for next week, after a **late** validation by the bank.
-
-   name
------------
- Cy Moreau
-
-  status  | count
-----------+-------
- disputed |     1
- paid     |     1
- unpaid   |     2
-```
-
-The same notes and the same counts, in another order: `ts_rank_cd` puts first the note where "late" and "payment"
-stand side by side. PostgreSQL has no fuzzy word: "delivry" finds nothing.
-
-**The difference.** The same idea, an inverted index of stems kept with the rows, and the same query syntax. Cepheus
-ranks by BM25, the ranking of the search engines (Lucene, Tantivy, Elasticsearch), where PostgreSQL's `ts_rank_cd`
-scores how close the words are and knows neither how rare a word is in the table nor how long the text is; Cepheus
-finds a word misspelt and a word's prefix from the index (PostgreSQL's `:*` prefix goes through the stemmer first, and
-it has no fuzzy word: `pg_trgm` on a table of the words would be needed); a search's counts and scores are those of
-the question's view, exact at every group (PostgreSQL's are those of its transaction too).
-
-**Where PostgreSQL still wins**: its text search has a dictionary for each of twenty-odd languages, thesauruses and
-synonyms (`ALTER TEXT SEARCH CONFIGURATION`); Cepheus has French, English and `simple`, and no synonyms. A
-`tsvector` can be any expression of a row (several columns, weighted with `setweight`); Cepheus searches the fields a
-`Match` names, each with its weight, and nothing computed.
+**Why it holds.** An inverted index of stems is kept with the rows. Cepheus ranks by BM25, which weighs how rare a
+word is in the kind and how long the text is; it finds a misspelt word and a word's prefix from the index; a search's
+counts and scores are those of the question's view, exact at every group. It has French, English and `simple`, and no
+synonyms; it searches the fields a `Match` names, each with its weight, and nothing computed.
 
 ## Each tutorial in one line
 
-| Problem | Cepheus | PostgreSQL | The difference |
-|---|---|---|---|
-| [invoice numbers with no gap](#1-invoice-numbers-with-no-gap) | `Incr` into the number, in the invoice's group | `SEQUENCE` (gaps) or a counter row (a lock until commit) | no gap and no lock: groups share the fsync |
-| [a job taken once](#2-a-job-queue-where-each-job-is-taken-once) | `Expect` the job queued | `FOR UPDATE SKIP LOCKED` | nothing locked during the work; a sweep for stopped workers |
-| [test data that leaves nothing](#3-test-data-that-leaves-nothing) | `Fork` | `BEGIN` … `ROLLBACK` | nothing moves, not even a counter; no lock |
-| [pages that never skip a row](#4-pages-that-never-skip-a-row) | `Sort`, `Limit`, `After` | `OFFSET`, or keyset by hand | keyset built in, ties broken by the row |
-| [clients with no invoice this year](#5-clients-with-no-invoice-this-year) | `Not` | `NOT EXISTS` | one meaning (no `NULL`), live with `Watch` |
-| [Lyon or Paris, unpaid or disputed](#6-invoices-of-lyon-or-paris-unpaid-or-disputed) | `In`, `Or` | `IN`, `OR`, `UNION` | each alternative from its own index, no copies to remove |
-| [a stock never below zero](#7-a-stock-that-never-goes-below-zero) | `Incr` and a `Never` rule | `CHECK` and `UPDATE` | a constraint over any facts, not one row |
-| [paid late, loans in a range](#8-invoices-paid-late-loans-between-25-and-3-) | `Less`, `Between` on a float | `a < b`, `BETWEEN` | totalOrder on floats |
-| [clients with their phone](#9-clients-with-their-phone-if-they-have-one) | `Optional` | `LEFT JOIN` | missing last in both directions, live with `Watch` |
-| [a client with invoices kept](#10-a-client-with-invoices-cannot-be-deleted-an-invoices-lines-go-with-it) | `Link(to, onDelete)`, `Delete` | `REFERENCES … ON DELETE` | links always indexed both ways; a cascade needs the token's rights, and is bounded |
-| [a monthly report in Paris time](#11-a-monthly-report-of-sales-by-client-in-the-companys-time-zone) | `Trunc(d, "month", zone =)`, `Sum`, `Avg`, `Count(c)` | `date_trunc(..., zone)`, `avg`, `COUNT(DISTINCT)` | the same months; a mean of money is money; live by difference |
-| [the median of delays, the list of products](#12-the-median-and-spread-of-payment-delays-the-list-of-products-of-each-invoice) | `Median`, `Quantile`, `Stddev`, `Values` | `percentile_cont`, `stddev`, `array_agg`, `string_agg` | exact sums: the same bits in any order; a bag of values a group |
-| [a running total, a moving mean, a paged statement](#13-a-monthly-balance-with-a-running-total-the-change-from-last-month-and-a-3-month-moving-average) | `Running(Sum(...))`, `Running(Avg(...), last = 3)`, `Prev` | `sum(...) OVER`, `avg(...) OVER (ROWS ...)`, `lag` | rows counted one by one in a total order; a page's balance goes on from the page before, with no subquery |
-| [the 3 latest of each client, a leaderboard](#14-the-3-latest-invoices-of-each-client-the-last-one-of-each-a-leaderboard-of-clients-by-revenue) | `Each` with `Limit`, `Rank`, `Running(Count())` | `LATERAL`, `row_number()`, `DISTINCT ON`, `rank()` | no index or outer table needed; ties ordered the same at each run |
-| [the latest of each client, off an index](#15-the-latest-invoices-of-each-client-read-off-an-index-of-two-fields) | `Date(within = "Client")`, the same `Each` and pages | `CREATE INDEX ON invoice (client, date)`, `LATERAL`, a keyset | the same question, k rows a client read; the index kept in every run, read once every run has it |
-| [search the notes, ranked](#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets) | `Text(search = "en")`, `Match`, `Snippet`, a `Count` by status | `tsvector`, GIN, `websearch_to_tsquery`, `ts_rank_cd`, `ts_headline` | BM25; a prefix and a misspelt word found in the index; counts exact at every group |
+| Problem | Cepheus | Why it holds |
+|---|---|---|
+| [invoice numbers with no gap](#1-invoice-numbers-with-no-gap) | `Incr` into the number, in the invoice's group | no gap and no lock: groups share the fsync |
+| [a job taken once](#2-a-job-queue-where-each-job-is-taken-once) | `Expect` the job queued | nothing locked during the work; a sweep for stopped workers |
+| [test data that leaves nothing](#3-test-data-that-leaves-nothing) | `Fork` | nothing left behind; no lock |
+| [pages that never skip a row](#4-pages-that-never-skip-a-row) | `Sort`, `Limit`, `After` | the page after its last row, ties broken by the row |
+| [clients with no invoice this year](#5-clients-with-no-invoice-this-year) | `Not` | one meaning (no `NULL`), live with `Watch` |
+| [Lyon or Paris, unpaid or disputed](#6-invoices-of-lyon-or-paris-unpaid-or-disputed) | `In`, `Or` | each alternative from its own index, no copies to remove |
+| [a stock never below zero](#7-a-stock-that-never-goes-below-zero) | `Incr` and a `Never` rule | a constraint over any facts |
+| [paid late, loans in a range](#8-invoices-paid-late-loans-between-25-and-3-) | `Less`, `Between` on a float | totalOrder on floats |
+| [clients with their phone](#9-clients-with-their-phone-if-they-have-one) | `Optional` | missing last in both directions, live with `Watch` |
+| [a client with invoices kept](#10-a-client-with-invoices-cannot-be-deleted-an-invoices-lines-go-with-it) | `Link(to, onDelete)`, `Delete` | links always indexed both ways; a cascade needs the token's rights, and is bounded |
+| [a monthly report in Paris time](#11-a-monthly-report-of-sales-by-client-in-the-companys-time-zone) | `Trunc(d, "month", zone =)`, `Sum`, `Avg`, `Count(c)` | months in the company's zone; a mean of money is money; live by difference |
+| [the median of delays, the list of products](#12-the-median-and-spread-of-payment-delays-the-list-of-products-of-each-invoice) | `Median`, `Quantile`, `Stddev`, `Values` | exact sums: the same bits in any order; a bag of values a group |
+| [a running total, a moving mean, a paged statement](#13-a-monthly-balance-with-a-running-total-the-change-from-last-month-and-a-3-month-moving-average) | `Running(Sum(...))`, `Running(Avg(...), last = 3)`, `Prev` | rows counted one by one in a total order; a page's balance goes on from the page before |
+| [the 3 latest of each client, a leaderboard](#14-the-3-latest-invoices-of-each-client-the-last-one-of-each-a-leaderboard-of-clients-by-revenue) | `Each` with `Limit`, `Rank`, `Running(Count())` | no index or outer table needed; ties ordered the same at each run |
+| [the latest of each client, off an index](#15-the-latest-invoices-of-each-client-read-off-an-index-of-two-fields) | `Date(within = "Client")`, the same `Each` and pages | the same question, k rows a client read; the index kept in every run, read once every run has it |
+| [search the notes, ranked](#16-search-the-invoices-notes-and-the-clients-names-ranked-with-highlights-and-facets) | `Text(search = "en")`, `Match`, `Snippet`, a `Count` by status | BM25; a prefix and a misspelt word found in the index; counts exact at every group |

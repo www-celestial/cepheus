@@ -1,6 +1,6 @@
 # Le serveur
 
-Cepheus tourne comme un serveur, comme le fait PostgreSQL : un seul processus sur une machine tient ses bases de
+Cepheus tourne comme un serveur : un seul processus sur une machine tient ses bases de
 données, et les programmes s'y connectent. Cette page en dit tout : ce qu'est le serveur et pourquoi il est construit
 ainsi, comment le faire tourner (`cluster.toml`, les tokens, c'est-à-dire les secrets que les programmes présentent
 pour prouver leurs droits, les commandes, le démarrage, l'arrêt, le crash), un seul fsync (l'appel système qui attend

@@ -19,7 +19,7 @@ exacte.
 - [Changer ses données](changes.md) : renommer un champ, changer son type, l'abandonner, ou modifier un lien,
   pendant que la base sert, depuis Cesia et la ligne de commande ; ce que voit un programme qui a encore
   l'ancien schéma.
-- [Tutoriels](tutorials.md) : des problèmes d'entreprise résolus pas à pas, PostgreSQL à côté : des numéros de
+- [Tutoriels](tutorials.md) : des problèmes d'entreprise résolus pas à pas : des numéros de
   facture sans trou, une file de jobs où chaque job est pris une seule fois, des données de test qui ne laissent rien,
   des pages qui ne sautent jamais une ligne, les clients sans facture cette année, `In` et `Or`, un stock qui ne
   descend jamais sous zéro, les factures payées en retard et des ranges de floats, les clients avec leur téléphone

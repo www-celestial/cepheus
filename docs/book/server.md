@@ -1,6 +1,6 @@
 # The server
 
-Cepheus runs as a server, as PostgreSQL does: one process on a machine holds its databases, and programs connect to
+Cepheus runs as a server: one process on a machine holds its databases, and programs connect to
 it. This page is the whole of it: what the server is and why it is built this way, how to run it (`cluster.toml`,
 tokens, the commands, start, stop, crash), one fsync for the writes of all its databases (the commit buffer), the
 wire protocol byte by byte, reads in a program's own memory on the
