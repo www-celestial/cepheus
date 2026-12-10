@@ -83,7 +83,30 @@ let check t text =
     let h = hash_of_text text in
     match Hashtbl.find_opt t.by_hash h with Some tok when equal_ct tok.hash h -> Some tok | _ -> None
 
-let right t db = List.assoc_opt db t.databases
+(* A right on every database of a name prefix, "t-*": the prefix (letters, digits, '_' and '-', at least one) and one
+   '*' at its end, which stands for one character or more, as pg_hba.conf's database column matches names by pattern.
+   A database's own name wins over a pattern, and a longer pattern over a shorter one. *)
+let is_pattern k = String.contains k '*'
+
+let valid_pattern k =
+  let n = String.length k in
+  n >= 2 && k.[n - 1] = '*' && Config.valid_name (String.sub k 0 (n - 1))
+
+let matches k db =
+  let n = String.length k - 1 in
+  String.length db > n && String.sub db 0 n = String.sub k 0 n
+
+let right t db =
+  match List.assoc_opt db t.databases with
+  | Some r when not (is_pattern db) -> Some r
+  | _ ->
+    List.fold_left
+      (fun best (k, r) ->
+        if is_pattern k && matches k db then
+          match best with Some (k', _) when String.length k' >= String.length k -> best | _ -> Some (k, r)
+        else best)
+      None t.databases
+    |> Option.map snd
 
 (* The kind of a property: its name up to the first '/', or the whole name *)
 let kind_of = Cepheus.Schema.kind_of
@@ -153,6 +176,8 @@ let of_toml (doc : (string * Toml.value) list) =
           | Some (Toml.Table l) ->
             List.map
               (fun (db, v) ->
+                if is_pattern db && not (valid_pattern db) then
+                  fail "token %s: database pattern %S must be a prefix followed by one * at its end" name db;
                 match v with
                 | Toml.String "read" -> db, Read
                 | Toml.String "write" -> db, Write
@@ -207,7 +232,7 @@ let to_toml t =
       Printf.bprintf b "hash = %s\n" (Toml.quote (hash_prefix ^ hex tok.hash));
       if tok.databases <> [] then
         Printf.bprintf b "databases = { %s }\n"
-          (String.concat ", " (List.map (fun (d, r) -> Printf.sprintf "%s = %s" d (right_toml r)) tok.databases));
+          (String.concat ", " (List.map (fun (d, r) -> Printf.sprintf "%s = %s" (if is_pattern d then Toml.quote d else d) (right_toml r)) tok.databases));
       if tok.admin then Buffer.add_string b "admin = true\n")
     t.tokens;
   Buffer.contents b

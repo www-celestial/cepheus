@@ -307,7 +307,11 @@ let token_add cfg name dbs admin =
         | _ -> die "--database %s: DB=read, DB=write or DB=read:KIND,KIND;add:KIND" d)
       dbs
   in
-  List.iter (fun (db, _) -> if not (List.mem db cfg.databases) then die "%s declares no database %s" cfg.file db) databases;
+  List.iter
+    (fun (db, _) ->
+      if Tokens.is_pattern db then (if not (Tokens.valid_pattern db) then die "--database %s: a pattern is a prefix followed by one * at its end (t-*)" db)
+      else if not (List.mem db cfg.databases) then die "%s declares no database %s" cfg.file db)
+    databases;
   if databases = [] && not admin then die "a token needs --database DB=read|write|read:KIND,...;add:KIND,... or --admin";
   let text, hash = Tokens.generate () in
   Tokens.save file (Tokens.with_tokens t (t.tokens @ [ { Tokens.name; hash; databases; admin } ]));

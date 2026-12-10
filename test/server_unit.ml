@@ -109,7 +109,24 @@ let tokens () =
   check (back.tokens = t.tokens) "tokens: tokens.toml round trip";
   check (Tokens.equal_ct "abc" "abc" && not (Tokens.equal_ct "abc" "abd") && not (Tokens.equal_ct "abc" "ab")) "tokens: compare";
   let text2, _ = Tokens.generate () in
-  check (text2 <> text) "tokens: two differ"
+  check (text2 <> text) "tokens: two differ";
+  (* a right on every database of a name prefix ("t-*"), as pg_hba.conf matches database names; an exact name wins *)
+  let load dbs = Tokens.of_toml (Toml.parse (Printf.sprintf "[[token]]\nname = \"app\"\nhash = \"blake2b-256:%s\"\ndatabases = { %s }\n" (String.make 64 'a') dbs)) in
+  let p = List.hd (load {|platform = "write", "t-*" = "read", "t-9" = "write"|}).tokens in
+  check (Tokens.right p "t-42" = Some Tokens.Read) "tokens: t-* covers t-42";
+  check (Tokens.right p "t-9" = Some Tokens.Write) "tokens: an exact name wins over a pattern";
+  check (Tokens.right p "t" = None && Tokens.right p "t-" = None && Tokens.right p "x-1" = None) "tokens: t-* covers no other name";
+  check (Tokens.right p "platform" = Some Tokens.Write) "tokens: a plain name as before";
+  let longest = List.hd (load {|"t-*" = "read", "t-1*" = "write"|}).tokens in
+  check (Tokens.right longest "t-12" = Some Tokens.Write && Tokens.right longest "t-2" = Some Tokens.Read) "tokens: the longest pattern wins";
+  let refused dbs = match load dbs with exception Config.Bad m -> m | _ -> "" in
+  List.iter
+    (fun bad ->
+      let m = refused (Printf.sprintf "%S = \"read\"" bad) in
+      check (m = Printf.sprintf "token app: database pattern %S must be a prefix followed by one * at its end" bad) "tokens: pattern %s refused (%s)" bad m)
+    [ "*"; "t*x"; "t**"; "T-*" ];
+  let back = Tokens.of_toml (Toml.parse (Tokens.to_toml (Tokens.with_tokens Tokens.empty [ p ]))) in
+  check ((List.hd back.tokens).databases = p.databases) "tokens: a pattern round trips through tokens.toml"
 
 (* ---- the wire ---- *)
 
@@ -397,7 +414,7 @@ let rights () =
   let toks =
     Tokens.with_tokens Tokens.empty
       [ mk "w" [ "shop", Tokens.Write ] false; mk "r" [ "shop", Tokens.Read ] false; mk "o" [ "stock", Tokens.Write ] false;
-        mk "a" [] true ]
+        mk "a" [] true; mk "s" [ "sh*", Tokens.Read ] false ]
   in
   let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d0; d1 |] ~tokens:toks ~now:disk.now ~new_session:(let n = ref 0 in fun () -> incr n; !n) () in
   let engines = [| e0; e1 |] in
@@ -433,7 +450,7 @@ let rights () =
       "Find", Wire.Find { db; query = q; select = Wire.Give [||]; extra = []; order = Top.none; timeout = 0 }, `Read;
       "Write", Wire.Write { expire = []; db; serial = 0; floor = 0; by = 0; why = "t"; ops = [] }, `Write ]
   in
-  let right tok db = match tok, db with "w", 0 -> `Write | "r", 0 -> `Read | "o", 1 -> `Write | _ -> `None in
+  let right tok db = match tok, db with "w", 0 -> `Write | "r", 0 -> `Read | "o", 1 -> `Write | "s", 0 -> `Read | _ -> `None in
   List.iter
     (fun tok ->
       let ask = session tok in
@@ -462,7 +479,7 @@ let rights () =
           | Some (Wire.Err { code = "denied"; _ }) -> check (right tok db = `None) "rights: %s denied following database %d" tok db
           | Some _ -> check false "rights: a reply to Follow")
         [ 0; 1 ])
-    [ "w"; "r"; "o"; "a" ];
+    [ "w"; "r"; "o"; "a"; "s" ];
   (* Sort, Limit and After through the server: the rows the engine gives on the same view, in its order, and an After
      without Sort refused *)
   (let ask = session "r" in
