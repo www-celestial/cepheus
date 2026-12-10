@@ -77,7 +77,7 @@ change live. [Cemacs](https://www-celestial.github.io/cemacs/) edits the code, a
 
 ## Licence
 
-Cepheus is under the [Functional Source License](LICENSE), FSL-1.1-ALv2. You may use it, change it and build your apps
+Cepheus is under the [Functional Source License](https://github.com/www-celestial/cepheus/blob/main/LICENSE), FSL-1.1-ALv2. You may use it, change it and build your apps
 on it, paid or free. What it doesn't allow is a commercial product or service that does what Cepheus does, such as
 Cepheus hosted for others. Two years after each version comes out, that version is also under the Apache License 2.0,
 with no such limit. The libraries in `vendor/`, lz4 and Zstandard, keep their own licences.

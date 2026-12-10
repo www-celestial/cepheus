@@ -9,6 +9,9 @@ for your home directory). Running it in production: [the production guide](produ
 - Linux on x86-64 or arm64, with the processor's CRC-32C instruction ([limits](limits.md#files-and-the-platform)).
 - OCaml 5 with dune, a C compiler, and the headers of OpenSSL 3 (the package `libssl-dev` on Debian and Ubuntu,
   `openssl-devel` on Fedora).
+- The headers of libsodium 1.0.19 or later (`libsodium-dev`, `libsodium-devel`), for the [vault](vault.md)'s encryption.
+  Ubuntu 22.04 and 24.04 have 1.0.18: there, build it from [its release](https://download.libsodium.org/libsodium/releases/)
+  with `./configure && make && sudo make install && sudo ldconfig`.
 - For the Cesia program: Cesia 1.3 or later. The package's **engine**, the OCaml part of the client, is compiled
   against the native interface of the Cesia that will load it ([the package](cesia.md#the-package)): Cepheus's release
   brings the engine built for each release of Cesia, and full-text search's plugin beside it, which `cesia pkg` fetches

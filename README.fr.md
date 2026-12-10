@@ -79,7 +79,7 @@ le code, et [Ceti](https://www-celestial.github.io/ceti/) teste les apps web dan
 
 ## Licence
 
-Cepheus est sous [Functional Source License](LICENSE), FSL-1.1-ALv2. Vous pouvez l'utiliser, la modifier et bâtir vos
+Cepheus est sous [Functional Source License](https://github.com/www-celestial/cepheus/blob/main/LICENSE), FSL-1.1-ALv2. Vous pouvez l'utiliser, la modifier et bâtir vos
 applications dessus, payantes ou gratuites. Ce qu'elle ne permet pas, c'est un produit ou un service commercial qui
 fait ce que fait Cepheus, comme Cepheus hébergée pour d'autres. Deux ans après la sortie de chaque version, cette
 version est aussi sous Apache License 2.0, sans cette limite. Les bibliothèques de `vendor/`, lz4 et Zstandard, gardent
