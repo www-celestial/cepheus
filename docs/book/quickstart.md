@@ -95,7 +95,7 @@ cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.3.0.
+std/ holds the libraries of Cesia 1.3.3.
 Created todo. Run it: cd todo && cesia do run
 deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
 ```

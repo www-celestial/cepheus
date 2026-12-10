@@ -47,7 +47,7 @@ cesia new invoices
 ```
 
 ```text
-std/ holds the libraries of Cesia 1.3.0.
+std/ holds the libraries of Cesia 1.3.3.
 Created invoices. Run it: cd invoices && cesia do run
 ```
 
