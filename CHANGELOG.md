@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (not released)
+
+For a server of many databases, one a tenant of an app (Centauri's `APP_TENANT_DATABASES=own`):
+
+- A token's rights on every database of a name prefix: `cepheus token add app --database 't-*=write'`.
+- `[storage] idle_close = N`: a database on the disk that no connection holds and that nobody used for N seconds is
+  closed, and opens again at its next connection; `cepheus db list` says `closed`, and `cepheus backup` copies it too.
+- Links that name a thing of another database: `Connect(..., outside = true)` and `Fork(..., outside = true)` let a
+  link without `to` hold the number of a thing of another database, as a tenant's database holds those of its
+  accounts (protocol 15).
+- `cepheus.ListDatabases(db)` in Cesia: each database of the server, open and closed, with its state, last use, size
+  and last backup, as `cepheus db list --details` gives them, for a token of an admin.
+
 ## 0.1.0 (2026-12-10)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and

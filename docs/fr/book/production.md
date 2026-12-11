@@ -101,7 +101,7 @@ exact avant tout motif ([tokens.toml](server.md#tokenstoml)) :
 
 ```sh
 cepheus token add app --database 't-*=write' --config /etc/cepheus/cluster.toml
-cepheus db list --details --config /etc/cepheus/cluster.toml    # état, dernier usage, taille, dernière sauvegarde de chacune
+cepheus db list --details --config /etc/cepheus/cluster.toml    # state, last use, size, last backup of each
 ```
 
 Un programme de cette machine n'atteint le socket que si son utilisateur est dans le groupe `cepheus` (`sudo usermod -aG cepheus
