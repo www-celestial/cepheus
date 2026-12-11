@@ -194,6 +194,11 @@ let keeps_of (k : kind) = match k.keep with Some d -> Array.to_list (Array.map (
 (* the links of a kind that name a kind: (property's name, link) *)
 let links_of (k : kind) = Array.to_list (Array.of_seq (Seq.filter_map (fun f -> Option.map (fun l -> f.pname, l) f.link) (Array.to_seq k.fields)))
 
+(* the links of a kind that name no kind, by name: those Connect's and Fork's outside = true mark cepheus/outside, a
+   thing of another database (a tenant's database names its accounts' things) *)
+let outsides_of (k : kind) =
+  Array.to_list (Array.of_seq (Seq.filter_map (fun f -> if f.typ = Value.Tlink && f.link = None then Some f.pname else None) (Array.to_seq k.fields)))
+
 (* ---- values, between Cesia and the database ---- *)
 
 let pow10 = Array.init 19 (fun i -> let r = ref 1 in for _ = 1 to i do r := !r * 10 done; !r)
@@ -490,6 +495,7 @@ let connect ctx a =
   let withins = List.concat_map withins_of (Array.to_list ks) in
   let searches = List.concat_map searches_of (Array.to_list ks) in
   let keeps = List.concat_map keeps_of (Array.to_list ks) in
+  let outside = if Array.length a > 5 && bool ctx name a.(5) then List.concat_map outsides_of (Array.to_list ks) else [] in
   (* the handshake, the declarations (a write: an fsync) and the Opens wait at the server: in a domain of their own,
      the calling fiber parked meanwhile, so that the program's other fibers run (a silent peer holds only this call,
      for the handshake's time) *)
@@ -510,7 +516,7 @@ let connect ctx a =
     let fail code m = Client.close cl; refuse code "%s" m in
     (* declare reads the schema at the server, and opens the database to read it here once it wrote *)
     let cdb =
-      match Client.declare ~links ~withins ~searches ~keeps cl dbname props with
+      match Client.declare ~links ~withins ~searches ~keeps ~outside cl dbname props with
       | Ok (db, _) when db.wants_local -> db
       | Ok _ -> (match Client.open_db cl dbname with Ok d -> d | Error e -> fail e.code e.message)
       | Error e -> fail e.code e.message
@@ -1565,7 +1571,19 @@ let fork ctx a =
                     if !cur = Some (Value.Int d) then [] else [ Resolve.Add (p, Schema.p_keep, Int d) ])
                   (List.concat_map keeps_of (Array.to_list ks))
               in
-              ops @ lops @ wops @ sops @ kops)))
+              (* the links of no kind that name a thing of another database, with outside = true *)
+              let oops =
+                if Array.length a > 2 && bool ctx name a.(2) then
+                  List.concat_map
+                    (fun n ->
+                      let p = id_of n in
+                      let cur = ref false in
+                      Store.iter_values from p Schema.p_outside (fun w -> if w <> 0 then cur := true);
+                      if !cur then [] else [ Resolve.Add (p, Schema.p_outside, Bool true) ])
+                    (List.concat_map outsides_of (Array.to_list ks))
+                else []
+              in
+              ops @ lops @ wops @ sops @ kops @ oops)))
     in
     let v =
       match declared with
@@ -2055,10 +2073,10 @@ let close ctx a =
 
 let () =
   C.register
-    [ "kind", 2, 3, kind; "connect", 4, 5, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
+    [ "kind", 2, 3, kind; "connect", 4, 6, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
       "expire", 3, 3, expire; "addDatabase", 3, 3, add_database; "dropDatabase", 3, 3, drop_database;
       "clusterAdd", 2, 2, cluster_add; "clusterRemove", 2, 2, cluster_remove; "clusterStatus", 1, 1, cluster_status;
-      "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 2, fork; "close", 1, 1, close;
+      "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 3, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;

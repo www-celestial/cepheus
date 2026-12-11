@@ -48,6 +48,7 @@ let read_thing (v : Store.view) p =
   let has_within () = Store.has_value v p Schema.p_within in
   let has_search () = Store.has_value v p Schema.p_search in
   let has_keep () = Store.has_value v p Schema.p_keep in
+  let has_outside () = Store.has_value v p Schema.p_outside in
   let has_change () = Store.has_value v p Schema.p_was || Store.has_value v p Schema.p_migration in
   match one Schema.p_name, one Schema.p_type, one Schema.p_rule with
   | Some nw, Some tw, None -> (
@@ -84,8 +85,11 @@ let read_thing (v : Store.view) p =
           | Some l -> Ok (Some l))
       in
       let keep =
-        match one Schema.p_keep with
-        | Some w when w < 1 -> Error (Printf.sprintf "%s: cepheus/keep is a number of days, 1 or more, not %d" d.name w)
+        match one Schema.p_keep, one Schema.p_outside with
+        | Some w, _ when w < 1 -> Error (Printf.sprintf "%s: cepheus/keep is a number of days, 1 or more, not %d" d.name w)
+        | _, Some _ when typ <> Value.Tlink -> Error (Printf.sprintf "%s is a %s: cepheus/outside is for a link" d.name (Value.typ_name typ))
+        | _, Some _ when Store.has_value v p Schema.p_to ->
+          Error (Printf.sprintf "%s names a kind (cepheus/to), whose things are of this database: cepheus/outside is for a link of no kind" d.name)
         | _ -> Ok ()
       in
       (* a change under way (Migrate): a fill's source and stamp are properties, the stamp an int of one value of the
@@ -113,7 +117,7 @@ let read_thing (v : Store.view) p =
         | None -> Ok (Prop (d, l, None, s, st))
         | Some p1 -> (match within_check v d p p1 with Ok () -> Ok (Prop (d, l, Some p1, s, st)) | Error m -> Error m))))
   | Some nw, None, Some rw ->
-    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () || has_keep () || has_change () then
+    if Store.has_value v p Schema.p_many || Store.has_value v p Schema.p_unique || has_link () || has_within () || has_search () || has_keep () || has_outside () || has_change () then
       Error (Printf.sprintf "rule %d takes a name and a definition only" p)
     else Ok (Rule (Store.text v nw, Store.text v rw))
   | None, None, None ->
@@ -123,6 +127,7 @@ let read_thing (v : Store.view) p =
     else if has_within () then Error (Printf.sprintf "property %d keeps cepheus/within without a name and a type" p)
     else if has_search () then Error (Printf.sprintf "property %d keeps cepheus/search without a name and a type" p)
     else if has_keep () then Error (Printf.sprintf "property %d keeps cepheus/keep without a name and a type" p)
+    else if has_outside () then Error (Printf.sprintf "property %d keeps cepheus/outside without a name and a type" p)
     else if has_change () then Error (Printf.sprintf "property %d keeps cepheus/was or cepheus/migration without a name and a type" p)
     else Ok Nothing
   | _, _, Some _ -> Error (Printf.sprintf "rule %d needs a name and a definition, and no type" p)
@@ -328,7 +333,12 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
       check_thing e p;
       if not (Value.has_type d.typ x) then invalid "%s is not a %s (property %s)" (Value.to_string x) (Value.typ_name d.typ) d.name;
       (match x with
-       | Value.Link t -> if t < Schema.first_prop || t >= !next then invalid "no thing #%d to link to" t
+       | Value.Link t ->
+         (* a link of cepheus/outside names a thing of another database (a tenant's names its accounts'): any number
+            of a thing, which this database need not have given *)
+         let outside = ref false in
+         Store.iter_values !v p Schema.p_outside (fun w -> if w <> 0 then outside := true);
+         if t < Schema.first_prop || (t >= !next && not (!outside && t <= Schema.last_wide)) then invalid "no thing #%d to link to" t
        | _ -> ());
       if not d.many then begin
         let olds = ref [] in

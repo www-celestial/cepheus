@@ -335,7 +335,7 @@ let local ~(view : unit -> Store.view) ~write =
 (* the system properties whose facts describe the schema: what a mirror holds *)
 let schema_props =
   [ Schema.p_name; Schema.p_type; Schema.p_many; Schema.p_unique; Schema.p_rule; Schema.p_to; Schema.p_delete; Schema.p_within; Schema.p_search;
-    Schema.p_keep; Schema.p_was; Schema.p_migration ]
+    Schema.p_keep; Schema.p_was; Schema.p_migration; Schema.p_outside ]
 
 (* A view that holds only the facts of the schema things (properties, rules), given as (thing, system property,
    value): read at a server, where this program holds no view of the database; its schema is the database's. *)

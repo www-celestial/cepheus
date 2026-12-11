@@ -989,3 +989,18 @@ defn isSnippetMarks()
   sn = cepheus.Snippet("The delivery of the invoice was late by a day.", "late invoice", "en")?
   value.Equal(sn.Marks, [[20, 27], [32, 36]]) and sn.Text == "The delivery of the invoice was late by a day."
 end
+
+Booked = cepheus.Kind("booked", {Tenant: cepheus.Link(), By: cepheus.Link(to = "client"), Note: cepheus.Text()})
+
+defn isOutsideLinks()
+  (** With outside = true, a link of no kind takes the number of a thing of another database (a tenant's names its
+      accounts'); without it, refused as before; a link with to keeps to the things of this database. *)
+  plain = cepheus.Fork(cepheus.Empty, [Client, Booked])?
+  refused = cepheus.Insert(Booked, {Tenant: 70001, Note: "x"}, plain)
+  bug.Assert(result.IsErr(refused) and refused.Error.Message == "no thing #70001 to link to", "refused without outside: $refused")
+  t = cepheus.Fork(cepheus.Empty, [Client, Booked], outside = true)?
+  id = cepheus.Insert(Booked, {Tenant: 70001, Note: "booked"}, t)?
+  got = cepheus.Get(Booked, id, t)?
+  bug.Assert(got.Tenant == 70001, "read back: $got")
+  result.IsErr(cepheus.Insert(Booked, {Tenant: 70001, By: 70002, Note: "y"}, t))
+end

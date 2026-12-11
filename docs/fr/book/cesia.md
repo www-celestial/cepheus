@@ -273,6 +273,12 @@ cesse d'être un client : `"refuse"` (par défaut) refuse le groupe qui la laiss
 la chose qui pointe, `"clear"` retire le lien ([supprimer une chose](#supprimer-une-chose)). Un `Link()` sans `to`
 prend l'id de n'importe quelle chose, comme avant.
 
+`outside = true` dans `Connect` (et `Fork`) permet à chaque `Link()` sans `to` de ses sortes de tenir l'id d'une chose
+d'**une autre base** : la base d'une entreprise nomme les comptes et l'entreprise gardés dans celle de la plateforme (le
+fait `[p cepheus/outside true]` sur la propriété, protocole 15). Sans lui, un id que cette base n'a jamais donné est
+refusé (`no thing #70001 to link to`) ; un lien avec `to` reste aux choses de cette base. L'id nomme une chose qui vit
+ailleurs : cette base n'en a aucun fait.
+
 `cepheus.Date(within = "Client")` range un champ **dans un autre** champ de sa kind : un **index de deux champs**, comme
 le `CREATE INDEX ON invoice (client, date)` de SQL. La base garde, pour chaque valeur de `Client`, ses choses dans
 l'ordre de leur `Date`, de sorte que « les 3 dernières factures de chaque client » (`Each: [c]`, `Limit: 3`,

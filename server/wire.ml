@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 14. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 15. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -10,8 +10,9 @@
    searchable properties (the facts of cepheus/search, property 10, in a Write), version 12 the operation Erase (tag 6
    of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), version 13 the times
    to live of a memory database's things (a Write's expire list, after its operations: Expire), version 14 Reads (a
-   connection's reads served by any member of a Raft cluster, kind 18), and nothing else: a server speaks all
-   fourteen, a program says in
+   connection's reads served by any member of a Raft cluster, kind 18), version 15 the links that name a thing of
+   another database (the facts of cepheus/outside, property 15, in a Write), and nothing else: a server speaks all
+   fifteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -26,7 +27,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 14
+let version = 15
 
 (* the oldest version a server still speaks *)
 let oldest = 1

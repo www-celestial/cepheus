@@ -96,6 +96,10 @@ let needs_8 ops =
    older: refused here, never sent (such a server closes the connection on the operation, and knows no property 12) *)
 let no_erase spoken = Printf.sprintf "this server speaks protocol %d: Erase and the retention of a kind (keep) need a server of protocol 12" spoken
 
+(* the links that name a thing of another database (cepheus/outside), declared against a server of protocol 14 or
+   older: refused here, never sent (such a server knows no property 15) *)
+let no_outside spoken = Printf.sprintf "this server speaks protocol %d: links to another database (outside) need a server of protocol 15" spoken
+
 let needs_12 ops =
   List.exists
     (function
@@ -922,6 +926,12 @@ let keep_of c db p =
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Int d when q = Schema.p_keep -> Some d | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
+(* Is a property of a database at the server a link to another database (cepheus/outside)? *)
+let outside_of c db p =
+  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+  | Wire.Facts f -> Ok (List.exists (fun (q, (x : Value.t)) -> q = Schema.p_outside && x = Bool true) f.facts)
+  | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
+
 (* The schema of a database read at the server: the facts of its schema things (Migrate.schema_props, a Find each),
    made a view that holds them (Migrate.mirror). [Ok None] when no property ever changed (no cepheus/was) and [only]
    asks for that case alone, or the server knows no change of the schema (an older one). *)
@@ -955,15 +965,15 @@ let history c db (props : Schema.prop list) =
     | Ok (Some v) -> (match Resolve.declare v props with Error m -> Some m | Ok _ -> None)
     | _ -> None
 
-let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) c name (props : Schema.prop list) =
+let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) ?(outside = []) c name (props : Schema.prop list) =
   match open_db ~local:false c name with
   | Error e -> Error e
   | Ok db -> (
     match if avoid = [] then history c db props else None with
     | Some m -> Error { code = "invalid"; message = m }
-    | None -> declared ~avoid ~links ~withins ~searches ~keeps c name db props)
+    | None -> declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db props)
 
-and declared ~avoid ~links ~withins ~searches ~keeps c name db (props : Schema.prop list) =
+and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props : Schema.prop list) =
     let used = avoid @ List.map fst db.props in
     let next = ref Schema.first_prop and ops = ref [] and ids = ref [] and bad = ref None in
     let free () =
@@ -1077,10 +1087,29 @@ and declared ~avoid ~links ~withins ~searches ~keeps c name db (props : Schema.p
               | Ok old -> Ok (Resolve.Add (p, Schema.p_keep, Int d) :: Resolve.Expect (p, Schema.p_keep, Option.map (fun x -> Value.Int x) old) :: l)))
           (Ok []) keeps
     in
+    (* the links that name a thing of another database (by name: cepheus/outside), likewise: one marked already is
+       left; a server older than protocol 15 knows no cepheus/outside *)
+    let oops =
+      match kops with
+      | Error e -> Error e
+      | Ok _ when outside <> [] && c.spoken < 15 -> Error { code = "invalid"; message = no_outside c.spoken }
+      | Ok _ ->
+        List.fold_left
+          (fun acc n ->
+            match acc with
+            | Error _ -> acc
+            | Ok l -> (
+              let p = id_of n in
+              match if fresh p then Ok false else outside_of c db p with
+              | Error e -> Error e
+              | Ok true -> Ok l
+              | Ok false -> Ok (Resolve.Add (p, Schema.p_outside, Bool true) :: l)))
+          (Ok []) outside
+    in
     let lops =
-      match lops, wops, sops, kops with
-      | Ok l, Ok w, Ok s, Ok k -> Ok (l @ w @ s @ List.rev k)
-      | (Error e, _, _, _) | (_, Error e, _, _) | (_, _, Error e, _) | (_, _, _, Error e) -> Error e
+      match lops, wops, sops, kops, oops with
+      | Ok l, Ok w, Ok s, Ok k, Ok o -> Ok (l @ w @ s @ List.rev k @ List.rev o)
+      | (Error e, _, _, _, _) | (_, Error e, _, _, _) | (_, _, Error e, _, _) | (_, _, _, Error e, _) | (_, _, _, _, Error e) -> Error e
     in
     match lops with
     | Error e -> Error e
@@ -1092,7 +1121,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps c name db (props : Schema.p
         | Ok _ -> ( match open_db c name with Ok db -> Ok (db, List.rev !ids) | Error e -> Error e)
         | Error { code = "conflict"; _ } ->
           let tried = List.filter_map (function Resolve.Expect (p, q, None) when q = Schema.p_name -> Some p | _ -> None) !ops in
-          declare ~avoid:(tried @ avoid) ~links ~withins ~searches ~keeps c name props
+          declare ~avoid:(tried @ avoid) ~links ~withins ~searches ~keeps ~outside c name props
         | Error e -> Error e)
 
 (* ---- live questions ----

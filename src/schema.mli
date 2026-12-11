@@ -52,6 +52,7 @@ val p_was : int
     database, as [cepheus/keep]; no group 1 declares it. *)
 
 val p_migration : int
+val p_outside : int
 (** [cepheus/migration], 14: on a property in a change of the schema, its state ({!state}), a text: "fill FROM STAMP
     HOLDER UNTIL CURSOR" on the new property of a Migrate under way, "dropped" or "migrated Q" on a retired one (with
     " left" once its sweep left the facts a link refuses to lose). Known to every database, as [cepheus/was]. *)

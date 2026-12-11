@@ -79,12 +79,15 @@ defn isNone(xs)
   true
 end
 
-defn Connect(url, kinds, token = missing, ca = missing, migrations = [], read = missing)
+defn Connect(url, kinds, token = missing, ca = missing, migrations = [], read = missing, outside = false)
   (** migrations: the changes of the schema that come before these kinds (Rename, Migrate, Drop, Alter), made by
       Change before the kinds are declared, so that a renamed field is not declared anew, empty. Give them at every
-      start: each one done does nothing, and the program that starts first makes them while the others wait. *)
+      start: each one done does nothing, and the program that starts first makes them while the others wait.
+      outside = true: each link of these kinds that names no kind (Link() without to) may hold the number of a thing
+      of another database, as a tenant's database holds those of its accounts, kept in the platform's (a server of
+      protocol 15); a link with to keeps to the things of this database. *)
   if isNone(migrations)
-    return connect(url, kinds, token, ca, read)
+    return connect(url, kinds, token, ca, read, outside)
   end
   first = connect(url, [], token, ca, read)
   if result.IsErr(first)
@@ -95,7 +98,7 @@ defn Connect(url, kinds, token = missing, ca = missing, migrations = [], read = 
   if result.IsErr(made)
     return made
   end
-  connect(url, kinds, token, ca, read)
+  connect(url, kinds, token, ca, read, outside)
 end
 
 (** The map of a thing's fields of a kind: an Ok of it, missing for a field it has no value of, a list for a field of
@@ -463,10 +466,10 @@ SparqlUpdate(update, db, why = "sparql update") = sparqlUpdate(db, update, why)
 (** A database in this program's memory that starts as another (Empty, a fork, or a database read on the server's
     machine), with these kinds declared: an Ok of it. It reads and writes as a database, with the same checks, and
     nothing it writes goes anywhere: the database it started from doesn't change. *)
-defn Fork(from, kinds = [], migrations = [])
-  (** migrations: as Connect's, made on the fork before its kinds are declared. *)
+defn Fork(from, kinds = [], migrations = [], outside = false)
+  (** migrations: as Connect's, made on the fork before its kinds are declared; outside, as Connect's. *)
   if isNone(migrations)
-    return fork(from, kinds)
+    return fork(from, kinds, outside)
   end
   first = fork(from, [])
   if result.IsErr(first)
@@ -477,7 +480,7 @@ defn Fork(from, kinds = [], migrations = [])
     Close(first.Value)
     return made
   end
-  t = fork(first.Value, kinds)
+  t = fork(first.Value, kinds, outside)
   Close(first.Value)
   t
 end

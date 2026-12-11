@@ -261,6 +261,12 @@ its thing stops being a client: `"refuse"` (the default) refuses the group that 
 the linking thing too, `"clear"` retracts the link ([deleting a thing](#deleting-a-thing)). A `Link()` without `to`
 takes any thing's id, as before.
 
+`outside = true` in `Connect` (and `Fork`) lets each `Link()` without `to` of its kinds hold the id of a thing of
+**another database**: a company's database names the accounts and the company kept in the platform's (the fact
+`[p cepheus/outside true]` on the property, wire protocol 15). Without it, an id this database never gave is refused
+(`no thing #70001 to link to`); a link with `to` keeps to the things of this database. The id names a thing that lives
+elsewhere: this database holds none of its facts.
+
 `cepheus.Date(within = "Client")` orders a field **within another** field of its kind: an **index of two fields**, as
 SQL's `CREATE INDEX ON invoice (client, date)`. The database keeps, for each value of `Client`, its things in the order
 of their `Date`, so that "the 3 latest invoices of each client" (`Each: [c]`, `Limit: 3`, `Sort: [cepheus.Desc(d)]`)

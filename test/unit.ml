@@ -2358,4 +2358,30 @@ let () =
     [ 0; 1; 2; 5; 64; 300; 3000 ];
   Question.Top.flat_min := keep
 
+(* ---- links outside: a link that names a thing of another database (cepheus/outside) ---- *)
+
+let () =
+  section "links outside: a link of no kind that names a thing of another database";
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ body; tenant; author; client; size ]) =
+    declare db [ prop "note/body" Ttext; prop "note/tenant" Tlink; prop "note/author" Tlink; prop "note/client" Tlink; prop "note/size" Tint ]
+  in
+  let refused ops = match write db ops with Error (Invalid m) -> Some m | _ -> None in
+  C.check (match refused [ Add (-1, body, Text "hi"); Add (-1, tenant, Link 70001) ] with Some m -> contains m "no thing #70001 to link to" | None -> false)
+    "links outside: without cepheus/outside, a number this database never gave is refused, as before";
+  C.check (refused [ Add (tenant, Schema.p_outside, Bool true); Add (author, Schema.p_outside, Bool true) ] = None) "links outside: declared on two links";
+  let r = match write db [ Add (-1, body, Text "hi"); Add (-1, tenant, Link 70001); Add (-1, author, Link 2_000_000_000) ] with
+    | Ok r -> r | Error e -> failwith ("links outside: a write failed: " ^ message e) in
+  let n = thing r (-1) in
+  C.check (values (view db) n tenant = [ Link 70001 ] && values (view db) n author = [ Link 2_000_000_000 ]) "links outside: numbers of another database, read back";
+  C.check (match refused [ Add (n, tenant, Link 5) ] with Some m -> contains m "no thing #5 to link to" | None -> false)
+    "links outside: a property's number is no thing, there either";
+  C.check (match refused [ Add (n, client, Link 70001) ] with Some m -> contains m "no thing #70001 to link to" | None -> false)
+    "links outside: another link of the kind keeps the check";
+  C.check (match refused [ Add (size, Schema.p_outside, Bool true) ] with Some m -> contains m "cepheus/outside is for a link" | None -> false)
+    "links outside: on an int, refused";
+  C.check (Result.is_ok (link_to db [ client, "note", Refuse ])) "links outside: a link that names a kind";
+  C.check (match refused [ Add (client, Schema.p_outside, Bool true) ] with Some m -> contains m "names a kind" | None -> false)
+    "links outside: on a link that names a kind, refused: its things are of this database"
+
 let () = C.finish "unit"
