@@ -147,6 +147,12 @@ ClusterRemove(name, db) = clusterRemove(db, name)
     "voter" or "learner", the leader, its peer and client addresses (cepheus cluster status). An admin token. *)
 ClusterStatus(db) = clusterStatus(db)
 
+(** The databases of the server of db's connection, open and closed (cepheus db list details): an Ok of a map, for each
+    database NAME "db.NAME.state" ("open" or "closed"), "db.NAME.last_use" (an ISO time), "db.NAME.size" (its bytes on
+    the disk, 0 in memory) and "db.NAME.last_backup" (an ISO time, or "never"). An admin token; a fork is refused,
+    Code "invalid". *)
+ListDatabases(db) = listDatabases(db)
+
 (** New values for these fields of a thing, in one group, each replacing the field's value: an Ok of the group's
     number. A field of many values changes with Write. *)
 Update(kind, id, fields, db, by = 0, why = "") = update(db, kind, id, fields, by, why)

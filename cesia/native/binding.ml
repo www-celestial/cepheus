@@ -724,6 +724,11 @@ let cluster_status ctx a =
   let name = "cepheus.ClusterStatus" in
   try admin_lines ctx name "cluster status" (db_of ctx name a.(0)) with Refused (code, m) -> failure ctx code m
 
+(* the databases of the server, open and closed, each with its state, last use, size and last backup (an admin token) *)
+let list_databases ctx a =
+  let name = "cepheus.ListDatabases" in
+  try admin_lines ctx name "db list details" (db_of ctx name a.(0)) with Refused (code, m) -> failure ctx code m
+
 let update ctx a =
   let name = "cepheus.Update" in
   try
@@ -2076,6 +2081,7 @@ let () =
     [ "kind", 2, 3, kind; "connect", 4, 6, connect; "get", 3, 3, get; "insert", 5, 6, insert; "update", 6, 6, update;
       "expire", 3, 3, expire; "addDatabase", 3, 3, add_database; "dropDatabase", 3, 3, drop_database;
       "clusterAdd", 2, 2, cluster_add; "clusterRemove", 2, 2, cluster_remove; "clusterStatus", 1, 1, cluster_status;
+      "listDatabases", 1, 1, list_databases;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 3, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;

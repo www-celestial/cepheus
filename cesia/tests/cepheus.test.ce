@@ -1004,3 +1004,10 @@ defn isOutsideLinks()
   bug.Assert(got.Tenant == 70001, "read back: $got")
   result.IsErr(cepheus.Insert(Booked, {Tenant: 70001, By: 70002, Note: "y"}, t))
 end
+
+defn isListDatabasesOnServerOnly()
+  (** ListDatabases asks a server (cepheus db list details): a fork, no server, is refused with what it is. *)
+  t = cepheus.Fork(cepheus.Empty, [Client])?
+  got = cepheus.ListDatabases(t)
+  result.IsErr(got) and got.Error.Code == "invalid" and text.Contains("a fork is no server", got.Error.Message)
+end

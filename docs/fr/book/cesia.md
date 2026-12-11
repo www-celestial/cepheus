@@ -235,6 +235,11 @@ cepheus.ClusterRemove("srv1", db)           an Ok of member srv1, removed "true"
 
 Sur un serveur qui n'est membre d'aucun cluster Raft, chacun donne un `Err` de Code `"invalid"`.
 
+Le même token liste les bases du serveur, ouvertes et fermées, comme le fait `cepheus db list details` :
+`cepheus.ListDatabases(db)` donne un `Ok` d'une map de quatre clés par base, `db.NOM.state` (`"open"` ou
+`"closed"`), `db.NOM.last_use` (une heure ISO), `db.NOM.size` (ses octets sur le disque) et `db.NOM.last_backup` (une
+heure ISO, ou `"never"`) ; une fork, qui n'est pas un serveur, est refusée (`"invalid"`).
+
 ## Les kinds, et les valeurs qu'ils tiennent
 
 Cepheus garde des **faits** : un fait est un triplet *(chose, propriété, valeur)*, « la facture 70021 a le statut
