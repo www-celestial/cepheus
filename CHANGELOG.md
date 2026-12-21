@@ -28,6 +28,7 @@ For Celestial's knowledge tool:
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin
   `cepheus_formula`).
 - Formula functions: maths, logic and information, as OpenFormula and Excel define them.
+- Formula functions: text and dates, in the database's zone and in English or French.
 
 ## 0.1.0 (2026-12-10)
 

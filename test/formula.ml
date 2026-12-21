@@ -178,12 +178,14 @@ let () =
     | E x, Error y -> x = y
     | Bl, Blank -> true
     | A l, Values vs -> List.length l = List.length vs && List.for_all2 (fun e (v, t) -> meets (Value (v, t)) e) l vs
+    | Dt (y, m, d), Value (Date ms, _) -> ms = Zone.days_from_civil y m d * 86_400_000
     | _ -> false
   in
   let rec show_expect (e : F.expect) =
     match e with
     | N f -> Printf.sprintf "%.17g" f | Near (f, t) -> Printf.sprintf "%.10g (to %g)" f t | I i -> string_of_int i | T x -> Printf.sprintf "%S" x
     | B b -> string_of_bool b | E x -> x | Bl -> "blank" | A l -> "{" ^ String.concat "," (List.map show_expect l) ^ "}"
+    | Dt (y, m, d) -> Printf.sprintf "%04d-%02d-%02d" y m d
   in
   let run_cases section cats =
     Printf.printf "- %s\n%!" section;
@@ -199,6 +201,36 @@ let () =
       F.cases
   in
   run_cases "cases: math, logic, info" [ "math"; "logic"; "info" ];
+  run_cases "cases: text, date" [ "text"; "date" ];
+  let paris = { env with zone = Zone.find "Europe/Paris" } in
+  let in_env env s expected = let got = Formula_hook.eval env (parse s) in C.check (got = expected) "%s is %s (got %s)" s (show expected) (show got) in
+  Printf.printf "- text: LEN and MID count characters\n%!";
+  is "(LEN \"Écran\")" (Value (Int 5, Tint));
+  is "(MID \"Écran 27 pouces\" i1 i5)" (Value (Text "Écran", Ttext));
+  is "(RIGHT \"déjà\" i2)" (Value (Text "jà", Ttext));
+  Printf.printf "- date: EOMONTH, NETWORKDAYS and WEEKNUM in Europe/Paris\n%!";
+  (* 2026-03-31 22:30 UTC is April 1st, 00:30, in Paris (summer time since March 29) *)
+  in_env paris "(EOMONTH d1774996200000 i0)" (Value (Date 1777500000000, Tdate));
+  in_env env "(EOMONTH d1774996200000 i0)" (Value (Date (Zone.days_from_civil 2026 3 31 * 86_400_000), Tdate));
+  (* Saturday 28 March 00:30 to Saturday 4 April 00:30 in Paris: five work days (six in UTC, from Friday to Friday) *)
+  in_env paris "(NETWORKDAYS d1774654200000 d1775255400000)" (Value (Int 5, Tint));
+  in_env env "(NETWORKDAYS d1774654200000 d1775255400000)" (Value (Int 6, Tint));
+  (* Sunday 4 January 2026 00:30 in Paris, still Saturday 3 in UTC *)
+  in_env paris "(WEEKNUM d1767483000000)" (Value (Int 2, Tint));
+  in_env env "(WEEKNUM d1767483000000)" (Value (Int 1, Tint));
+  in_env paris "(DAY d1774996200000)" (Value (Int 1, Tint));
+  in_env paris "(DATE i2026 i3 i29)" (Value (Date 1774738800000, Tdate));
+  Printf.printf "- text: TEXT of a date in fr\n%!";
+  let fr = { paris with language = "fr" } in
+  in_env fr "(TEXT d1797807600000 \"dddd d mmmm yyyy\")" (Value (Text "lundi 21 décembre 2026", Ttext));
+  in_env paris "(TEXT d1797807600000 \"dddd d mmmm yyyy\")" (Value (Text "Monday 21 December 2026", Ttext));
+  in_env fr "(TEXT d1797807600000 \"ddd d mmm\")" (Value (Text "lun. 21 déc.", Ttext));
+  in_env fr "(FIXED f1234.567 i2)" (Value (Text "1\xE2\x80\xAF234,57", Ttext));
+  in_env fr "(DOLLAR f-1234.567)" (Value (Text "-1\xE2\x80\xAF234,57\xC2\xA0\xE2\x82\xAC", Ttext));
+  in_env fr "(TEXT f1234.5 \"#,##0.00\")" (Value (Text "1\xE2\x80\xAF234,50", Ttext));
+  Printf.printf "- date: TODAY reads the clock's day\n%!";
+  in_env { paris with today = Some 1797807600000 } "(TODAY)" (Value (Date 1797807600000, Tdate));
+  in_env { paris with today = Some 1797807600000 } "(DAY (TODAY))" (Value (Int 21, Tint));
   Printf.printf "- money: the rounding functions keep a Money's scale\n%!";
   is "(ROUND m2:1234 i1)" (Value (Money 1230, Tmoney 2));
   is "(ROUND m2:-1250 i0)" (Value (Money (-1300), Tmoney 2));
@@ -224,9 +256,9 @@ let () =
   List.iter (fun (_, src, _) -> walk (F.parse src)) F.cases;
   List.iter
     (fun (e : Formula_hook.entry) ->
-      if List.mem e.category [ "math"; "logic"; "info" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
+      if List.mem e.category [ "math"; "logic"; "info"; "text"; "date" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
     (Formula_hook.catalog ());
   C.check
-    (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
-    "RAND and RANDBETWEEN alone are volatile";
+    (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
+    "RAND, RANDBETWEEN and NOW alone are volatile";
   C.finish "formula"

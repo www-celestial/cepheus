@@ -206,23 +206,73 @@ let compare_num a b =
   | I x, M (y, s) -> (match rescale x 0 s with Some x' -> compare x' y | None -> Float.compare (to_float a) (to_float b))
   | _ -> Float.compare (to_float a) (to_float b)
 
-(* ---- texts ---- *)
+(* ---- characters ---- *)
 
-(* without case: ASCII, and Latin-1's capitals in UTF-8 (À to Þ, × aside), as French text needs *)
-let fold s =
-  let b = Bytes.of_string s in
-  let n = Bytes.length b in
+(* a text's characters (UTF-8 sequences; a stray byte is a character of its own) *)
+let chars s =
+  let n = String.length s in
+  let l = ref [] in
   let i = ref 0 in
   while !i < n do
-    let c = Bytes.get b !i in
-    if c >= 'A' && c <= 'Z' then Bytes.set b !i (Char.chr (Char.code c + 32))
-    else if c = '\xC3' && !i + 1 < n then (
-      let d = Char.code (Bytes.get b (!i + 1)) in
-      if d >= 0x80 && d <= 0x9E && d <> 0x97 then Bytes.set b (!i + 1) (Char.chr (d + 32));
-      incr i);
-    incr i
+    let c = Char.code s.[!i] in
+    let len = if c < 0x80 then 1 else if c land 0xE0 = 0xC0 then 2 else if c land 0xF0 = 0xE0 then 3 else if c land 0xF8 = 0xF0 then 4 else 1 in
+    let len = if !i + len > n then 1 else len in
+    l := String.sub s !i len :: !l;
+    i := !i + len
   done;
-  Bytes.unsafe_to_string b
+  Array.of_list (List.rev !l)
+
+(* ---- texts ---- *)
+
+
+(* the code point of a character (a UTF-8 sequence, as [chars] cuts them; a stray byte is its own value) *)
+let code_of s =
+  let b i = Char.code s.[i] in
+  match String.length s with
+  | 1 -> b 0
+  | 2 -> ((b 0 land 0x1F) lsl 6) lor (b 1 land 0x3F)
+  | 3 -> ((b 0 land 0x0F) lsl 12) lor ((b 1 land 0x3F) lsl 6) lor (b 2 land 0x3F)
+  | 4 -> ((b 0 land 0x07) lsl 18) lor ((b 1 land 0x3F) lsl 12) lor ((b 2 land 0x3F) lsl 6) lor (b 3 land 0x3F)
+  | _ -> 0
+
+let of_code c =
+  let b = Buffer.create 4 in
+  Buffer.add_utf_8_uchar b (Uchar.of_int c);
+  Buffer.contents b
+
+(* upper and lower case: ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic (the letters of European languages) *)
+let upper_code c =
+  if c >= 0x61 && c <= 0x7A then c - 32
+  else if c >= 0xE0 && c <= 0xFE && c <> 0xF7 then c - 32
+  else if c = 0xFF then 0x178
+  else if (c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177) then (if c land 1 = 1 then c - 1 else c)
+  else if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E) then (if c land 1 = 0 then c - 1 else c)
+  else if c >= 0x3B1 && c <= 0x3C9 && c <> 0x3C2 then c - 32
+  else if c >= 0x430 && c <= 0x44F then c - 32
+  else if c >= 0x450 && c <= 0x45F then c - 80
+  else c
+
+let lower_code c =
+  if c >= 0x41 && c <= 0x5A then c + 32
+  else if c >= 0xC0 && c <= 0xDE && c <> 0xD7 then c + 32
+  else if c = 0x178 then 0xFF
+  else if (c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177) then (if c land 1 = 0 then c + 1 else c)
+  else if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E) then (if c land 1 = 1 then c + 1 else c)
+  else if c >= 0x391 && c <= 0x3A9 && c <> 0x3A2 then c + 32
+  else if c >= 0x410 && c <= 0x42F then c + 32
+  else if c >= 0x400 && c <= 0x40F then c + 80
+  else c
+
+let map_codes f s =
+  let b = Buffer.create (String.length s) in
+  Array.iter (fun ch -> let c = code_of ch in let c' = f c in if c' = c then Buffer.add_string b ch else Buffer.add_string b (of_code c')) (chars s);
+  Buffer.contents b
+
+let upper s = map_codes upper_code s
+let lower s = map_codes lower_code s
+
+(* a text without case (its lower case), for comparisons *)
+let fold s = lower s
 
 (* a Float as Excel's General format writes it: 15 significant digits at most *)
 let general f =
@@ -363,16 +413,69 @@ let int_of v =
 
 let fnum v = to_float (to_num v)
 
-(* a text's characters (UTF-8 sequences; a stray byte is a character of its own) *)
-let chars s =
-  let n = String.length s in
-  let l = ref [] in
-  let i = ref 0 in
-  while !i < n do
-    let c = Char.code s.[!i] in
-    let len = if c < 0x80 then 1 else if c land 0xE0 = 0xC0 then 2 else if c land 0xF0 = 0xE0 then 3 else if c land 0xF8 = 0xF0 then 4 else 1 in
-    let len = if !i + len > n then 1 else len in
-    l := String.sub s !i len :: !l;
-    i := !i + len
-  done;
-  Array.of_list (List.rev !l)
+
+(* ---- calendar days in a zone ---- *)
+
+(* an instant as a local day (days since 1970-01-01) and the milliseconds of that day *)
+let local_of_instant zone ms =
+  let secs = Zone.fdiv ms 1000 in
+  let l = secs + Zone.offset zone secs in
+  Zone.fdiv l 86400, (Zone.fmod l 86400 * 1000) + Zone.fmod ms 1000
+
+(* the instant of a local day and milliseconds of that day (a time a change of the clocks skips reads as the offset
+   before it) *)
+let instant_of_local zone days ms_of_day =
+  let l = (days * 86400) + Zone.fdiv ms_of_day 1000 in
+  let utc = l - Zone.offset zone (l - Zone.offset zone l) in
+  (utc * 1000) + Zone.fmod ms_of_day 1000
+
+(* a local day's midnight, as a Date *)
+let local_date zone days = date (instant_of_local zone days 0)
+
+(* a text as a number, a date or a time (OpenFormula 6.3.7, "Conversion from Text to Number"): a number, a percent, an
+   ISO date YYYY-MM-DD (its local midnight in the zone), a date and a time (a space or T between), or a time alone
+   HH:MM[:SS] (a fraction of a day) *)
+let number_of_text zone s =
+  let s = String.trim s in
+  match num_of_text s with
+  | Some n -> of_num n
+  | None -> (
+    let time t =
+      match List.map int_of_string_opt (String.split_on_char ':' t) with
+      | [ Some h; Some m ] when h >= 0 && h < 24 && m >= 0 && m < 60 -> Some ((h * 3600) + (m * 60))
+      | [ Some h; Some m; Some sec ] when h >= 0 && h < 24 && m >= 0 && m < 60 && sec >= 0 && sec < 60 -> Some ((h * 3600) + (m * 60) + sec)
+      | _ -> None
+    in
+    let day d =
+      match String.split_on_char '-' d with
+      | [ y; m; dd ] when String.length y = 4 && String.length m = 2 && String.length dd = 2 -> (
+        match int_of_string_opt y, int_of_string_opt m, int_of_string_opt dd with
+        | Some y, Some m, Some dd when m >= 1 && m <= 12 && dd >= 1 && dd <= Zone.month_days y m -> Some (Zone.days_from_civil y m dd)
+        | _ -> None)
+      | _ -> None
+    in
+    match String.index_opt s ' ', String.index_opt s 'T' with
+    | Some i, _ | None, Some i -> (
+      match day (String.sub s 0 i), time (String.sub s (i + 1) (String.length s - i - 1)) with
+      | Some d, Some t -> date (instant_of_local zone d (t * 1000))
+      | _ -> Err e_value)
+    | None, None -> (
+      match day s, time s with
+      | Some d, _ -> local_date zone d
+      | None, Some t -> float (float_of_int t /. 86400.)
+      | None, None -> Err e_value))
+
+(* a value as a local day and the milliseconds of that day: a Date in the zone; a number as days since 1970-01-01, its
+   fraction the time of day, with no zone (a TIME, or a count of days); a text as number_of_text reads it *)
+let rec day_time zone v =
+  match v with
+  | Val (Date ms, _) -> local_of_instant zone ms
+  | Val (Text s, _) -> (match number_of_text zone s with Err e -> raise (E e) | v -> day_time zone v)
+  | v ->
+    let f = fnum v in
+    let d = Float.floor f in
+    let ms = int_of_float (Float.round ((f -. d) *. 86_400_000.)) in
+    if Float.abs d > 1e8 then raise (E e_num)
+    else if ms >= 86_400_000 then int_of_float d + 1, 0
+    else int_of_float d, ms
+

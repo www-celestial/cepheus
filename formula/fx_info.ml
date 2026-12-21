@@ -39,43 +39,6 @@ let error_code = function
   | "#NULL!" -> 1 | "#DIV/0!" -> 2 | "#VALUE!" -> 3 | "#REF!" -> 4 | "#NAME?" -> 5 | "#NUM!" -> 6 | "#N/A" -> 7
   | "#CALC!" -> 14 | _ -> 0
 
-(* a text as a number, a date or a time (OpenFormula 6.3.7: "Conversion from Text to Number"): a number, a percent,
-   an ISO date YYYY-MM-DD (its local midnight in the zone), a date and a time, or a time alone HH:MM[:SS] (a fraction of
-   a day) *)
-let value_of_text zone s =
-  let s = String.trim s in
-  match num_of_text s with
-  | Some n -> of_num n
-  | None -> (
-    let time t =
-      match List.map int_of_string_opt (String.split_on_char ':' t) with
-      | [ Some h; Some m ] when h >= 0 && h < 24 && m >= 0 && m < 60 -> Some ((h * 3600) + (m * 60))
-      | [ Some h; Some m; Some sec ] when h >= 0 && h < 24 && m >= 0 && m < 60 && sec >= 0 && sec < 60 -> Some ((h * 3600) + (m * 60) + sec)
-      | _ -> None
-    in
-    let day d =
-      match String.split_on_char '-' d with
-      | [ y; m; dd ] when String.length y = 4 && String.length m = 2 && String.length dd = 2 -> (
-        match int_of_string_opt y, int_of_string_opt m, int_of_string_opt dd with
-        | Some y, Some m, Some dd when m >= 1 && m <= 12 && dd >= 1 && dd <= Zone.month_days y m -> Some (Zone.days_from_civil y m dd)
-        | _ -> None)
-      | _ -> None
-    in
-    let local days secs =
-      let l = (days * 86400) + secs in
-      date (1000 * (l - Zone.offset zone (l - Zone.offset zone l)))
-    in
-    match String.index_opt s ' ', String.index_opt s 'T' with
-    | Some i, _ | None, Some i -> (
-      match day (String.sub s 0 i), time (String.sub s (i + 1) (String.length s - i - 1)) with
-      | Some d, Some t -> local d t
-      | _ -> Err e_value)
-    | None, None -> (
-      match day s, time s with
-      | Some d, _ -> local d 0
-      | None, Some t -> float (float_of_int t /. 86400.)
-      | None, None -> Err e_value))
-
 let numbervalue _ = function
   | t :: rest -> (
     let s = match t with Val (Text s, _) -> s | Val ((Int _ | Float _ | Money _), _) -> "" | _ -> "\000" in
@@ -157,7 +120,7 @@ let () =
     (Lifted
        (fun c -> function
          | [ (Val ((Int _ | Float _ | Money _ | Date _), _) as x) ] -> x
-         | [ Val (Text s, _) ] -> value_of_text c.env.zone s
+         | [ Val (Text s, _) ] -> number_of_text c.env.zone s
          | [ Blank ] -> int 0
          | _ -> Err e_value));
   reg "NUMBERVALUE" ~min:1 ~max:3 (Lifted numbervalue);

@@ -32,6 +32,10 @@ type impl = {
   catalog : unit -> entry list;
 }
 
+(** The system clock in milliseconds since 1970, for NOW (read through the core, so that the plugin binds to nothing
+    but the core). *)
+let now_ms () = int_of_float (Unix.gettimeofday () *. 1000.)
+
 let impl : impl option Atomic.t = Atomic.make None
 let install i = Atomic.set impl (Some i)
 
