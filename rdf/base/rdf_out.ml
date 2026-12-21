@@ -308,3 +308,4 @@ let writer (syntax : Rdf.syntax) out =
   | Rdfxml -> rdfxml out
   | Jsonld -> jsonld out
   | Functional -> raise (Unwritable "OWL functional syntax is read, not written: dump N-Triples, Turtle or RDF/XML")
+  | Owlxml -> raise (Unwritable "OWL/XML is read, not written: dump N-Triples, Turtle or RDF/XML")

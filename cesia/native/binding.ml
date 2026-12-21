@@ -2094,10 +2094,12 @@ let document ctx name = function
     C.need_read ctx p;
     (try In_channel.with_open_bin p In_channel.input_all with Sys_error m -> refuse "io" "%s: %s" name m)
 
-let syntax_named name format =
-  match Rdf.syntax_of_name format with
+(* a document's syntax by its format's name, its head read for "owl" (Protégé's .owl: OWL/XML, functional or
+   RDF/XML); a dump's by its name ("owl" writes RDF/XML) *)
+let syntax_named ?(head = lazy "") name format =
+  match Rdf.syntax_of_document format head with
   | Some s -> s
-  | None -> refuse "invalid" "%s: no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld or ofn" name format
+  | None -> refuse "invalid" "%s: no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl" name format
 
 (* the RDF requests at a server: protocol 16 *)
 let rdf_at name (s : Conn.t) = if s.cl.spoken < 16 then refuse "invalid" "%s: %s" name (Client.no_rdf s.cl.spoken)
@@ -2116,7 +2118,7 @@ let rdf_load ctx a =
     let d = db_of ctx name a.(0) in
     let data = document ctx name a.(1) in
     let format = text ctx name a.(2) in
-    let syntax = syntax_named name format in
+    let syntax = syntax_named ~head:(lazy data) name format in
     let base = Option.value (opt_text ctx name a.(3)) ~default:"" in
     let graphs = Option.value (opt_text ctx name a.(4)) ~default:"keep" in
     let why = Option.value (opt_text ctx name a.(5)) ~default:"rdf load" in

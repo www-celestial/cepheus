@@ -1,7 +1,7 @@
 (* RDF documents from Cesia, on forks of Empty: a Turtle document loaded (and not loaded twice), its record with the
    owl:Ontology IRI, version and imports, a dump loaded again into another fork that gives the same triples, and the
-   revert of an import's groups, which takes every triple of it away; a document in OWL's functional syntax.
-   test/cesia-know.ce runs the same at a server. *)
+   revert of an import's groups, which takes every triple of it away; a document in OWL's functional syntax, and one
+   in OWL/XML loaded by the name "owl". test/cesia-know.ce runs the same at a server. *)
 use cesia/cepheus
 use std/bug
 use std/list
@@ -86,4 +86,15 @@ defn isLoadFunctional()
   r = cepheus.Load(doc, "functional", db)?
   label = cepheus.Sparql("SELECT ?l WHERE { <https://celestial.app/o/f#Laptop> <http://www.w3.org/2000/01/rdf-schema#label> ?l }", db)?
   r.Triples == 3 and label.Rows[1].l.Literal == "Écran" and cepheus.Loads(db)?[1].Ontology == "https://celestial.app/o/f"
+end
+
+defn isLoadOwlByItsHead()
+  db = cepheus.Fork(cepheus.Empty)?
+  doc = text.Join("\n", [
+    "<?xml version=\"1.0\"?>",
+    "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"https://celestial.app/o/x#\" ontologyIRI=\"https://celestial.app/o/x\">",
+    "<SubClassOf><Class IRI=\"#Laptop\"/><Class IRI=\"#Computer\"/></SubClassOf>",
+    "</Ontology>"])
+  r = cepheus.Load(doc, "owl", db)?
+  r.Triples == 2 and cepheus.Loads(db)?[1].Ontology == "https://celestial.app/o/x"
 end

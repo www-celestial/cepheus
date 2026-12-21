@@ -411,6 +411,8 @@ let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(bou
     { s; b = Buffer.create 256; base; prefixes = Hashtbl.create 16; tok = None; line = 1; col = 1; blanks = 0; depth = 0; max_depth; quad }
   in
   List.iter (fun (p, ns) -> Hashtbl.replace st.prefixes p ns) standard;
+  (* a UTF-8 byte order mark, as some editors write one *)
+  if S.peek_at s 0 = 0xEF && S.peek_at s 1 = 0xBB && S.peek_at s 2 = 0xBF then (S.skip s; S.skip s; S.skip s);
   let blank () = st.blanks <- st.blanks + 1; Blank ("#" ^ string_of_int st.blanks) in
   let rec prefixes () =
     match next st with

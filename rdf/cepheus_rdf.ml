@@ -50,13 +50,17 @@ module Rdf_dump = Rdf_dump
 
 type term = Rdf_term.t = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }
 type quad = Rdf_term.quad = { s : term; p : string; o : term; g : term option }
-type syntax = Rdf.syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld | Functional
+type syntax = Rdf.syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld | Functional | Owlxml
 
 (* a document's error: its line and column (from 1; the column in characters) and what is wrong *)
 exception Syntax_error = Rdf_src.Error
 
 let syntax_of_file = Rdf.syntax_of_file
 let syntax_of_name = Rdf.syntax_of_name
+
+(* an OWL document's syntax by its first 4 KiB, and a document's by its name, its head read for "owl" *)
+let sniff = Rdf.sniff
+let syntax_of_document = Rdf.syntax_of_document
 
 (* every quad of a file, streaming, in the file's order (JSON-LD: read whole first) *)
 let read ?base ?jsonld syntax path (f : quad -> unit) =

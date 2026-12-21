@@ -81,8 +81,9 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
   match req with
   | Wire.RdfLoad l -> (
     let refuse code fmt = Printf.ksprintf (fun m -> Core.err c ~id ~kind code "%s" m) fmt in
-    match Rdf.syntax_of_name l.syntax with
-    | None -> refuse "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld or ofn" l.syntax
+    (* "owl": the document's first piece shows its syntax (Protégé's .owl: OWL/XML, functional or RDF/XML) *)
+    match Rdf.syntax_of_document l.syntax (lazy l.data) with
+    | None -> refuse "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl" l.syntax
     | Some syntax -> (
       let opt = Rdf_load.default syntax in
       if Origin.has_marker l.why then refuse "invalid" "a why may not start with the server's marker"
@@ -190,7 +191,7 @@ let dump c ~id (t : Core.rdf_target) (req : Wire.request) =
             rs))
   | Wire.RdfDump r -> (
     match Rdf.syntax_of_name r.syntax with
-    | None -> Core.err c ~id ~kind "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld or ofn" r.syntax
+    | None -> Core.err c ~id ~kind "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl" r.syntax
     | Some syntax -> (
       let v = match t.tview with Some h -> Core.view_state h | None -> t.tdb.view () in
       let b = Buffer.create 65536 in

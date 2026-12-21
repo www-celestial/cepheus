@@ -17,9 +17,10 @@ let load_help =
    Loads RDF files into the database of DIR (made when missing), streaming, in groups of N triples (250,000),\n\
    each atomic and recording how far in its file it reached: a load stopped (a crash, an error) goes on from its\n\
    last group when run again; a file loaded whole already is not loaded again (--again loads it again, which\n\
-   changes nothing). The format comes from the name (.nt .nq .ttl .trig .rdf .owl .xml .jsonld .ofn, and .gz\n\
-   .bz2 .zst .xz around them) or --format nt|nq|ttl|trig|xml|jsonld|ofn; ofn is OWL 2's functional syntax, read\n\
-   as its triples by the W3C mapping (an .owl file is RDF/XML: --format ofn for one in the functional syntax).\n\
+   changes nothing). The format comes from the name (.nt .nq .ttl .trig .rdf .xml .jsonld .ofn .owx .owl, and\n\
+   .gz .bz2 .zst .xz around them) or --format nt|nq|ttl|trig|xml|jsonld|ofn|owx|owl. ofn is OWL 2's functional\n\
+   syntax, owx OWL/XML, both read as their triples by the W3C mapping; an .owl file (or --format owl) is read in\n\
+   the syntax its first 4 KiB show, as Protégé saves .owl files in three: OWL/XML, functional, else RDF/XML.\n\
    An IRI is one thing of the database (rdf/iri), a predicate a property a kind of object, a literal its exact\n\
    value (else its text). --graph keep (the default) keeps named graphs apart, merge loads them into the default\n\
    graph, IRI loads a file's default graph into that graph. --reason defines OWL 2 RL (Cepheus.Owl's rules and\n\
@@ -45,7 +46,22 @@ let count n =
   String.iteri (fun i c -> if i > 0 && (String.length s - i) mod 3 = 0 then Buffer.add_char b ','; Buffer.add_char b c) s;
   Buffer.contents b
 
-let syntax_of s = match Rdf.syntax_of_name s with Some x -> x | None -> die "--format %s: nt, nq, ttl, trig, xml, jsonld or ofn" s
+let syntax_of s = match Rdf.syntax_of_name s with Some x -> x | None -> die "--format %s: nt, nq, ttl, trig, xml, jsonld, ofn or owx" s
+
+(* a file's first 4 KiB, decompressed when it is: what Rdf.sniff reads of a .owl file *)
+let head_of file decompress =
+  let read ic =
+    let b = Bytes.create 4096 in
+    let rec go k = if k >= 4096 then k else match In_channel.input ic b k (4096 - k) with 0 -> k | m -> go (k + m) in
+    Bytes.sub_string b 0 (go 0)
+  in
+  match decompress with
+  | None -> (try In_channel.with_open_bin file read with Sys_error m -> die "%s" m)
+  | Some argv ->
+    let ic = Unix.open_process_args_in argv.(0) argv in
+    let h = try read ic with End_of_file -> "" in
+    ignore (Unix.close_process_in ic);
+    h
 
 (* a compressed file's decompressor, and the name without the extension *)
 let compression f =
@@ -158,7 +174,7 @@ let load args =
   let contexts = ref [] and fetch = ref [] and config = ref None in
   let rec go = function
     | ("--help" | "-h") :: _ -> print_string load_help; exit 0
-    | "--format" :: f :: r -> format := Some (syntax_of f); go r
+    | "--format" :: f :: r -> ignore (syntax_of f); format := Some f; go r
     | "--base" :: b :: r -> base := Some b; go r
     | "--graph" :: g :: r -> graphs := (match g with "keep" -> Keep | "merge" -> Merge | iri when Rdf_term.is_absolute iri -> Into iri | _ -> die "--graph %s: keep, merge or an absolute IRI" g); go r
     | "--group" :: n :: r -> group := (match int_of_string_opt n with Some n when n >= 1000 -> n | _ -> die "--group %s: a number of triples, 1,000 or more" n); go r
@@ -195,7 +211,12 @@ let load args =
          (fun file ->
            if !code = 0 then begin
              let decompress, inner = compression file in
-             let syntax = match !format, Rdf.syntax_of_file inner with Some s, _ | None, Some s -> s | None, None -> die "%s: --format nt|nq|ttl|trig|xml|jsonld|ofn (its name says none)" file in
+             let named = match !format with Some f -> f | None -> (match Filename.extension inner with "" -> "" | e -> String.sub e 1 (String.length e - 1)) in
+             let syntax =
+               match Rdf.syntax_of_document named (lazy (head_of file decompress)) with
+               | Some s -> s
+               | None -> die "%s: --format nt|nq|ttl|trig|xml|jsonld|ofn|owx (its name says none)" file
+             in
              let base = match !base with Some b -> b | None -> "file://" ^ (if Filename.is_relative file then Filename.concat (Sys.getcwd ()) file else file) in
              let jsonld = { (Rdf_load.default syntax).jsonld with loader = context_loader !contexts !fetch } in
              let opt = { (Rdf_load.default syntax) with base; graphs = !graphs; group = !group; scope = !scope; again = !again; why = "cepheus load " ^ Filename.basename file; jsonld } in

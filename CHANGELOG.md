@@ -47,6 +47,8 @@ For Celestial's knowledge tool:
   `owl:imports`; `replaces` reloads a new version as a diff (protocol 16).
 - OWL 2 Functional-Style Syntax is read (`cepheus load x.ofn`, `Load(…, "functional", db)`), through the W3C mapping
   to triples.
+- OWL/XML is read too: a Protégé file loads as it is (`.owx`, and a `.owl` file or the format `"owl"` read in the
+  syntax its first 4 KiB show: OWL/XML, functional, else RDF/XML).
 
 Fixed:
 

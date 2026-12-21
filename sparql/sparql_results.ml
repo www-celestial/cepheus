@@ -4,7 +4,7 @@
 
 module S = Sparql_term
 module T = Cepheus_rdf_base.Rdf_term
-module X = Cepheus_rdf_base.Rdf_xml
+module X = Cepheus_rdf_base.Rdf_xmllex
 module J = Cepheus_rdf_base.Rdf_json
 
 type rows = { vars : string list; rows : S.t option list list }
@@ -179,7 +179,7 @@ let sr_ns = "http://www.w3.org/2005/sparql-results#"
 
 let read_xml (text : string) : answer =
   let src = Cepheus_rdf_base.Rdf_src.of_string text in
-  let x = { X.s = src; b = Buffer.create 64; entities = Hashtbl.create 4; expanded = 0; max_depth = 64 } in
+  let x = X.make ~max_depth:64 src in
   X.prolog x;
   let root = X.element x [ "xml", X.xml_ns ] 0 in
   let children = function X.Element e -> List.filter_map (function X.Element c -> Some (X.Element c) | X.Text _ -> None) e.children | X.Text _ -> [] in

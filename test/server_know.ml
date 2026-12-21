@@ -414,6 +414,17 @@ let () =
      | Ok l -> (match List.filter (fun (r : Wire.rdf_record) -> r.name = Some "v") l with [ r ] -> r.digest = Client.rdf_digest v2 && r.version = Some "https://e.org/v/2" | _ -> false)
      | Error _ -> false)
     "one record, now the new version's";
+  Printf.printf "- load: an OWL document by the name owl, its syntax read from its first piece\n%!";
+  let owx =
+    "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"https://e.org/x/\" ontologyIRI=\"https://e.org/x\">\n\
+     <SubClassOf><Class IRI=\"Laptop\"/><Class IRI=\"Computer\"/></SubClassOf></Ontology>\n"
+  in
+  C.check
+    (match Client.rdf_load w rdf2 ~syntax:"owl" ~name:"owx" owx with
+     | Ok r -> r.triples = 2 && C.contains (ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ())) "<https://e.org/x/Laptop> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://e.org/x/Computer> ."
+     | Error _ -> false)
+    "OWL/XML loaded as owl: its 2 triples";
+  C.check (match Client.rdf_load w rdf2 ~syntax:"owx" ~name:"bad" "<Ontology/>" with Error { code = "syntax"; _ } -> true | _ -> false) "OWL/XML outside the OWL namespace: a syntax error";
   Printf.printf "- load: into a Suppose view, the database untouched\n%!";
   let sv = ok "suppose" (Client.view w rdf2 ()) in
   ignore (ok "load into the view" (Client.rdf_load w sv ~syntax:"nt" "<https://e.org/x> <https://e.org/p> \"only here\" .\n"));

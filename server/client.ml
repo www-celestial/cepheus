@@ -932,10 +932,11 @@ let rdf_digest data = String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string
     first examples) *)
 type loaded = { load : int; triples : int; skipped : int; groups : int list; outside : (string * int * string list) list }
 
-(* An RDF document ([data], in [syntax]: Rdf.syntax_of_name's names) loaded into [db] at the server, in groups, its
-   record kept. Sent again on a new connection when the first broke: it goes on from the groups written (a new
-   version's difference is found again). [graphs]: "keep", "merge" or a graph's IRI; [replaces]: the record of the
-   load it is a new version of; [group]: the triples of a group (0: the server's) *)
+(* An RDF document ([data], in [syntax]: Rdf.syntax_of_name's names, or "owl": the server reads its syntax from its
+   first piece, Rdf.sniff) loaded into [db] at the server, in groups, its record kept. Sent again on a new connection
+   when the first broke: it goes on from the groups written (a new version's difference is found again). [graphs]:
+   "keep", "merge" or a graph's IRI; [replaces]: the record of the load it is a new version of; [group]: the triples
+   of a group (0: the server's) *)
 let rdf_load c db ?(base = "") ?(graphs = "keep") ?(why = "rdf load") ?name ?replaces ?(group = 0) ~syntax data =
   if c.spoken < 16 then Error { code = "invalid"; message = no_rdf c.spoken }
   else

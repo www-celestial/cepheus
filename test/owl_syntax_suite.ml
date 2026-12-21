@@ -1,5 +1,5 @@
-(* OWL 2's functional syntax against outside suites, fetched apart (never committed): owl_syntax_suite.exe DIR, DIR
-   holding
+(* OWL 2's functional syntax and OWL/XML against outside suites, fetched by tools/owl-suites.sh (never committed):
+   owl_syntax_suite.exe DIR, DIR holding
 
    - elk-main/: ELK's repository (Apache-2.0), its test_input/classification and realization, each document in
      functional syntax with its expected taxonomy (.taxonomy, .instancetaxonomy). Each is loaded through Cepheus_rdf
@@ -7,7 +7,13 @@
      unsatisfiable classes and types must equal the reasoner's on the same file read straight into it (bench/ofn.ml),
      and ELK's taxonomy, read by the same functional reader. At least 68 of the 71 pass, as through the OWL API.
    - owl2-tests/all.rdf: the W3C OWL 2 test cases, the approved ones (W3C Software and Document License): every test
-     that gives its premise in both the functional syntax and RDF/XML, the two graphs isomorphic. *)
+     that gives its premise in both the functional syntax and RDF/XML, the two graphs isomorphic. No approved test
+     gives an OWL/XML premise.
+   - owl2-primer/primer.html: the W3C OWL 2 Primer (Second Edition, 2012), whose 58 examples and complete sample
+     document are each written in the functional syntax and OWL/XML (and RDF/XML, Turtle, Manchester): each
+     example's two texts read to isomorphic graphs. The page's RDF/XML of the complete document is no copy of its
+     functional text (other axioms, declarations missing), so it is not compared; functional = RDF/XML is the W3C
+     tests' check above. *)
 
 open Cepheus
 open Cepheus_rdf
@@ -189,9 +195,154 @@ let w3c dir =
     !passed (List.length both) !known (List.length tests);
   !failed = 0
 
+(* ---- the W3C OWL 2 Primer: each example in OWL/XML and the functional syntax ---- *)
+
+(* the page's examples, in its order: for each syntax (the class of the example's block), the text of its <pre>,
+   tags taken out and entities read (&nbsp; is a space: the page indents with it) *)
+let primer_examples html cls =
+  let find_from i s = Rdf_util.find_sub (String.sub html i (String.length html - i)) s |> Option.map (( + ) i) in
+  let unescape t =
+    let b = Buffer.create (String.length t) in
+    let n = String.length t in
+    let rec go i =
+      if i < n then
+        if t.[i] = '<' then (match String.index_from_opt t i '>' with Some j -> go (j + 1) | None -> ())
+        else if t.[i] = '&' then (
+          match String.index_from_opt t i ';' with
+          | Some j when j - i < 10 ->
+            (match String.sub t (i + 1) (j - i - 1) with
+             | "lt" -> Buffer.add_char b '<' | "gt" -> Buffer.add_char b '>' | "amp" -> Buffer.add_char b '&'
+             | "quot" -> Buffer.add_char b '"' | "nbsp" -> Buffer.add_char b ' '
+             | e -> Buffer.add_string b ("&" ^ e ^ ";"));
+            go (j + 1)
+          | _ -> Buffer.add_char b '&'; go (i + 1))
+        else (Buffer.add_char b t.[i]; go (i + 1))
+    in
+    go 0;
+    Buffer.contents b
+  in
+  let rec go i acc =
+    match find_from i ("<div class=\"" ^ cls ^ "\">") with
+    | None -> List.rev acc
+    | Some k -> (
+      match find_from k "<pre" with
+      | None -> List.rev acc
+      | Some p ->
+        let a = String.index_from html p '>' + 1 in
+        let e = Option.get (find_from a "</pre>") in
+        go e (unescape (String.sub html a (e - a)) :: acc))
+  in
+  go 0 []
+
+(* the members of an RDF list in sorted order when the list stands for a set of IRIs or literals: every n-ary axiom
+   and expression of OWL 2 holds a set (structural specification, section 9), but for property chains and the
+   properties of an n-ary data restriction, which are sequences; so a text that lists them in another order writes the
+   same axiom, where the mapping keeps the order written *)
+let canon_lists (qs : T.quad list) =
+  let first = Hashtbl.create 64 and rest = Hashtbl.create 64 and is_rest = Hashtbl.create 64 and seq = Hashtbl.create 16 in
+  List.iter
+    (fun (q : T.quad) ->
+      if q.p = T.rdf_first then Hashtbl.replace first q.s q.o
+      else if q.p = T.rdf_rest then (Hashtbl.replace rest q.s q.o; Hashtbl.replace is_rest q.o ())
+      else if q.p = T.owl ^ "propertyChainAxiom" || q.p = T.owl ^ "onProperties" then Hashtbl.replace seq q.o ())
+    qs;
+  let ground = function T.Blank _ -> false | _ -> true in
+  let sorted = Hashtbl.create 64 in
+  Hashtbl.iter
+    (fun node _ ->
+      if not (Hashtbl.mem is_rest node || Hashtbl.mem seq node) then begin
+        let rec cells n acc =
+          match Hashtbl.find_opt first n with
+          | Some x -> (match Hashtbl.find_opt rest n with Some r -> cells r ((n, x) :: acc) | None -> (n, x) :: acc)
+          | None -> acc
+        in
+        let cs = List.rev (cells node []) in
+        if List.for_all (fun (_, x) -> ground x) cs then List.iter2 (fun (n, _) x -> Hashtbl.replace sorted n x) cs (List.sort compare (List.map snd cs))
+      end)
+    first;
+  List.map (fun (q : T.quad) -> if q.p = T.rdf_first then (match Hashtbl.find_opt sorted q.s with Some x -> { q with o = x } | None -> q) else q) qs
+
+(* The Primer's examples whose texts differ in the page itself, each with the changes that make the one text the
+   other's: the changes are made (each text once in its example), then the graphs must be isomorphic, so that nothing
+   else differs *)
+let quoted = `Owx, ">\"States that every man is a person.\"<", ">States that every man is a person.<"
+
+let primer_errata =
+  [ 22, "its OWL/XML names the class Happy where the functional syntax names HappyPerson", [ `Owx, "IRI=\"Happy\"/>", "IRI=\"HappyPerson\"/>" ];
+    49, "its OWL/XML writes the comment's quotes inside the literal", [ quoted ];
+    ( 59,
+      "its functional text does not declare Meg a NamedIndividual as its OWL/XML does; its OWL/XML writes the comment's quotes inside the literal, and the hasUncle chain twice (the same axiom, but its triples twice, with blank nodes of their own)",
+      [ `Fss, "Declaration( NamedIndividual( :John ) )", "Declaration( NamedIndividual( :John ) ) Declaration( NamedIndividual( :Meg ) )"; quoted;
+        `Owx, "   <SubObjectPropertyOf>\n     <ObjectPropertyChain>\n       <ObjectProperty IRI=\"hasFather\"/>\n       <ObjectProperty IRI=\"hasBrother\"/>\n     </ObjectPropertyChain>\n     <ObjectProperty IRI=\"hasUncle\"/>\n   </SubObjectPropertyOf>\n   <SubObjectPropertyOf>\n     <ObjectPropertyChain>\n       <ObjectProperty IRI=\"hasFather\"/>\n       <ObjectProperty IRI=\"hasBrother\"/>\n     </ObjectPropertyChain>\n     <ObjectProperty IRI=\"hasUncle\"/>\n   </SubObjectPropertyOf>\n", "   <SubObjectPropertyOf>\n     <ObjectPropertyChain>\n       <ObjectProperty IRI=\"hasFather\"/>\n       <ObjectProperty IRI=\"hasBrother\"/>\n     </ObjectPropertyChain>\n     <ObjectProperty IRI=\"hasUncle\"/>\n   </SubObjectPropertyOf>\n" ] ) ]
+
+let primer dir =
+  let file = Filename.concat dir "owl2-primer/primer.html" in
+  let html = read_file file in
+  let fss = primer_examples html "fssyntax" and owx = primer_examples html "owlxml" in
+  let base = "http://example.com/owl/families/" in
+  (* an example alone: in a document of the Primer's prefixes; the complete one as it is *)
+  let whole_fss t =
+    if Rdf_util.find_sub t "Ontology(" <> None then t
+    else "Prefix(:=<" ^ base ^ ">)\nPrefix(otherOnt:=<http://example.org/otherOntologies/families/>)\nOntology(<http://example.com/owl/families>\n" ^ t ^ "\n)\n"
+  in
+  let whole_owx t =
+    if Rdf_util.find_sub t "<Ontology" <> None then t
+    else
+      "<!DOCTYPE Ontology [ <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#\"> <!ENTITY rdfs \"http://www.w3.org/2000/01/rdf-schema#\"> ]>\n\
+       <Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"" ^ base ^ "\" ontologyIRI=\"http://example.com/owl/families\">\n"
+      ^ (if Rdf_util.find_sub t "<Prefix" <> None then "" else "<Prefix name=\"otherOnt\" IRI=\"http://example.org/otherOntologies/families/\"/>\n")
+      ^ t ^ "\n</Ontology>\n"
+  in
+  let passed = ref 0 and failed = ref 0 and skipped = ref 0 and known = ref 0 in
+  let read name syntax t =
+    match Rdf.parse_string ~base syntax t with q -> Ok (canon_lists q) | exception Rdf.Error { line; col; msg } -> Error (Printf.sprintf "%s %d:%d %s" name line col msg)
+  in
+  let change t a b =
+    match Rdf_util.find_sub t a with
+    | Some i when Rdf_util.find_sub (String.sub t (i + 1) (String.length t - i - 1)) a = None ->
+      String.sub t 0 i ^ b ^ String.sub t (i + String.length a) (String.length t - i - String.length a)
+    | _ -> "the erratum's text is not once in the example"
+  in
+  let show l =
+    let buf = Buffer.create 256 in
+    let w = Rdf_out.writer Rdf.Ntriples (Buffer.add_string buf) in
+    List.iter w.quad l;
+    w.finish ();
+    Buffer.contents buf
+  in
+  List.iteri
+    (fun i (f, x) ->
+      let k = i + 1 in
+      let erratum = List.find_opt (fun (e, _, _) -> e = k) primer_errata in
+      let f, x =
+        List.fold_left
+          (fun (f, x) -> function `Fss, a, b -> change f a b, x | `Owx, a, b -> f, change x a b)
+          (f, x) (match erratum with Some (_, _, cs) -> cs | None -> [])
+      in
+      (* the page's outlines of a document ("...") are not documents *)
+      if Rdf_util.find_sub f "..." <> None then incr skipped
+      else
+        match read "functional" Rdf.Functional (whole_fss f), read "OWL/XML" Rdf.Owlxml (whole_owx x) with
+        | Error m, _ | _, Error m -> incr failed; Printf.printf "  example %d: %s\n" k m
+        | Ok a, Ok b when Rdf_iso.iso a b -> (
+          match erratum with
+          | Some (_, why, _) -> incr known; Printf.printf "  example %d: as the page's defect says: %s\n" k why
+          | None -> incr passed)
+        | Ok a, Ok b ->
+          incr failed;
+          let ground l = List.filter (fun (q : T.quad) -> (match q.s with T.Blank _ -> false | _ -> true) && match q.o with T.Blank _ -> false | _ -> true) l in
+          let only x y = List.filter (fun q -> not (List.mem q y)) (ground x) in
+          Printf.printf "  example %d: OWL/XML %d triples, functional %d; ground triples only in OWL/XML:\n%s  only in the functional text:\n%s" k
+            (List.length b) (List.length a) (show (only b a)) (show (only a b)))
+    (List.combine fss owx);
+  Printf.printf "owx: the W3C OWL 2 Primer, OWL/XML = functional: %d / %d, %d more as the page's defect says (%d outlines skipped)\n%!" !passed
+    (List.length fss - !skipped) !known !skipped;
+  !failed = 0
+
 let () =
   El_view.install ();
   let dir = Sys.argv.(1) in
   let a = elk dir in
   let b = w3c dir in
-  exit (if a && b then 0 else 1)
+  let c = primer dir in
+  exit (if a && b && c then 0 else 1)
