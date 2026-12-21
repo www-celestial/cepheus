@@ -4,6 +4,8 @@
 
     CEPHEUS_KNOW=cepheus://... CEPHEUS_TOKEN=... cesia run --allow native=cepheus,env,read src/know.ce *)
 use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/cepheus/cesia/cepheus/owl
+use deps/www-celestial/cepheus/cesia/cepheus/dl
 use std/io
 use std/list
 use std/result
@@ -57,9 +59,34 @@ defn rdf()
   result.Ok(c)
 end
 
+defn el()
+  (** The EL reasoner turned on at a server: a database of its own classifies as a fork does. *)
+  c = []
+  Gear = cepheus.Kind("gear", {HasBattery: cepheus.Link(many = true)})
+  db = cepheus.Connect(url, [owl.Vocabulary, dl.Vocabulary, Gear], token = token)?
+  n(k) = cepheus.New(k)
+  o = cepheus.Write([
+    cepheus.Add(n(1), owl.SubClassOf, n(2)), cepheus.Add(n(2), owl.SubClassOf, n(3)),
+    cepheus.Add(n(4), owl.EquivalentClass, n(5)),
+    cepheus.Add(n(5), owl.IntersectionOf, n(2)), cepheus.Add(n(5), owl.IntersectionOf, n(6)),
+    cepheus.Add(n(6), owl.OnProperty, Gear.HasBattery), cepheus.Add(n(6), owl.SomeValuesFrom, n(7)),
+    cepheus.Add(n(1), owl.SubClassOf, n(8)),
+    cepheus.Add(n(8), owl.OnProperty, Gear.HasBattery), cepheus.Add(n(8), owl.SomeValuesFrom, n(7)),
+  ], db)?
+  t = o.Things
+  cepheus.Define(dl.El(), db)?
+  direct = cepheus.Find(1, (y) -> {Where: [[t[1], dl.DirectSubClassOf, y]], Give: {Y: y}}, db)?
+  c = check(value.Equal(direct, [{Y: t[4]}]), "el: Laptop's direct superclass is Portable", c)
+  all = [r.Y for r in cepheus.Find(1, (y) -> {Where: [[t[1], dl.SubClassOf, y]], Give: {Y: y}}, db)?]
+  c = check(t[2] in all and t[3] in all, "el: Laptop under Computer and Equipment", c)
+  c = check(dl.Consistent(db)?, "el: consistent", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf]
+for step in [declare, rdf, el]
   r = step()
   if result.IsErr(r)
     failed += 1

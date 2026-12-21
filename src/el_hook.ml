@@ -15,6 +15,16 @@ let el = "el"
 (* the reasoner's outputs, in the order of Dl.vocabulary *)
 let outputs = [ "dl/SubClassOf"; "dl/DirectSubClassOf"; "dl/EquivalentClass"; "dl/Type"; "dl/DirectType" ]
 
+(* the properties the reasoner needs beside Owl's (Cepheus.Dl.vocabulary, the Cesia package's dl.Vocabulary and its
+   owl.Vocabulary): name, type, many, unique *)
+let vocabulary =
+  let l n = n, Value.Tlink, true, false in
+  [ (reasoner_prop, Value.Ttext, false, false) ] @ List.map l outputs @ [ ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
+
+(* the reasoner's rule, dl/el: no body, the head [owl:Thing dl/Reasoner "el"] *)
+let rule ~thing ~reasoner =
+  { Rules.name = "dl/el"; vars = 0; where = []; ranges = []; head = Give { e = Thing thing; p = reasoner; v = Val (Text el) } }
+
 (* a group the reasoner refuses: past its caps, a write of its outputs, its plugin missing or refused *)
 exception Refused of string
 

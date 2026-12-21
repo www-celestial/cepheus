@@ -19,6 +19,8 @@ For Celestial's knowledge tool:
   free.
 - `Predicate(iri, field)`, `Thing(iri, db)` and `IriOf(thing, db)`: a program writes the facts a loaded RDF document
   would hold; `Migrate(field, fn, from = old)` changes an attribute's type into another property.
+- `use cesia/cepheus/dl`: `Define(dl.El(), db)` turns on the EL reasoner from Cesia; its plugin loads at the first
+  use.
 
 ## 0.1.0 (2026-12-10)
 

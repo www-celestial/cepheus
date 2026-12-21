@@ -1,0 +1,69 @@
+(* The EL reasoner from Cesia (cesia/cepheus/dl) on forks of Empty: an ontology written with owl's vocabulary, the
+   reasoner turned on with Define(dl.El()), its classification read back as facts of dl's properties, unsatisfiable
+   classes and consistency, and a retraction followed. *)
+use cesia/cepheus
+use cesia/cepheus/owl
+use cesia/cepheus/dl
+use std/bug
+use std/list
+use std/result
+use std/value
+
+Gear = cepheus.Kind("gear", {HasBattery: cepheus.Link(many = true)})
+
+defn shop()
+  (** Laptop ⊑ Computer ⊑ Equipment; Portable ≡ Computer ⊓ ∃hasBattery.Battery; Laptop ⊑ ∃hasBattery.Battery. *)
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, Gear])?
+  n(k) = cepheus.New(k)
+  o = cepheus.Write([
+    cepheus.Add(n(1), owl.SubClassOf, n(2)), cepheus.Add(n(2), owl.SubClassOf, n(3)),
+    cepheus.Add(n(4), owl.EquivalentClass, n(5)),
+    cepheus.Add(n(5), owl.IntersectionOf, n(2)), cepheus.Add(n(5), owl.IntersectionOf, n(6)),
+    cepheus.Add(n(6), owl.OnProperty, Gear.HasBattery), cepheus.Add(n(6), owl.SomeValuesFrom, n(7)),
+    cepheus.Add(n(1), owl.SubClassOf, n(8)),
+    cepheus.Add(n(8), owl.OnProperty, Gear.HasBattery), cepheus.Add(n(8), owl.SomeValuesFrom, n(7)),
+  ], t)?
+  cepheus.Define(dl.El(), t)?
+  c = o.Things
+  result.Ok({Db: t, Laptop: c[1], Computer: c[2], Equipment: c[3], Portable: c[4], Battery: c[7]})
+end
+
+defn supers(p, x, db)
+  (** The values of [x, p, _], the smallest first. *)
+  list.Sort([r.Y for r in cepheus.Find(1, (y) -> {Where: [[x, p, y]], Give: {Y: y}}, db)?])
+end
+
+defn isElClassifies()
+  u = shop()?
+  thing = cepheus.Find(1, (t) -> {Where: [[t, owl.Builtin, "Thing"]], Give: {T: t}}, u.Db)?[1].T
+  s = supers(dl.SubClassOf, u.Laptop, u.Db)
+  allowed = [u.Laptop, u.Portable, u.Computer, u.Equipment, thing]
+  bug.Assert(u.Portable in s and u.Computer in s and u.Equipment in s, "Laptop under Portable, Computer, Equipment")
+  bug.Assert(value.Len([x for x in s if not (x in allowed)]) == 0, "nothing else")
+  value.Equal(supers(dl.DirectSubClassOf, u.Laptop, u.Db), [u.Portable])
+end
+
+defn isElUnsatisfiable()
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary])?
+  n(k) = cepheus.New(k)
+  o = cepheus.Write([cepheus.Add(n(1), owl.SubClassOf, n(2)), cepheus.Add(n(1), owl.SubClassOf, n(3)),
+    cepheus.Add(n(2), owl.DisjointWith, n(3))], t)?
+  a = o.Things[1]
+  cepheus.Define(dl.El(), t)?
+  bug.Assert(value.Equal(dl.Unsatisfiable(t)?, [a]), "A is unsatisfiable")
+  bug.Assert(dl.Consistent(t)?, "no individual: consistent")
+  cepheus.Write([cepheus.Add(cepheus.New(1), owl.Type, a)], t)?
+  not dl.Consistent(t)?
+end
+
+defn isElFollowsRetraction()
+  u = shop()?
+  cepheus.Write([cepheus.Retract(u.Laptop, owl.SubClassOf, u.Computer)], u.Db)?
+  not (u.Computer in supers(dl.SubClassOf, u.Laptop, u.Db))
+end
+
+defn isElVocabularyNeeded()
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary])?
+  r = cepheus.Define(dl.El(), t)
+  result.IsErr(r) and r.Error.Code == "invalid"
+end

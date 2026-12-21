@@ -2038,14 +2038,15 @@ let same_of ctx a =
 
 let library_keys = C.keys [| "Rule"; "Library" |]
 
-(* the name of a rule of the library, or None for a rule of the program's own *)
+(* the library and name of a rule of a library (OWL 2 RL's "owl", the EL reasoner's "dl"), or None for a rule of the
+   program's own *)
 let library_rule ctx name v =
   match v with
   | C.Map m | C.Struct m -> (
     match C.fields library_keys m with
     | [| _; C.Missing |] -> None
-    | [| C.Text r; C.Text "owl" |] -> Some r
-    | _ -> C.need ctx name "a rule of OWL 2 RL, as owl.Rl() gives it" v)
+    | [| C.Text r; C.Text ("owl" | "dl" as l) |] -> Some (l, r)
+    | _ -> C.need ctx name "a rule of a library, as owl.Rl() or dl.El() gives it" v)
   | _ -> None
 
 (* the ids of OWL 2 RL's vocabulary in this database (declared by owl.Vocabulary, a kind given to Connect or Fork, as
@@ -2078,6 +2079,21 @@ let owl_of ctx d =
   in
   go 3
 
+(* the EL reasoner's rule (Cepheus.Dl.el) for this database: its vocabulary declared (dl.Vocabulary and
+   owl.Vocabulary, kinds given to Connect or Fork, as Cepheus.Dl.setup declares them), owl:Thing made *)
+let dl_rule ctx d =
+  let ids =
+    List.map
+      (fun (n, typ, many, unique) ->
+        match declared d n with
+        | Some (p, (x : Schema.prop)) when x.typ = typ && x.many = many && x.unique = unique -> p
+        | Some _ -> refuse "invalid" "%s is declared in this database otherwise than in the EL reasoner's vocabulary" n
+        | None -> refuse "invalid" "the EL reasoner needs its vocabulary: give owl.Vocabulary and dl.Vocabulary to Connect (or Fork)")
+      El_hook.vocabulary
+  in
+  let owl = owl_of ctx d in
+  El_hook.rule ~thing:owl.thing ~reasoner:(List.hd ids)
+
 (* the new rules and the changed ones in one group, as Cepheus.define: a name taken by a property is refused, a race
    for a free id (another program defining at once) is read again *)
 let define ctx a =
@@ -2093,7 +2109,9 @@ let define ctx a =
         (Array.map
            (function
              | Ok r -> r
-             | Error n -> (
+             | Error ("dl", "dl/el") -> dl_rule ctx d
+             | Error ("dl", n) -> refuse "invalid" "%s is no rule of the EL reasoner: dl.El() gives its rule" n
+             | Error (_, n) -> (
                match List.find_opt (fun (r : Rules.t) -> r.name = n) (Lazy.force library) with
                | Some r -> r
                | None -> refuse "invalid" "%s is no rule of OWL 2 RL: owl.Rl() gives its rules" n))

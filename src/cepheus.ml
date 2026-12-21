@@ -291,10 +291,7 @@ module Dl = struct
     has_self : int;
   }
 
-  let vocabulary =
-    let l n = n, Value.Tlink, true, false in
-    [ (El_hook.reasoner_prop, Value.Ttext, false, false); l "dl/SubClassOf"; l "dl/DirectSubClassOf"; l "dl/EquivalentClass";
-      l "dl/Type"; l "dl/DirectType"; ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
+  let vocabulary = El_hook.vocabulary
 
   let setup db =
     match Owl.setup db with
@@ -306,9 +303,7 @@ module Dl = struct
       | Ok _ -> Error (Invalid "Dl.setup: the vocabulary")
       | Error e -> Error e)
 
-  let el t =
-    { Rules.name = "dl/el"; vars = 0; where = []; ranges = [];
-      head = Give { e = Thing t.owl.thing; p = t.reasoner; v = Val (Text El_hook.el) } }
+  let el t = El_hook.rule ~thing:t.owl.thing ~reasoner:t.reasoner
 end
 
 type proof = Reason.proof =

@@ -87,6 +87,10 @@ jobs:
           if [ -f _build/default/plugins/cepheus_search.cmxs ]; then
             install -m 644 _build/default/plugins/cepheus_search.cmxs "native/cepheus_search-$TAG.cmxs"
           fi
+          # the EL reasoner's plugin, in the same way (a tag before it is beside the engine has none)
+          if [ -f _build/default/plugins/cepheus_dl.cmxs ] && grep -q cepheus_dl cesia.toml; then
+            install -m 644 _build/default/plugins/cepheus_dl.cmxs "native/cepheus_dl-$TAG.cmxs"
+          fi
       # The examples of the book's Cesia pages, TLS, local reads, watches, files, and a kill -9 of the server, on this
       # engine loaded by this Cesia.
       - name: Test
@@ -104,6 +108,7 @@ jobs:
           path: |
             native/cepheus-*.cmxs
             native/cepheus_search-*.cmxs
+            native/cepheus_dl-*.cmxs
 
   publish:
     needs: engine
@@ -124,10 +129,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
-          # The lists, NAME-engines.txt, of the engines (cepheus) and of full-text search's plugins beside them
-          # (cepheus_search): what the release has already, for other releases of Cesia, then the new one.
+          # The lists, NAME-engines.txt, of the engines (cepheus) and of the plugins beside them (cepheus_search,
+          # cepheus_dl): what the release has already, for other releases of Cesia, then the new one.
           mkdir -p old
-          for name in cepheus cepheus_search; do
+          for name in cepheus cepheus_search cepheus_dl; do
             ls engines/"$name"-*.cmxs > /dev/null 2>&1 || continue
             gh release download "$TAG_NAME" --pattern "$name-engines.txt" --dir old 2> /dev/null || true
             touch "old/$name-engines.txt"

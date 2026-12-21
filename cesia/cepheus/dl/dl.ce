@@ -1,0 +1,74 @@
+(** The EL reasoner from Cesia. OWL 2 EL is the profile of OWL 2 that the large ontologies of medicine and biology
+    use (SNOMED CT, the Gene Ontology): classes, their intersections, and restrictions "has some value of a property
+    in a class" (OWL 2 Profiles, section 2). The reasoner finds every subclass between named classes (classification),
+    the unsatisfiable classes, whether the ontology is consistent, and every class of each thing (realisation), by
+    ELK's calculus (Kazakov, Krötzsch, Simančík, "The Incredible ELK", 2014). Here it is a rule of the engine: a
+    database turns it on with Define, and what it finds are facts of the properties below, kept up to date at each
+    write as any derived fact.
+
+      db = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary])?
+      cepheus.Write([cepheus.Add(cepheus.New(1), owl.SubClassOf, cepheus.New(2))], db)?
+      cepheus.Define(dl.El(), db)?
+      cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db)?
+
+    The ontology is written with owl's vocabulary (cesia/cepheus/owl). The reasoner's code is a plugin beside the
+    engine, loaded by the first write that needs it: a program that never reasons maps none of it. *)
+use cesia/cepheus
+use cesia/cepheus/owl
+use std/list
+use std/result
+use std/value
+
+(** The reasoner's vocabulary, the kind dl: give it to cepheus.Connect (or Fork) with owl.Vocabulary. Its fields are
+    the properties the reasoner writes, as the engine declares them (Cepheus.Dl). *)
+Vocabulary = cepheus.Kind("dl", {
+  Reasoner: cepheus.Text(), SubClassOf: cepheus.Link(many = true), DirectSubClassOf: cepheus.Link(many = true),
+  EquivalentClass: cepheus.Link(many = true), Type: cepheus.Link(many = true), DirectType: cepheus.Link(many = true),
+})
+
+(** [a, SubClassOf, b]: a ⊑ b follows from the ontology, a and b named classes, a satisfiable, b not owl:Thing. *)
+SubClassOf = Vocabulary.SubClassOf
+(** [a, DirectSubClassOf, b]: b is a direct superclass of a, the taxonomy (owl:Thing for the highest classes). *)
+DirectSubClassOf = Vocabulary.DirectSubClassOf
+(** [a, EquivalentClass, b]: a and b have the same members, both ways; [a, EquivalentClass, owl:Nothing] for an
+    unsatisfiable class a. *)
+EquivalentClass = Vocabulary.EquivalentClass
+(** [x, Type, c]: the thing x is in the named class c (owl:Thing aside). *)
+Type = Vocabulary.Type
+(** [x, DirectType, c]: c is one of x's most specific classes. *)
+DirectType = Vocabulary.DirectType
+(** [owl:Thing, Reasoner, "el"]: the head of the reasoner's rule. *)
+Reasoner = Vocabulary.Reasoner
+
+(** The reasoner as data for cepheus.Define: its one rule, dl/el, from the engine. Undefine it to turn it off (its
+    facts go). The database needs owl.Vocabulary and dl.Vocabulary. *)
+El() = [{Rule: "dl/el", Library: "dl"}]
+
+defn builtin(name, db)
+  (** owl:Thing or owl:Nothing, made by Define: an Ok of its id, or of missing before. *)
+  rows = cepheus.Find(1, (t) -> {Where: [[t, owl.Builtin, name]], Give: {T: t}}, db)?
+  if value.Len(rows) == 0 result.Ok(missing) else result.Ok(rows[1].T) end
+end
+
+(** The unsatisfiable classes of db: those equivalent to owl:Nothing (no thing can be in them), the smallest id first,
+    owl:Nothing left out. An Ok of a list of things.
+
+      dl.Unsatisfiable(db)? --> [a] *)
+defn Unsatisfiable(db)
+  nothing = builtin("Nothing", db)?
+  rows = if nothing == missing [] else cepheus.Find(1, (c) -> {Where: [[c, EquivalentClass, nothing]], Give: {C: c}}, db)? end
+  result.Ok(list.Sort([r.C for r in rows if r.C != nothing]))
+end
+
+(** Whether db's ontology is consistent: false when owl:Thing is equivalent to owl:Nothing (a thing in an
+    unsatisfiable class, a thing in two disjoint classes). An Ok of a Bool. *)
+defn Consistent(db)
+  thing = builtin("Thing", db)?
+  nothing = builtin("Nothing", db)?
+  if thing == missing or nothing == missing
+    result.Ok(true)
+  else
+    rows = cepheus.Find(1, (x) -> {Where: [[x, EquivalentClass, nothing], [x, owl.Builtin, "Thing"]], Give: {X: x}}, db)?
+    result.Ok(value.Len(rows) == 0)
+  end
+end
