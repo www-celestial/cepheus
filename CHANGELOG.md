@@ -49,6 +49,8 @@ For Celestial's knowledge tool:
   to triples.
 - OWL/XML is read too: a Protégé file loads as it is (`.owx`, and a `.owl` file or the format `"owl"` read in the
   syntax its first 4 KiB show: OWL/XML, functional, else RDF/XML).
+- A database's OWL axioms are read back from its triples and written in Functional-Style Syntax (`cepheus dump
+  --format ofn`, `Dump(…, "functional", db)`); a class or property no axiom declares is declared by its use.
 
 Fixed:
 

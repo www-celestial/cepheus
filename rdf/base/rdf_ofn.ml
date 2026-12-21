@@ -37,10 +37,8 @@ type st = {
   mutable tok : tok option;  (* the token read ahead *)
   mutable line : int;  (* where it starts *)
   mutable col : int;
-  mutable blanks : int;  (* the blank nodes the mapping made: "#1", "#2", ... *)
   mutable depth : int;
   max_depth : int;
-  quad : quad -> unit;
 }
 
 let fail_at st fmt = Printf.ksprintf (fun msg -> raise (S.Error { line = st.line; col = st.col; msg })) fmt
@@ -405,15 +403,12 @@ let prefix st =
   rp st "Prefix";
   Hashtbl.replace st.prefixes p ns
 
-(** Read a document: [quad] for each triple of the W3C mapping, [boundary] after the header and after each axiom *)
-let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(boundary : unit -> unit) =
-  let st =
-    { s; b = Buffer.create 256; base; prefixes = Hashtbl.create 16; tok = None; line = 1; col = 1; blanks = 0; depth = 0; max_depth; quad }
-  in
+(* a document: [header] once its header is read, [axiom] for each axiom, in order *)
+let read ?(base = "") ?(max_depth = 256) (s : S.t) ~header ~axiom:axiom_ =
+  let st = { s; b = Buffer.create 256; base; prefixes = Hashtbl.create 16; tok = None; line = 1; col = 1; depth = 0; max_depth } in
   List.iter (fun (p, ns) -> Hashtbl.replace st.prefixes p ns) standard;
   (* a UTF-8 byte order mark, as some editors write one *)
   if S.peek_at s 0 = 0xEF && S.peek_at s 1 = 0xBB && S.peek_at s 2 = 0xBF then (S.skip s; S.skip s; S.skip s);
-  let blank () = st.blanks <- st.blanks + 1; Blank ("#" ^ string_of_int st.blanks) in
   let rec prefixes () =
     match next st with
     | Word "Prefix" -> prefix st; prefixes ()
@@ -432,13 +427,26 @@ let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(bou
   in
   let imports = imports () in
   let annotations = annotations st in
-  O.header_triples ~quad ~blank { O.iri = o_iri; version; imports; annotations; axioms = [] };
-  boundary ();
+  header { O.iri = o_iri; version; imports; annotations; axioms = [] };
   let rec axioms () =
     match next st with
     | Rp -> ()
-    | Word kw -> O.to_triples ~quad ~blank (axiom st kw); boundary (); axioms ()
+    | Word kw -> axiom_ (axiom st kw); axioms ()
     | t -> fail_at st "an axiom or the ')' closing Ontology was expected, not %s" (describe t)
   in
   axioms ();
   match next st with Eof -> () | t -> fail_at st "nothing may follow the closing ')' of Ontology(, not %s" (describe t)
+
+(** Read a document: [quad] for each triple of the W3C mapping, [boundary] after the header and after each axiom *)
+let parse ?base ?max_depth (s : S.t) ~(quad : quad -> unit) ~(boundary : unit -> unit) =
+  let blanks = ref 0 in
+  let blank () = incr blanks; Blank ("#" ^ string_of_int !blanks) in
+  read ?base ?max_depth s
+    ~header:(fun h -> O.header_triples ~quad ~blank h; boundary ())
+    ~axiom:(fun a -> O.to_triples ~quad ~blank a; boundary ())
+
+(** A whole document as the structural model: its header and its axioms in their order *)
+let document ?base ?max_depth (s : S.t) =
+  let h = ref None and l = ref [] in
+  read ?base ?max_depth s ~header:(fun x -> h := Some x) ~axiom:(fun a -> l := a :: !l);
+  { (Option.get !h) with O.axioms = List.rev !l }

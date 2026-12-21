@@ -115,6 +115,13 @@ let records (v : view) (vo : vocab) =
       | _ -> ());
   List.sort (fun a b -> compare a.digest b.digest) !l
 
+(** The header of the database's one loaded document (its owl:Ontology IRI, version IRI and imports), when it holds
+    exactly one: what a dump in the functional syntax writes when the dumped triples hold no header *)
+let document_header (v : view) (vo : vocab) =
+  match records v vo with
+  | [ (r : record) ] -> Some { Owl_struct.iri = r.ontology; version = r.version; imports = r.imports; annotations = []; axioms = [] }
+  | _ -> None
+
 (* what a document says of itself: its owl:Ontology IRI, its version IRI, its imports (default graph) *)
 type header = { mutable ontology : string option; mutable version : string option; mutable imports : string list }
 

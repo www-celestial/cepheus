@@ -1,7 +1,8 @@
 (* RDF documents from Cesia, on forks of Empty: a Turtle document loaded (and not loaded twice), its record with the
    owl:Ontology IRI, version and imports, a dump loaded again into another fork that gives the same triples, and the
-   revert of an import's groups, which takes every triple of it away; a document in OWL's functional syntax, and one
-   in OWL/XML loaded by the name "owl". test/cesia-know.ce runs the same at a server. *)
+   revert of an import's groups, which takes every triple of it away; a dump in OWL's functional syntax, loaded
+   again; a document in OWL's functional syntax, and one in OWL/XML loaded by the name "owl". test/cesia-know.ce runs
+   the same at a server. *)
 use cesia/cepheus
 use std/bug
 use std/list
@@ -66,6 +67,21 @@ defn isDumpRoundTrip()
   laptop = cepheus.Thing("https://celestial.app/o/shop#Laptop", a)?
   one = cepheus.Dump("nt", a, things = laptop)?
   value.Len(list.Filter((l) -> l != "", text.Lines(one))) == 6
+end
+
+defn isDumpFunctional()
+  a = cepheus.Fork(cepheus.Empty)?
+  cepheus.Load(shop, "ttl", a)?
+  fss = cepheus.Dump("functional", a)?
+  bug.Assert(text.Contains("Ontology(<https://celestial.app/o/shop>\n<https://celestial.app/o/shop/2>\nImport(<http://purl.org/dc/terms/>)", fss), "the header")
+  bug.Assert(text.Contains("SubClassOf(:Laptop ObjectSomeValuesFrom(:hasPart :Screen))", fss), "the restriction, an axiom")
+  bug.Assert(text.Contains("Declaration(ObjectProperty(:hasPart))", fss), "a property no axiom declares, declared by its use")
+  b = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Load(fss, "functional", b)?
+  bug.Assert(r.Triples == 14, "the twelve triples and two declarations loaded again")
+  lea = cepheus.Thing("https://celestial.app/o/shop#lea", a)?
+  one = cepheus.Dump("functional", a, things = lea)?
+  text.Contains("Ontology(<https://celestial.app/o/shop>", one) and text.Contains("ClassAssertion(:Laptop :lea)", one)
 end
 
 defn isRevertAnImport()

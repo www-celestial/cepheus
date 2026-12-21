@@ -339,10 +339,104 @@ let primer dir =
     (List.length fss - !skipped) !known !skipped;
   !failed = 0
 
+(* ---- the way back: each functional input through the database, the functional dump, and read again ---- *)
+
+module O = Owl_struct
+
+(* a document loaded whole into a database (as the server loads it: its record gives the header), dumped in the
+   functional syntax *)
+let through_dump ~base doc =
+  let db = fork empty in
+  let vo = ok (setup db) in
+  let digest = String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string doc)) 0 16 in
+  (match
+     Rdf_load.load_document_via (Rdf_map.backend db) vo { (Rdf_load.default Rdf.Functional) with base } ~digest ~size:(String.length doc) (Rdf_src.of_string doc)
+   with
+   | Ok _ -> ()
+   | Error (e, _) -> failwith ("the load: " ^ Rdf_load.error_message e));
+  let v = view db in
+  let b = Buffer.create 65536 in
+  ignore (Rdf_dump.dump v vo (Rdf_out.writer ?header:(Rdf_load.document_header v vo) Rdf.Functional (Buffer.add_string b)));
+  Buffer.contents b
+
+let triples_of axs =
+  let l = ref [] and n = ref 0 in
+  List.iter (O.to_triples ~quad:(fun q -> l := q :: !l) ~blank:(fun () -> incr n; T.Blank ("#" ^ string_of_int !n))) axs;
+  !l
+
+(* two documents' headers equal, their axioms the same up to the names of anonymous individuals (the database names
+   its blank nodes) and the lexical forms of typed literals (the database keeps a value, given back in its canonical
+   form): as many, in the canonical form, their triples isomorphic *)
+let same_document (a : O.ontology) (b : O.ontology) =
+  Owl_canon.literal_form := Cepheus_rdf_base.Rdf_kinds.canonical;
+  let ca = Owl_canon.canon_document a and cb = Owl_canon.canon_document b in
+  a.iri = b.iri && a.version = b.version
+  && List.sort compare a.imports = List.sort compare b.imports
+  && Owl_canon.c_anns a.annotations = Owl_canon.c_anns b.annotations
+  && List.length ca = List.length cb
+  && (ca = cb || Rdf_iso.iso (triples_of ca) (triples_of cb))
+
+let px = [ "owl", T.owl; "xsd", T.xsd; "rdfs", T.rdfs; "rdf", T.rdf ]
+
+let round_trip ?(base = "") name doc =
+  match Rdf_ofn.document ~base (Rdf_src.of_string doc) with
+  | exception Rdf.Error { line; col; msg } -> Error (Printf.sprintf "%s: not read: %d:%d %s" name line col msg)
+  | o -> (
+    match through_dump ~base doc with
+    | exception Rdf_out.Unwritable m -> Error (name ^ ": the dump: " ^ m)
+    | exception Failure m -> Error (name ^ ": " ^ m)
+    | text -> (
+      match Rdf_ofn.document (Rdf_src.of_string text) with
+      | exception Rdf.Error { line; col; msg } -> Error (Printf.sprintf "%s: the dump does not read: %d:%d %s" name line col msg)
+      | back when same_document o back -> Ok ()
+      | back ->
+        Owl_canon.literal_form := Cepheus_rdf_base.Rdf_kinds.canonical;
+        let ca = Owl_canon.canon_document o and cb = Owl_canon.canon_document back in
+        let only x y = List.filter (fun a -> not (List.mem a y)) x in
+        let shown l = String.concat " " (List.filteri (fun i _ -> i < 3) (List.map (O.print_axiom px) l)) in
+        Error (Printf.sprintf "%s: %d axioms, %d read back; only given: %s | only read back: %s" name (List.length ca) (List.length cb) (shown (only ca cb)) (shown (only cb ca)))))
+
+let round_trips dir =
+  let root = Filename.concat dir "elk-main/elk-reasoner/src/test/resources/test_input" in
+  let elk =
+    List.concat_map
+      (fun sub ->
+        let d = Filename.concat root sub in
+        Sys.readdir d |> Array.to_list |> List.filter (fun f -> Filename.check_suffix f ".owl") |> List.sort compare
+        |> List.map (fun f -> sub ^ "/" ^ f, "", read_file (Filename.concat d f)))
+      [ "classification"; "realization" ]
+  in
+  let t = "http://www.w3.org/2007/OWL/testOntology#" in
+  let qs = Rdf.parse_file ~base:"http://owl.semanticweb.org/id/" Rdf.Rdfxml (Filename.concat dir "owl2-tests/all.rdf") in
+  let w3c =
+    List.filter_map
+      (fun (q : T.quad) ->
+        match q.o with
+        | T.Literal l when List.mem q.p (List.map (( ^ ) t) [ "fsPremiseOntology"; "fsConclusionOntology"; "fsNonConclusionOntology" ]) ->
+          let id =
+            List.find_map (fun (q' : T.quad) -> if q'.s = q.s && q'.p = t ^ "identifier" then (match q'.o with T.Literal l -> Some l.lex | _ -> None) else None) qs
+            |> Option.value ~default:"?"
+          in
+          let part = String.sub q.p (String.length t + 2) (String.length q.p - String.length t - 2 - String.length "Ontology") in
+          Some (id ^ " (" ^ part ^ ")", "http://owl.semanticweb.org/id/" ^ id, l.lex)
+        | _ -> None)
+      qs
+    |> List.sort compare
+  in
+  let run label docs =
+    let passed = ref 0 in
+    List.iter (fun (name, base, doc) -> match round_trip ~base name doc with Ok () -> incr passed | Error m -> Printf.printf "  %s\n" m) docs;
+    Printf.printf "ofn: %s functional inputs through the database and the functional dump: %d / %d\n%!" label !passed (List.length docs);
+    !passed, List.length docs
+  in
+  let a = run "ELK's" elk and b = run "the W3C tests'" w3c in
+  a, b
+
 let () =
   El_view.install ();
   let dir = Sys.argv.(1) in
   let a = elk dir in
   let b = w3c dir in
   let c = primer dir in
-  exit (if a && b && c then 0 else 1)
+  let (ep, en), (wp, wn) = round_trips dir in
+  exit (if a && b && c && ep = en && wp = wn then 0 else 1)

@@ -150,14 +150,15 @@
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
-; OWL 2's own syntaxes read as triples: owl_syntax.exe, each row of the W3C mapping, accents, errors; and
-; owl_syntax_suite.exe DIR, ELK's suites through the database (against the reasoner on the file, read by
-; bench/ofn.ml) and the W3C OWL 2 test cases (DIR: context of tools/test.sh's OWL_SUITES)
+; OWL 2's own syntaxes read as triples and written back: owl_syntax.exe, each row of the W3C mapping both ways,
+; random axioms, accents, errors; and owl_syntax_suite.exe DIR, ELK's suites through the database (against the
+; reasoner on the file, read by bench/ofn.ml), the W3C OWL 2 test cases, the Primer, and the functional inputs through
+; the database and the functional dump (DIR: context of tools/test.sh's OWL_SUITES); owl_canon.ml: axioms compared
 (rule (copy ../bench/ofn.ml ofn.ml))
 
 (executables
  (names owl_syntax owl_syntax_suite)
- (modules owl_syntax owl_syntax_suite ofn)
+ (modules owl_syntax owl_syntax_suite ofn owl_canon)
  (libraries cepheus cepheus_rdf cepheus_dl check unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))

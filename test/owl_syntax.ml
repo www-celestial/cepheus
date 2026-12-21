@@ -2,7 +2,9 @@
    Table 1, the annotations of Table 2 and the annotated axioms of 2.3), a document in the functional syntax against
    the triples the table gives, written in Turtle (the two graphs isomorphic); each element of the OWL/XML schema
    against the same axioms in the functional syntax; a .owl file in each of Protégé's three formats read by its head;
-   accents in labels and IRIs byte-exact through a database; errors with their line and column. *)
+   accents in labels and IRIs byte-exact through a database; errors with their line and column. And the way back
+   (the mapping's section 3): every row and 2,000 random axioms from their triples to the same axioms, each with the
+   triples it came from; the functional syntax written, read again; a database's axioms. *)
 
 open Cepheus
 open Cepheus_rdf
@@ -17,10 +19,14 @@ let quads syntax text = Rdf.parse_string syntax text
 let nt l = List.sort compare (List.map (fun (q : T.quad) -> let b = Buffer.create 64 in let w = Rdf_out.writer Rdf.Nquads (Buffer.add_string b) in w.quad q; w.finish (); Buffer.contents b) l)
 
 let header = "Prefix(:=<http://ex.org/>)\n"
+
+(* every row's axioms in the functional syntax, for the way back from triples *)
+let cases : (string * string) list ref = ref []
 let ttl_header = "@prefix : <http://ex.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
 
 (* a row: the axioms in a document <http://ex.org/o>, against the triples the mapping gives, in Turtle *)
 let row name axioms triples =
+  cases := ("ofn: " ^ name, axioms) :: !cases;
   let ofn = header ^ "Ontology(<http://ex.org/o>\n" ^ axioms ^ "\n)\n" in
   let ttl = ttl_header ^ "<http://ex.org/o> a owl:Ontology .\n" ^ triples in
   match quads Rdf.Functional ofn, quads Rdf.Turtle ttl with
@@ -208,6 +214,7 @@ let ann p v = el "Annotation" [ ap p; v ]
 
 (* a row: the functional axioms and the OWL/XML elements, in a document <http://ex.org/o> each: the same triples *)
 let owx_row name axioms elements =
+  cases := ("owx: " ^ name, axioms) :: !cases;
   let ofn = header ^ "Ontology(<http://ex.org/o>\n" ^ axioms ^ "\n)\n" in
   let owx = owx_header ^ String.concat "\n" elements ^ "\n</Ontology>\n" in
   match quads Rdf.Functional ofn, quads Rdf.Owlxml owx with
@@ -432,6 +439,339 @@ let () =
   bad "one operand to an intersection" (doc "<SubClassOf><Class IRI=\"A\"/><ObjectIntersectionOf><Class IRI=\"B\"/></ObjectIntersectionOf></SubClassOf>") 4 29 "at least 2";
   bad "a typed literal with a language" (doc "<DataPropertyAssertion><DataProperty IRI=\"d\"/><NamedIndividual IRI=\"a\"/><Literal datatypeIRI=\"http://www.w3.org/2001/XMLSchema#string\" xml:lang=\"en\">x</Literal></DataPropertyAssertion>") 4 73 "rdf:langString only";
   bad "a relative IRI and no base" "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n<Declaration><Class IRI=\"A\"/></Declaration></Ontology>" 2 14 "relative"
+
+(* ---- from triples back to axioms (W3C mapping, section 3) ---- *)
+
+open Owl_canon
+
+(* a document's triples by the mapping, each axiom's apart *)
+let doc_triples (o : O.ontology) =
+  let all = ref [] and n = ref 0 in
+  let blank () = incr n; T.Blank ("#" ^ string_of_int !n) in
+  O.header_triples ~quad:(fun q -> all := q :: !all) ~blank o;
+  let per = List.map (fun ax -> let l = ref [] in O.to_triples ~quad:(fun q -> l := q :: !l; all := q :: !all) ~blank ax; ax, List.rev !l) o.axioms in
+  List.rev !all, per
+
+let show_axioms title l = print_endline ("  " ^ title ^ ":"); List.iter (fun a -> print_endline ("    " ^ O.print_axiom [ "", "http://ex.org/"; "owl", T.owl; "xsd", T.xsd; "rdfs", T.rdfs; "rdf", T.rdf ] a)) l
+
+(* the axioms of a document, declared as OWL 2 DL asks (the triples of a data property's axiom are an object
+   property's but for its declaration), to triples and back: the same, and nothing left *)
+let identity name (o : O.ontology) =
+  (* the header's annotations name properties too: on an axiom of owl:Thing's (built in, never declared) *)
+  let o = { o with axioms = List.tl (declare_all ({ O.annotations = o.annotations; kind = Declaration (Class_entity (T.owl ^ "Thing")) } :: o.axioms)) } in
+  let qs, _ = doc_triples o in
+  let back, rest = O.of_triples (List.to_seq qs) in
+  let want = canon_set o.axioms and got = canon_set back.axioms in
+  let ok = rest = [] && got = want && back.iri = o.iri && back.version = o.version && back.imports = o.imports && c_anns back.annotations = c_anns o.annotations in
+  check name ok;
+  if not ok then begin
+    if rest <> [] then (print_endline "  left:"; List.iter (fun l -> print_string ("    " ^ l)) (nt rest));
+    show_axioms "only given" (List.filter (fun a -> not (List.mem a got)) want);
+    show_axioms "only read back" (List.filter (fun a -> not (List.mem a want)) got)
+  end;
+  ok
+
+let () =
+  print_endline "- axioms: from triples back to axioms (W3C mapping, section 3)";
+  let failed = ref 0 in
+  (* but a row that uses xsd:integer as a class, to test how IRIs are written: OWL 2 DL has no such axiom *)
+  let cases = List.filter (fun (_, axioms) -> not (Check.contains axioms "SubClassOf(:A xsd:integer)")) !cases in
+  List.iter
+    (fun (name, axioms) ->
+      let doc = header ^ "Ontology(<http://ex.org/o>\n" ^ axioms ^ "\n)\n" in
+      match Rdf_ofn.document (Rdf_src.of_string doc) with
+      | o -> if not (identity ("axioms: to_triples then of_triples is the identity: " ^ name) o) then incr failed
+      | exception Rdf.Error { msg; _ } -> check ("axioms: " ^ name ^ ": " ^ msg) false)
+    (List.rev cases);
+  check (Printf.sprintf "axioms: to_triples then of_triples is the identity on the %d rows" (List.length cases)) (!failed = 0);
+  List.iter
+    (fun (name, doc) -> ignore (identity ("axioms: to_triples then of_triples is the identity: " ^ name) (Rdf_ofn.document (Rdf_src.of_string doc))))
+    [ "the header", header ^ "Ontology(<http://ex.org/o> <http://ex.org/o/2> Import(<http://ex.org/i>) Annotation(Annotation(:by :x) rdfs:label \"O\") SubClassOf(:A :B))";
+      "no header IRI", "Ontology(Import(<http://ex.org/i>))";
+      "an annotated annotation assertion", header ^ "Ontology(Declaration(AnnotationProperty(:by)) AnnotationAssertion(Annotation(:by :x) rdfs:label :a \"A\"))";
+      "one triple, two annotated axioms", header ^ "Ontology(SubClassOf(Annotation(rdfs:comment \"1\") :A :B) SubClassOf(Annotation(rdfs:comment \"2\") :A :B))";
+      "more of Table 16's rows",
+      header
+      ^ "Ontology(Declaration(DataProperty(:d)) Declaration(Datatype(:t)) SubClassOf(:A ObjectHasSelf(:p)) DatatypeDefinition(:t DatatypeRestriction(xsd:integer xsd:minInclusive \"1\"^^xsd:integer)) DataPropertyRange(:d :t) HasKey(:A (ObjectInverseOf(:p)) (:d)) InverseObjectProperties(:p ObjectInverseOf(:q)) DisjointObjectProperties(:p :q :r) NegativeDataPropertyAssertion(:d :a \"x\"))" ]
+
+(* ---- random axioms ---- *)
+
+(* [count] axioms of every kind, drawn from small pools so that they share names, nested 2 deep *)
+let random_axioms seed count =
+  let st = Random.State.make [| seed |] in
+  let int n = Random.State.int st n in
+  let pick l = List.nth l (int (List.length l)) in
+  let ex s = "http://ex.org/" ^ s in
+  let cls () = ex ("C" ^ string_of_int (int 6)) and opn () = ex ("op" ^ string_of_int (int 4)) and dpn () = ex ("dp" ^ string_of_int (int 4)) in
+  let apn () = ex ("ap" ^ string_of_int (int 3)) and named () = ex ("i" ^ string_of_int (int 5)) in
+  let ind () = if int 5 = 0 then O.Anonymous ("a" ^ string_of_int (int 3)) else O.Named (named ()) in
+  let lit () =
+    pick
+      [ { O.lex = "x"; dt = T.xsd_string; lang = "" }; { lex = "say \"hi\" \\ there\nnext"; dt = T.xsd_string; lang = "" };
+        { lex = "\xc3\x89cran"; dt = T.lang_string; lang = "fr" }; { lex = string_of_int (int 100); dt = T.xsd_integer; lang = "" };
+        { lex = "2024-01-01"; dt = T.xsd ^ "date"; lang = "" } ]
+  in
+  let dtn () = pick [ T.xsd_integer; T.xsd_string; ex "dt0"; T.rdfs ^ "Literal" ] in
+  let ope () = if int 4 = 0 then O.Inverse (opn ()) else O.Prop (opn ()) in
+  let some k f = List.init k (fun _ -> f ()) in
+  let rec dr d =
+    if d = 0 then O.Datatype (dtn ())
+    else
+      match int 6 with
+      | 0 -> O.DataIntersectionOf (some (2 + int 2) (fun () -> dr (d - 1)))
+      | 1 -> DataUnionOf (some (2 + int 2) (fun () -> dr (d - 1)))
+      | 2 -> DataComplementOf (dr (d - 1))
+      | 3 -> DataOneOf (some (1 + int 3) lit)
+      | 4 -> DatatypeRestriction (T.xsd_integer, some (1 + int 2) (fun () -> pick [ T.xsd ^ "minInclusive"; T.xsd ^ "maxExclusive" ], { O.lex = string_of_int (int 50); dt = T.xsd_integer; lang = "" }))
+      | _ -> Datatype (dtn ())
+  in
+  let maybe f = if int 2 = 0 then None else Some (f ()) in
+  let rec ce d =
+    if d = 0 then O.Class (cls ())
+    else
+      let sub () = ce (d - 1) in
+      match int 19 with
+      | 0 -> O.ObjectIntersectionOf (some (2 + int 2) sub)
+      | 1 -> ObjectUnionOf (some (2 + int 2) sub)
+      | 2 -> ObjectComplementOf (sub ())
+      | 3 -> ObjectOneOf (some (1 + int 3) ind)
+      | 4 -> ObjectSomeValuesFrom (ope (), sub ())
+      | 5 -> ObjectAllValuesFrom (ope (), sub ())
+      | 6 -> ObjectHasValue (ope (), ind ())
+      | 7 -> ObjectHasSelf (ope ())
+      | 8 -> ObjectMinCardinality (int 4, ope (), maybe sub)
+      | 9 -> ObjectMaxCardinality (int 4, ope (), maybe sub)
+      | 10 -> ObjectExactCardinality (int 4, ope (), maybe sub)
+      | 11 -> DataSomeValuesFrom ((if int 3 = 0 then [ dpn (); dpn () ] else [ dpn () ]), dr (d - 1))
+      | 12 -> DataAllValuesFrom ([ dpn () ], dr (d - 1))
+      | 13 -> DataHasValue (dpn (), lit ())
+      | 14 -> DataMinCardinality (int 4, dpn (), maybe (fun () -> dr (d - 1)))
+      | 15 -> DataMaxCardinality (int 4, dpn (), maybe (fun () -> dr (d - 1)))
+      | 16 -> DataExactCardinality (int 4, dpn (), maybe (fun () -> dr (d - 1)))
+      | _ -> Class (cls ())
+  in
+  let value () = match int 3 with 0 -> O.Iri_value (named ()) | 1 -> Anonymous_value ("a" ^ string_of_int (int 3)) | _ -> Literal_value (lit ()) in
+  (* annotations, one value of a property once: a triple stands for one *)
+  let rec anns d =
+    if int 3 > 0 then []
+    else
+      let l = some (1 + int 2) (fun () -> { O.property = apn (); value = value (); nested = (if d > 0 then anns (d - 1) else []) }) in
+      let seen = Hashtbl.create 4 in
+      List.filter (fun (a : O.annotation) -> if Hashtbl.mem seen (a.property, a.value) then false else (Hashtbl.add seen (a.property, a.value) (); true)) l
+  in
+  let n2 f = some (2 + int 2) f in
+  let axiom () =
+    let kind : O.axiom_kind =
+      match int 37 with
+      | 0 ->
+        Declaration
+          (pick
+             [ O.Class_entity (cls ()); Datatype_entity (ex "dt0"); Object_property_entity (opn ()); Data_property_entity (dpn ());
+               Annotation_property_entity (apn ()); Named_individual_entity (named ()) ])
+      | 1 -> SubClassOf (ce 2, ce 2)
+      | 2 -> EquivalentClasses (n2 (fun () -> ce 2))
+      | 3 -> DisjointClasses (n2 (fun () -> ce 2))
+      | 4 -> DisjointUnion (cls (), n2 (fun () -> ce 1))
+      | 5 -> SubObjectPropertyOf (Sub (ope ()), ope ())
+      | 6 -> SubObjectPropertyOf (Chain (n2 ope), ope ())
+      | 7 -> EquivalentObjectProperties (n2 ope)
+      | 8 -> DisjointObjectProperties (n2 ope)
+      | 9 -> InverseObjectProperties (Prop (opn ()), ope ())
+      | 10 -> ObjectPropertyDomain (ope (), ce 2)
+      | 11 -> ObjectPropertyRange (ope (), ce 2)
+      | 12 -> FunctionalObjectProperty (ope ())
+      | 13 -> InverseFunctionalObjectProperty (ope ())
+      | 14 -> ReflexiveObjectProperty (ope ())
+      | 15 -> IrreflexiveObjectProperty (ope ())
+      | 16 -> SymmetricObjectProperty (ope ())
+      | 17 -> AsymmetricObjectProperty (ope ())
+      | 18 -> TransitiveObjectProperty (ope ())
+      | 19 -> SubDataPropertyOf (dpn (), dpn ())
+      | 20 -> EquivalentDataProperties (n2 dpn)
+      | 21 -> DisjointDataProperties (n2 dpn)
+      | 22 -> DataPropertyDomain (dpn (), ce 2)
+      | 23 -> DataPropertyRange (dpn (), dr 2)
+      | 24 -> FunctionalDataProperty (dpn ())
+      | 25 -> DatatypeDefinition (ex "dt1", dr 2)
+      | 26 -> HasKey (ce 1, some (int 3) ope, some (1 + int 2) dpn)
+      | 27 -> SameIndividual (n2 ind)
+      | 28 -> DifferentIndividuals (n2 ind)
+      | 29 -> ClassAssertion (ce 2, ind ())
+      | 30 -> ObjectPropertyAssertion (ope (), ind (), ind ())
+      | 31 -> NegativeObjectPropertyAssertion (ope (), ind (), ind ())
+      | 32 -> DataPropertyAssertion (dpn (), ind (), lit ())
+      | 33 -> NegativeDataPropertyAssertion (dpn (), ind (), lit ())
+      | 34 -> AnnotationAssertion (apn (), (if int 4 = 0 then Anonymous "a1" else Named (named ())), value ())
+      | 35 -> SubAnnotationPropertyOf (apn (), apn ())
+      | _ -> if int 2 = 0 then AnnotationPropertyDomain (apn (), cls ()) else AnnotationPropertyRange (apn (), cls ())
+    in
+    { O.annotations = anns 1; kind }
+  in
+  List.init count (fun _ -> axiom ())
+
+(* the axioms as the mapping gives them back, one axiom a main triple (the first kept), all declared *)
+let random_set seed count =
+  let seen = Hashtbl.create 1024 in
+  List.concat_map canon (random_axioms seed count)
+  |> List.filter (fun (a : O.axiom) -> if Hashtbl.mem seen a.kind then false else (Hashtbl.add seen a.kind (); true))
+  |> declare_all
+
+let ontology axioms = { O.iri = Some "http://ex.org/o"; version = None; imports = []; annotations = []; axioms }
+
+let () =
+  print_endline "- axioms: 2,000 random axioms";
+  let axs = random_set 21 2000 in
+  let alone = ref 0 in
+  List.iter (fun ax -> if identity "axioms: one random axiom" (ontology (declare_all [ ax ])) then incr alone) (random_axioms 7 2000);
+  check (Printf.sprintf "axioms: to_triples then of_triples is the identity on 2,000 random axioms, each alone (%d)" !alone) (!alone = 2000);
+  check (Printf.sprintf "axioms: to_triples then of_triples is the identity on 2,000 random axioms in one document (%d kept)" (List.length axs))
+    (identity "axioms: the random document" (ontology axs));
+  (* each axiom with the triples the mapping wrote for it *)
+  let qs, per = doc_triples (ontology axs) in
+  let r = O.read_triples (List.to_seq qs) in
+  let traced = Hashtbl.create 4096 in
+  List.iter (fun ((a : O.axiom), tr) -> List.iter (fun c -> Hashtbl.replace traced c (List.sort_uniq compare tr)) (canon a)) r.sources;
+  let wrong =
+    List.filter (fun (ax, tr) -> match canon ax with [ c ] -> Hashtbl.find_opt traced c <> Some (List.sort_uniq compare tr) | _ -> true) per
+  in
+  List.iteri
+    (fun k ((ax : O.axiom), tr) ->
+      if k < 3 then begin
+        show_axioms "traced wrong" [ ax ];
+        print_endline "    wrote:"; List.iter (fun l -> print_string ("      " ^ l)) (nt tr);
+        print_endline "    read:"; List.iter (fun l -> print_string ("      " ^ l)) (nt (Option.value (Hashtbl.find_opt traced (List.hd (canon ax))) ~default:[]))
+      end)
+    wrong;
+  check (Printf.sprintf "axioms: each axiom's triples are exactly those to_triples wrote (%d axioms)" (List.length per)) (wrong = [])
+
+(* ---- the way back: what a graph does not say ---- *)
+let () =
+  print_endline "- axioms: undeclared names typed by their use, declared";
+  let read ttl = O.read_triples (List.to_seq (quads Rdf.Turtle (ttl_header ^ ttl))) in
+  let kinds ttl = List.map (fun ((a : O.axiom), tr) -> O.print_axiom [ "", "http://ex.org/" ] a, List.length tr) (read ttl).sources in
+  let has ttl l = let k = kinds ttl in let ok = List.for_all (fun x -> List.mem x k) l in if not ok then List.iter (fun (a, n) -> Printf.printf "    %s (%d)\n" a n) k; ok in
+  check "axioms: an IRI object: an object property; a literal: a data property; both: an annotation property"
+    (has ":a :knows :b ; :age 30 ; :note \"x\", :c ."
+       [ "Declaration(ObjectProperty(:knows))", 0; "ObjectPropertyAssertion(:knows :a :b)", 1; "Declaration(DataProperty(:age))", 0;
+         "DataPropertyAssertion(:age :a \"30\"^^<http://www.w3.org/2001/XMLSchema#integer>)", 1; "Declaration(AnnotationProperty(:note))", 0;
+         "AnnotationAssertion(:note :a \"x\")", 1; "AnnotationAssertion(:note :a :c)", 1 ]);
+  check "axioms: rdf:type's object a class, rdfs:label an annotation, never declared"
+    (has ":a a :Computer ; rdfs:label \"A\" ." [ "Declaration(Class(:Computer))", 0; "ClassAssertion(:Computer :a)", 1; "AnnotationAssertion(<http://www.w3.org/2000/01/rdf-schema#label> :a \"A\")", 1 ]
+    && not (List.mem_assoc "Declaration(AnnotationProperty(<http://www.w3.org/2000/01/rdf-schema#label>))" (kinds ":a rdfs:label \"A\" .")));
+  check "axioms: a restriction's property by its filler, the filler a class"
+    (has ":A rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :p ; owl:someValuesFrom :B ] ."
+       [ "Declaration(ObjectProperty(:p))", 0; "Declaration(Class(:B))", 0; "SubClassOf(:A ObjectSomeValuesFrom(:p :B))", 4 ]);
+  check "axioms: a range by a datatype: a data property"
+    (has ":d rdfs:range xsd:integer ." [ "Declaration(DataProperty(:d))", 0; "DataPropertyRange(:d <http://www.w3.org/2001/XMLSchema#integer>)", 1 ]);
+  check "axioms: a predicate on an owl:Axiom node: an annotation property"
+    (has ":A rdfs:subClassOf :B . [ a owl:Axiom ; owl:annotatedSource :A ; owl:annotatedProperty rdfs:subClassOf ; owl:annotatedTarget :B ; :by :x ] ."
+       [ "Declaration(AnnotationProperty(:by))", 0; "SubClassOf(Annotation(:by :x) :A :B)", 6 ]);
+  check "axioms: OWL 1's rdfs:Class beside owl:Class read and dropped (Table 5)" (has ":A a owl:Class, rdfs:Class ." [ "Declaration(Class(:A))", 1 ] && (read ":A a owl:Class, rdfs:Class .").unread = []);
+  check "axioms: Table 18: owl:unionOf on a named class"
+    (has ":A a owl:Class ; owl:unionOf ( :B :C ) ." [ "EquivalentClasses(:A ObjectUnionOf(:B :C))", 5 ]);
+  let left ttl = List.length (read ttl).unread in
+  check "axioms: a broken list makes no axiom" (left ":A owl:disjointUnionOf _:l . _:l rdf:first :B ; rdf:rest :C ." = 3);
+  check "axioms: a list sharing its tail makes no axiom"
+    (left ":A owl:disjointUnionOf _:l . :D owl:disjointUnionOf _:m . _:l rdf:first :B ; rdf:rest _:t . _:m rdf:first :C ; rdf:rest _:t . _:t rdf:first :E ; rdf:rest rdf:nil ." = 8);
+  check "axioms: a reserved word misused makes no axiom" (left ":a rdf:type rdf:Property . :a owl:foo :b ." = 2);
+  check "axioms: a restriction no axiom uses is no axiom" (left "[ a owl:Restriction ; owl:onProperty :p ; owl:someValuesFrom :B ] ." = 3);
+  check "axioms: a named graph's quads are left" (List.length (O.read_triples (List.to_seq (quads Rdf.Trig "GRAPH <http://g> { <http://a> <http://p> <http://b> }"))).unread = 1);
+  check "axioms: two owl:Ontology nodes, the one asked for is the header"
+    (let r = O.read_triples ~ontology:"http://ex.org/o2" (List.to_seq (quads Rdf.Turtle (ttl_header ^ ":o1 a owl:Ontology . :o2 a owl:Ontology ; owl:imports :i ."))) in
+     r.document.iri = Some "http://ex.org/o2" && r.document.imports = [ "http://ex.org/i" ] && r.unread = [])
+
+(* ---- the functional syntax, written ---- *)
+let () =
+  print_endline "- ofn: the functional syntax written";
+  let px = [ "", "http://ex.org/"; "owl", T.owl; "xsd", T.xsd; "rdfs", T.rdfs ] in
+  let printed doc = List.map (O.print_axiom px) (Rdf_ofn.document (Rdf_src.of_string (header ^ "Ontology(" ^ doc ^ ")"))).axioms in
+  let same doc = let p = printed doc in let ok = p = [ doc ] in if not ok then List.iter print_endline p; check ("ofn: print_axiom " ^ doc) ok in
+  List.iter same
+    [ "SubClassOf(Annotation(Annotation(:by :x) rdfs:comment \"c\") :A ObjectSomeValuesFrom(ObjectInverseOf(:p) owl:Thing))";
+      "HasKey(:A (:p ObjectInverseOf(:q)) ())";
+      "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :r)";
+      "DataPropertyAssertion(:d :a \"say \\\"hi\\\" \\\\ ok\"@fr)";
+      "DataPropertyRange(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"1\"^^xsd:integer))";
+      "ObjectPropertyAssertion(:p _:x <http://other.org/b>)";
+      "ClassAssertion(ObjectMaxCardinality(2 :p ObjectOneOf(:a _:b)) :c)";
+      "DataPropertyAssertion(:d :a \"2\"^^<http://other.org/t>)" ];
+  check "ofn: a local name with '#' or a space in full" (printed "ClassAssertion(<http://ex.org/a#b> <http://ex.org/c%20d>)" = [ "ClassAssertion(<http://ex.org/a#b> <http://ex.org/c%20d>)" ]);
+  check "ofn: a node ID not a name: its other bytes in hexadecimal"
+    (O.print_axiom px { annotations = []; kind = ClassAssertion (Class "http://ex.org/A", Anonymous "#1_b") } = "ClassAssertion(:A _:_231_5Fb)");
+  check "ofn: an IRI with a space is Unprintable"
+    (match O.print_axiom px { annotations = []; kind = Declaration (Class_entity "http://ex.org/a b") } with _ -> false | exception O.Unprintable _ -> true);
+  (* the writer: quads in, a document out, read again *)
+  let write ?header qs =
+    let b = Buffer.create 4096 in
+    let w = Rdf_out.writer ?header Rdf.Functional (Buffer.add_string b) in
+    List.iter w.quad qs;
+    w.finish ();
+    Buffer.contents b
+  in
+  let doc = header ^ "Ontology(<http://ex.org/o> <http://ex.org/o/2> Import(<http://ex.org/i>) Annotation(rdfs:label \"O\")\nSubClassOf(:B :A) Declaration(Class(:A)) ObjectPropertyAssertion(:p :a :b))" in
+  let text = write (quads Rdf.Functional doc) in
+  let lines = String.split_on_char '\n' text in
+  check "ofn: the writer: prefixes, the header, the declarations first, the axioms sorted"
+    (let ok =
+       lines
+       = [ "Prefix(:=<http://ex.org/>)"; "Prefix(owl:=<http://www.w3.org/2002/07/owl#>)"; "Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)";
+           "Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)"; "Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)"; ""; ""; "Ontology(<http://ex.org/o>";
+           "<http://ex.org/o/2>"; "Import(<http://ex.org/i>)"; "Annotation(rdfs:label \"O\")"; ""; "Declaration(Class(:A))"; "Declaration(Class(:B))";
+           "Declaration(ObjectProperty(:p))"; "ObjectPropertyAssertion(:p :a :b)"; "SubClassOf(:B :A)"; ")"; "" ]
+     in
+     if not ok then print_string text;
+     ok);
+  check "ofn: the writer's text reads to the same triples, declarations added"
+    (Rdf_iso.iso (quads Rdf.Functional text)
+       (quads Rdf.Functional (header ^ "Ontology(<http://ex.org/o> <http://ex.org/o/2> Import(<http://ex.org/i>) Annotation(rdfs:label \"O\") SubClassOf(:B :A) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(ObjectProperty(:p)) ObjectPropertyAssertion(:p :a :b))")));
+  let axs = random_set 5 500 in
+  let qs, _ = doc_triples (ontology axs) in
+  let back = Rdf_ofn.document (Rdf_src.of_string (write qs)) in
+  check "ofn: 500 random axioms written and read again: the same axioms" (canon_set back.axioms = canon_set axs);
+  let refused qs part = match write qs with _ -> false | exception Rdf_out.Unwritable m -> let ok = Check.contains m part in if not ok then print_endline m; ok in
+  check "ofn: triples that make no axiom: Unwritable, their count, the first, Turtle"
+    (refused (quads Rdf.Turtle (ttl_header ^ ":a rdf:type rdf:Property . :a owl:foo :b .")) "2 triples make no OWL axiom, the first: <http://ex.org/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> .; Turtle keeps them");
+  check "ofn: a named graph: Unwritable" (refused (quads Rdf.Trig "GRAPH <http://g> { <http://a> <http://p> <http://b> }") "no named graph");
+  check "ofn: an IRI the syntax cannot hold: Unwritable" (refused [ { T.s = T.Iri "http://ex.org/a b"; p = T.rdf_type; o = T.Iri (T.owl ^ "Class"); g = None } ] "cannot write");
+  check "ofn: no owl:Ontology: the header given, else Ontology( alone"
+    (let qs = quads Rdf.Turtle (ttl_header ^ ":A rdfs:subClassOf :B .") in
+     let h = { O.iri = Some "http://ex.org/o"; version = Some "http://ex.org/o/3"; imports = [ "http://ex.org/i" ]; annotations = []; axioms = [] } in
+     Check.contains (write ~header:h qs) "Ontology(<http://ex.org/o>\n<http://ex.org/o/3>\nImport(<http://ex.org/i>)\n" && Check.contains (write qs) "Ontology(\n")
+
+(* ---- a database's axioms, and its functional dump ---- *)
+let () =
+  print_endline "- axioms: a database's axioms and its functional dump";
+  let doc = header ^ "Ontology(<http://ex.org/o> <http://ex.org/o/2>\nDeclaration(Class(:A))\nSubClassOf(:A ObjectSomeValuesFrom(:p :B))\nAnnotationAssertion(rdfs:label :A \"\xc3\x89cran\"@fr)\nClassAssertion(:A :a)\n)\n" in
+  let db = fork empty in
+  let vo = match setup db with Ok v -> v | Error e -> failwith (message e) in
+  (* loaded whole, as the server and Cesia load: the load keeps its record, the document's header *)
+  (match Rdf_load.load_document_via (Rdf_map.backend db) vo (Rdf_load.default Rdf.Functional) ~digest:"0123456789abcdef" ~size:(String.length doc) (Rdf_src.of_string doc) with
+   | Ok _ -> ()
+   | Error (e, _) -> check ("load: " ^ Rdf_load.error_message e) false);
+  let v = view db in
+  let got = axioms v vo in
+  let printed = List.map (fun ((a : O.axiom), tr) -> O.print_axiom [ "", "http://ex.org/" ] a, List.length tr) got in
+  let want =
+    [ "Declaration(Class(:A))", 1; "SubClassOf(:A ObjectSomeValuesFrom(:p :B))", 4; "AnnotationAssertion(<http://www.w3.org/2000/01/rdf-schema#label> :A \"\xc3\x89cran\"@fr)", 1;
+      "ClassAssertion(:A :a)", 1; "Declaration(Class(:B))", 0; "Declaration(ObjectProperty(:p))", 0 ]
+  in
+  let ok = List.sort compare printed = List.sort compare want in
+  if not ok then List.iter (fun (a, n) -> Printf.printf "    %s (%d)\n" a n) printed;
+  check "axioms: a database's axioms, each with its triples (a declaration made from use with none)" ok;
+  let dump ?things () =
+    let b = Buffer.create 1024 in
+    ignore (Rdf_dump.dump ?things v vo (Rdf_out.writer ?header:(Rdf_load.document_header v vo) Rdf.Functional (Buffer.add_string b)));
+    Buffer.contents b
+  in
+  let text = dump () in
+  check "ofn: a database dumped in the functional syntax reads to its axioms"
+    (canon_set (Rdf_ofn.document (Rdf_src.of_string text)).axioms = canon_set (Rdf_ofn.document (Rdf_src.of_string doc)).axioms);
+  let a = Option.get (thing v vo "http://ex.org/a") in
+  check "ofn: a dump of some things has the loaded document's header"
+    (let t = dump ~things:[ a ] () in
+     let ok = Check.contains t "Ontology(<http://ex.org/o>\n<http://ex.org/o/2>\n" && Check.contains t "ClassAssertion(:A :a)" in
+     if not ok then print_string t;
+     ok)
 
 
 (* ---- errors ---- *)

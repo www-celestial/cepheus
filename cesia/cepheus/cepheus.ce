@@ -666,12 +666,15 @@ Load(source, format, db, base = missing, graphs = missing, why = missing, name =
       cepheus.Loads(db)?[1].Imports --> ["http://purl.org/dc/terms/"] *)
 Loads(db) = rdfLoads(db)
 
-(** db's RDF in format ("nt", "nq", "ttl", "trig", "xml" or "jsonld"): an Ok of its Text, or with to = {Path}, the
-    file written and an Ok of missing. Every subject's triples asserted, or with things (a thing or a list of them)
-    theirs and those of the blank nodes they reach (a class with its restrictions); derived, the triples the rules
-    derived too. At a server it is made there.
+(** db's RDF in format ("nt", "nq", "ttl", "trig", "xml", "jsonld" or "functional"): an Ok of its Text, or with
+    to = {Path}, the file written and an Ok of missing. Every subject's triples asserted, or with things (a thing or a
+    list of them) theirs and those of the blank nodes they reach (a class with its restrictions); derived, the triples
+    the rules derived too. At a server it is made there. "functional" is OWL 2's functional syntax: the triples read
+    back as OWL axioms, a class or property no axiom declares declared by its use, the header the loaded document's
+    when the triples hold none; an Error when a triple makes no axiom (Turtle keeps them).
 
-      cepheus.Dump("ttl", db, things = [laptop])? *)
+      cepheus.Dump("ttl", db, things = [laptop])?
+      cepheus.Dump("functional", db)? *)
 Dump(format, db, things = missing, derived = false, to = missing) = rdfDump(db, format, things, derived, to)
 
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;

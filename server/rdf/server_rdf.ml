@@ -207,7 +207,8 @@ let dump c ~id (t : Core.rdf_target) (req : Wire.request) =
             if c.gone () then raise Exit
           end
         in
-        match Rdf_dump.dump ~derived:r.derived ?things:(if r.things = [] then None else Some r.things) v vo (Rdf_out.writer syntax out) with
+        let header = Rdf_load.document_header v vo in
+        match Rdf_dump.dump ~derived:r.derived ?things:(if r.things = [] then None else Some r.things) v vo (Rdf_out.writer ?header syntax out) with
         | _ -> Core.send_body c ~id ~kind ~flags:0 b
         | exception Exit -> ()
         | exception Rdf_out.Unwritable m -> Core.err c ~id ~kind "invalid" "%s" m

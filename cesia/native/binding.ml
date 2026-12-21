@@ -2207,7 +2207,7 @@ let rdf_dump ctx a =
         | None -> ""
         | Some vo -> (
           let b = Buffer.create 4096 in
-          match Rdf_dump.dump ~derived ?things f.fv vo (Rdf_out.writer syntax (Buffer.add_string b)) with
+          match Rdf_dump.dump ~derived ?things f.fv vo (Rdf_out.writer ?header:(Rdf_load.document_header f.fv vo) syntax (Buffer.add_string b)) with
           | _ -> Buffer.contents b
           | exception Rdf_out.Unwritable m -> refuse "invalid" "%s: %s" name m))
     in

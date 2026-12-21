@@ -47,6 +47,9 @@ module Rdf_owl = struct
 end
 
 module Rdf_dump = Rdf_dump
+module Owl_struct = Owl_struct
+module Rdf_ofn = Rdf_ofn
+module Rdf_owx = Rdf_owx
 
 type term = Rdf_term.t = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }
 type quad = Rdf_term.quad = { s : term; p : string; o : term; g : term option }
@@ -116,6 +119,9 @@ let map_owl_via = Rdf_owl.map_via
 let owl_report_lines = Rdf_owl.report_lines
 
 let dump = Rdf_dump.dump
+
+(* each OWL axiom a view's asserted facts make, with the triples it came from (Owl_struct.read_triples) *)
+let axioms = Rdf_axioms.axioms
 
 (* the thing of an IRI (or of a blank node's skolem name "_:scope:label"), if the database has one *)
 let thing = Rdf_map.thing_of

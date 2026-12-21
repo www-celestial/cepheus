@@ -305,8 +305,12 @@ let () =
     (match Rdf_load.load_document_via b vo (Rdf_load.default Rdf.Turtle) ~digest:(Client.rdf_digest doc) ~size:(String.length doc) (Rdf_src.of_string doc) with
      | Ok _ -> ()
      | Error (e, _) -> C.fail "the local load: %s" (Rdf_load.error_message e));
-    let dump syntax = let buf = Buffer.create 4096 in ignore (Rdf_dump.dump (Cepheus.view ldb) vo (Rdf_out.writer syntax (Buffer.add_string buf))); Buffer.contents buf in
-    dump Rdf.Ntriples, dump Rdf.Turtle
+    let dump syntax =
+      let buf = Buffer.create 4096 and v = Cepheus.view ldb in
+      ignore (Rdf_dump.dump v vo (Rdf_out.writer ?header:(Rdf_load.document_header v vo) syntax (Buffer.add_string buf)));
+      Buffer.contents buf
+    in
+    dump Rdf.Ntriples, dump Rdf.Turtle, dump Rdf.Functional
   in
   (* its bytes in [n] pieces cut anywhere (in a statement, in a character), as frames of a request of id [id] *)
   let send_pieces (c : Client.t) ~id (req : Wire.request) data ~n ~upto =
@@ -340,13 +344,18 @@ let () =
   (match Client.recv w id1 with
    | Wire.RdfLoaded l -> C.check (l.triples = 6 + (40 * 5) && l.skipped = 0 && l.groups <> []) "the document's %d triples, in %d groups" l.triples (List.length l.groups)
    | r -> C.fail "a load in pieces: %s" (match Client.result r with Error e -> e.code ^ " " ^ e.message | Ok _ -> "another reply"));
-  let local_nt, local_ttl = local shop in
+  let local_nt, local_ttl, local_ofn = local shop in
   let server_nt = ok "dump" (Client.rdf_dump w rdf ~syntax:"nt" ()) in
   C.check (Rdf_iso.iso (quads Rdf.Ntriples server_nt) (quads Rdf.Ntriples local_nt)) "the server's facts are a local load's (isomorphic, %d triples)"
     (List.length (quads Rdf.Ntriples server_nt));
   Printf.printf "- dump: a server's Turtle equals the local dump\n%!";
   let server_ttl = ok "dump ttl" (Client.rdf_dump w rdf ~syntax:"ttl" ()) in
   C.check (Rdf_iso.iso (quads Rdf.Turtle server_ttl) (quads Rdf.Turtle local_ttl)) "the Turtle dumps hold the same graph";
+  let server_ofn = ok "dump functional" (Client.rdf_dump w rdf ~syntax:"functional" ()) in
+  C.check
+    (Rdf_iso.iso (quads Rdf.Functional server_ofn) (quads Rdf.Functional local_ofn)
+    && C.contains server_ofn "SubClassOf(:Laptop ObjectSomeValuesFrom(:hasPart :Screen))" && C.contains server_ofn "Declaration(DataProperty(:price))")
+    "the functional dumps hold the same axioms, the undeclared declared by their use";
   let iri_p = Option.get (Client.prop (ok "open again" (Client.open_db ~local:false w "rdf")) "rdf/iri") in
   let laptop =
     match Client.find w rdf { Query.vars = 1; where = [ { Query.e = Var 0; p = iri_p; v = Val (Text "https://celestial.app/o/shop#Laptop") } ]; ranges = [] } with
