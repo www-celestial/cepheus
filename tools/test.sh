@@ -101,11 +101,13 @@ step 1 env CEPHEUS_TMP="$tmp" $b/vault_unit.exe
 rm -rf "$tmp/cepheus-vault-crash"
 step 2 $b/vault_crash.exe "$tmp/cepheus-vault-crash" "${VAULT_KILLS:-20}"
 rm -rf "$tmp/cepheus-vault-crash"
-# RDF: literals, an ontology reasoned on, loads twice and resumed, the threats, the commands of docs/book/rdf.md; the
+# RDF: literals, an ontology reasoned on, loads twice and resumed, the threats, the commands of docs/book/rdf.md, OWL's
+# own syntaxes and ⊥-modules; the
 # W3C's suites when RDF_SUITES names a folder that tools/rdf-suites.sh filled (each syntax's count, the writers' and a
 # database's round trips)
 step 1 env CEPHEUS_TMP="$tmp" $b/rdf_unit.exe
 step 1 env CEPHEUS_TMP="$tmp" $b/owl_syntax.exe
+step 1 env CEPHEUS_TMP="$tmp" $b/module.exe
 rm -rf "$tmp/cepheus-owl-files"
 step 1 sh test/owl_files.sh "$tmp/cepheus-owl-files"
 rm -rf "$tmp/cepheus-owl-files"
