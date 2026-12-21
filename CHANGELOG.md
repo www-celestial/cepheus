@@ -31,6 +31,8 @@ For Celestial's knowledge tool:
 - Formula functions: text and dates, in the database's zone and in English or French.
 - Formula functions `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE`, on SPARQL's regex engine, now one unit in the core
   (linear time whatever the pattern).
+- Formula functions: statistics, lookups and Excel's dynamic arrays (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `MAP`,
+  `REDUCE`…).
 
 ## 0.1.0 (2026-12-10)
 

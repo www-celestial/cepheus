@@ -202,6 +202,7 @@ let () =
   in
   run_cases "cases: math, logic, info" [ "math"; "logic"; "info" ];
   run_cases "cases: text, date" [ "text"; "date" ];
+  run_cases "cases: stat, lookup and dynamic arrays" [ "stat"; "lookup" ];
   let paris = { env with zone = Zone.find "Europe/Paris" } in
   let in_env env s expected = let got = Formula_hook.eval env (parse s) in C.check (got = expected) "%s is %s (got %s)" s (show expected) (show got) in
   Printf.printf "- text: LEN and MID count characters\n%!";
@@ -250,6 +251,22 @@ let () =
   Printf.printf "- regex: positions count characters\n%!";
   xl "REGEXEXTRACT(\"\xC3\x89cran 27 pouces\",\"\\d+\")" (T "27");
   xl "REGEXREPLACE(\"\xC3\x89cran 27 pouces\",\"^.{5}\",\"Moniteur\")" (T "Moniteur 27 pouces");
+  Printf.printf "- arrays: FILTER, SORT, UNIQUE on a 3x2 array\n%!";
+  let t32 = "{3,\"c\";1,\"a\";3,\"c\"}" in
+  xl ("FILTER(" ^ t32 ^ ",{TRUE;TRUE;FALSE})") (A [ I 3; T "c"; I 1; T "a" ]);
+  xl ("SORT(" ^ t32 ^ ")") (A [ I 1; T "a"; I 3; T "c"; I 3; T "c" ]);
+  xl ("UNIQUE(" ^ t32 ^ ")") (A [ I 3; T "c"; I 1; T "a" ]);
+  xl ("ROWS(UNIQUE(" ^ t32 ^ "))") (I 2);
+  Printf.printf "- arrays: REDUCE and SCAN with a LAMBDA\n%!";
+  xl "REDUCE(0,SEQUENCE(100),LAMBDA(a,x,a+x))" (I 5050);
+  xl "SCAN(\"\",{\"a\",\"b\",\"c\"},LAMBDA(a,x,a&x))" (A [ T "a"; T "ab"; T "abc" ]);
+  xl "REDUCE(0,{1,2},LAMBDA(a,a))" (E "#VALUE!");
+  Printf.printf "- arrays: SEQUENCE(2000, 1000) is #CALC!\n%!";
+  xl "SEQUENCE(2000,1000)" (E "#CALC!");
+  xl "ROWS(SEQUENCE(1000,500))" (I 1000);
+  Printf.printf "- stat: NORM.S.INV(0.975) to 1e-9 (its OpenFormula name, LEGACY.NORMSINV)\n%!";
+  xl "LEGACY.NORMSINV(0.975)" (Near (1.959963984540054, 1e-9));
+  xl "LEGACY.NORMSINV(0.025)" (Near (-1.959963984540054, 1e-9));
   Printf.printf "- date: TODAY reads the clock's day\n%!";
   in_env { paris with today = Some 1797807600000 } "(TODAY)" (Value (Date 1797807600000, Tdate));
   in_env { paris with today = Some 1797807600000 } "(DAY (TODAY))" (Value (Int 21, Tint));
@@ -278,9 +295,9 @@ let () =
   List.iter (fun (_, src, _) -> walk (F.parse src)) F.cases;
   List.iter
     (fun (e : Formula_hook.entry) ->
-      if List.mem e.category [ "math"; "logic"; "info"; "text"; "date" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
+      if List.mem e.category [ "math"; "logic"; "info"; "text"; "date"; "stat"; "lookup" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
     (Formula_hook.catalog ());
   C.check
-    (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
-    "RAND, RANDBETWEEN and NOW alone are volatile";
+    (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
+    "RAND, RANDBETWEEN, RANDARRAY and NOW alone are volatile";
   C.finish "formula"
