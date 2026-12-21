@@ -203,8 +203,9 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
   (* an expression an RDF load left without a defining owl/ fact (a data restriction, a cardinality, an inverse
      property's restriction, ...): a blank node with only the loader's facts and owl/ ones, among them a triple of the
      OWL, RDF or RDFS vocabulary. An atomic class keyed by all those facts but the axioms about it (its subclasses,
-     equivalents, disjoint classes, types), so that the same restriction written twice is one class (structural
-     reasoning) and two that differ in what defines them are two; no named class *)
+     equivalents, disjoint classes, types) and its blank node's label (rdf/iri "_:..."), so that the same restriction
+     written twice is one class (structural reasoning), under two labels too, and two that differ in what defines them
+     are two; no named class *)
   let blank = Hashtbl.create 64 in
   let axioms = [ o.sub_class_of; o.equivalent_class; o.disjoint_with; o.type_; o.same_as; o.different_from ] in
   let rdf_expression x =
@@ -218,7 +219,7 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
           if names v o p w then own := true
           else begin
             if Hashtbl.mem o.loader p then w3c := true;
-            if not (Array.mem p o.outs || List.mem p axioms) then l := (p, w) :: !l
+            if not (Array.mem p o.outs || List.mem p axioms || p = o.iri) then l := (p, w) :: !l
           end);
       let k = if !own || not !w3c then None else Some (String.concat " " (List.map (fun (p, w) -> Printf.sprintf "%d:%d" p w) (List.sort compare !l))) in
       Hashtbl.replace blank x k;

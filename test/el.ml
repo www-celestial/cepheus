@@ -302,6 +302,13 @@ let turtle = {|@prefix : <http://example.org/med#> .
 :Q1 rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality "1"^^xsd:nonNegativeInteger ; owl:onClass :Heart ] .
 :Q2 owl:equivalentClass [ a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality "1"^^xsd:nonNegativeInteger ; owl:onClass :Organ ] .
 :Q3 rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality "1"^^xsd:nonNegativeInteger ; owl:onClass :Organ ] .
+:Q4 rdfs:subClassOf _:q4 .
+_:q4 a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality "1"^^xsd:nonNegativeInteger ; owl:onClass :Organ .
+:weight a owl:DatatypeProperty .
+:V1 owl:equivalentClass _:v1 .
+_:v1 a owl:Restriction ; owl:onProperty :weight ; owl:hasValue 11 .
+:V2 owl:equivalentClass _:v2 .
+_:v2 a owl:Restriction ; owl:onProperty :weight ; owl:hasValue 11 .
 |}
 
 let rdf_turtle () =
@@ -323,6 +330,7 @@ let rdf_turtle () =
   (* cardinalities, outside EL: atomic classes keyed by all their triples, never two different ones made one *)
   C.check (not (is "Q1" "Q2")) "turtle: exactly 1 hasPart Heart is not exactly 1 hasPart Organ";
   C.check (is "Q3" "Q2") "turtle: the same cardinality written twice is one class";
+  C.check (is "Q4" "Q2" && is "V1" "V2" && is "V2" "V1") "turtle: and so under two blank node labels (a cardinality, a data hasValue)";
   if Sys.getenv_opt "EL_DEBUG" <> None then begin
     let name x = match Cepheus_rdf.iri v vo x with Cepheus_rdf.Iri s -> s | Blank b -> "_:" ^ b | _ -> "?" in
     Store.iter_prop v d.sub_class_of (fun e w -> Printf.printf "  SUB %s %s\n" (name e) (name w));
@@ -330,7 +338,7 @@ let rdf_turtle () =
     let r = El_view.read v (Option.get (El_view.vocab v)) in
     Array.iter (fun (it : El_ast.item) -> match it.ax with Sub (a, b) -> Printf.printf "  ax sub %s %s\n" (El_ast.text a) (El_ast.text b) | Equiv l -> Printf.printf "  ax equiv %s\n" (String.concat " " (List.map El_ast.text l)) | _ -> ()) r.onto.items
   end;
-  C.check (n_facts v d.sub_class_of = 10) "turtle: 10 subsumptions, no blank node (%d)" (n_facts v d.sub_class_of);
+  C.check (n_facts v d.sub_class_of = 13) "turtle: 13 subsumptions, no blank node (%d)" (n_facts v d.sub_class_of);
   C.check (List.sort compare (values v (t "finding") d.type_) = List.sort compare (List.map (fun n -> Link (t n)) [ "Disease"; "Endocarditis"; "HeartDisease"; "Inflammation" ]))
     "turtle: the finding's four types, owl:NamedIndividual none";
   C.check (n_facts v d.type_ = 4) "turtle: no declaration is a type";

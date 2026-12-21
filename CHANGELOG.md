@@ -59,6 +59,8 @@ Fixed:
   group.
 - A rule with a Not missed its fact when a group asserted again a fact it read (retracted, or replaced, then put back)
   and added another it read.
+- The EL reasoner took one restriction it does not read (a data `owl:hasValue`, a cardinality) written under two
+  blank node labels in Turtle or N-Triples for two classes.
 
 ## 0.1.0 (2026-12-10)
 
