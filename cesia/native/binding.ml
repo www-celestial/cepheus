@@ -2097,7 +2097,7 @@ let document ctx name = function
 let syntax_named name format =
   match Rdf.syntax_of_name format with
   | Some s -> s
-  | None -> refuse "invalid" "%s: no RDF syntax %S: nt, nq, ttl, trig, xml or jsonld" name format
+  | None -> refuse "invalid" "%s: no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld or ofn" name format
 
 (* the RDF requests at a server: protocol 16 *)
 let rdf_at name (s : Conn.t) = if s.cl.spoken < 16 then refuse "invalid" "%s: %s" name (Client.no_rdf s.cl.spoken)

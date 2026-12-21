@@ -17,15 +17,17 @@ let load_help =
    Loads RDF files into the database of DIR (made when missing), streaming, in groups of N triples (250,000),\n\
    each atomic and recording how far in its file it reached: a load stopped (a crash, an error) goes on from its\n\
    last group when run again; a file loaded whole already is not loaded again (--again loads it again, which\n\
-   changes nothing). The format comes from the name (.nt .nq .ttl .trig .rdf .owl .xml .jsonld, and .gz .bz2\n\
-   .zst .xz around them) or --format nt|nq|ttl|trig|xml|jsonld. An IRI is one thing of the database (rdf/iri), a\n\
-   predicate a property a kind of object, a literal its exact value (else its text). --graph keep (the default)\n\
-   keeps named graphs apart, merge loads them into the default graph, IRI loads a file's default graph into that\n\
-   graph. --reason defines OWL 2 RL (Cepheus.Owl's rules and the mapping's) once in the database: the ontology and\n\
-   data loaded are reasoned on from then on, at each group. After the files, the OWL constructs the rules cannot\n\
-   map (lists, chains, keys, n-ary axioms) are written in the library's vocabulary, and what no rule reasons on\n\
-   is listed. A JSON-LD document's remote contexts are read from --context's files, or fetched over HTTPS from\n\
-   the hosts of --fetch-contexts only; any other is refused. A JSON-LD document is read whole (256 MiB at most).\n\n\
+   changes nothing). The format comes from the name (.nt .nq .ttl .trig .rdf .owl .xml .jsonld .ofn, and .gz\n\
+   .bz2 .zst .xz around them) or --format nt|nq|ttl|trig|xml|jsonld|ofn; ofn is OWL 2's functional syntax, read\n\
+   as its triples by the W3C mapping (an .owl file is RDF/XML: --format ofn for one in the functional syntax).\n\
+   An IRI is one thing of the database (rdf/iri), a predicate a property a kind of object, a literal its exact\n\
+   value (else its text). --graph keep (the default) keeps named graphs apart, merge loads them into the default\n\
+   graph, IRI loads a file's default graph into that graph. --reason defines OWL 2 RL (Cepheus.Owl's rules and\n\
+   the mapping's) once in the database: the ontology and data loaded are reasoned on from then on, at each group.\n\
+   After the files, the OWL constructs the rules cannot map (lists, chains, keys, n-ary axioms) are written in the\n\
+   library's vocabulary, and what no rule reasons on is listed. A JSON-LD document's remote contexts are read\n\
+   from --context's files, or fetched over HTTPS from the hosts of --fetch-contexts only; any other is refused. A\n\
+   JSON-LD document is read whole (256 MiB at most).\n\n\
    With --config, the files go into the database DB of the server of FILE (cluster.toml), as any program writes:\n\
    the token in CEPHEUS_TOKEN, a right to write DB and to read it whole (the load reads in its own copy, followed\n\
    over the server's Unix socket: on the server's machine).\n\n\
@@ -43,7 +45,7 @@ let count n =
   String.iteri (fun i c -> if i > 0 && (String.length s - i) mod 3 = 0 then Buffer.add_char b ','; Buffer.add_char b c) s;
   Buffer.contents b
 
-let syntax_of s = match Rdf.syntax_of_name s with Some x -> x | None -> die "--format %s: nt, nq, ttl, trig, xml or jsonld" s
+let syntax_of s = match Rdf.syntax_of_name s with Some x -> x | None -> die "--format %s: nt, nq, ttl, trig, xml, jsonld or ofn" s
 
 (* a compressed file's decompressor, and the name without the extension *)
 let compression f =
@@ -193,7 +195,7 @@ let load args =
          (fun file ->
            if !code = 0 then begin
              let decompress, inner = compression file in
-             let syntax = match !format, Rdf.syntax_of_file inner with Some s, _ | None, Some s -> s | None, None -> die "%s: --format nt|nq|ttl|trig|xml|jsonld (its name says none)" file in
+             let syntax = match !format, Rdf.syntax_of_file inner with Some s, _ | None, Some s -> s | None, None -> die "%s: --format nt|nq|ttl|trig|xml|jsonld|ofn (its name says none)" file in
              let base = match !base with Some b -> b | None -> "file://" ^ (if Filename.is_relative file then Filename.concat (Sys.getcwd ()) file else file) in
              let jsonld = { (Rdf_load.default syntax).jsonld with loader = context_loader !contexts !fetch } in
              let opt = { (Rdf_load.default syntax) with base; graphs = !graphs; group = !group; scope = !scope; again = !again; why = "cepheus load " ^ Filename.basename file; jsonld } in

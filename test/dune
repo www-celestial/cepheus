@@ -150,6 +150,18 @@
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
+; OWL 2's own syntaxes read as triples: owl_syntax.exe, each row of the W3C mapping, accents, errors; and
+; owl_syntax_suite.exe DIR, ELK's suites through the database (against the reasoner on the file, read by
+; bench/ofn.ml) and the W3C OWL 2 test cases (DIR: context of tools/test.sh's OWL_SUITES)
+(rule (copy ../bench/ofn.ml ofn.ml))
+
+(executables
+ (names owl_syntax owl_syntax_suite)
+ (modules owl_syntax owl_syntax_suite ofn)
+ (libraries cepheus cepheus_rdf cepheus_dl check unix threads.posix)
+ (ocamlopt_flags (:standard -O3))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 ; the W3C's SPARQL 1.1 test suites (rdf-tests, sparql/sparql11 and sparql10): sparql_suite.exe DIR [sparql11|sparql10]
 (executables
  (names sparql_suite sparql_unit)

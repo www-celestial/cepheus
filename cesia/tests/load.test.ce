@@ -1,6 +1,7 @@
 (* RDF documents from Cesia, on forks of Empty: a Turtle document loaded (and not loaded twice), its record with the
    owl:Ontology IRI, version and imports, a dump loaded again into another fork that gives the same triples, and the
-   revert of an import's groups, which takes every triple of it away. test/cesia-know.ce runs the same at a server. *)
+   revert of an import's groups, which takes every triple of it away; a document in OWL's functional syntax.
+   test/cesia-know.ce runs the same at a server. *)
 use cesia/cepheus
 use std/bug
 use std/list
@@ -73,4 +74,16 @@ defn isRevertAnImport()
   cepheus.Revert(r.Groups, db, why = "take the import away")?
   bug.Assert(triples(db)? == 0, "no triple of it stays")
   value.Len(cepheus.Loads(db)?) == 0
+end
+
+defn isLoadFunctional()
+  db = cepheus.Fork(cepheus.Empty)?
+  doc = text.Join("\n", [
+    "Prefix(:=<https://celestial.app/o/f#>)",
+    "Ontology(<https://celestial.app/o/f>",
+    "SubClassOf(:Laptop :Computer)",
+    "AnnotationAssertion(rdfs:label :Laptop \"Écran\"@fr))"])
+  r = cepheus.Load(doc, "functional", db)?
+  label = cepheus.Sparql("SELECT ?l WHERE { <https://celestial.app/o/f#Laptop> <http://www.w3.org/2000/01/rdf-schema#label> ?l }", db)?
+  r.Triples == 3 and label.Rows[1].l.Literal == "Écran" and cepheus.Loads(db)?[1].Ontology == "https://celestial.app/o/f"
 end

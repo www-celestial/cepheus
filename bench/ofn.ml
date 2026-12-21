@@ -3,7 +3,6 @@
    streaming one axiom at a time (a file of hundreds of megabytes needs no tree of the whole ontology). The names are
    full IRIs (prefixed names expanded), numbered in two tables: classes and individuals, properties. *)
 
-open Cepheus
 open Cepheus_dl
 
 type term = Atom of string | Lit of string | App of string * term list

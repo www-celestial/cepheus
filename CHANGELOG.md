@@ -45,6 +45,8 @@ For Celestial's knowledge tool:
 - `Groups`, `History`, `At`, `Revert`, `Restore` and `Suppose` from Cesia, on forks and servers (protocol 16).
 - `Load` and `Dump` from Cesia, at the server too, resumable; `Loads(db)` keeps each document's name, version and
   `owl:imports`; `replaces` reloads a new version as a diff (protocol 16).
+- OWL 2 Functional-Style Syntax is read (`cepheus load x.ofn`, `Load(…, "functional", db)`), through the W3C mapping
+  to triples.
 
 Fixed:
 

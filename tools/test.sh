@@ -23,8 +23,10 @@
 # writing clients, cepheus verify, backup and restore (on files, then the restore drill on a real server killed), the
 # times of questions and writes (their histograms and window, the log of the slow ones with no value in it, cepheus
 # status and its Prometheus text parsed back, on a real server), RDF (its unit test; the W3C's suites of the six
-# syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh), SPARQL (its threats, the protocol on a real
-# server, and the W3C's SPARQL 1.1 and 1.0 suites with RDF_SUITES).
+# syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh), OWL 2's functional syntax (each row of the W3C
+# mapping; with OWL_SUITES, the folder holding elk-main/ (ELK's repository) and owl2-tests/all.rdf (the W3C OWL 2
+# test cases), ELK's suites through the database and the W3C tests' two premises), SPARQL (its threats, the protocol
+# on a real server, and the W3C's SPARQL 1.1 and 1.0 suites with RDF_SUITES).
 # Scratch databases go in $CEPHEUS_TMP (default: the system's temp dir).
 # The Cesia client, when a Cesia with its native interface is here: its engine, built against that Cesia's
 # cesia_v1.cmi (CESIA_NATIVE, its folder; found from the cesia command when unset: lib/native of a release, or the
@@ -102,6 +104,10 @@ rm -rf "$tmp/cepheus-vault-crash"
 # W3C's suites when RDF_SUITES names a folder that tools/rdf-suites.sh filled (each syntax's count, the writers' and a
 # database's round trips)
 step 1 env CEPHEUS_TMP="$tmp" $b/rdf_unit.exe
+step 1 env CEPHEUS_TMP="$tmp" $b/owl_syntax.exe
+if [ -n "$OWL_SUITES" ]; then
+  step 2 env CEPHEUS_TMP="$tmp" $b/owl_syntax_suite.exe "$OWL_SUITES"
+fi
 rm -rf "$tmp/cepheus-rdf-server"
 step 1 sh test/rdf_server.sh "$tmp/cepheus-rdf-server"
 rm -rf "$tmp/cepheus-rdf-server"

@@ -632,8 +632,9 @@ Restore(things, group, db, by = 0, why = "") = restore(db, things, group, by, wh
 
 (** An RDF document into db, in groups, resumable: an Ok of {Load, Triples, Groups, Skipped, Outside}, or an Err (Code
     "syntax" with the line and column, "invalid", "conflict"...). source is the document's Text, or {Path} for a file
-    the program may read; format is its syntax: "nt", "nq", "ttl", "trig", "xml" or "jsonld" (and their full names:
-    "turtle", "rdfxml"...). At a server the document goes there and loads there; in a fork, here.
+    the program may read; format is its syntax: "nt", "nq", "ttl", "trig", "xml", "jsonld" or "ofn" (and their full
+    names: "turtle", "rdfxml", "functional"...); "ofn" is OWL 2's functional syntax, as Protégé saves it, read as its
+    triples by the W3C mapping. At a server the document goes there and loads there; in a fork, here.
 
       Load     the load's record, a thing (Loads lists them)
       Triples  the triples written (with replaces: added and retracted)

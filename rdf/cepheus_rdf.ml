@@ -50,7 +50,7 @@ module Rdf_dump = Rdf_dump
 
 type term = Rdf_term.t = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }
 type quad = Rdf_term.quad = { s : term; p : string; o : term; g : term option }
-type syntax = Rdf.syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld
+type syntax = Rdf.syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld | Functional
 
 (* a document's error: its line and column (from 1; the column in characters) and what is wrong *)
 exception Syntax_error = Rdf_src.Error

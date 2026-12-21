@@ -1,9 +1,11 @@
-(* The RDF syntaxes Cepheus reads and writes, by name, and the parsers behind one function. *)
+(* The RDF syntaxes Cepheus reads and writes, by name, and the parsers behind one function. OWL 2's own syntaxes
+   (Functional-Style) are read as their triples, through the W3C mapping. *)
 
-type syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld
+type syntax = Ntriples | Nquads | Turtle | Trig | Rdfxml | Jsonld | Functional
 
 let syntax_name = function
   | Ntriples -> "N-Triples" | Nquads -> "N-Quads" | Turtle -> "Turtle" | Trig -> "TriG" | Rdfxml -> "RDF/XML" | Jsonld -> "JSON-LD"
+  | Functional -> "OWL Functional-Style"
 
 let syntax_of_name s =
   match String.lowercase_ascii s with
@@ -13,6 +15,7 @@ let syntax_of_name s =
   | "trig" -> Some Trig
   | "rdf" | "xml" | "owl" | "rdfxml" | "rdf/xml" -> Some Rdfxml
   | "jsonld" | "json-ld" | "json" -> Some Jsonld
+  | "functional" | "ofn" | "fss" -> Some Functional
   | _ -> None
 
 (* by a file's extension (a final .gz, .bz2, .zst is not read here: the caller decompresses) *)
@@ -20,7 +23,7 @@ let syntax_of_file f =
   match Filename.extension f with "" -> None | e -> syntax_of_name (String.sub e 1 (String.length e - 1))
 
 (* does a syntax hold named graphs *)
-let has_graphs = function Nquads | Trig | Jsonld -> true | Ntriples | Turtle | Rdfxml -> false
+let has_graphs = function Nquads | Trig | Jsonld -> true | Ntriples | Turtle | Rdfxml | Functional -> false
 
 exception Error = Rdf_src.Error
 
@@ -33,6 +36,7 @@ let parse ?(base = "") ?max_depth ?jsonld syntax (src : Rdf_src.t) ~quad ~bounda
   | Trig -> Rdf_ttl.parse ~trig:true ~base ?max_depth src ~quad ~boundary
   | Rdfxml -> Rdf_xml.parse ~base ?max_depth src ~quad ~boundary
   | Jsonld -> Rdf_json.parse ~base ?max_depth ?opts:jsonld src ~quad ~boundary
+  | Functional -> Rdf_ofn.parse ~base ?max_depth src ~quad ~boundary
 
 (* every quad of a string or a file, in order (for tests and small files) *)
 let quads_of ?base ?max_depth ?jsonld syntax src =
