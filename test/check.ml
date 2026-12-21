@@ -792,7 +792,9 @@ let pairs_hold what (v : Store.view) =
    property. The model: M = base + T(M), iterated from the base until it holds (the perfect model of stratified rules;
    Optionals and Nots of the tests read properties below the rules that read them). [typ]: a property's type;
    [many]: does it take many values. The expressions are evaluated by the library (Formula_hook.eval), in UTC and
-   "en", TODAY #N/A. *)
+   "en", TODAY #N/A. An Optional whose thing is an earlier Optional's Blank is Blank. An Over rule gives each subject
+   with rows the function of its rows' values (sorted, Blanks last), converted, or with errors (a row's, an error
+   read by an Optional, which ends the row, or by a pattern, the function's) no fact and its codes to its Errors. *)
 let expr_model ~(typ : int -> Value.typ) ~(many : int -> bool) (rules : Rules.t list) (base : F.t) =
   let links = Rules.error_links rules in
   let env var = { Formula_hook.var; today = None; zone = Zone.utc; language = "en" } in
@@ -853,15 +855,30 @@ let expr_model ~(typ : int -> Value.typ) ~(many : int -> bool) (rules : Rules.t 
     let out = ref [] in
     let term (row : Value.t option array) = function Query.Var x -> row.(x) | Thing c -> Some (Value.Link c) | Val x -> Some x in
     let subject row = match r.head with Rules.Give h -> (match term row h.e with Some (Value.Link s) -> Some s | _ -> None) | Never -> None in
-    let err row c = match errs, subject row with Some ep, Some s -> out := (s, ep, Value.Text c) :: !out | _ -> () in
+    (* an Over: its variable, its property and its function; its groups' values and errors by subject *)
+    let over = match r.head with Rules.Give h when Rules.is_over h.p -> Some (Rules.over_of h.p, Rules.over_fn h) | _ -> None in
+    let groups : (int, (Value.t * Value.typ) option list ref * string list ref) Hashtbl.t = Hashtbl.create 8 in
+    let group s = match Hashtbl.find_opt groups s with Some g -> g | None -> let g = ref [], ref [] in Hashtbl.replace groups s g; g in
+    let err row c =
+      match over, errs, subject row with
+      | Some _, _, Some s -> let _, cs = group s in cs := c :: !cs
+      | None, Some ep, Some s -> out := (s, ep, Value.Text c) :: !out
+      | _ -> ()
+    in
     let codes s p = List.concat_map (fun e -> Option.value (Hashtbl.find_opt idx (s, e)) ~default:[]) (links p) in
     (* the head's variable and the Binds that reach it *)
-    let hd = match r.head with Rules.Give h when h.p >= 0 -> Some h | _ -> None in
+    let hd = match r.head with Rules.Give h when h.p >= 0 && over = None -> Some h | _ -> None in
     let feeds = Array.make nv false in
     (match hd with Some { v = Query.Var x; _ } when comp.(x) -> feeds.(x) <- true | _ -> ());
     List.iter (function Rules.Bind (x, _, e) when feeds.(x) -> List.iter (fun y -> feeds.(y) <- true) (Expr.vars e) | _ -> ()) (List.rev (Array.to_list steps));
     let one = match hd with Some h -> not (many h.p) | None -> false in
     let give row (vals : (Value.t * Value.typ) option array) =
+      match over, subject row with
+      | Some ((x, _), _), Some s ->
+        let cells, _ = group s in
+        cells := (if comp.(x) then vals.(x) else Option.map (fun y -> y, types.(x)) row.(x)) :: !cells
+      | Some _, None -> ()
+      | None, _ ->
       match hd, subject row with
       | Some h, Some s -> (
         let hv = match h.v with Query.Var x when comp.(x) -> vals.(x) | Var x -> Option.map (fun y -> y, typ h.p) row.(x) | Thing c -> Some (Value.Link c, Value.Tlink) | Val y -> Some (y, typ h.p) in
@@ -891,27 +908,50 @@ let expr_model ~(typ : int -> Value.typ) ~(many : int -> bool) (rules : Rules.t 
           | Values cells -> if one && feeds.(x) then err row "#VALUE!" else List.iter (fun c -> go row (with_ (Some c) None) (i + 1)) cells
           | Error c -> if k >= 0 then go row (with_ None (Some (Value.Text c, Value.Ttext))) (i + 1) else err row c)
     in
-    (* the Optionals of a row, each in turn: its values, or Blank, or nothing (an error read) *)
+    (* the Optionals of a row, each in turn: its values, or Blank (its thing Blank too), or nothing (an error read; in
+       an Over, the error is the row's) *)
     let rec opt row = function
       | [] -> go row (Array.make nv None) 0
       | (o : Query.pattern) :: rest -> (
         match term row o.e, o.v with
         | Some (Value.Link s), Query.Var y -> (
           match Option.value (Hashtbl.find_opt idx (s, o.p)) ~default:[], codes s o.p with
+          | _, (_ :: _ as cs) when over <> None -> List.iter (function Value.Text c -> err row c | _ -> ()) cs
           | [], [] -> opt row rest
           | [], _ -> ()
           | vs, _ -> List.iter (fun x -> let row = Array.copy row in row.(y) <- Some x; opt row rest) vs)
+        | _, Query.Var y -> let row = Array.copy row in row.(y) <- None; opt row rest
         | _ -> ())
     in
     List.iter (fun row -> opt row opts) (rows pos nv);
-    (* an error read through a pattern's or an Optional's error link *)
-    (match errs, r.head with
-     | Some _, Rules.Give _ ->
-       let c = nv in
-       let read where = List.iter (fun row -> match row.(c) with Some (Value.Text code) -> err row code | _ -> ()) (rows where (c + 1)) in
-       List.iteri (fun i (q : Query.pattern) -> List.iter (fun le -> read (List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos)) (links q.p)) pos;
-       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> read (pos @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
+    (* an error read through a pattern's error link, or an Optional's (with its chain) *)
+    let c = nv in
+    let read where = List.iter (fun row -> match row.(c) with Some (Value.Text code) -> err row code | _ -> ()) (rows where (c + 1)) in
+    let read_pos () = List.iteri (fun i (q : Query.pattern) -> List.iter (fun le -> read (List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos)) (links q.p)) pos in
+    (match over, errs, r.head with
+     | Some _, _, Rules.Give _ -> read_pos ()
+     | None, Some _, Rules.Give _ ->
+       read_pos ();
+       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> read (pos @ Rules.chain opts o @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
      | _ -> ());
+    (* an Over's groups: the function of the values, or the errors *)
+    (match over with
+     | None -> ()
+     | Some ((_, hp), f) ->
+       Hashtbl.iter
+         (fun s (cells, cs) ->
+           let errors l = match errs with Some ep -> List.iter (fun c -> out := (s, ep, Value.Text c) :: !out) l | None -> () in
+           if !cs <> [] then errors !cs
+           else if !cells <> [] then begin
+             let column = Array.of_list (List.sort (fun a b -> match a, b with None, None -> 0 | None, _ -> 1 | _, None -> -1 | Some (u, _), Some (v, _) -> compare u v) !cells) in
+             let one vt = match convert (typ hp) vt with Some y -> out := (s, hp, y) :: !out | None -> errors [ "#VALUE!" ] in
+             match Formula_hook.eval_over (env (fun _ -> None)) column f with
+             | Value (y, t) | Values [ (y, t) ] -> one (y, t)
+             | Blank | Values [] -> ()
+             | Values _ -> errors [ "#VALUE!" ]
+             | Error code -> errors [ code ]
+           end)
+         groups);
     !out
   in
   let step m =

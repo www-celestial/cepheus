@@ -24,7 +24,8 @@
    The canonical text, one line:
      vars N; where [E P V] [E P V] ...; optional [E P V]; ...; bind ?X "expr"; bind ?X ?ERR "expr"; test "expr"; ...;
      range ?X LO HI; ...; not [E P V] ...; ...; errors P; give [E P V]
-   or give never, or give F [E P V] with F one of sum, count, min, max (count's value is i0); a term is ?k (a
+   or give never, or give F [E P V] with F one of sum, count, min, max (count's value is i0), or give over [E P ?X]
+   "lambda" (a function of the group's values of ?X); a term is ?k (a
    variable), #n (a thing), or a value: iN (int), fH (float, hexadecimal, exact), b0 / b1, t"..." (text, OCaml's
    escapes), dN (date, ms), mN (money, minor units), lN (link); a property is its id or ?k; an expression is its
    canonical text (Expr) escaped as a text's. A text without "not" and aggregates is the text of the rules before
@@ -73,14 +74,21 @@ let errors_p = 0x0100_0000
 (* the error twin's mark (internal, never in a rule's text): the head of the rule it stands beside *)
 let twin_base = 0x0080_0000
 
+(* an Over rule's variant's mark (internal, never in a rule's text), its value its part: Int -1 the rule itself (its
+   groups' answers), -2 its Errors' head, -3 a watcher (a pattern its groups read, for their changes only), c >= 0 a
+   pattern read on an error link, the code in ?c (Reason's [over]) *)
+let over_mark = 0x0040_0000
+
 let[@inline] is_bind p = p >= bind_p && p < bind_p + 0x1_0000
 let[@inline] is_test p = p = test_p
 let[@inline] is_optional p = p >= optional_base && p < optional_base + 0x1_0000
 let[@inline] is_errors p = p >= errors_p && p < errors_p + 0x1_0000
 let[@inline] is_twin p = p >= twin_base && p < twin_base + 0x1_0000
+let[@inline] is_over_mark p = p = over_mark
 
-(* a pattern that is no fact's: a Bind, a Test, an Optional (read apart), Errors, a twin's mark *)
-let[@inline] is_expr p = p >= twin_base && p < bind_p + 0x1_0000 && (is_bind p || is_test p || is_optional p || is_errors p || is_twin p)
+(* a pattern that is no fact's: a Bind, a Test, an Optional (read apart), Errors, a twin's or an Over's mark *)
+let[@inline] is_expr p =
+  p >= over_mark && p < bind_p + 0x1_0000 && (is_bind p || is_test p || is_optional p || is_errors p || is_twin p || is_over_mark p)
 
 let bind_error p = p - bind_p - 1
 let optional_of p = p - optional_base
@@ -94,7 +102,18 @@ let test e = { Query.e = Thing 0; p = test_p; v = Val (Text (Expr.text e)) }
 let optional (q : Query.pattern) = { q with p = optional_base + q.p }
 let errors_into p = { Query.e = Thing 0; p = errors_p + p; v = Val (Int 0) }
 
-let has_exprs r = List.exists (fun (q : Query.pattern) -> is_expr q.p) r.where
+(* Over (a function of a group's values): the head [e, over_head p x f, _] gives e's p the function f (a LAMBDA of
+   one parameter) applied to the values of ?x over the answers of the body whose head thing is e, one value an
+   answer, in ascending order, Blanks kept (an absent Optional's): [p] is one-valued and this rule's alone, as an
+   aggregate's. Its code: [over_base] + x * 65,536 + p, the function's canonical text the pattern's value *)
+let over_base = 0x1000_0000
+let over_head e p ~var f = { Query.e; p = over_base + (var lsl 16) + p; v = Val (Text (Expr.text f)) }
+let[@inline] is_over p = p >= over_base && p < every_base
+let over_of p = (p - over_base) lsr 16, (p - over_base) land 0xffff
+
+let is_over_rule r = match r.head with Give h -> is_over h.p | Never -> false
+
+let has_exprs r = List.exists (fun (q : Query.pattern) -> is_expr q.p) r.where || is_over_rule r
 
 (* Optionals a rule, at most: a rule runs as one variant a subset of them present (2^4 = 16) *)
 let max_optionals = 4
@@ -110,6 +129,9 @@ let base_prop p =
 
 type agg = [ `Sum | `Count | `Min | `Max ]
 
+(* a head over a group: an aggregate, or Over *)
+type kind = [ agg | `Over ]
+
 let agg_code : agg -> int = function `Sum -> 0 | `Count -> 1 | `Min -> 2 | `Max -> 3
 let agg_name : agg -> string = function `Sum -> "sum" | `Count -> "count" | `Min -> "min" | `Max -> "max"
 let aggregate (f : agg) p = agg_base + (agg_code f lsl 16) + p
@@ -119,9 +141,17 @@ let[@inline] is_agg p = p >= agg_base && p < agg_base + (4 lsl 16)
 let agg_of p : agg * int =
   (match (p - agg_base) lsr 16 with 0 -> `Sum | 1 -> `Count | 2 -> `Min | _ -> `Max), (p - agg_base) land 0xffff
 
+let kind_name : kind -> string = function #agg as f -> agg_name f | `Over -> "over"
+
+(* the property a head gives: an aggregate's or an Over's decoded *)
+let head_prop p = if is_agg p then snd (agg_of p) else if is_over p then snd (over_of p) else p
+
+(* an Over head's function (its pattern's value), #NAME? when it does not read *)
+let over_fn (h : Query.pattern) = match h.v with Query.Val (Value.Text s) -> (match Expr.of_text s with Ok e -> e | Error _ -> Expr.Name "#bad") | _ -> Expr.Name "#bad"
+
 (* A rule as the engine runs it: its positive patterns (its where without the Nots' patterns), each Not's patterns and
    own variables (those in no positive pattern), and its aggregate: [pos]'s head has the plain property. *)
-type shape = { pos : t; nots : Query.pattern array array; own : int list array; agg : agg option }
+type shape = { pos : t; nots : Query.pattern array array; own : int list array; agg : kind option }
 
 let[@inline never] split r =
   let positive = List.filter (fun (q : Query.pattern) -> not (is_absent q.p || is_expr q.p)) r.where in
@@ -145,13 +175,14 @@ let[@inline never] split r =
   in
   let head, agg =
     match r.head with
-    | Give h when is_agg h.p -> let f, p = agg_of h.p in Give { h with p }, Some f
+    | Give h when is_agg h.p -> let f, p = agg_of h.p in Give { h with p }, Some (f :> kind)
+    | Give h when is_over h.p -> let x, p = over_of h.p in Give { h with p; v = Var x }, Some `Over
     | h -> h, None
   in
   { pos = { r with where = positive; head }; nots; own; agg }
 
 let is_plain r =
-  List.for_all (fun (q : Query.pattern) -> not (is_absent q.p || is_expr q.p)) r.where && match r.head with Give h -> not (is_agg h.p) | Never -> true
+  List.for_all (fun (q : Query.pattern) -> not (is_absent q.p || is_expr q.p)) r.where && match r.head with Give h -> not (is_agg h.p || is_over h.p) | Never -> true
 
 (* A rule's computations, in their order: a Bind's variable, its error variable (-1 none) and expression, or a Test's
    expression. An expression that does not read (never in a rule a Define accepted) is a name no function has:
@@ -214,7 +245,8 @@ let[@inline never] to_text r =
   List.iter (fun (q : Query.pattern) -> if is_errors q.p then Printf.bprintf b "; errors %d" (errors_of q.p)) r.where;
   (match s.pos.head, s.agg with
    | Give q, None -> Printf.bprintf b "; give %s" (pattern_text q)
-   | Give q, Some f -> Printf.bprintf b "; give %s %s" (agg_name f) (pattern_text q)
+   | Give q, Some `Over -> Printf.bprintf b "; give over %s %s" (pattern_text q) (match r.head with Give ({ v = Val (Text t); _ } : Query.pattern) -> Printf.sprintf "%S" t | _ -> "\"\"")
+   | Give q, Some (#agg as f) -> Printf.bprintf b "; give %s %s" (agg_name f) (pattern_text q)
    | Never, _ -> Buffer.add_string b "; give never");
   Buffer.contents b
 
@@ -370,6 +402,16 @@ let[@inline never] of_text name text =
         word "give";
         skip ();
         if at "never" then (word "never"; head := Some Never)
+        else if at "over " then begin
+          word "over";
+          let q = pattern () in
+          let x = match q.v with Query.Var x when x >= 0 && x < 64 -> x | _ -> fail () in
+          if q.p < 0 || q.p >= Schema.first_thing then fail ();
+          skip ();
+          let f = literal () in
+          (match Expr.of_text f with Ok e when Expr.text e = f -> () | _ -> fail ());
+          head := Some (Give { q with p = over_base + (x lsl 16) + q.p; v = Val (Text f) })
+        end
         else
           let f = List.find_opt (fun f -> at (agg_name f ^ " ")) [ `Sum; `Count; `Min; `Max ] in
           match f with
@@ -463,7 +505,7 @@ let[@inline never] check (v : Store.view) r =
     (match List.filter (fun (q : Query.pattern) -> is_every q.p) pos.where with
      | [] -> ()
      | [ t ] -> (
-       if sh.nots <> [||] || sh.agg <> None then bad "a template (every) takes no Not and no aggregate";
+       if sh.nots <> [||] || sh.agg <> None then bad "a template (every) takes no Not, no aggregate and no Over";
        match t.v with
        | Query.Var m ->
          let names (q : Query.pattern) = q.e = Query.Var m || q.v = Query.Var m || q.p = prop_var m in
@@ -486,10 +528,10 @@ let[@inline never] check (v : Store.view) r =
       let nots_v = Array.make r.vars false in
       Array.iter (Array.iter (fun (q : Query.pattern) -> List.iter (fun k -> if k >= 0 && k < r.vars then nots_v.(k) <- true) (pattern_vars q))) sh.nots;
       if has_var_prop r then bad "a rule with Bind, Test, Optional or Errors reads and gives constant properties only";
-      if sh.agg <> None then bad "an aggregate (sum, count, min, max) takes no Bind, Test, Optional or Errors";
+      (match sh.agg with Some (#agg) -> bad "an aggregate (sum, count, min, max) takes no Bind, Test, Optional or Errors: Over does" | _ -> ());
       if List.exists (fun (q : Query.pattern) -> is_every q.p) pos.where then bad "a template (every) takes no Bind, Test, Optional or Errors";
       (match pos.head with Give h when h.p = Schema.p_same -> bad "a rule that makes things the same takes no Bind, Test, Optional or Errors" | _ -> ());
-      if List.exists (fun (q : Query.pattern) -> is_twin q.p) r.where then bad "a pattern of the engine's own (an error twin's mark)";
+      if List.exists (fun (q : Query.pattern) -> is_twin q.p || is_over_mark q.p) r.where then bad "a pattern of the engine's own (a variant's mark)";
       let opts = List.filter (fun (q : Query.pattern) -> is_optional q.p) r.where in
       if List.length opts > max_optionals then bad "at most %d Optionals" max_optionals;
       let own x what = if x < 0 || x >= r.vars then bad "variable ?%d out of range" x else if posv.(x) || nots_v.(x) || optv.(x) || comp.(x) then bad "?%d of %s is its own: in no other pattern, Bind or Not" x what in
@@ -498,8 +540,9 @@ let[@inline never] check (v : Store.view) r =
           let p = optional_of q.p in
           (match Schema.find v.schema p with None -> bad "no property %d" p | Some _ -> ());
           if Schema.is_system p then bad "an Optional reads no cepheus/ property";
+          (* its thing: a pattern's variable, or an earlier Optional's (Blank when that one is: so is this one) *)
           (match q.e with
-           | Query.Var x -> if x < 0 || x >= r.vars || not posv.(x) then bad "the thing ?%d of an Optional is in no pattern outside Optional and Not" x
+           | Query.Var x -> if x < 0 || x >= r.vars || not (posv.(x) || optv.(x)) then bad "the thing ?%d of an Optional is in no pattern outside Not, nor an earlier Optional's value" x
            | Thing _ -> ()
            | Val _ -> bad "the thing of a pattern is a variable or a thing");
           match q.v with
@@ -583,8 +626,10 @@ let[@inline never] check (v : Store.view) r =
        if q.p >= 0 && Schema.is_system q.p && q.p <> Schema.p_same then bad "its head gives a cepheus/ property";
        (* an equality: [x cepheus/same y] makes x and y one thing (the engine's classes of equal things, Reason) *)
        if q.p = Schema.p_same && (sh.nots <> [||] || sh.agg <> None) then bad "a rule that makes things the same takes no Not and no aggregate";
-       (* the head's variables are bound by the body's positive patterns (range restriction) *)
-       List.iter (fun k -> if k >= 0 && k < r.vars && not (outer k) then bad "?%d of its head is in no pattern outside Not" k) (pattern_vars q);
+       (* the head's variables are bound by the body's positive patterns (range restriction); Over's value is a
+          variable of the body, an Optional's or a Bind's too *)
+       let hq = if sh.agg = Some `Over then { q with v = Query.Val (Value.Int 0) } else q in
+       List.iter (fun k -> if k >= 0 && k < r.vars && not (outer k) then bad "?%d of its head is in no pattern outside Not" k) (pattern_vars hq);
        (match q.e with
         | Query.Var k ->
           (* a variable without a type of its own is checked a thing at each fact derived *)
@@ -594,7 +639,21 @@ let[@inline never] check (v : Store.view) r =
         | Thing t -> if t < Schema.first_thing then bad "its head's thing #%d is not an ordinary thing" t
         | Val _ -> bad "the thing of its head is a variable or a thing");
        match sh.agg, d with
-       | Some f, Some d -> (
+       | Some `Over, Some d -> (
+         (* Over: one value a thing, a LAMBDA of one parameter over the group's values of ?x *)
+         if d.many then bad "%s takes many values: Over gives a property that takes one" d.name;
+         (match q.v with Query.Var k when k >= 0 && k < r.vars -> () | _ -> bad "Over takes a variable of the body");
+         match r.head with
+         | Give h -> (
+           match h.v with
+           | Query.Val (Value.Text f) -> (
+             match Expr.of_text f with
+             | Ok (Expr.Lambda ([ _ ], _) as e) -> if Expr.vars e <> [] then bad "Over's function reads no variable of the rule: its parameter is the group's values"
+             | Ok _ -> bad "Over takes a LAMBDA of one parameter, the group's values"
+             | Error m -> bad "its function: %s" m)
+           | _ -> bad "Over takes a LAMBDA of one parameter, the group's values")
+         | Never -> ())
+       | Some (#agg as f), Some d -> (
          (* an aggregate: one value a thing, of the aggregated variable's type (count: an int) *)
          if d.many then bad "%s takes many values: an aggregate gives a property that takes one" d.name;
          match f, q.v with
@@ -740,7 +799,7 @@ let[@inline never] strata (v : Store.view) (rules : t array) =
     let rec path x acc = if x = j then j :: acc else path from.(x) (x :: acc) in
     let names = List.map (fun k -> rules.(k).name) (if i = j then [ j ] else path i []) in
     let pname = match heads.(i) with Some (p, _) when p >= 0 -> (match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p) | _ -> "a property" in
-    let what, word = if sh.(j).agg <> None && not (Array.exists (Array.exists (fun q -> node_match (Option.get heads.(i)) (node q))) sh.(j).nots) then "aggregate", agg_name (Option.get sh.(j).agg) else "absence", "not" in
+    let what, word = if sh.(j).agg <> None && not (Array.exists (Array.exists (fun q -> node_match (Option.get heads.(i)) (node q))) sh.(j).nots) then "aggregate", kind_name (Option.get sh.(j).agg) else "absence", "not" in
     Error
       (Printf.sprintf "rule %s: %s depends on its own %s (%s -> %s %s)" rules.(j).name pname what (String.concat " -> " names) word
          rules.(j).name)
@@ -767,27 +826,92 @@ let error_links (rules : t list) =
     (fun r ->
       match r.head, List.find_opt (fun (q : Query.pattern) -> is_errors q.p) r.where with
       | Give g, Some q when g.p >= 0 && not (is_agg g.p) ->
-        let e = errors_of q.p in
-        let l = Option.value (Hashtbl.find_opt h g.p) ~default:[] in
-        if not (List.mem e l) then Hashtbl.replace h g.p (l @ [ e ])
+        let e = errors_of q.p and p = head_prop g.p in
+        let l = Option.value (Hashtbl.find_opt h p) ~default:[] in
+        if not (List.mem e l) then Hashtbl.replace h p (l @ [ e ])
       | _ -> ())
     rules;
   fun p -> Option.value (Hashtbl.find_opt h p) ~default:[]
 
+(* An Optional's chain: the earlier Optionals whose values lead to its thing, the first first (an Optional's thing may be
+   an earlier one's value: [o lines l] then [l amount a]) *)
+let chain (opts : Query.pattern list) (o : Query.pattern) =
+  let rec up (q : Query.pattern) acc =
+    match List.find_opt (fun (o' : Query.pattern) -> o' != q && Query.Var (match o'.v with Query.Var y -> y | _ -> -1) = q.e) opts with
+    | Some parent when not (List.memq parent acc) -> up parent (parent :: acc)
+    | _ -> acc
+  in
+  up o []
+
+(* An Over rule as the plain rules the engine runs, under its name, each with its mark (Reason's [over]): the rule
+   itself (its patterns and Nots give its groups' answers; its Optionals, Binds and Tests are read from it, row by
+   row, as its group is computed whole); for each Optional, a watcher reading it (and its chain) as a pattern, and
+   one for each of its property's error links, so that a change of them reaches the group; for each pattern whose
+   property has an error link, that pattern read on the link, the code a row error; with Errors, one giving them
+   that reads all the others read (so that the strata see who gives them, at the stratum of the highest of the
+   others). All at the stratum of the highest of them (Reason). *)
+let over_variants ~(links : int -> int list) r =
+  match r.head with
+  | Never -> [ r ]
+  | Give h ->
+    let mark role = { Query.e = Thing 0; p = over_mark; v = Val (Value.Int role) } in
+    let plain (q : Query.pattern) = not (is_absent q.p || is_expr q.p) in
+    let pos = List.filter plain r.where in
+    let nots = List.filter (fun (q : Query.pattern) -> is_absent q.p) r.where in
+    let opts = List.filter_map (fun (q : Query.pattern) -> if is_optional q.p then Some { q with p = optional_of q.p } else None) r.where in
+    let errs = List.find_map (fun (q : Query.pattern) -> if is_errors q.p then Some (errors_of q.p) else None) r.where in
+    let x, _ = over_of h.p and c = r.vars in
+    let bound_in where y = List.exists (fun (q : Query.pattern) -> q.e = Query.Var y || q.v = Query.Var y) where in
+    let in_nots y = List.exists (fun (q : Query.pattern) -> List.mem y (pattern_vars q)) nots in
+    let ranges where = List.filter (fun (y, _, _) -> bound_in where y || in_nots y) r.ranges in
+    let main = { r with where = r.where @ [ mark (-1) ] } in
+    let err =
+      match errs with
+      | None -> []
+      | Some ep ->
+        let n = ref c in
+        let fresh (q : Query.pattern) le = let y = !n in incr n; { q with p = le; v = Var y } in
+        let reads = opts @ List.concat_map (fun (q : Query.pattern) -> List.map (fresh q) (links q.p)) (pos @ opts) in
+        let where = pos @ reads @ nots in
+        [ { r with vars = !n; where = where @ [ mark (-2) ]; ranges = ranges where; head = Give { h with p = over_base + (x lsl 16) + ep } } ]
+    in
+    let watch =
+      List.concat_map
+        (fun (o : Query.pattern) ->
+          let w = pos @ chain opts o in
+          { r with where = w @ [ o; mark (-3) ]; ranges = ranges (w @ [ o ]) }
+          :: List.map (fun le -> let w = w @ [ { o with p = le; v = Var c } ] in { r with vars = c + 1; where = w @ [ mark (-3) ]; ranges = ranges w }) (links o.p))
+        opts
+    in
+    let link =
+      List.concat
+        (List.mapi
+           (fun i (q : Query.pattern) ->
+             List.map
+               (fun le ->
+                 let w = List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos in
+                 { r with vars = c + 1; where = w @ nots @ [ mark c ]; ranges = ranges w })
+               (links q.p))
+           pos)
+    in
+    (main :: err) @ watch @ link
+
 (* A rule with expressions as the plain rules the engine runs, all under the rule's name (and its rule thing):
-   - one a subset of its Optionals present (bit i the i-th): its patterns, the present Optionals as patterns, each
-     absent one a Not of its own (its value the Not's own, so Blank in the expressions) and a Not for each error link
-     of its property (an error read is no absence), then its Binds and Tests. This main variant gives the head, unless
-     its value is an absent Optional's (a Blank gives no fact). With Errors and a Bind or a Test, the error twin
-     beside it gives [subject, E, code] for each row whose computation fails, the main head as its mark;
-   - with Errors, one a pattern (an Optional's too) whose property has an error link: that pattern read on the link,
-     the code into the rule's Errors; the other Optionals, the Binds and the Tests left out (a row of an error computes
-     nothing). Skipped where the pattern's value variable is the only one to bind the head's thing or a Not's outer
-     variable.
-   The variants are a function of the rule and the links: the same rules give the same variants (Reason compares the
-   rules of two views by them). A rule without expressions is itself. *)
+   - one a subset of its Optionals present (bit i the i-th; an Optional present only with its chain): its patterns,
+     the present Optionals as patterns, each absent one whose thing is bound a Not of its own (its value the Not's
+     own, so Blank in the expressions) and a Not for each error link of its property (an error read is no absence),
+     then its Binds and Tests. This main variant gives the head, unless its value is an absent Optional's (a Blank
+     gives no fact). With Errors and a Bind or a Test, the error twin beside it gives [subject, E, code] for each row
+     whose computation fails, the main head as its mark;
+   - with Errors, one a pattern (an Optional's too, with its chain) whose property has an error link: that pattern
+     read on the link, the code into the rule's Errors; the other Optionals, the Binds and the Tests left out (a row
+     of an error computes nothing). Skipped where the pattern's value variable is the only one to bind the head's
+     thing or a Not's outer variable.
+   An Over rule runs as [over_variants]. The variants are a function of the rule and the links: the same rules give
+   the same variants (Reason compares the rules of two views by them). A rule without expressions is itself. *)
 let variants ~(links : int -> int list) r =
   if not (has_exprs r) then [ r ]
+  else if is_over_rule r then over_variants ~links r
   else begin
     let plain (q : Query.pattern) = not (is_absent q.p || is_expr q.p) in
     let pos = List.filter plain r.where in
@@ -798,31 +922,39 @@ let variants ~(links : int -> int list) r =
     let k0 = 1 + List.fold_left (fun m (q : Query.pattern) -> if is_absent q.p then max m (fst (absent_of q.p)) else m) (-1) r.where in
     let hv = match r.head with Give h -> Some h.v | Never -> None in
     let out = ref [] in
+    let idx o = let rec f i = function [] -> -1 | o' :: rest -> if o' == o then i else f (i + 1) rest in f 0 opts in
     for mask = 0 to (1 lsl List.length opts) - 1 do
-      let vars = ref r.vars and k = ref k0 and blank = ref false in
-      let present = ref [] and gone = ref [] in
-      List.iteri
-        (fun i (o : Query.pattern) ->
-          if mask land (1 lsl i) <> 0 then present := o :: !present
-          else begin
-            gone := { o with p = absent !k o.p } :: !gone;
-            incr k;
-            List.iter
-              (fun ep ->
-                gone := { Query.e = o.e; p = absent !k ep; v = Var !vars } :: !gone;
-                incr vars;
-                incr k)
-              (links o.p);
-            if Some o.v = hv then blank := true
-          end)
-        opts;
-      let where = pos @ List.rev !present @ nots @ List.rev !gone @ comp in
-      if not !blank then out := { r with vars = !vars; where } :: !out;
-      match errs, r.head with
-      | Some ep, Give h when comp <> [] ->
-        let c = !vars in
-        out := { r with vars = c + 1; where = where @ [ { h with p = twin_base + h.p } ]; head = Give { e = h.e; p = ep; v = Var c } } :: !out
-      | _ -> ()
+      let on (o : Query.pattern) = mask land (1 lsl idx o) <> 0 in
+      (* an Optional present without its chain: no such row *)
+      if List.for_all (fun o -> (not (on o)) || List.for_all on (chain opts o)) opts then begin
+        let vars = ref r.vars and k = ref k0 and blank = ref false in
+        let present = ref [] and gone = ref [] in
+        List.iter
+          (fun (o : Query.pattern) ->
+            if on o then present := o :: !present
+            else begin
+              (* its thing bound (a pattern's, or a present Optional's): Blank where none, or an error read *)
+              if List.for_all on (chain opts o) then begin
+                gone := { o with p = absent !k o.p } :: !gone;
+                incr k;
+                List.iter
+                  (fun ep ->
+                    gone := { Query.e = o.e; p = absent !k ep; v = Var !vars } :: !gone;
+                    incr vars;
+                    incr k)
+                  (links o.p)
+              end;
+              if Some o.v = hv then blank := true
+            end)
+          opts;
+        let where = pos @ List.rev !present @ nots @ List.rev !gone @ comp in
+        if not !blank then out := { r with vars = !vars; where } :: !out;
+        match errs, r.head with
+        | Some ep, Give h when comp <> [] ->
+          let c = !vars in
+          out := { r with vars = c + 1; where = where @ [ { h with p = twin_base + h.p } ]; head = Give { e = h.e; p = ep; v = Var c } } :: !out
+        | _ -> ()
+      end
     done;
     (match errs, r.head with
      | Some ep, Give h ->
@@ -841,7 +973,7 @@ let variants ~(links : int -> int list) r =
          (fun i (q : Query.pattern) ->
            List.iter (fun le -> add (List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos)) (links q.p))
          pos;
-       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> add (pos @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
+       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> add (pos @ chain opts o @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
      | _ -> ());
     List.rev !out
   end

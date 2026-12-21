@@ -582,7 +582,11 @@ type program = {
   natoms : Query.pattern array array;  (* each rule's positive patterns, then its Nots' patterns *)
   nots : Query.pattern array array array;  (* each rule's Nots, their patterns' properties plain *)
   own : int list array array;  (* and their own variables *)
-  aggs : Rules.agg option array;
+  aggs : Rules.kind option array;
+  over : int array;  (* each rule that is an Over's part (Rules.over_variants): the index of its rule itself, -1 none *)
+  over_parts : int list array;  (* by an Over's rule itself: its parts, itself first *)
+  orole : int array;  (* each Over part's mark: -1 the rule itself, -2 its Errors', -3 a watcher, c >= 0 an error read *)
+  elinks : int -> int list;  (* the rule set's error links (Rules.error_links) *)
   strat : int array;  (* each rule's stratum (Rules.strata) *)
   nstrata : int;
   stratified : bool;  (* some rule has a Not or an aggregate: strata, Not checks, flips *)
@@ -1145,7 +1149,8 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
   let final =
     let src = match extra with Some r -> r | None -> prog.src.(ri) in
     let xsteps = Rules.steps src and twin = Rules.twin_head src in
-    if xsteps = [] && twin = None then final
+    (* an Over's parts: their rows are its group's, computed whole (over_eval) *)
+    if (xsteps = [] && twin = None) || Rules.is_over_rule src then final
     else begin
       let posv = Array.make nv false and comp = Array.make nv false in
       for j = 0 to nb - 1 do
@@ -1608,6 +1613,45 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
   let natoms = Array.mapi (fun i r -> Array.append (atoms_of r) (Array.concat (Array.to_list nots.(i)))) rules in
   let stratified = Array.exists (fun (sh : Rules.shape) -> sh.nots <> [||] || sh.agg <> None) shapes in
   let strat = if not stratified then Array.make nr 0 else match Rules.strata v src with Ok a -> a | Error _ -> Array.make nr 0 in
+  (* an Over's parts: by its mark; its rule itself the one of the same name and head marked -1. All at the stratum of
+     the highest (each reads below its own, and the group is computed once, from all of them) *)
+  let orole =
+    Array.map
+      (fun (r : Rules.t) ->
+        match List.find_opt (fun (q : Query.pattern) -> q.p >= 0 && Rules.is_over_mark q.p) r.where with
+        | Some { v = Query.Val (Value.Int k); _ } -> k
+        | _ -> min_int)
+      src
+  in
+  let over = Array.make nr (-1) in
+  Array.iteri
+    (fun m role ->
+      if role = -1 then begin
+        let hp = match src.(m).head with Give h -> Rules.head_prop h.p | Never -> -1 in
+        Array.iteri
+          (fun ri role' ->
+            if role' <> min_int && over.(ri) < 0 && src.(ri).name = src.(m).name
+               && (match src.(ri).head with Give h -> (role' = -2 || Rules.head_prop h.p = hp) | Never -> false)
+            then over.(ri) <- m)
+          orole
+      end)
+    orole;
+  let over_parts = Array.make nr [] in
+  for ri = nr - 1 downto 0 do if over.(ri) >= 0 && ri <> over.(ri) then over_parts.(over.(ri)) <- ri :: over_parts.(over.(ri)) done;
+  Array.iteri (fun m role -> if role = -1 then over_parts.(m) <- m :: over_parts.(m)) orole;
+  Array.iter
+    (fun parts ->
+      if parts <> [] then begin
+        let top = List.fold_left (fun a ri -> max a strat.(ri)) 0 parts in
+        List.iter (fun ri -> strat.(ri) <- top) parts
+      end)
+    over_parts;
+  let elinks =
+    if Array.exists (fun l -> l <> []) over_parts then
+      Rules.error_links
+        (List.filter_map (fun (_, (name, text)) -> match Rules.of_text name text with Ok r -> Some r | Error _ -> None) (Schema.rules v.schema))
+    else fun _ -> []
+  in
   let sty = Array.map (fun (r : Rules.t) -> try Rules.static_types v r with Rules.Bad _ -> Array.make (max 1 r.vars) None) src in
   let never = Array.map (fun (r : Rules.t) -> r.head = Never) rules in
   let nstrata = 1 + Array.fold_left max 0 (Array.mapi (fun i s -> if never.(i) then 0 else s) strat) in
@@ -1692,10 +1736,11 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
       | Give h when h.p < 0 -> anystrat := strat.(i)
       | Give h when h.p < np ->
         pstrat.(h.p) <- ((if aggs.(i) <> None then -1 else Rules.node_word h.v), strat.(i)) :: pstrat.(h.p);
-        if aggs.(i) <> None then agg_rule.(h.p) <- i
+        (* an Over's property: its rule itself's; its Errors: their part's *)
+        if aggs.(i) <> None && (over.(i) < 0 || orole.(i) = -1 || orole.(i) = -2) then agg_rule.(h.p) <- i
       | _ -> ())
     rules;
-  { key; rules; src; natoms; nots; own; aggs; strat; nstrata; stratified; pstrat; anystrat = !anystrat; agg_rule; ix_ins_s;
+  { key; rules; src; natoms; nots; own; aggs; over; over_parts; orole; elinks; strat; nstrata; stratified; pstrat; anystrat = !anystrat; agg_rule; ix_ins_s;
     ids; sty; never; sink; bad_head; atoms = Array.map atoms_of rules; free_free = !free_free; np; reads;
     consts = Array.of_list (List.rev !consts); orders = Hashtbl.create 64; size = S.facts v; modules; in_module;
     ix_ins; ix_lost; ix_lost_walk; ix_pf = ix_lost;
@@ -4104,9 +4149,10 @@ let sum_value a = if a.hi >= -2 && a.hi <= 1 then Some ((a.hi lsl 61) + a.lo) el
 
 let agg_head c ri = match c.prog.rules.(ri).head with Rules.Give h -> h.p | Never -> invalid_arg "Reason.agg_head"
 
-(* the aggregate's fact of group [k] goes, or comes: its consequences as any derived fact's *)
-let[@inline never] agg_delete c ri k w =
-  let ws = c.ws and p = agg_head c ri in
+(* the aggregate's fact of group [k] goes, or comes: its consequences as any derived fact's (property [p]: an Over's
+   Errors are not its head's) *)
+let[@inline never] agg_delete_at c ri p k w =
+  let ws = c.ws in
   let x = intern c k p w in
   check_frozen c p w;
   set_now ws x 2;
@@ -4115,8 +4161,10 @@ let[@inline never] agg_delete c ri k w =
   set_now ws x 0;
   count_derived c ri
 
-let[@inline never] agg_insert c ri k w =
-  let ws = c.ws and p = agg_head c ri in
+let agg_delete c ri k w = agg_delete_at c ri (agg_head c ri) k w
+
+let[@inline never] agg_insert_at c ri p k w =
+  let ws = c.ws in
   if k >= c.v.next_e then refuse "rule %s gives a fact about #%d, which does not exist" (rule_name c ri) k;
   check_frozen c p w;
   let x = intern c k p w in
@@ -4124,6 +4172,8 @@ let[@inline never] agg_insert c ri k w =
   set_rule ws x ri;
   set_round ws x 0;
   count_derived c ri
+
+let agg_insert c ri k w = agg_insert_at c ri (agg_head c ri) k w
 
 (* group [k]'s answers now, each sent to [f] (its value word): the head's thing bound *)
 let group_answers c ri k (f : int -> unit) =
@@ -4144,6 +4194,7 @@ let[@inline never] group_value c ri k =
     let best = ref None in
     group_answers c ri k (fun t -> best := Some (match !best with None -> t | Some b -> if f = `Min then min b t else max b t));
     !best
+  | `Over -> invalid_arg "Reason.group_value: an Over is computed by over_eval"
 
 (* the value of an aggregate's group: [a] the change of its answers, [old] its fact's value before *)
 let[@inline never] new_value c ri k (a : acc) old =
@@ -4161,6 +4212,7 @@ let[@inline never] new_value c ri k (a : acc) old =
   | (`Min | `Max), None when a.cnt + a.minus = 0 -> None
   | `Min, _ -> Some (min (Option.value old ~default:max_int) a.amin)
   | `Max, _ -> Some (max (Option.value old ~default:min_int) a.amax)
+  | `Over, _ -> invalid_arg "Reason.new_value: an Over is computed by over_eval"
 
 (* An aggregate kept up to date by difference (Sum and Count are linear: the change of the sum is the sum of the
    changes, DBSP's rule, Budiu et al. 2023): the answers its body gained and lost, found from the facts the group
@@ -4233,6 +4285,7 @@ let[@inline never] aggregate_all c ri =
     | `Sum -> (match sum_value a with Some x -> x | None -> refuse "rule %s: the sum of #%d is past the largest int" (rule_name c ri) k)
     | `Min -> a.amin
     | `Max -> a.amax
+    | `Over -> invalid_arg "Reason.aggregate_all: an Over is computed by over_all"
   in
   let have = ref [] in
   iter_all c p (fun k w -> have := (k, w) :: !have);
@@ -4246,6 +4299,193 @@ let[@inline never] aggregate_all c ri =
   Hashtbl.fold (fun k a l -> (k, a) :: l) groups []
   |> List.sort (fun (a, _) (b, _) -> compare (a : int) b)
   |> List.iter (fun (k, a) -> if not (Hashtbl.mem kept k) then agg_insert c ri k (value k a))
+
+(* ---- Over: a function of a group's values ----
+   An Over rule's group (its head thing k) is computed whole, from its rule itself (Rules.over_variants): each answer
+   of its patterns and Nots with k bound, then its Optionals in order (each value of its thing, or Blank where it has
+   none: an Optional of a Blank thing is Blank), its Binds (an array: each element) and Tests, the row's value of its
+   variable one cell; a row whose computation fails, an Optional whose property's error link holds a code for its
+   thing, and an answer of a part that reads a pattern on its error link, are errors. The cells sorted (ascending,
+   Blanks last) are the function's column (Formula_hook.eval_over); its value converted to the head's type is the
+   fact, as an aggregate's; with errors, no fact, and each code goes to the rule's Errors. A group without answers
+   has no fact. Its parts that watch an Optional or an error link only tell which groups changed. *)
+
+(* group [k]'s answers by rule [ri] now, each plan sent to [f] *)
+let group_plans c ri k (f : plan -> unit) =
+  c.xk <- f;
+  c.round <- max_int;
+  (xplan c ri (-3) State State Now).run k (agg_head c ri) 0
+
+let[@inline never] over_eval c m k =
+  let prog = c.prog in
+  let r = prog.src.(m) in
+  let h = match r.head with Give h -> h | Never -> invalid_arg "Reason.over_eval" in
+  let x, hp = Rules.over_of h.p in
+  let f = Rules.over_fn h in
+  let sty = prog.sty.(m) and nv = max 1 r.vars in
+  let atoms = prog.natoms.(m) and nb = List.length prog.rules.(m).where in
+  let opts =
+    Array.of_list
+      (List.filter_map
+         (fun (q : Query.pattern) ->
+           if q.p >= 0 && Rules.is_optional q.p then begin
+             let p = Rules.optional_of q.p in
+             let ty = match Schema.find c.v.schema p with Some d -> d.typ | None -> Value.Tint in
+             Some (q.e, p, (match q.v with Query.Var y -> y | _ -> -1), ty, prog.elinks p)
+           end
+           else None)
+         r.where)
+  in
+  let steps = Array.of_list (Rules.steps r) in
+  let env : (Value.t * Value.typ) option array = Array.make nv None in
+  let fenv = { Formula_hook.var = (fun i -> if i < 0 || i >= nv then None else env.(i)); today = None; zone = Zone.utc; language = "en" } in
+  let name = rule_name c m in
+  let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused msg -> refuse "rule %s: %s" name msg in
+  let cells = ref [] and codes = ref [] and n = ref 0 in
+  let cell v =
+    incr n;
+    if !n > c.limit then refuse "rule %s: more than %d values in the group of #%d" name c.limit k;
+    cells := v :: !cells
+  in
+  let truth (v : Value.t) = match v with Bool b -> Some b | Int n | Money n | Date n -> Some (n <> 0) | Float f -> Some (f <> 0.) | Text _ | Link _ -> None in
+  let rec go i =
+    if i = Array.length steps then cell env.(x)
+    else
+      match steps.(i) with
+      | Rules.Test e -> (
+        match eval e with
+        | Value (v, _) | Values [ (v, _) ] -> (match truth v with Some true -> go (i + 1) | Some false -> () | None -> codes := "#VALUE!" :: !codes)
+        | Blank | Values [] -> ()
+        | Values _ -> codes := "#VALUE!" :: !codes
+        | Error code -> codes := code :: !codes)
+      | Bind (y, ke, e) -> (
+        let set vt = env.(y) <- vt; if ke >= 0 then env.(ke) <- None in
+        match eval e with
+        | Value (v, t) -> set (Some (v, t)); go (i + 1)
+        | Blank | Values [] -> set None; go (i + 1)
+        | Values vs -> List.iter (fun vt -> set (Some vt); go (i + 1)) vs
+        | Error code -> if ke >= 0 then (env.(y) <- None; env.(ke) <- Some (Value.Text code, Value.Ttext); go (i + 1)) else codes := code :: !codes)
+  in
+  let rec opt i =
+    if i = Array.length opts then go 0
+    else begin
+      let te, p, y, ty, links = opts.(i) in
+      let thing = match te with Query.Var z -> (match env.(z) with Some (Value.Link t, _) -> Some t | _ -> None) | Thing t -> Some t | Val _ -> None in
+      match thing with
+      | None -> if y >= 0 then env.(y) <- None; opt (i + 1)
+      | Some t ->
+        let errs = ref [] in
+        List.iter (fun le -> iter_out c t le (fun w -> match S.value c.v Value.Ttext w with Value.Text code -> errs := code :: !errs | _ -> ())) links;
+        if !errs <> [] then codes := !errs @ !codes
+        else begin
+          let vs = ref [] in
+          iter_out c t p (fun w -> vs := w :: !vs);
+          match !vs with
+          | [] -> if y >= 0 then env.(y) <- None; opt (i + 1)
+          | ws -> List.iter (fun w -> if y >= 0 then env.(y) <- Some (S.value c.v ty w, ty); opt (i + 1)) (List.sort compare ws)
+        end
+    end
+  in
+  group_plans c m k (fun pl ->
+      Array.fill env 0 nv None;
+      for j = 0 to nb - 1 do
+        let a = atoms.(j) in
+        let set t w = match t with Query.Var y when y >= 0 && y < nv -> (match sty.(y) with Some ty -> env.(y) <- Some (S.value c.v ty w, ty) | None -> ()) | _ -> () in
+        set a.e pl.be.(j);
+        set a.v pl.bw.(j)
+      done;
+      opt 0);
+  (* the rows of an error read through a pattern's error link: the code in the part's variable *)
+  List.iter
+    (fun ri ->
+      let cv = prog.orole.(ri) in
+      if cv >= 0 then begin
+        let atoms = prog.natoms.(ri) and nb = List.length prog.rules.(ri).where in
+        match List.find_opt (fun j -> atoms.(j).v = Query.Var cv) (List.init nb Fun.id) with
+        | Some j -> group_plans c ri k (fun pl -> match S.value c.v Value.Ttext pl.bw.(j) with Value.Text code -> codes := code :: !codes | _ -> ())
+        | None -> ()
+      end)
+    prog.over_parts.(m);
+  let fail code = None, List.sort_uniq compare (code :: !codes) in
+  if !codes <> [] then None, List.sort_uniq compare !codes
+  else if !cells = [] then None, []
+  else begin
+    (* ascending, Blanks last *)
+    let column = Array.of_list (List.sort (fun a b -> match a, b with None, None -> 0 | None, _ -> 1 | _, None -> -1 | Some (u, _), Some (v, _) -> compare u v) !cells) in
+    let hty = match Schema.find c.v.schema hp with Some d -> d.typ | None -> Value.Tint in
+    let text v t = eval (Expr.Call ("TEXT", [ Expr.Lit (v, t); Expr.Lit (Value.Text "General", Value.Ttext) ])) in
+    let one vt = match convert_value text hty vt with Some v -> Some v, [] | None -> fail "#VALUE!" in
+    match Formula_hook.eval_over fenv column f with
+    | Value (v, t) | Values [ (v, t) ] -> one (v, t)
+    | Blank | Values [] -> None, []
+    | Values _ -> fail "#VALUE!"
+    | Error code -> fail code
+    | exception Formula_hook.Refused msg -> refuse "rule %s: %s" name msg
+  end
+
+(* group [k] of the Over [m] computed again, its fact and its Errors' set to what it gives *)
+let[@inline never] over_update c m k =
+  let prog = c.prog in
+  let value, codes = over_eval c m k in
+  let word (x : Value.t) = if is_text_const x then (let v, w = S.word_intern c.v x in c.v <- v; w) else inline_word x in
+  let hp = agg_head c m in
+  let old = ref None in
+  iter_out c k hp (fun w -> old := Some w);
+  let nw = Option.map word value in
+  if nw <> !old then begin
+    (match !old with Some w -> agg_delete_at c m hp k w | None -> ());
+    match nw with Some w -> agg_insert_at c m hp k w | None -> ()
+  end;
+  match List.find_opt (fun ri -> prog.orole.(ri) = -2) prog.over_parts.(m) with
+  | None -> ()
+  | Some er ->
+    let ep = agg_head c er in
+    let olds = ref [] in
+    iter_out c k ep (fun w -> olds := w :: !olds);
+    let news = List.sort_uniq compare (List.map (fun code -> word (Value.Text code)) codes) in
+    List.iter (fun w -> if not (List.mem w news) then agg_delete_at c er ep k w) (List.sort compare !olds);
+    List.iter (fun w -> if not (List.mem w !olds) then agg_insert_at c er ep k w) news
+
+(* the groups of an Over whose answers the group's changes touch (through any of its parts, as an aggregate's), each
+   computed again *)
+let[@inline never] over_rule c m (ins : int list) (del : int list) =
+  let prog = c.prog and ws = c.ws in
+  let keys = Hashtbl.create 8 in
+  List.iter
+    (fun ri ->
+      if prog.orole.(ri) <> -2 then begin
+        let nb = List.length prog.rules.(ri).where and na = Array.length prog.natoms.(ri) in
+        let reads x = let q = fp ws x in Array.exists (fun (a : Query.pattern) -> a.p = q || a.p < 0) prog.natoms.(ri) in
+        let ins = List.filter reads ins and del = List.filter reads del in
+        if ins <> [] || del <> [] then begin
+          c.round <- max_int;
+          c.xk <- (fun pl -> if not (Hashtbl.mem keys pl.he) then begin
+                       if Hashtbl.length keys >= c.limit then refuse "rule %s: more than %d groups of its Over changed in one group" (rule_name c m) c.limit;
+                       Hashtbl.replace keys pl.he () end);
+          List.iter (fun x -> run_matched c ri x ~first:0 ~upto:nb State State Now) ins;
+          List.iter (fun x -> run_matched c ri x ~first:nb ~upto:na State Old Now) del;
+          List.iter (fun x -> run_matched c ri x ~first:0 ~upto:nb Old Old Before) del;
+          List.iter (fun x -> run_matched c ri x ~first:nb ~upto:na Old State Before) ins
+        end
+      end)
+    prog.over_parts.(m);
+  Hashtbl.fold (fun k () l -> k :: l) keys [] |> List.sort compare |> List.iter (over_update c m)
+
+(* an Over defined (or one of its parts new) in the group: every group of it over the state, and the facts it held *)
+let[@inline never] over_all c m =
+  let prog = c.prog in
+  let keys = Hashtbl.create 64 in
+  let add k = if not (Hashtbl.mem keys k) then begin
+      if Hashtbl.length keys >= c.limit then refuse "rule %s derived more than %d facts" (rule_name c m) c.limit;
+      Hashtbl.replace keys k () end in
+  c.round <- max_int;
+  List.iter
+    (fun ri ->
+      if prog.orole.(ri) = -1 || prog.orole.(ri) >= 0 then (compile c ri (-2) State (fun pl -> add pl.he)).run 0 0 0
+      else if prog.orole.(ri) = -2 then iter_all c (agg_head c ri) (fun k _ -> add k))
+    prog.over_parts.(m);
+  iter_all c (agg_head c m) (fun k _ -> add k);
+  Hashtbl.fold (fun k () l -> k :: l) keys [] |> List.sort compare |> List.iter (over_update c m)
 
 let[@inline never] value_of (v : Store.view) p w =
   match Schema.find v.schema p with Some d -> S.value v d.typ w | None -> Value.Int w
@@ -4563,8 +4803,21 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
           if prog.stratified then begin
             let ins, del = changed c in
             Array.iteri
-              (fun ri a -> if a <> None && prog.strat.(ri) = s then if List.mem ri added_idx then aggregate_all c ri else aggregate_rule c ri ins del)
+              (fun ri a ->
+                match a with
+                | Some (#Rules.agg) when prog.strat.(ri) = s -> if List.mem ri added_idx then aggregate_all c ri else aggregate_rule c ri ins del
+                | _ -> ())
               prog.aggs;
+            (* each Over once, whole when one of its parts is new or gone (its rule unchanged, the error links it
+               reads may change) *)
+            Array.iteri
+              (fun m parts ->
+                if parts <> [] && prog.strat.(m) = s then
+                  if List.exists (fun ri -> List.mem ri added_idx) parts
+                     || List.exists (fun (r : Rules.t) -> r.name = prog.src.(m).name && Rules.is_over_rule r) removed
+                  then over_all c m
+                  else over_rule c m ins del)
+              prog.over_parts;
             flips c s ins ~present:true (on_lost c);
           end;
           if cands_s <> [] || (not (Queue.is_empty c.bfqs.(s))) || c.boom <> [] then backward_forward c s cands_s;
@@ -5138,16 +5391,21 @@ let [@inline never] rec why (v : Store.view) e p w =
           else
             match rule ws x, by ws x with
             | ri, _ when ri >= 0 && c.prog.aggs.(ri) <> None ->
-              (* an aggregate's fact: the facts of every answer of its group, each proved *)
-              let nb = List.length c.prog.rules.(ri).where in
+              (* an aggregate's fact: the facts of every answer of its group, each proved; an Over's (or its Errors'),
+                 those of all its parts (its Optionals' values and the error codes it read too) *)
               let facts = ref [] and seen = Hashtbl.create 16 in
-              c.xk <- (fun pl ->
-                  for j = 0 to nb - 1 do
-                    let y = intern c pl.be.(j) pl.bp.(j) pl.bw.(j) in
-                    if not (Hashtbl.mem seen y) then (Hashtbl.replace seen y (); facts := y :: !facts)
-                  done);
-              c.round <- max_int;
-              (xplan c ri (-3) State State Now).run e p 0;
+              let parts = if c.prog.over.(ri) >= 0 then List.filter (fun r -> c.prog.orole.(r) <> -2) c.prog.over_parts.(c.prog.over.(ri)) else [ ri ] in
+              List.iter
+                (fun ri ->
+                  let nb = List.length c.prog.rules.(ri).where in
+                  c.xk <- (fun pl ->
+                      for j = 0 to nb - 1 do
+                        let y = intern c pl.be.(j) pl.bp.(j) pl.bw.(j) in
+                        if not (Hashtbl.mem seen y) then (Hashtbl.replace seen y (); facts := y :: !facts)
+                      done);
+                  c.round <- max_int;
+                  (xplan c ri (-3) State State Now).run e (agg_head c ri) 0)
+                parts;
               let ys = List.rev !facts in
               List.iter (fun y -> check c 0 y) ys;
               By { rule = rule_name c ri; e; p; v = value_of v p w; from = List.map tree ys }
@@ -5194,5 +5452,5 @@ let [@inline never] constants (v : Store.view) =
         let pat (a : Query.pattern) = term a.e @ term a.v in
         (* an expression's text is no value of a fact *)
         List.concat_map (fun (a : Query.pattern) -> if a.p >= 0 && Rules.is_expr a.p && not (Rules.is_optional a.p) then [] else pat a) r.where
-        @ match r.head with Give h -> pat h | Never -> [])
+        @ match r.head with Give h when Rules.is_over h.p -> term h.e | Give h -> pat h | Never -> [])
     (Schema.rules v.schema)

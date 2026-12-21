@@ -210,6 +210,7 @@ let bind = Rules.bind
 let test = Rules.test
 let optional = Rules.optional
 let errors_into = Rules.errors_into
+let over_head = Rules.over_head
 type rule = Rules.t = { name : string; vars : int; where : pattern list; ranges : (int * value * value) list; head : head }
 
 let rec define db (rules : rule list) =

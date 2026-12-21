@@ -90,7 +90,7 @@ let rules_naming (v : Store.view) p =
       match Rules.of_text name text with
       | Error _ -> None
       | Ok r ->
-        let head = match r.head with Rules.Give h when h.p >= 0 -> [ (if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p) ] | _ -> [] in
+        let head = match r.head with Rules.Give h when h.p >= 0 -> [ Rules.head_prop h.p ] | _ -> [] in
         if List.mem p (head @ List.map (fun (q : Query.pattern) -> if q.p < 0 then -1 else Rules.base_prop q.p) r.where) then Some name else None)
     (Schema.rules v.schema)
 

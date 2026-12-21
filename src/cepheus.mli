@@ -349,6 +349,18 @@ val errors_into : int -> pattern
     whose Errors hold a code, reads that error and gives it to its own Errors. Each rule has its own Errors property,
     which no head gives. *)
 
+val over_head : term -> int -> var:int -> Expr.t -> pattern
+(** [over_head e p ~var f]: a head, [Give (over_head (Var 0) total ~var:2 f)], that gives [e] one fact of [p]: the
+    function [f], a LAMBDA of one parameter, applied to the values of [?var] over the answers of the body whose head
+    thing is [e] (its group), one value an answer, in ascending order, Blanks last (an absent {!optional}'s, kept):
+    [(LAMBDA (xs) (MEDIAN xs))], [(LAMBDA (xs) (SUM xs))]. [?var] is a variable of the body: a pattern's, an
+    Optional's or a {!bind}'s. The value is converted to [p]'s type as a Bind's head's is. [p] takes one value and
+    is this rule's alone, as an {!aggregate}'s. A group without answers has no fact: with an Optional, a thing
+    without its values has one answer, its value Blank ([[o, type, order]; optional [o, lines, l]; optional [l,
+    amount, a]]: an order without lines sums to 0). An error in a row (a Bind's, a Test's, an error read) or in the
+    function's value gives no fact, and its codes go to the rule's {!errors_into}. A group whose answers change is
+    computed again whole. *)
+
 type rule = Rules.t = {
   name : string;  (** unique among the schema's names, properties' included *)
   vars : int;

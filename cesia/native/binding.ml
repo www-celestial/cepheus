@@ -1984,6 +1984,7 @@ let test_keys = C.keys [| "Test" |]
 let call_keys = C.keys [| "Call"; "Args" |]
 let name_keys = C.keys [| "Name" |]
 let lambda_keys = C.keys [| "Lambda"; "Body" |]
+let over_keys = C.keys [| "Over"; "Fn" |]
 
 (* the expression of a formula, its variables numbered by [var] *)
 let rec expr_of ctx name (var : C.value -> int option) v : Expr.t =
@@ -2092,8 +2093,15 @@ let rule_of ctx name d v =
           let f = k.fields.(i) in
           let e = match var e, e with Some j, _ -> Query.Var j | None, C.Int t -> Query.Thing t | _ -> C.need ctx name "a variable or a thing's id first in Then" e in
           let pid = (resolve_kind d k).ids.(i) in
-          (* Sum, Min, Max of a variable, or Count: the head gives the property that aggregate of its answers *)
+          (* Sum, Min, Max of a variable, or Count: the head gives the property that aggregate of its answers; Over
+             of a variable and a function: the function of their values *)
           let agg f = Some f in
+          match x with
+          | (C.Map m | C.Struct m) when (match C.fields over_keys m with [| C.Missing; _ |] -> false | _ -> true) -> (
+            match C.fields over_keys m with
+            | [| s; fn |] when var s <> None -> Rules.Give (Rules.over_head e pid ~var:(Option.get (var s)) (expr_of ctx name (fun _ -> None) fn))
+            | _ -> C.need ctx name "Over: a variable of the rule and a formula.Lambda of one parameter" x)
+          | _ ->
           let a, v =
             match x with
             | C.Map m | C.Struct m -> (

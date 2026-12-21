@@ -189,6 +189,148 @@ let () =
    | _ -> C.fail "Why the error: the rule and the facts it read");
   C.check (why (view db) x q (Float 0.5) = None) "Why a value the rule does not give: no proof"
 
+let () =
+  section "exprules: over: MEDIAN of the lines' amounts";
+  let db = fork empty in
+  let ps = declare_all db [ prop ~many:true "lines" Tlink; prop "amount" (Tmoney 2); prop "median" (Tmoney 2) ] in
+  let lines = ps.(0) and amount = ps.(1) and median = ps.(2) in
+  let f = parse "(LAMBDA (xs) (MEDIAN xs))" in
+  ignore (ok (define db [ rule "median of lines" 3 [ pat (Var 0) lines (Var 1); pat (Var 1) amount (Var 2) ] (Give (over_head (Var 0) median ~var:2 f)) ]));
+  let r =
+    ok
+      (write db
+         [ Add (-2, amount, Money 1000); Add (-3, amount, Money 4000); Add (-4, amount, Money 2000);
+           Add (-1, lines, Link (-2)); Add (-1, lines, Link (-3)); Add (-1, lines, Link (-4)) ])
+  in
+  let o = thing r (-1) and l3 = thing r (-4) and l1 = thing r (-2) in
+  C.check (values (view db) o median = [ Money 2000 ]) "10.00, 40.00, 20.00: the median is 20.00";
+  C.check (why (view db) o median (Money 2000) <> None) "and Why proves it";
+  ignore (ok (write db [ Retract (o, lines, Link l3) ]));
+  C.check (values (view db) o median = [ Money 2500 ]) "a line retracted: the median of 10.00 and 40.00 is 25.00";
+  ignore (ok (write db [ Add (l1, amount, Money 5000) ]));
+  C.check (values (view db) o median = [ Money 4500 ]) "a line's amount 50.00: the median moves to 45.00";
+  (* the rule reads back from its text as it was written *)
+  let rl = rule "m" 3 [ pat (Var 0) lines (Var 1); pat (Var 1) amount (Var 2) ] (Give (over_head (Var 0) median ~var:2 f)) in
+  C.check (Rules.of_text "m" (Rules.to_text rl) = Ok rl) "Over: read back as written (%s)" (Rules.to_text rl);
+  ignore (ok (write db [ Retract (o, lines, Link l1); Retract (o, lines, Link (thing r (-3))) ]));
+  C.check (values (view db) o median = []) "no line: no median";
+  refused_with "LAMBDA"
+    (define db [ rule "not a lambda" 3 [ pat (Var 0) lines (Var 1); pat (Var 1) amount (Var 2) ] (Give (over_head (Var 0) median ~var:2 (parse "(SUM ?2)"))) ])
+
+let () =
+  section "exprules: over: a thing with no linked rows sums to 0";
+  let db = fork empty in
+  let ps = declare_all db [ prop "type" Ttext; prop ~many:true "lines" Tlink; prop "amount" (Tmoney 2); prop "total" (Tmoney 2) ] in
+  let typ = ps.(0) and lines = ps.(1) and amount = ps.(2) and total = ps.(3) in
+  ignore
+    (ok
+       (define db
+          [ rule "total of" 3
+              [ pat (Var 0) typ (Val (Text "order")); optional (pat (Var 0) lines (Var 1)); optional (pat (Var 1) amount (Var 2)) ]
+              (Give (over_head (Var 0) total ~var:2 (parse "(LAMBDA (xs) (SUM xs))"))) ]));
+  let o = thing (ok (write db [ Add (-1, typ, Text "order") ])) (-1) in
+  C.check (values (view db) o total = [ Money 0 ]) "an order without lines: total 0.00";
+  let l1 = thing (ok (write db [ Add (-1, amount, Money 1250); Add (o, lines, Link (-1)) ])) (-1) in
+  C.check (values (view db) o total = [ Money 1250 ]) "a line of 12.50: total 12.50";
+  let l2 = thing (ok (write db [ Add (o, lines, Link (-1)); Add (-1, typ, Text "line") ])) (-1) in
+  C.check (values (view db) o total = [ Money 1250 ]) "a line without an amount counts as Blank: 12.50";
+  ignore (ok (write db [ Add (l2, amount, Money 300) ]));
+  C.check (values (view db) o total = [ Money 1550 ]) "its amount 3.00: 15.50";
+  ignore (ok (write db [ Retract (o, lines, Link l1); Retract (o, lines, Link l2) ]));
+  C.check (values (view db) o total = [ Money 0 ]) "both lines retracted: 0.00";
+  ignore (ok (write db [ Retract (o, typ, Text "order") ]));
+  C.check (values (view db) o total = []) "no longer an order: no total";
+  (* the same chain in a rule without Over: a row each, Blank where a link or its amount is missing *)
+  let seen = (declare_all db [ prop ~many:true "seen" (Tmoney 2) ]).(0) in
+  ignore
+    (ok
+       (define db
+          [ rule "seen of" 4
+              [ pat (Var 0) typ (Val (Text "order")); optional (pat (Var 0) lines (Var 1)); optional (pat (Var 1) amount (Var 2)); bind 3 (parse "(+ ?2 i0)") ]
+              (Give (pat (Var 0) seen (Var 3))) ]));
+  ignore (ok (write db [ Add (o, typ, Text "order") ]));
+  C.check (values (view db) o seen = [ Money 0 ]) "an order without lines: one row, Blank + 0";
+  ignore (ok (write db [ Add (o, lines, Link l1); Add (o, lines, Link l2); Retract (l2, amount, Money 300) ]));
+  C.check (values (view db) o seen = [ Money 0; Money 1250 ]) "a line of 12.50 and one without an amount: 12.50 and 0.00"
+
+let () =
+  section "exprules: over: an error inside goes to Errors";
+  let db = fork empty in
+  let ps =
+    declare_all db
+      [ prop ~many:true "lines" Tlink; prop "qty" Tint; prop "price" (Tmoney 2); prop "mean" (Tmoney 2); prop ~many:true "errs" Ttext;
+        prop "unit" (Tmoney 2); prop ~many:true "unit errs" Ttext; prop "avg unit" (Tmoney 2); prop ~many:true "avg errs" Ttext ]
+  in
+  let lines = ps.(0) and qty = ps.(1) and price = ps.(2) and mean = ps.(3) and errs = ps.(4) in
+  let unit = ps.(5) and unit_errs = ps.(6) and avg_unit = ps.(7) and avg_errs = ps.(8) in
+  (* a Bind in an Over's row: price / qty, then their mean *)
+  ignore
+    (ok
+       (define db
+          [ rule "mean unit" 5 [ pat (Var 0) lines (Var 1); pat (Var 1) qty (Var 2); pat (Var 1) price (Var 3); bind 4 (parse "(/ ?3 ?2)"); errors_into errs ]
+              (Give (over_head (Var 0) mean ~var:4 (parse "(LAMBDA (xs) (AVERAGE xs))"))) ]));
+  let r = ok (write db [ Add (-2, qty, Int 2); Add (-2, price, Money 1000); Add (-3, qty, Int 4); Add (-3, price, Money 2000); Add (-1, lines, Link (-2)); Add (-1, lines, Link (-3)) ]) in
+  let o = thing r (-1) and l2 = thing r (-3) in
+  C.check (values (view db) o mean = [ Money 500 ]) "5.00 and 5.00: the mean is 5.00";
+  ignore (ok (write db [ Add (l2, qty, Int 0) ]));
+  C.check (values (view db) o mean = [] && values (view db) o errs = [ Text "#DIV/0!" ]) "a qty of 0: no mean, #DIV/0! in Errors";
+  ignore (ok (write db [ Add (l2, qty, Int 1) ]));
+  C.check (values (view db) o mean = [ Money 1250 ] && values (view db) o errs = []) "qty 1: the mean of 5.00 and 20.00 is 12.50, no error";
+  (* an error read: a line's unit computed by a rule with Errors, the Over over it *)
+  ignore
+    (ok
+       (define db
+          [ rule "unit of" 4 [ pat (Var 0) qty (Var 1); pat (Var 0) price (Var 2); bind 3 (parse "(/ ?2 ?1)"); errors_into unit_errs ] (Give (pat (Var 0) unit (Var 3)));
+            rule "avg unit of" 3 [ pat (Var 0) lines (Var 1); pat (Var 1) unit (Var 2); errors_into avg_errs ]
+              (Give (over_head (Var 0) avg_unit ~var:2 (parse "(LAMBDA (xs) (AVERAGE xs))"))) ]));
+  C.check (values (view db) o avg_unit = [ Money 1250 ]) "the units 5.00 and 20.00: 12.50";
+  ignore (ok (write db [ Add (l2, qty, Int 0) ]));
+  C.check (values (view db) o avg_unit = [] && values (view db) o avg_errs = [ Text "#DIV/0!" ]) "a line's unit an error: the Over has none, its Errors #DIV/0!";
+  ignore (ok (write db [ Add (l2, qty, Int 4) ]));
+  C.check (values (view db) o avg_unit = [ Money 500 ] && values (view db) o avg_errs = []) "the error gone: 5.00";
+  (* an error of the function itself *)
+  let ps2 = declare_all db [ prop "ratio" Tfloat; prop ~many:true "ratio errs" Ttext ] in
+  ignore
+    (ok
+       (define db
+          [ rule "ratio of" 3 [ pat (Var 0) lines (Var 1); pat (Var 1) qty (Var 2); errors_into ps2.(1) ]
+              (Give (over_head (Var 0) ps2.(0) ~var:2 (parse "(LAMBDA (xs) (/ (SUM xs) (- (MAX xs) (MIN xs))))"))) ]));
+  ignore (ok (write db [ Add (l2, qty, Int 2) ]));
+  C.check (values (view db) o ps2.(0) = [] && values (view db) o ps2.(1) = [ Text "#DIV/0!" ]) "the function's own error goes to Errors";
+  ignore (ok (write db [ Add (l2, qty, Int 6) ]));
+  C.check (values (view db) o ps2.(0) = [ Float 2. ] && values (view db) o ps2.(1) = []) "(2 + 6) / (6 - 2) = 2"
+
+let () =
+  section "exprules: over: a rule reads an Over's Errors, its Optional's property high in the strata";
+  let db = fork empty in
+  let ps =
+    declare_all db
+      [ prop "flag" Ttext; prop "go" Ttext; prop "stop" Ttext; prop "qty" Tint; prop "price" (Tmoney 2); prop "unit" (Tmoney 2);
+        prop ~many:true "unit errs" Ttext; prop ~many:true "lines" Tlink; prop "avg unit" (Tmoney 2); prop ~many:true "avg errs" Ttext;
+        prop "alarm" Ttext ]
+  in
+  let flag = ps.(0) and go = ps.(1) and stop = ps.(2) and qty = ps.(3) and price = ps.(4) and unit = ps.(5) in
+  let unit_errs = ps.(6) and lines = ps.(7) and avg_unit = ps.(8) and avg_errs = ps.(9) and alarm = ps.(10) in
+  let y = Val (Text "y") in
+  (* unit two Nots up: go (0), stop (1), unit (2); the Over's watcher of unit at 3; alarm reads the Over's Errors *)
+  ignore
+    (ok
+       (define db
+          [ rule "go of" 2 [ pat (Var 0) flag (Var 1) ] (Give (pat (Var 0) go y));
+            rule "stop of" 3 [ pat (Var 0) qty (Var 1); pat (Var 0) (absent 0 go) (Var 2) ] (Give (pat (Var 0) stop y));
+            rule "unit of" 5 [ pat (Var 0) qty (Var 1); pat (Var 0) price (Var 2); pat (Var 0) (absent 0 stop) (Var 4); bind 3 (parse "(/ ?2 ?1)"); errors_into unit_errs ]
+              (Give (pat (Var 0) unit (Var 3)));
+            rule "avg unit of" 3 [ pat (Var 0) lines (Var 1); optional (pat (Var 1) unit (Var 2)); errors_into avg_errs ]
+              (Give (over_head (Var 0) avg_unit ~var:2 (parse "(LAMBDA (xs) (AVERAGE xs))")));
+            rule "alarm of" 2 [ pat (Var 0) avg_errs (Var 1) ] (Give (pat (Var 0) alarm y)) ]));
+  let r = ok (write db [ Add (-2, flag, Text "f"); Add (-2, qty, Int 2); Add (-2, price, Money 1000); Add (-1, lines, Link (-2)) ]) in
+  let o = thing r (-1) and l = thing r (-2) in
+  C.check (values (view db) o avg_unit = [ Money 500 ] && values (view db) o alarm = []) "a unit of 5.00: its average 5.00, no alarm";
+  ignore (ok (write db [ Add (l, qty, Int 0) ]));
+  C.check (values (view db) o avg_errs = [ Text "#DIV/0!" ] && values (view db) o alarm = [ Text "y" ]) "a qty of 0: #DIV/0! read by the Over, the alarm on";
+  ignore (ok (write db [ Add (l, qty, Int 4) ]));
+  C.check (values (view db) o avg_unit = [ Money 250 ] && values (view db) o alarm = []) "qty 4: 2.50, the alarm off"
+
 (* ---- G17 with binds ---- *)
 
 (* the properties of a seed: inputs (asserted), outputs by level (a rule of level L reads the inputs and the outputs
@@ -197,6 +339,8 @@ type schema = {
   a : int; b : int; m : int; t : int; tags : int;
   outs : (int * int * Value.typ * bool) array;  (* property, level, type, many *)
   errs : int array;
+  lines : int;  (* links between things, read by the Over rules *)
+  overs : (int * Value.typ) array;  (* the Over rules' properties, one-valued, each one rule's at most *)
 }
 
 let max_rules = 8
@@ -207,13 +351,16 @@ let g17_schema db =
       ([ prop "a" Tint; prop "b" Tint; prop "m" (Tmoney 2); prop "t" Ttext; prop ~many:true "tags" Ttext;
          prop ~many:true "di1" Tint; prop ~many:true "dm1" (Tmoney 2); prop ~many:true "dt1" Ttext; prop ~many:true "df1" Tfloat; prop "one" Tint;
          prop ~many:true "di2" Tint; prop ~many:true "dm2" (Tmoney 2); prop ~many:true "dt2" Ttext ]
-       @ List.init max_rules (fun i -> prop ~many:true (Printf.sprintf "e%d" i) Ttext))
+       @ List.init max_rules (fun i -> prop ~many:true (Printf.sprintf "e%d" i) Ttext)
+       @ [ prop ~many:true "lines" Tlink; prop "ovi" Tint; prop "ovm" (Tmoney 2); prop "ovf" Tfloat; prop "ovt" Ttext ])
   in
+  let o = 13 + max_rules in
   let outs =
     [| ps.(5), 0, Value.Tint, true; ps.(6), 0, Tmoney 2, true; ps.(7), 0, Ttext, true; ps.(8), 0, Tfloat, true; ps.(9), 0, Tint, false;
        ps.(10), 1, Tint, true; ps.(11), 1, Tmoney 2, true; ps.(12), 1, Ttext, true |]
   in
-  { a = ps.(0); b = ps.(1); m = ps.(2); t = ps.(3); tags = ps.(4); outs; errs = Array.sub ps 13 max_rules }
+  { a = ps.(0); b = ps.(1); m = ps.(2); t = ps.(3); tags = ps.(4); outs; errs = Array.sub ps 13 max_rules; lines = ps.(o);
+    overs = [| ps.(o + 1), Tint; ps.(o + 2), Tmoney 2; ps.(o + 3), Tfloat; ps.(o + 4), Ttext |] }
 
 (* expressions over a variable of a type: (template, its type); %s is the variable *)
 let int_exprs =
@@ -280,6 +427,40 @@ let random_rule rng (s : schema) idx name =
   if Rng.int rng 2 = 0 then where := !where @ [ errors_into s.errs.(idx) ];
   rule name !vars !where (Give (pat (Var 0) hp (Var !last)))
 
+(* An Over rule giving [hp]: a thing's lines (a pattern, or an Optional after a pattern of ?0), a value of each line
+   (an input or an output of level 0; an Optional, chained when the lines are), maybe a Bind of it and a Test, a
+   function of the values, maybe Errors *)
+let over_fns =
+  [| "(LAMBDA (xs) (SUM xs))"; "(LAMBDA (xs) (MEDIAN xs))"; "(LAMBDA (xs) (MAX xs))"; "(LAMBDA (xs) (COUNT xs))"; "(LAMBDA (xs) (AVERAGE xs))";
+     "(LAMBDA (xs) (COUNTA xs))"; "(LAMBDA (xs) (ROWS xs))"; "(LAMBDA (xs) (TEXTJOIN \",\" TRUE xs))"; "(LAMBDA (xs) (/ (SUM xs) (COUNT xs)))" |]
+
+let random_over rng (s : schema) idx name hp =
+  let pick a = a.(Rng.int rng (Array.length a)) in
+  let where = ref [] and vars = ref 3 in
+  let opt_lines = Rng.int rng 2 = 0 in
+  if opt_lines then where := [ pat (Var 0) s.a (Var 3); optional (pat (Var 0) s.lines (Var 1)) ] else where := [ pat (Var 0) s.lines (Var 1) ];
+  if opt_lines then vars := 4;
+  let level0 = List.filter_map (fun (p, l, ty, _) -> if l = 0 then Some (p, ty) else None) (Array.to_list s.outs) in
+  let kind_of = function Value.Tint -> `I | Tmoney _ -> `M | Ttext -> `T | _ -> `F in
+  let vp, k =
+    if Rng.int rng 3 = 0 then (let p, ty = List.nth level0 (Rng.int rng (List.length level0)) in p, kind_of ty)
+    else pick [| s.a, `I; s.b, `I; s.m, `M; s.t, `T |]
+  in
+  let q = pat (Var 1) vp (Var 2) in
+  where := !where @ [ (if opt_lines || Rng.int rng 3 = 0 then optional q else q) ];
+  let last = ref 2 in
+  if Rng.int rng 2 = 0 then begin
+    let pool = match k with `I | `F -> int_exprs | `M -> money_exprs | `T -> text_exprs in
+    let tpl, _ = pick pool in
+    let y = !vars in
+    incr vars;
+    where := !where @ [ bind y (parse (fill tpl "?2")) ];
+    last := y
+  end;
+  if Rng.int rng 4 = 0 then where := !where @ [ test (parse (fill (fst (pick tests)) "?2")) ];
+  if Rng.int rng 2 = 0 then where := !where @ [ errors_into s.errs.(idx) ];
+  rule name !vars !where (Give (over_head (Var 0) hp ~var:!last (parse (pick over_fns))))
+
 let random_value rng (s : schema) p : Value.t =
   if p = s.a || p = s.b then Int (Rng.int rng 5 - 1)
   else if p = s.m then Money ((Rng.int rng 7 - 2) * 75)
@@ -287,7 +468,7 @@ let random_value rng (s : schema) p : Value.t =
 
 let debug = match Sys.getenv_opt "EXPR_SEED" with Some s -> int_of_string s | None -> 0
 
-let g17 ~seeds ~groups =
+let g17 ?(over = false) ~seeds ~groups () =
   let failed = ref 0 in
   for seed = 1 to seeds do
     if debug = 0 || debug = seed then begin
@@ -299,13 +480,21 @@ let g17 ~seeds ~groups =
     (* one rule gives the one-valued output at most: two would give it two values *)
     let rules = Array.make max_rules None in
     let define_one i =
-      let r = random_rule rng s i (Printf.sprintf "r%d" i) in
+      let name = Printf.sprintf "r%d" i in
+      (* an Over property no other rule gives *)
+      let gives p (r : rule) = match r.head with Give h -> Rules.head_prop h.p = p | Never -> false in
+      let free = List.filter (fun (p, _) -> not (Array.exists (function Some (r' : rule) -> r'.name <> name && gives p r' | None -> false) rules)) (Array.to_list s.overs) in
+      let r =
+        if over && free <> [] && Rng.int rng 2 = 0 then random_over rng s i name (fst (List.nth free (Rng.int rng (List.length free))))
+        else random_rule rng s i name
+      in
       let r =
         match r.head with
         | Give h when (not (many h.p)) && Array.exists (function Some (r' : rule) -> r'.name <> r.name && (match r'.head with Give h' -> h'.p = h.p | Never -> false) | None -> false) rules ->
           { r with head = Give { h with p = (let p, _, _, _ = s.outs.(0) in p) } }
         | _ -> r
       in
+      if debug > 0 then Printf.printf "define %s\n%!" (Rules.to_text r);
       match define db [ r ] with
       | Ok _ -> rules.(i) <- Some r
       | Error e -> C.fail "seed %d: rule %s refused: %s (%s)" seed r.name (message e) (Rules.to_text r)
@@ -317,20 +506,25 @@ let g17 ~seeds ~groups =
     for g = 1 to groups do
       if Rng.int rng 8 = 0 then begin
         let i = Rng.int rng max_rules in
-        if rules.(i) <> None && Rng.int rng 2 = 0 then (ignore (ok (undefine db [ Printf.sprintf "r%d" i ])); rules.(i) <- None) else define_one i
+        if rules.(i) <> None && Rng.int rng 2 = 0 then begin
+          if debug > 0 then Printf.printf "undefine r%d\n%!" i;
+          ignore (ok (undefine db [ Printf.sprintf "r%d" i ]));
+          rules.(i) <- None
+        end
+        else define_one i
       end
       else begin
         let ops =
           List.init (1 + Rng.int rng 4) (fun _ ->
               let x = things.(Rng.int rng 5) in
-              let p = [| s.a; s.b; s.m; s.t; s.tags |].(Rng.int rng 5) in
+              let p = if over && Rng.int rng 3 = 0 then s.lines else [| s.a; s.b; s.m; s.t; s.tags |].(Rng.int rng 5) in
               let v = view db in
               match values v x p with
               | (y :: _) when Rng.int rng 3 = 0 -> Retract (x, p, y)
-              | _ -> Add (x, p, random_value rng s p))
+              | _ -> Add (x, p, if p = s.lines then Link things.(Rng.int rng 5) else random_value rng s p))
         in
         if debug > 0 then
-          Printf.printf "group %d: %s\n" g
+          Printf.printf "group %d: %s\n%!" g
             (String.concat "; " (List.map (function Add (e, p, x) -> Printf.sprintf "+%d %d %s" e p (Value.to_string x) | Retract (e, p, x) -> Printf.sprintf "-%d %d %s" e p (Value.to_string x) | _ -> "?") ops));
         match write db ops with
         | Ok _ -> ()
@@ -353,6 +547,8 @@ let g17 ~seeds ~groups =
 let () =
   let seeds = if Array.length Sys.argv > 1 then int_of_string Sys.argv.(1) else 300 in
   section (Printf.sprintf "exprules: G17 with binds (%d seeds)" seeds);
-  g17 ~seeds ~groups:20
+  g17 ~seeds ~groups:20 ();
+  section (Printf.sprintf "exprules: over: G17 with Over heads (%d seeds)" (seeds * 2 / 3));
+  g17 ~over:true ~seeds:(seeds * 2 / 3) ~groups:20 ()
 
 let () = C.finish "exprules"

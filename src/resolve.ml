@@ -550,7 +550,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
       if Schema.has_fills !v.schema || Schema.has_retired !v.schema then
         List.iter
           (fun (r : Rules.t) ->
-            let head = match r.head with Rules.Give h when h.p >= 0 -> [ (if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p) ] | _ -> [] in
+            let head = match r.head with Rules.Give h when h.p >= 0 -> [ Rules.head_prop h.p ] | _ -> [] in
             let head = head @ List.filter_map (fun (q : Query.pattern) -> if q.p >= 0 && Rules.is_errors q.p then Some (Rules.errors_of q.p) else None) r.where in
             List.iter
               (fun p ->
@@ -587,7 +587,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
          && not (List.for_all Rules.is_plain rules)
       then
         invalid "a rule set that makes things the same takes no Not and no aggregate yet%s"
-          (if List.exists Rules.has_exprs rules then ", and no Bind, Test, Optional or Errors" else "");
+          (if List.exists Rules.has_exprs rules then ", and no Bind, Test, Optional, Errors or Over" else "");
       (* a rule's expressions: functions the library has, none volatile (a rule is a function of facts, D8: NOW, RAND,
          RANDBETWEEN and RANDARRAY are for questions; TODAY reads the database's clock); its Errors property its own,
          given by no head *)
@@ -615,7 +615,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
                   match List.find_opt (fun f -> List.mem f volatile) (calls [] e) with
                   | Some f -> invalid "rule %s: %s is volatile: a rule is a function of facts (TODAY, which reads the database's clock, is not)" r.name f
                   | None -> ()))
-              (Rules.steps r))
+              (Rules.steps r @ match r.head with Rules.Give h when Rules.is_over h.p -> [ Rules.Test (Rules.over_fn h) ] | _ -> []))
           rules;
         let owner = Hashtbl.create 8 in
         List.iter
@@ -634,7 +634,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
           (fun (r : Rules.t) ->
             match r.head with
             | Rules.Give h when h.p >= 0 -> (
-              let p = if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p in
+              let p = Rules.head_prop h.p in
               match Hashtbl.find_opt owner p with
               | Some o -> invalid "rule %s gives %s, the Errors property of rule %s: only errors go there" r.name (prop_name !v p) o
               | None -> ())
