@@ -774,6 +774,90 @@ let () =
      ok)
 
 
+(* ---- OWL/XML written ---- *)
+
+(* a document written in OWL/XML and read again: the same header, the same axioms, nothing lost or changed *)
+let owx_round name (o : O.ontology) =
+  match Rdf_owx.document (Rdf_src.of_string (owx_text o)) with
+  | back ->
+    let ok = same_owx o back in
+    check name ok;
+    if not ok then begin
+      show_axioms "given" (List.filter (fun a -> not (List.mem a back.axioms)) o.axioms);
+      show_axioms "read back" (List.filter (fun a -> not (List.mem a o.axioms)) back.axioms)
+    end;
+    ok
+  | exception Rdf.Error { line; col; msg } -> check (Printf.sprintf "%s: %d:%d %s" name line col msg) false; print_string (owx_text o); false
+  | exception O.Unprintable m -> check (name ^ ": " ^ m) false; false
+
+let () =
+  print_endline "- owx-out: OWL/XML written and read again";
+  let rows = List.filter (fun (_, axioms) -> not (Check.contains axioms "SubClassOf(:A xsd:integer)")) (List.rev !cases) in
+  let ok = ref 0 in
+  List.iter
+    (fun (name, axioms) ->
+      let o = Rdf_ofn.document (Rdf_src.of_string (header ^ "Ontology(<http://ex.org/o>\n" ^ axioms ^ "\n)\n")) in
+      if owx_round ("owx-out: read, write, read gives the same axioms: " ^ name) o then incr ok)
+    rows;
+  check (Printf.sprintf "owx-out: read, write, read gives the same axioms on the %d rows" (List.length rows)) (!ok = List.length rows);
+  ignore
+    (owx_round "owx-out: the header"
+       (Rdf_ofn.document
+          (Rdf_src.of_string (header ^ "Ontology(<http://ex.org/o> <http://ex.org/o/2> Import(<http://ex.org/i>) Annotation(Annotation(:by :x) rdfs:label \"O\") SubClassOf(:A :B))"))));
+  ignore (owx_round "owx-out: no header IRI" (Rdf_ofn.document (Rdf_src.of_string "Ontology(Import(<http://ex.org/i>))")));
+  let alone = ref 0 in
+  List.iter (fun ax -> if owx_round "owx-out: one random axiom" (ontology [ ax ]) then incr alone) (random_axioms 9 2000);
+  check (Printf.sprintf "owx-out: read, write, read gives the same axioms on 2,000 random axioms, each alone (%d)" !alone) (!alone = 2000);
+  check "owx-out: read, write, read gives the same axioms on 2,000 random axioms in one document" (owx_round "owx-out: the random document" (ontology (random_axioms 11 2000)))
+
+let () =
+  print_endline "- owx-out: what the text holds";
+  let doc =
+    "Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/o>\nAnnotationAssertion(rdfs:label <http://ex.org/écran> \"Écran 27\\\" & <b>\"@fr)\nDeclaration(Class(<http://ex.org/écran>))\nDataPropertyAssertion(:d :a \"one\r\ntwo\tthree\")\nClassAssertion(:A _:x1)\n)"
+  in
+  let o = Rdf_ofn.document (Rdf_src.of_string doc) in
+  let text = owx_text o in
+  let has s = let ok = Check.contains text s in if not ok then (print_endline ("  wanted: " ^ s); print_string text); ok in
+  check "owx-out: accents in labels and IRIs, byte-exact"
+    (has "<Class IRI=\"http://ex.org/écran\"/>" && has "<Literal xml:lang=\"fr\">Écran 27&quot; &amp; &lt;b&gt;</Literal>" && owx_round "owx-out: accents read back" o);
+  check "owx-out: a carriage return as a character reference, a tab and a line feed as they are" (has "<Literal>one&#13;\ntwo\tthree</Literal>");
+  check "owx-out: a node ID as an NCName, two stay two"
+    (has "nodeID=\"x1\""
+    && Check.contains (owx_text (Rdf_ofn.document (Rdf_src.of_string (header ^ "Ontology(ClassAssertion(:A _:1-b) ClassAssertion(:A _:_31_2Db))")))) "nodeID=\"_31_2Db\"/>\n    </ClassAssertion>\n    <ClassAssertion>\n        <Class abbreviatedIRI=\":A\"/>\n        <AnonymousIndividual nodeID=\"_5F31_5F2Db\"");
+  check "owx-out: the root, the prefixes, an entity abbreviated when a prefix fits"
+    (has "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"http://ex.org/o\" ontologyIRI=\"http://ex.org/o\">\n    <Prefix name=\"\" IRI=\"http://ex.org/\"/>\n"
+    && has "    <Declaration>\n        <Class IRI=\"http://ex.org/écran\"/>\n    </Declaration>\n" && has "<Class abbreviatedIRI=\":A\"/>"
+    && has "<AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>");
+  check "owx-out: the declarations first"
+    (match Rdf_util.find_sub text "<Declaration>", Rdf_util.find_sub text "<AnnotationAssertion>" with Some a, Some b -> a < b | _ -> false);
+  (* the writer of a dump: quads in, OWL/XML out, its triples the same, a declaration added for each name used undeclared *)
+  let write ?header qs =
+    let b = Buffer.create 4096 in
+    let w = Rdf_out.writer ?header Rdf.Owlxml (Buffer.add_string b) in
+    List.iter w.quad qs;
+    w.finish ();
+    Buffer.contents b
+  in
+  let fss = header ^ "Ontology(<http://ex.org/o> SubClassOf(:B ObjectSomeValuesFrom(:p :A)) Declaration(Class(:A)))" in
+  check "owx-out: a dump's triples written in OWL/XML read to the same triples, declarations added"
+    (Rdf_iso.iso (quads Rdf.Owlxml (write (quads Rdf.Functional fss)))
+       (quads Rdf.Functional (header ^ "Ontology(<http://ex.org/o> SubClassOf(:B ObjectSomeValuesFrom(:p :A)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(ObjectProperty(:p)))")));
+  let refused qs part = match write qs with _ -> false | exception Rdf_out.Unwritable m -> let ok = Check.contains m part in if not ok then print_endline m; ok in
+  let lit s = [ { T.s = T.Iri "http://ex.org/a"; p = "http://ex.org/d"; o = T.Literal { lex = s; dt = T.xsd_string; lang = "" }; g = None } ] in
+  check "owx-out: a control character in a literal is Unwritable with its position"
+    (refused (lit "ab\001c") "a literal of <http://ex.org/a>: XML 1.0 cannot hold its character 3, U+0001"
+    && refused (lit "\xc3\xa9t\xc3\xa9 \xef\xbf\xbe") "its character 5, U+FFFE");
+  check "owx-out: triples that make no axiom: Unwritable, as the functional syntax"
+    (refused (quads Rdf.Turtle (ttl_header ^ ":a rdf:type rdf:Property .")) "1 triple makes no OWL axiom, the first: <http://ex.org/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> .; Turtle keeps them");
+  check "owx-out: a named graph: Unwritable" (refused (quads Rdf.Trig "GRAPH <http://g> { <http://a> <http://p> <http://b> }") "OWL/XML holds no named graph");
+  check "owx-out: an IRI that would not read back the same: Unwritable"
+    (refused [ { T.s = T.Iri "http://other.org/a/../b"; p = T.rdf_type; o = T.Iri (T.owl ^ "Class"); g = None } ] "<http://other.org/a/../b> cannot be written in OWL/XML"
+    && refused [ { T.s = T.Iri "a"; p = T.rdf_type; o = T.Iri (T.owl ^ "Class"); g = None } ] "<a> cannot be written in OWL/XML");
+  check "owx-out: no owl:Ontology: the header given"
+    (let h = { O.iri = Some "http://ex.org/o"; version = Some "http://ex.org/o/3"; imports = [ "http://ex.org/i" ]; annotations = []; axioms = [] } in
+     let t = write ~header:h (quads Rdf.Turtle (ttl_header ^ ":A rdfs:subClassOf :B .")) in
+     Check.contains t "ontologyIRI=\"http://ex.org/o\" versionIRI=\"http://ex.org/o/3\">" && Check.contains t "<Import>http://ex.org/i</Import>")
+
 (* ---- errors ---- *)
 let () =
   print_endline "- ofn: syntax errors give line and column";

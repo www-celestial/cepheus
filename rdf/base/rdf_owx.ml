@@ -20,7 +20,6 @@ open Rdf_xmllex
 type st = {
   prefixes : (string, string) Hashtbl.t;
   declared : (string, unit) Hashtbl.t;  (* the prefix names a <Prefix> gave *)
-  mutable blanks : int;  (* the blank nodes the mapping made: "#1", "#2", ... *)
 }
 
 let standard = [ "rdf", rdf; "rdfs", rdfs; "xsd", xsd; "owl", owl ]
@@ -313,15 +312,11 @@ let axiom st base n =
   in
   { O.annotations = anns; kind }
 
-(** Reads an OWL/XML document from [s]: its triples through [quad] (blank nodes the mapping makes are "#1", "#2"...;
-    an anonymous individual is the blank node of its nodeID), [boundary] after the document's header and after each
-    axiom. Relative IRIs are resolved against [base] (or the root's xml:base); elements nest at most [max_depth]
-    deep. Raises [Rdf_src.Error] with the line and column of the element at fault. *)
-let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(boundary : unit -> unit) =
+(* a document: [header] once its header is read, [axiom] for each axiom, in order *)
+let read ?(base = "") ?(max_depth = 256) (s : S.t) ~header:header_ ~axiom:axiom_ =
   let x = make ~max_depth s in
-  let st = { prefixes = Hashtbl.create 16; declared = Hashtbl.create 16; blanks = 0 } in
+  let st = { prefixes = Hashtbl.create 16; declared = Hashtbl.create 16 } in
   List.iter (fun (p, ns) -> Hashtbl.replace st.prefixes p ns) standard;
-  let blank () = st.blanks <- st.blanks + 1; Blank ("#" ^ string_of_int st.blanks) in
   let base = match String.index_opt base '#' with Some k -> String.sub base 0 k | None -> base in
   prolog x;
   if peek x <> 60 then fail s "OWL/XML: an element was expected";
@@ -338,8 +333,7 @@ let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(bou
   let header () =
     if !phase < 3 then begin
       phase := 3;
-      O.header_triples ~quad ~blank { O.iri = o_iri; version; imports = List.rev !imports; annotations = List.rev !anns; axioms = [] };
-      boundary ()
+      header_ { O.iri = o_iri; version; imports = List.rev !imports; annotations = List.rev !anns; axioms = [] }
     end
   in
   let child n =
@@ -358,9 +352,25 @@ let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(bou
     | "Annotation" when !phase < 3 -> phase := 2; anns := List.rev_append (fst (annotations st base [ n ])) !anns
     | _ ->
       header ();
-      O.to_triples ~quad ~blank (axiom st base n);
-      boundary ()
+      axiom_ (axiom st base n)
   in
   if not t.empty then root_children x t ~text:(fun s' -> if not (only_space s') then fail s "OWL/XML: text inside <Ontology>") child;
   header ();
   after_root x
+
+(** Reads an OWL/XML document from [s]: its triples through [quad] (blank nodes the mapping makes are "#1", "#2"...;
+    an anonymous individual is the blank node of its nodeID), [boundary] after the document's header and after each
+    axiom. Relative IRIs are resolved against [base] (or the root's xml:base); elements nest at most [max_depth]
+    deep. Raises [Rdf_src.Error] with the line and column of the element at fault. *)
+let parse ?base ?max_depth (s : S.t) ~(quad : quad -> unit) ~(boundary : unit -> unit) =
+  let blanks = ref 0 in
+  let blank () = incr blanks; Blank ("#" ^ string_of_int !blanks) in
+  read ?base ?max_depth s
+    ~header:(fun h -> O.header_triples ~quad ~blank h; boundary ())
+    ~axiom:(fun a -> O.to_triples ~quad ~blank a; boundary ())
+
+(** A whole OWL/XML document as the structural model: its header and its axioms in their order (no triple made) *)
+let document ?base ?max_depth (s : S.t) =
+  let h = ref None and l = ref [] in
+  read ?base ?max_depth s ~header:(fun x -> h := Some x) ~axiom:(fun a -> l := a :: !l);
+  { (Option.get !h) with O.axioms = List.rev !l }

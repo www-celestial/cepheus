@@ -310,7 +310,7 @@ let () =
       ignore (Rdf_dump.dump v vo (Rdf_out.writer ?header:(Rdf_load.document_header v vo) syntax (Buffer.add_string buf)));
       Buffer.contents buf
     in
-    dump Rdf.Ntriples, dump Rdf.Turtle, dump Rdf.Functional
+    dump Rdf.Ntriples, dump Rdf.Turtle, dump Rdf.Functional, dump Rdf.Owlxml
   in
   (* its bytes in [n] pieces cut anywhere (in a statement, in a character), as frames of a request of id [id] *)
   let send_pieces (c : Client.t) ~id (req : Wire.request) data ~n ~upto =
@@ -344,7 +344,7 @@ let () =
   (match Client.recv w id1 with
    | Wire.RdfLoaded l -> C.check (l.triples = 6 + (40 * 5) && l.skipped = 0 && l.groups <> []) "the document's %d triples, in %d groups" l.triples (List.length l.groups)
    | r -> C.fail "a load in pieces: %s" (match Client.result r with Error e -> e.code ^ " " ^ e.message | Ok _ -> "another reply"));
-  let local_nt, local_ttl, local_ofn = local shop in
+  let local_nt, local_ttl, local_ofn, local_owx = local shop in
   let server_nt = ok "dump" (Client.rdf_dump w rdf ~syntax:"nt" ()) in
   C.check (Rdf_iso.iso (quads Rdf.Ntriples server_nt) (quads Rdf.Ntriples local_nt)) "the server's facts are a local load's (isomorphic, %d triples)"
     (List.length (quads Rdf.Ntriples server_nt));
@@ -356,6 +356,8 @@ let () =
     (Rdf_iso.iso (quads Rdf.Functional server_ofn) (quads Rdf.Functional local_ofn)
     && C.contains server_ofn "SubClassOf(:Laptop ObjectSomeValuesFrom(:hasPart :Screen))" && C.contains server_ofn "Declaration(DataProperty(:price))")
     "the functional dumps hold the same axioms, the undeclared declared by their use";
+  let server_owx = ok "dump owlxml" (Client.rdf_dump w rdf ~syntax:"owlxml" ()) in
+  C.check (Rdf_iso.iso (quads Rdf.Owlxml server_owx) (quads Rdf.Owlxml local_owx)) "the OWL/XML dumps hold the same axioms";
   let iri_p = Option.get (Client.prop (ok "open again" (Client.open_db ~local:false w "rdf")) "rdf/iri") in
   let laptop =
     match Client.find w rdf { Query.vars = 1; where = [ { Query.e = Var 0; p = iri_p; v = Val (Text "https://celestial.app/o/shop#Laptop") } ]; ranges = [] } with

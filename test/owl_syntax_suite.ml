@@ -293,7 +293,7 @@ let primer dir =
       ^ (if Rdf_util.find_sub t "<Prefix" <> None then "" else "<Prefix name=\"otherOnt\" IRI=\"http://example.org/otherOntologies/families/\"/>\n")
       ^ t ^ "\n</Ontology>\n"
   in
-  let passed = ref 0 and failed = ref 0 and skipped = ref 0 and known = ref 0 in
+  let passed = ref 0 and failed = ref 0 and skipped = ref 0 and known = ref 0 and rewritten = ref 0 in
   let read name syntax t =
     match Rdf.parse_string ~base syntax t with q -> Ok (canon_lists q) | exception Rdf.Error { line; col; msg } -> Error (Printf.sprintf "%s %d:%d %s" name line col msg)
   in
@@ -321,7 +321,15 @@ let primer dir =
       in
       (* the page's outlines of a document ("...") are not documents *)
       if Rdf_util.find_sub f "..." <> None then incr skipped
-      else
+      else begin
+        (* its OWL/XML read, written by us and read again: the same axioms *)
+        (match Rdf_owx.document ~base (Rdf_src.of_string (whole_owx x)) with
+         | o -> (
+           match Rdf_owx.document (Rdf_src.of_string (Owl_canon.owx_text o)) with
+           | back when Owl_canon.same_owx o back -> incr rewritten
+           | _ -> incr failed; Printf.printf "  example %d: its OWL/XML written again reads to other axioms\n" k
+           | exception Rdf.Error { msg; _ } -> incr failed; Printf.printf "  example %d: its OWL/XML written again does not read: %s\n" k msg)
+         | exception Rdf.Error _ -> ());
         match read "functional" Rdf.Functional (whole_fss f), read "OWL/XML" Rdf.Owlxml (whole_owx x) with
         | Error m, _ | _, Error m -> incr failed; Printf.printf "  example %d: %s\n" k m
         | Ok a, Ok b when Rdf_iso.iso a b -> (
@@ -333,8 +341,10 @@ let primer dir =
           let ground l = List.filter (fun (q : T.quad) -> (match q.s with T.Blank _ -> false | _ -> true) && match q.o with T.Blank _ -> false | _ -> true) l in
           let only x y = List.filter (fun q -> not (List.mem q y)) (ground x) in
           Printf.printf "  example %d: OWL/XML %d triples, functional %d; ground triples only in OWL/XML:\n%s  only in the functional text:\n%s" k
-            (List.length b) (List.length a) (show (only b a)) (show (only a b)))
+            (List.length b) (List.length a) (show (only b a)) (show (only a b))
+      end)
     (List.combine fss owx);
+  Printf.printf "owx-out: the W3C OWL 2 Primer's OWL/XML read, written by us and read again: %d / %d\n%!" !rewritten (List.length fss - !skipped);
   Printf.printf "owx: the W3C OWL 2 Primer, OWL/XML = functional: %d / %d, %d more as the page's defect says (%d outlines skipped)\n%!" !passed
     (List.length fss - !skipped) !known !skipped;
   !failed = 0
@@ -396,20 +406,21 @@ let round_trip ?(base = "") name doc =
         let shown l = String.concat " " (List.filteri (fun i _ -> i < 3) (List.map (O.print_axiom px) l)) in
         Error (Printf.sprintf "%s: %d axioms, %d read back; only given: %s | only read back: %s" name (List.length ca) (List.length cb) (shown (only ca cb)) (shown (only cb ca)))))
 
-let round_trips dir =
+(* ELK's functional inputs, and the W3C tests' functional documents (premises, conclusions, non-conclusions): their
+   names, bases and texts *)
+let elk_inputs dir =
   let root = Filename.concat dir "elk-main/elk-reasoner/src/test/resources/test_input" in
-  let elk =
-    List.concat_map
+  List.concat_map
       (fun sub ->
         let d = Filename.concat root sub in
         Sys.readdir d |> Array.to_list |> List.filter (fun f -> Filename.check_suffix f ".owl") |> List.sort compare
         |> List.map (fun f -> sub ^ "/" ^ f, "", read_file (Filename.concat d f)))
       [ "classification"; "realization" ]
-  in
+
+let w3c_inputs dir =
   let t = "http://www.w3.org/2007/OWL/testOntology#" in
   let qs = Rdf.parse_file ~base:"http://owl.semanticweb.org/id/" Rdf.Rdfxml (Filename.concat dir "owl2-tests/all.rdf") in
-  let w3c =
-    List.filter_map
+  List.filter_map
       (fun (q : T.quad) ->
         match q.o with
         | T.Literal l when List.mem q.p (List.map (( ^ ) t) [ "fsPremiseOntology"; "fsConclusionOntology"; "fsNonConclusionOntology" ]) ->
@@ -422,7 +433,9 @@ let round_trips dir =
         | _ -> None)
       qs
     |> List.sort compare
-  in
+
+let round_trips dir =
+  let elk = elk_inputs dir and w3c = w3c_inputs dir in
   let run label docs =
     let passed = ref 0 in
     List.iter (fun (name, base, doc) -> match round_trip ~base name doc with Ok () -> incr passed | Error m -> Printf.printf "  %s\n" m) docs;
@@ -432,6 +445,54 @@ let round_trips dir =
   let a = run "ELK's" elk and b = run "the W3C tests'" w3c in
   a, b
 
+(* ---- OWL/XML written: each functional input read, written in OWL/XML and read again; the W3C tests' triples ---- *)
+
+let owx_out dir =
+  let run label docs =
+    let passed = ref 0 in
+    List.iter
+      (fun (name, base, doc) ->
+        match Rdf_ofn.document ~base (Rdf_src.of_string doc) with
+        | exception Rdf.Error { line; col; msg } -> Printf.printf "  %s: not read: %d:%d %s\n" name line col msg
+        | o -> (
+          match Owl_canon.owx_text o with
+          | exception O.Unprintable m -> Printf.printf "  %s: not written: %s\n" name m
+          | text -> (
+            match Rdf_owx.document (Rdf_src.of_string text) with
+            | back when Owl_canon.same_owx o back -> incr passed
+            | _ -> Printf.printf "  %s: read back other axioms\n" name
+            | exception Rdf.Error { line; col; msg } -> Printf.printf "  %s: what we wrote does not read: %d:%d %s\n" name line col msg)))
+      docs;
+    Printf.printf "owx-out: %s functional inputs read, written in OWL/XML and read again: %d / %d\n%!" label !passed (List.length docs);
+    !passed = List.length docs
+  in
+  let a = run "ELK's" (elk_inputs dir) and b = run "the W3C tests'" (w3c_inputs dir) in
+  (* the W3C tests with a functional and an RDF/XML premise: the triples of the OWL/XML we write from the first are the
+     second's, but for their data's known defects *)
+  let file = Filename.concat dir "owl2-tests/all.rdf" in
+  let t = "http://www.w3.org/2007/OWL/testOntology#" in
+  let qs = Rdf.parse_file ~base:"http://owl.semanticweb.org/id/" Rdf.Rdfxml file in
+  let get s p = List.find_map (fun (q : T.quad) -> if q.s = s && q.p = t ^ p then (match q.o with T.Literal l -> Some l.lex | _ -> None) else None) qs in
+  let tests = List.sort_uniq compare (List.filter_map (fun (q : T.quad) -> if q.p = t ^ "fsPremiseOntology" then Some q.s else None) qs) in
+  let both = List.filter_map (fun s -> match get s "fsPremiseOntology", get s "rdfXmlPremiseOntology" with Some f, Some x -> Some (s, f, x) | _ -> None) tests in
+  let passed = ref 0 and known = ref 0 and failed = ref 0 in
+  List.iter
+    (fun (s, fs, xml) ->
+      let id = match get s "identifier" with Some i -> i | None -> "?" in
+      let base = "http://owl.semanticweb.org/id/" ^ id in
+      match Rdf.parse_string Rdf.Owlxml (Owl_canon.owx_text (Rdf_ofn.document ~base (Rdf_src.of_string fs))), Rdf.parse_string ~base Rdf.Rdfxml xml with
+      | a, b when Rdf_iso.iso a b && not (List.exists (fun (i, _, _) -> i = id) errata) -> incr passed
+      | a, b -> (
+        match List.find_opt (fun (i, _, _) -> i = id) errata with
+        | Some (_, _, fix) when Rdf_iso.iso a (fix b) -> incr known
+        | _ -> incr failed; Printf.printf "  %s: the OWL/XML written is not the RDF/XML premise\n" id)
+      | exception Rdf.Error { line; col; msg } -> incr failed; Printf.printf "  %s: %d:%d %s\n" id line col msg
+      | exception O.Unprintable m -> incr failed; Printf.printf "  %s: not written: %s\n" id m)
+    both;
+  Printf.printf "owx-out: the W3C tests' functional premises written in OWL/XML = their RDF/XML premises: %d / %d, %d more as their data's defect says\n%!"
+    !passed (List.length both) !known;
+  a && b && !failed = 0
+
 let () =
   El_view.install ();
   let dir = Sys.argv.(1) in
@@ -439,4 +500,5 @@ let () =
   let b = w3c dir in
   let c = primer dir in
   let (ep, en), (wp, wn) = round_trips dir in
-  exit (if a && b && c && ep = en && wp = wn then 0 else 1)
+  let d = owx_out dir in
+  exit (if a && b && c && ep = en && wp = wn && d then 0 else 1)

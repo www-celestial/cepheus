@@ -50,6 +50,7 @@ module Rdf_dump = Rdf_dump
 module Owl_struct = Owl_struct
 module Rdf_ofn = Rdf_ofn
 module Rdf_owx = Rdf_owx
+module Rdf_owx_out = Rdf_owx_out
 
 type term = Rdf_term.t = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }
 type quad = Rdf_term.quad = { s : term; p : string; o : term; g : term option }

@@ -4,8 +4,8 @@
    subject's predicates and objects grouped, the namespaces declared as they first appear (@prefix may come anywhere),
    numbers and booleans in their short forms. RDF/XML: an rdf:Description a subject, the namespaces of a block declared
    on its element. JSON-LD: the flattened expanded form (JSON-LD 1.1, section 9), one node object a subject. OWL 2's
-   functional syntax too: the axioms the quads make, read back when the last quad is in (the W3C mapping from RDF
-   graphs needs the whole graph). *)
+   functional syntax and OWL/XML too: the axioms the quads make, read back when the last quad is in (the W3C mapping
+   from RDF graphs needs the whole graph). *)
 
 open Rdf_term
 
@@ -311,8 +311,8 @@ let statement q =
   w.finish ();
   String.trim (Buffer.contents b)
 
-(* the prefixes of a document: the standard four, the known ones its entities are named in, and ':' for the namespace
-   most of its entities are named in when no other prefix names it *)
+(** The prefixes a dump writes a document with: the standard four, the known ones its entities are named in, and ':'
+    for the namespace most of its entities are named in when no other prefix names it *)
 let owl_prefixes (o : Owl_struct.ontology) =
   let count = Hashtbl.create 64 in
   let see i = match split_iri i with Some (ns, l) when plain_local l -> Hashtbl.replace count ns (1 + Option.value (Hashtbl.find_opt count ns) ~default:0) | _ -> () in
@@ -337,14 +337,14 @@ let owl_prefixes (o : Owl_struct.ontology) =
   in
   (match main with Some (ns, _) -> [ "", ns ] | None -> []) @ known
 
-(* The functional syntax of the axioms the quads make (Owl_struct.read_triples), read whole at [finish]: the header
-   the graph holds, or [header] (the database's one loaded document) when it holds none; the declarations first, then
-   the axioms, each group in the order of its text. Triples that make no axiom make it Unwritable, with their count
-   and the first, before anything is written. *)
-let functional ?header out =
+(* A writer of the axioms the quads make (Owl_struct.read_triples), read whole at [finish] and given to [write] with
+   their prefixes: the header the graph holds, or [header] (the database's one loaded document) when it holds none.
+   Triples that make no axiom make it Unwritable, with their count and the first, before anything is written; so does
+   a named graph, which neither OWL syntax holds. *)
+let owl ~syntax ?header write =
   let qs = ref [] in
   let quad (q : quad) =
-    if q.g <> None then raise (Unwritable "the functional syntax holds no named graph: write TriG or N-Quads");
+    if q.g <> None then raise (Unwritable (Printf.sprintf "%s holds no named graph: write TriG or N-Quads" syntax));
     qs := q :: !qs
   in
   let finish () =
@@ -364,23 +364,28 @@ let functional ?header out =
       | Some (h : Owl_struct.ontology), None -> { r.document with iri = h.iri; version = h.version; imports = h.imports }
       | _ -> r.document
     in
-    let px = owl_prefixes doc in
-    match
-      List.map (fun (a : Owl_struct.axiom) -> (match a.kind with Declaration _ -> 0 | _ -> 1), Owl_struct.print_axiom px a) doc.axioms
-      |> List.sort compare
-    with
-    | lines ->
+    try write (owl_prefixes doc) doc with Owl_struct.Unprintable m -> raise (Unwritable m)
+  in
+  { quad; finish }
+
+(* the functional syntax: the declarations first, then the axioms, each group in the order of its text *)
+let functional ?header out =
+  owl ~syntax:"the functional syntax" ?header (fun px doc ->
+      let lines =
+        List.map (fun (a : Owl_struct.axiom) -> (match a.kind with Declaration _ -> 0 | _ -> 1), Owl_struct.print_axiom px a) doc.axioms
+        |> List.sort compare
+      in
       let b, maybe, flush = sink out in
       Buffer.add_string b (Owl_struct.print_header px doc);
       List.iter (fun (_, l) -> Buffer.add_string b l; Buffer.add_char b '\n'; maybe ()) lines;
       Buffer.add_string b ")\n";
-      flush ()
-    | exception Owl_struct.Unprintable m -> raise (Unwritable m)
-  in
-  { quad; finish }
+      flush ())
+
+(* OWL/XML (Rdf_owx_out): the declarations first, then the axioms in the order the mapping read them *)
+let owlxml ?header out = owl ~syntax:"OWL/XML" ?header (fun px doc -> Rdf_owx_out.write ~out px doc)
 
 (** A writer of [syntax] through [out]. [header]: the header of the document a dump covers (Rdf_load.document_header),
-    which the functional syntax writes when the quads hold none *)
+    which the functional syntax and OWL/XML write when the quads hold none *)
 let writer ?header (syntax : Rdf.syntax) out =
   match syntax with
   | Ntriples -> ntriples ~quads:false out
@@ -390,4 +395,4 @@ let writer ?header (syntax : Rdf.syntax) out =
   | Rdfxml -> rdfxml out
   | Jsonld -> jsonld out
   | Functional -> functional ?header out
-  | Owlxml -> raise (Unwritable "OWL/XML is read, not written: dump N-Triples, Turtle or RDF/XML")
+  | Owlxml -> owlxml ?header out

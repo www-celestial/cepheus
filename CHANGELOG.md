@@ -51,6 +51,7 @@ For Celestial's knowledge tool:
   syntax its first 4 KiB show: OWL/XML, functional, else RDF/XML).
 - A database's OWL axioms are read back from its triples and written in Functional-Style Syntax (`cepheus dump
   --format ofn`, `Dump(…, "functional", db)`); a class or property no axiom declares is declared by its use.
+- `Dump(…, "owlxml", db)` and `cepheus dump --format owx` write OWL/XML, as Protégé saves it.
 
 Fixed:
 

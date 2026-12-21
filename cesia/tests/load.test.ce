@@ -1,8 +1,8 @@
 (* RDF documents from Cesia, on forks of Empty: a Turtle document loaded (and not loaded twice), its record with the
    owl:Ontology IRI, version and imports, a dump loaded again into another fork that gives the same triples, and the
    revert of an import's groups, which takes every triple of it away; a dump in OWL's functional syntax, loaded
-   again; a document in OWL's functional syntax, and one in OWL/XML loaded by the name "owl". test/cesia-know.ce runs
-   the same at a server. *)
+   again; a dump in OWL/XML loaded into another fork, whose functional dump is the first's; a document in OWL's
+   functional syntax, and one in OWL/XML loaded by the name "owl". test/cesia-know.ce runs the same at a server. *)
 use cesia/cepheus
 use std/bug
 use std/list
@@ -20,6 +20,18 @@ shop = text.Join("\n", [
   "ex:Laptop a owl:Class ; rdfs:subClassOf ex:Computer ,",
   "  [ a owl:Restriction ; owl:onProperty ex:hasPart ; owl:someValuesFrom ex:Screen ] .",
   "ex:lea a ex:Laptop ; rdfs:label \"Écran 27 pouces\"@fr ."])
+
+park = text.Join("\n", [
+  "Prefix(:=<https://celestial.app/o/park#>)",
+  "Ontology(<https://celestial.app/o/park>",
+  "SubClassOf(:Laptop :Computer) SubClassOf(:Computer :Equipment) SubClassOf(:Equipment :Asset)",
+  "EquivalentClasses(:Portable ObjectIntersectionOf(:Computer ObjectSomeValuesFrom(:hasBattery :Battery)))",
+  "SubClassOf(:Laptop ObjectSomeValuesFrom(:hasBattery :Battery))",
+  "SubObjectPropertyOf(:hasBattery :hasPart)",
+  "ObjectPropertyDomain(:locatedIn :Asset)",
+  "SubClassOf(:Invoice :Document) SubClassOf(:Pet :Animal)",
+  "AnnotationAssertion(rdfs:label :Laptop \"Ordinateur portable\"@fr)",
+  "ClassAssertion(:Laptop :lea-screen))"])
 
 defn triples(db)
   (** The number of triples SPARQL reads in db. *)
@@ -82,6 +94,17 @@ defn isDumpFunctional()
   lea = cepheus.Thing("https://celestial.app/o/shop#lea", a)?
   one = cepheus.Dump("functional", a, things = lea)?
   text.Contains("Ontology(<https://celestial.app/o/shop>", one) and text.Contains("ClassAssertion(:Laptop :lea)", one)
+end
+
+defn isDumpOwlXmlRoundTrip()
+  db = cepheus.Fork(cepheus.Empty)?
+  cepheus.Load(park, "functional", db)?
+  owx = cepheus.Dump("owlxml", db)?
+  bug.Assert(text.Contains("<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"https://celestial.app/o/park\"", owx), "OWL/XML, its header")
+  bug.Assert(text.Contains("<Literal xml:lang=\"fr\">Ordinateur portable</Literal>", owx), "the label, accents and all")
+  f = cepheus.Fork(cepheus.Empty)?
+  cepheus.Load(owx, "owlxml", f)?
+  value.Equal(cepheus.Dump("functional", f)?, cepheus.Dump("functional", db)?)
 end
 
 defn isRevertAnImport()

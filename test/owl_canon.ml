@@ -1,5 +1,6 @@
 (* How the W3C mapping from RDF graphs gives axioms back (OWL 2 Mapping to RDF Graphs, section 3), for the tests
-   that compare axioms: the canonical form of an axiom list, declared as OWL 2 DL asks. *)
+   that compare axioms: the canonical form of an axiom list, declared as OWL 2 DL asks; and a document written in
+   OWL/XML, with the order its axioms come back in. *)
 
 open Cepheus_rdf
 module T = Rdf_term
@@ -92,3 +93,13 @@ let canon_set axs = List.sort_uniq compare (List.concat_map canon (declare_all a
 let canon_document (o : O.ontology) =
   let decl = List.tl (declare_all ({ O.annotations = o.annotations; kind = Declaration (Class_entity (T.owl ^ "Thing")) } :: o.axioms)) in
   List.sort_uniq compare (List.concat_map canon decl)
+
+(* a document written in OWL/XML by Rdf_owx_out, with the prefixes a dump gives it *)
+let owx_text (o : O.ontology) = let b = Buffer.create 4096 in Rdf_owx_out.write ~out:(Buffer.add_string b) (Rdf_out.owl_prefixes o) o; Buffer.contents b
+
+(* the axioms in the order the OWL/XML writer gives them: the declarations first, then the others as they were *)
+let written_order (axs : O.axiom list) = let d, r = List.partition (fun (a : O.axiom) -> match a.kind with Declaration _ -> true | _ -> false) axs in d @ r
+
+(* a document and the one read back from its OWL/XML: the same header and axioms *)
+let same_owx (o : O.ontology) (back : O.ontology) =
+  back.iri = o.iri && back.version = o.version && back.imports = o.imports && back.annotations = o.annotations && back.axioms = written_order o.axioms

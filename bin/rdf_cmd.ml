@@ -3,7 +3,7 @@
 
      cepheus load DIR FILE... [--format F] [--base IRI] [--graph keep|merge|IRI] [--group N] [--blank-scope S]
                   [--again] [--reason] [--quiet]
-     cepheus dump DIR [--format F] [--derived] > FILE   (F: an RDF syntax, or ofn: OWL 2's functional syntax) *)
+     cepheus dump DIR [--format F] [--derived] > FILE   (F: an RDF syntax, or ofn and owx: OWL 2's own) *)
 
 open Cepheus
 open Cepheus_rdf
@@ -36,12 +36,13 @@ let load_help =
    rest not) or the database refused a group; 2 refused or failed.\n"
 
 let dump_help =
-  "usage: cepheus dump DIR [--format nt|nq|ttl|trig|xml|jsonld|ofn] [--derived] > FILE\n\n\
+  "usage: cepheus dump DIR [--format nt|nq|ttl|trig|xml|jsonld|ofn|owx] [--derived] > FILE\n\n\
    Writes the RDF of the database of DIR, at its newest group: the facts written (with --derived, the facts the\n\
    rules derived too), N-Quads by default. The mapping's own records are left out. ofn writes OWL 2's functional\n\
-   syntax: the triples read back as OWL axioms by the W3C mapping (section 3), a class or property no axiom\n\
-   declares declared by its use; it holds the whole database in memory, writes when all is read, and refuses a\n\
-   database whose triples make no OWL axiom or that has a named graph (Turtle and TriG keep them).\n\n\
+   syntax, owx OWL/XML (as Protégé saves .owx files): the triples read back as OWL axioms by the W3C mapping\n\
+   (section 3), a class or property no axiom declares declared by its use; they hold the whole database in memory,\n\
+   write when all is read, and refuse a database whose triples make no OWL axiom or that has a named graph (Turtle\n\
+   and TriG keep them).\n\n\
    Exit status: 0 written; 1 the format cannot write the database; 2 refused or failed.\n"
 
 let count n =

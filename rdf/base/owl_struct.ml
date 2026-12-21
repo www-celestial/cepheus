@@ -1252,29 +1252,31 @@ let plain_local l =
   && l.[n - 1] <> '.'
   && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' | '.' -> true | _ -> false) l
 
+(** Whether an IRI holds only characters an IRI may hold in full (RFC 3987): no control character, space, double
+    quote, or one of < > { } | ^ ` and the backslash *)
+let iri_ok i = not (String.exists (function '\000' .. ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`' -> true | _ -> false) i)
+
 let print_full b i =
-  String.iter
-    (function
-      | '\000' .. ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`' ->
-        raise (Unprintable (Printf.sprintf "the IRI <%s> holds a character the functional syntax cannot write" i))
-      | _ -> ())
-    i;
+  if not (iri_ok i) then raise (Unprintable (Printf.sprintf "the IRI <%s> holds a character the functional syntax cannot write" i));
   Buffer.add_char b '<';
   Buffer.add_string b i;
   Buffer.add_char b '>'
 
-(* an IRI by the longest namespace it starts with whose local name is plain, else in full *)
-let print_iri b (px : prefixes) i =
+(** How an IRI is abbreviated by [prefixes]: the longest namespace it starts with whose local name is plain (ASCII
+    letters, digits, '_', '-' and inner '.'), as its prefix name and that local name; None when none fits *)
+let abbreviation (px : prefixes) i =
   let n = String.length i in
-  let best =
-    List.fold_left
-      (fun acc (p, ns) ->
-        let k = String.length ns in
-        if k < n && starts_with ns i && plain_local (String.sub i k (n - k)) then match acc with Some (_, k') when k' >= k -> acc | _ -> Some (p, k) else acc)
-      None px
-  in
-  match best with
-  | Some (p, k) -> Buffer.add_string b p; Buffer.add_char b ':'; Buffer.add_string b (String.sub i k (n - k))
+  List.fold_left
+    (fun acc (p, ns) ->
+      let k = String.length ns in
+      if k < n && starts_with ns i && plain_local (String.sub i k (n - k)) then match acc with Some (_, l) when n - String.length l >= k -> acc | _ -> Some (p, String.sub i k (n - k))
+      else acc)
+    None px
+
+(* an IRI by its abbreviation, else in full *)
+let print_iri b (px : prefixes) i =
+  match abbreviation px i with
+  | Some (p, l) -> Buffer.add_string b p; Buffer.add_char b ':'; Buffer.add_string b l
   | None -> print_full b i
 
 (* a node ID: its letters and digits as they are, any other byte as '_' and two hexadecimal digits (so two labels

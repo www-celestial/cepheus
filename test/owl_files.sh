@@ -2,7 +2,7 @@
 # OWL files with cepheus load, as Protégé saves them: one document in RDF/XML, OWL/XML and the functional syntax, each
 # as .owl (its syntax read from its first 4 KiB), OWL/XML gzipped (.owl.gz), as .owx and as .ofn, and with --format
 # owl and owx on names that say nothing: every load gives the same facts, dumped as N-Triples; and dumped in the
-# functional syntax, loaded again.
+# functional syntax and in OWL/XML, loaded again.
 #   test/owl_files.sh DIR        DIR: a new folder
 set -e
 dir=$1
@@ -80,7 +80,12 @@ grep -q "^Declaration(Class(:Thing))$" back.ofn || { echo "owl files: dump --for
 load back back.ofn
 { cat want.nt; echo "<http://ex.org/Thing> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> ."; } | sort > back.sorted
 cmp -s back.nt back.sorted || { echo "owl files: back.ofn loaded gives:"; cat back.nt; exit 1; }
+# and in OWL/XML (cepheus dump --format owx), as Protégé saves it: the same
+"$cepheus" dump db-rdfxml --format owx > back.owx 2> /dev/null
+grep -q '<Class abbreviatedIRI=":Thing"/>' back.owx || { echo "owl files: dump --format owx wrote:"; cat back.owx; exit 1; }
+load backowx back.owx
+cmp -s backowx.nt back.sorted || { echo "owl files: back.owx loaded gives:"; cat backowx.nt; exit 1; }
 # a functional document read as RDF/XML: refused with its line and column, as before (--format xml)
 if "$cepheus" load db-wrong functional.owl --format xml --quiet 2> wrong.txt; then echo "owl files: --format xml read a functional file"; exit 1; fi
 grep -q "line 1" wrong.txt || { echo "owl files: --format xml:"; cat wrong.txt; exit 1; }
-echo "owl files: .owl in RDF/XML, OWL/XML and functional (and gzipped), .owx, .ofn, --format owl and owx: the same 4 facts; dump --format ofn loads again"
+echo "owl files: .owl in RDF/XML, OWL/XML and functional (and gzipped), .owx, .ofn, --format owl and owx: the same 4 facts; dump --format ofn and owx load again"
