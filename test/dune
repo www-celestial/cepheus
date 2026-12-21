@@ -18,6 +18,13 @@
  (libraries cepheus cepheus_formula check unix)
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
+; rules with expressions: Bind, Test, Optional and Errors (cepheus_formula, linked)
+(executable
+ (name exprules)
+ (modules exprules)
+ (libraries cepheus cepheus_formula check unix)
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 ; the EL reasoner: its ontologies written as facts, and loaded from Turtle by Cepheus_rdf
 (executable
  (name el)

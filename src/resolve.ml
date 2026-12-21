@@ -551,6 +551,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         List.iter
           (fun (r : Rules.t) ->
             let head = match r.head with Rules.Give h when h.p >= 0 -> [ (if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p) ] | _ -> [] in
+            let head = head @ List.filter_map (fun (q : Query.pattern) -> if q.p >= 0 && Rules.is_errors q.p then Some (Rules.errors_of q.p) else None) r.where in
             List.iter
               (fun p ->
                 if p >= 0 then
@@ -584,7 +585,62 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
          things that rewriting moves) *)
       if List.exists (fun (r : Rules.t) -> match r.head with Rules.Give h -> h.p = Schema.p_same | Never -> false) rules
          && not (List.for_all Rules.is_plain rules)
-      then invalid "a rule set that makes things the same takes no Not and no aggregate yet";
+      then
+        invalid "a rule set that makes things the same takes no Not and no aggregate yet%s"
+          (if List.exists Rules.has_exprs rules then ", and no Bind, Test, Optional or Errors" else "");
+      (* a rule's expressions: functions the library has, none volatile (a rule is a function of facts, D8: NOW, RAND,
+         RANDBETWEEN and RANDARRAY are for questions; TODAY reads the database's clock); its Errors property its own,
+         given by no head *)
+      if List.exists Rules.has_exprs rules then begin
+        let volatile =
+          match Formula_hook.catalog () with
+          | l -> List.filter_map (fun (e : Formula_hook.entry) -> if e.volatile then Some e.name else None) l
+          | exception Formula_hook.Refused m -> invalid "%s" m
+        in
+        let rec calls acc (e : Expr.t) =
+          match e with
+          | Call (f, args) -> List.fold_left calls (f :: acc) args
+          | Lambda (_, b) -> calls acc b
+          | Lit _ | Blank | Var _ | Name _ -> acc
+        in
+        List.iter
+          (fun (r : Rules.t) ->
+            List.iter
+              (function
+                | Rules.Bind (_, _, e) | Test e -> (
+                  (match Formula_hook.check e with
+                   | Ok () -> ()
+                   | Error m -> invalid "rule %s: %s" r.name m
+                   | exception Formula_hook.Refused m -> invalid "rule %s: %s" r.name m);
+                  match List.find_opt (fun f -> List.mem f volatile) (calls [] e) with
+                  | Some f -> invalid "rule %s: %s is volatile: a rule is a function of facts (TODAY, which reads the database's clock, is not)" r.name f
+                  | None -> ()))
+              (Rules.steps r))
+          rules;
+        let owner = Hashtbl.create 8 in
+        List.iter
+          (fun (r : Rules.t) ->
+            List.iter
+              (fun (q : Query.pattern) ->
+                if q.p >= 0 && Rules.is_errors q.p then begin
+                  let ep = Rules.errors_of q.p in
+                  (match Hashtbl.find_opt owner ep with
+                   | Some other -> invalid "rules %s and %s both put their errors into %s: each rule has its own Errors property" other r.name (prop_name !v ep)
+                   | None -> Hashtbl.replace owner ep r.name)
+                end)
+              r.where)
+          rules;
+        List.iter
+          (fun (r : Rules.t) ->
+            match r.head with
+            | Rules.Give h when h.p >= 0 -> (
+              let p = if Rules.is_agg h.p then snd (Rules.agg_of h.p) else h.p in
+              match Hashtbl.find_opt owner p with
+              | Some o -> invalid "rule %s gives %s, the Errors property of rule %s: only errors go there" r.name (prop_name !v p) o
+              | None -> ())
+            | _ -> ())
+          rules
+      end;
       (* the rule set as a whole: an aggregate's property is its rule's alone, and no property depends on its own
          absence or aggregate (the strata) *)
       if not (List.for_all Rules.is_plain rules) then begin
@@ -605,6 +661,10 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
               if not mine then invalid "rule %s: %s holds facts a write asserted; an aggregate's property holds only what it gives" rules.(i).name name
             | _ -> ())
           shapes;
+        (* the rules with expressions as the engine runs them (Rules.variants): Nots enough, no recursion through a
+           function, and stratified with their Optionals' absences *)
+        let rules = Array.of_list (Rules.expand (Array.to_list rules)) in
+        (match Rules.check_expanded !v rules with Error m -> invalid "%s" m | Ok () -> ());
         match Rules.strata !v rules with Error m -> invalid "%s" m | Ok _ -> ()
       end
     end;

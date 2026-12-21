@@ -34,6 +34,8 @@ For Celestial's knowledge tool:
 - Formula functions: statistics, lookups and Excel's dynamic arrays (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `MAP`,
   `REDUCE`…).
 - Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
+- Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never
+  refuse a write; recursion through a function is refused with its path.
 
 Fixed:
 

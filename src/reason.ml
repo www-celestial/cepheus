@@ -772,6 +772,31 @@ let[@inline never] inline_word (x : Value.t) =
   | Bool b -> if b then 1 else 0
   | Text _ | Float _ -> invalid_arg "Reason.inline_word"
 
+(* A computed value given to a head of type [ty] (D6): of that type, as it is; an Int to a Float; an Int or a Float to
+   Money, rounded half away from zero at its scale (Money of another scale too); an integral Float to an Int; anything
+   to a Text, as TEXT(v, "General") in "en" ([text] evaluates it); anything else None, the row's #VALUE!. *)
+let[@inline never] convert_value (text : Value.t -> Value.typ -> Formula_hook.outcome) (ty : Value.typ) ((x, t) : Value.t * Value.typ) =
+  let pow10 s = let r = ref 1 in for _ = 1 to s do r := !r * 10 done; !r in
+  let scaled n m = if n > -(max_int / m) && n < max_int / m then Some (Value.Money (n * m)) else None in
+  match ty, x with
+  | _ when t = ty -> Some x
+  | Value.Tfloat, Value.Int n -> Some (Value.Float (Float.of_int n))
+  | Tmoney s, Int n -> scaled n (pow10 s)
+  | Tmoney s, Float f ->
+    let u = Float.round (f *. Float.of_int (pow10 s)) in
+    if Float.is_finite u && Float.abs u < 4.6e18 then Some (Money (Float.to_int u)) else None
+  | Tmoney s, Money n -> (
+    match t with
+    | Tmoney s' when s' <= s -> scaled n (pow10 (s - s'))
+    | Tmoney s' ->
+      let d = pow10 (s' - s) in
+      let q = n / d and r = n mod d in
+      Some (Money (if 2 * abs r >= d then q + (if n >= 0 then 1 else -1) else q))
+    | _ -> None)
+  | Tint, Float f when Float.is_integer f && Float.abs f < 4.6e18 -> Some (Int (Float.to_int f))
+  | Ttext, _ -> (match text x t with Formula_hook.Value (Text s, _) -> Some (Value.Text s) | _ -> None)
+  | _ -> None
+
 let[@inline never] atoms_of (r : Rules.t) = Array.of_list r.where
 
 (* the code of a property's type (Value.code), -1 for no property *)
@@ -1110,6 +1135,100 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
           k pl
       end
     | _ -> fun () -> k pl
+  in
+  (* A rule's computations (Rules.steps), after its patterns and Nots: each Bind and Test in order, on the row's
+     values (each pattern's variable with its type; an absent Optional's and a Not's own variable Blank), a Bind's
+     array binding each element in turn (D7). The main variant gives its head, a computed value converted to the head's
+     type; its error twin gives the code of each row whose computation fails, a Bind's array of 2 or more into a
+     one-valued head or a value that does not convert being #VALUE! (D6). The head matched (backward: B/F, Why), the
+     computed value is looked up, never interned, and compared with the head's. *)
+  let final =
+    let src = match extra with Some r -> r | None -> prog.src.(ri) in
+    let xsteps = Rules.steps src and twin = Rules.twin_head src in
+    if xsteps = [] && twin = None then final
+    else begin
+      let posv = Array.make nv false and comp = Array.make nv false in
+      for j = 0 to nb - 1 do
+        List.iter (fun x -> if x >= 0 && x < nv then posv.(x) <- true) (Rules.pattern_vars atoms.(j))
+      done;
+      List.iter (function Rules.Bind (x, ke, _) -> comp.(x) <- true; if ke >= 0 then comp.(ke) <- true | Test _ -> ()) xsteps;
+      let vals : (Value.t * Value.typ) option array = Array.make nv None in
+      let fenv =
+        { Formula_hook.var =
+            (fun i ->
+              if i < 0 || i >= nv then None
+              else if comp.(i) then vals.(i)
+              else if posv.(i) then (match sty.(i) with Some ty -> Some (S.value ctx.v ty env.(i), ty) | None -> None)
+              else None);
+          today = None; zone = Zone.utc; language = "en" }
+      in
+      let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused m -> refuse "rule %s: %s" name m in
+      (* the head the rule gives: its own, a twin's mark *)
+      let mh = match twin, r.head with Some h, _ -> Some h | None, Give h -> Some h | None, Never -> None in
+      let mdesc = match mh with Some h when h.p >= 0 -> Schema.find ctx.v.schema h.p | _ -> None in
+      let one = match mdesc with Some d -> not d.many | None -> false in
+      let hx = match mh with Some { v = Query.Var x; _ } when x < nv && comp.(x) -> x | _ -> -1 in
+      (* the Binds whose values reach the head's *)
+      let feeds = Array.make nv false in
+      if hx >= 0 then feeds.(hx) <- true;
+      List.iter
+        (function Rules.Bind (x, _, e) when feeds.(x) -> List.iter (fun y -> if y >= 0 && y < nv then feeds.(y) <- true) (Expr.vars e) | _ -> ())
+        (List.rev xsteps);
+      let htyp = match mdesc with Some d -> d.typ | None -> Value.Tint in
+      let to_head =
+        convert_value (fun x t -> eval (Expr.Call ("TEXT", [ Expr.Lit (x, t); Expr.Lit (Value.Text "General", Value.Ttext) ]))) htyp
+      in
+      (* the head's value: with the head matched, its word looked up (a text never seen is no word: not the head's) and
+         compared; else interned (as a head's text constant is) *)
+      let ge = match r.head with Give h -> getter ~head:false h.e | Never -> fun () -> 0 in
+      let hp = match r.head with Give h -> h.p | Never -> 0 in
+      let give (x : Value.t) =
+        if pos = -1 then (match S.word ctx.v x with Some w when w = pl.hw -> final () | _ -> ())
+        else begin
+          let w = if is_text_const x then (let v, w = S.word_intern ctx.v x in ctx.v <- v; w) else inline_word x in
+          pl.he <- ge (); pl.hp <- hp; pl.hw <- w; pl.hok <- true; k pl
+        end
+      in
+      let ok_row, err_row =
+        match twin with
+        | None ->
+          (fun () ->
+            if hx < 0 then final ()
+            else match vals.(hx) with
+              | None -> ()
+              | Some vt -> (match to_head vt with Some x -> give x | None -> ())),
+          fun _ -> ()
+        | Some _ ->
+          let err code = give (Value.Text code) in
+          (fun () -> if hx >= 0 then match vals.(hx) with Some vt when to_head vt = None -> err "#VALUE!" | _ -> ()), err
+      in
+      let steps = Array.of_list xsteps in
+      let ns = Array.length steps in
+      let truth (x : Value.t) =
+        match x with Bool b -> Some b | Int n | Money n | Date n -> Some (n <> 0) | Float f -> Some (f <> 0.) | Text _ | Link _ -> None
+      in
+      let rec go i =
+        if i = ns then ok_row ()
+        else
+          match steps.(i) with
+          | Rules.Test e -> (
+            match eval e with
+            | Value (x, _) | Values [ (x, _) ] -> (match truth x with Some true -> go (i + 1) | Some false -> () | None -> err_row "#VALUE!")
+            | Blank | Values [] -> ()
+            | Values _ -> err_row "#VALUE!"
+            | Error c -> err_row c)
+          | Bind (x, ke, e) -> (
+            let set vt = vals.(x) <- vt; if ke >= 0 then vals.(ke) <- None in
+            match eval e with
+            | Value (y, t) -> set (Some (y, t)); go (i + 1)
+            | Blank | Values [] -> set None; go (i + 1)
+            | Values [ c ] -> set (Some c); go (i + 1)
+            | Values cells -> if one && feeds.(x) then err_row "#VALUE!" else List.iter (fun c -> set (Some c); go (i + 1)) cells
+            | Error c ->
+              if ke >= 0 then (vals.(x) <- None; vals.(ke) <- Some (Value.Text c, Value.Ttext); go (i + 1)) else err_row c)
+      in
+      fun () -> go 0
+    end
   in
   let step j (next : unit -> unit) : unit -> unit =
     let a = atoms.(j) in
@@ -1510,7 +1629,7 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
   Array.iter (fun (p, _) -> mark p 1) lists;
   let islist = Bytes.make np '\000' in
   Array.iter (fun (p, _) -> if p < np then Bytes.set islist p '\001') lists;
-  let plain ri = nots.(ri) = [||] && aggs.(ri) = None in
+  let plain ri = nots.(ri) = [||] && aggs.(ri) = None && not (Rules.has_exprs src.(ri)) in
   let dep = Array.mapi (fun i (r : Rules.t) -> { r with where = Array.to_list natoms.(i) }) rules in
   let same_head ri = match rules.(ri).head with Give h -> h.p = Schema.p_same | Never -> false in
   let eq = Array.exists Fun.id (Array.init nr same_head) in
@@ -1689,13 +1808,18 @@ let [@inline never] unfold_template (v : Store.view) (r : Rules.t) =
 
 (* the rules of a view as written, parsed, their templates unfolded on the view's lists: (rule thing, rule) *)
 let [@inline never] written (v : Store.view) =
-  List.concat_map
-    (fun (id, (name, text)) ->
-      match Rules.of_text name text with
-      | Ok r when Rules.is_reasoner v r -> []  (* the EL reasoner's rule: El_view, after the rules *)
-      | Ok r -> List.map (fun r -> id, r) (unfold_template v r)
-      | Error _ -> [])
-    (Schema.rules v.schema)
+  let parsed =
+    List.filter_map
+      (fun (id, (name, text)) ->
+        match Rules.of_text name text with
+        | Ok r when Rules.is_reasoner v r -> None  (* the EL reasoner's rule: El_view, after the rules *)
+        | Ok r -> Some (id, r)
+        | Error _ -> None)
+      (Schema.rules v.schema)
+  in
+  (* a rule with expressions runs as its variants (Rules.variants), under the rule set's error links *)
+  let links = if List.exists (fun (_, r) -> Rules.has_exprs r) parsed then Rules.error_links (List.map snd parsed) else fun _ -> [] in
+  List.concat_map (fun (id, r) -> List.concat_map (fun r -> List.map (fun r -> id, r) (Rules.variants ~links r)) (unfold_template v r)) parsed
 
 (* a list's facts: (thing, value) words, sorted *)
 let [@inline never] list_of (v : Store.view) p =
@@ -2048,6 +2172,8 @@ let [@inline never] spec_parts ?unstable (v : Store.view) (gen : program) =
   let n = Array.length gen.rules in
   let unfold g =
     let r = gen.rules.(g) and sty = gen.sty.(g) in
+    (* a rule with expressions runs as written: its computations are its own *)
+    if Rules.has_exprs gen.src.(g) then None else
     (* a rule that makes things the same, or that reads a variable property, over a relation with no fact, is left
        out while it has none (the relation frozen): a database whose ontology and data make nothing the same keeps the
        closure modules, the path of loads and the parallel rounds, which classes of equal things turn off; and a rule
@@ -2095,7 +2221,7 @@ let [@inline never] spec_parts ?unstable (v : Store.view) (gen : program) =
            (fun g u ->
              match u with
              | Some (rs, _) when not keep.(g) -> List.map (fun (r, bad) -> g, r, bad) rs
-             | _ -> [ g, gen.rules.(g), "" ])
+             | _ -> [ g, (if Rules.has_exprs gen.src.(g) then gen.src.(g) else gen.rules.(g)), "" ])
            unfolded)
       |> List.concat
     in
@@ -2656,7 +2782,10 @@ let [@inline never] worker_ctx c =
 (* not for a change in the background ([stop] is its own): its domain alone, so that the writer and its clients keep
    the other cores while it runs (measured again with a rule's instances in morsels: the same build, and the writers'
    throughput lower beside it) *)
-let par_ok c = !Bulk.threads > 1 && c.stop == never && (not c.prog.eq) && ((not c.prog.stratified) || c.plain_derive) && Array.for_all (fun w -> w >= 0) c.cw
+let par_ok c =
+  !Bulk.threads > 1 && c.stop == never && (not c.prog.eq) && ((not c.prog.stratified) || c.plain_derive) && Array.for_all (fun w -> w >= 0) c.cw
+  (* a rule that computes interns the texts and floats it gives as it derives them: in one domain *)
+  && not (Array.exists Rules.has_exprs c.prog.src)
 
 exception Too_many
 
@@ -4158,6 +4287,12 @@ let upper_rules (v : Store.view) =
 
 (* [background]: a change raises [Background] (above). [limit]: the budget (a change's catch-up of a group gives its
    own); [stop]: a change's cancellation *)
+(* do a view's rules compute (Bind, Test, Optional, Errors): then a change of the rules or the axioms runs in the
+   writer, never on the background path, whose view interns no text of its own (Engine): a computed value is interned
+   as it is derived *)
+let [@inline never] computes (v : Store.view) =
+  List.exists (fun (_, (name, text)) -> match Rules.of_text name text with Ok r -> Rules.has_exprs r | Error _ -> false) (Schema.rules v.schema)
+
 let rec run ?background ?limit ?stop ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let t0 = Unix.gettimeofday () in
   match run_ ?background ?limit ?stop ?apart ~v0 v changes words with
@@ -4193,7 +4328,7 @@ and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes
         ups
     end;
     let tbox = rules_changed || tbox_changed in
-    if background && tbox then raise Background;
+    if background && tbox && not (computes v || computes v0) then raise Background;
     let limit =
       match limit with
       | Some l -> l
@@ -4247,8 +4382,10 @@ and above ~limit ?stop ?apart ~n (v1 : Store.view) ((v2, ch2) : Store.view * Gro
 and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let same_key = Schema.rules_key v0.schema = Schema.rules_key v.schema in
   if same_key && not (Schema.has_rules v.schema) then v, changes
-  else if background && not same_key then raise Background
+  else if background && (not same_key) && not (computes v || computes v0) then raise Background
   else begin
+    (* the background path, unless the rules compute: read only where it would be taken *)
+    let background () = background && not (computes v || computes v0) in
     let gen, spec = programs v in
     (* a write of a template's list changes the rules as written (their unfolding) *)
     let lists = same_key && Bytes.length gen.islist > 0 && Array.exists (fun (ch : Group.change) -> ch.p < Bytes.length gen.islist && Bytes.get gen.islist ch.p <> '\000') changes in
@@ -4263,7 +4400,7 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) 
       end
     in
     let same = same_key && removed = [] && added_idx = [] in
-    if background && not same then raise Background;
+    if (not same) && background () then raise Background;
     let prog =
       if not same then gen
       else
@@ -4284,7 +4421,7 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) 
       (* past a data write's budget: a change of the ontology takes a change's, on the background path in the
          threaded writer, here again from the start otherwise *)
       if not (ontology gen v0 changes words) then raise (Refused m)
-      else if background then raise Background
+      else if background () then raise Background
       else go gen ~whole:true
   end
 
@@ -5052,5 +5189,7 @@ let [@inline never] constants (v : Store.view) =
       | Ok r ->
         let term = function Query.Val x when is_text_const x -> [ x ] | _ -> [] in
         let pat (a : Query.pattern) = term a.e @ term a.v in
-        List.concat_map pat r.where @ match r.head with Give h -> pat h | Never -> [])
+        (* an expression's text is no value of a fact *)
+        List.concat_map (fun (a : Query.pattern) -> if a.p >= 0 && Rules.is_expr a.p && not (Rules.is_optional a.p) then [] else pat a) r.where
+        @ match r.head with Give h -> pat h | Never -> [])
     (Schema.rules v.schema)

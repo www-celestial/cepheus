@@ -206,6 +206,10 @@ let prop_var = Rules.prop_var
 let every = Rules.every
 let absent = Rules.absent
 let aggregate = Rules.aggregate
+let bind = Rules.bind
+let test = Rules.test
+let optional = Rules.optional
+let errors_into = Rules.errors_into
 type rule = Rules.t = { name : string; vars : int; where : pattern list; ranges : (int * value * value) list; head : head }
 
 let rec define db (rules : rule list) =

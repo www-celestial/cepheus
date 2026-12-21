@@ -781,3 +781,146 @@ let pairs_hold what (v : Store.view) =
           groups
       end);
   !n
+
+(* ---- Rules with expressions: their model, naively ----
+   Read from each rule as written, by its meaning, not from the engine's variants: for each answer of its patterns
+   (its Nots read on the model), each Optional's values of its thing (Blank when it has none and its property's error
+   link holds no code for it; none when it holds one), then its Binds and Tests in order (an array binds each element;
+   into a one-valued head, 2 or more are #VALUE!), the head's value converted to its property's type; an error goes to
+   the rule's Errors, as [subject, errors, code]; a pattern or an Optional of a property whose error link holds codes
+   for its thing gives each code to the rule's Errors. A rule's error link: the Errors of the rules that give its
+   property. The model: M = base + T(M), iterated from the base until it holds (the perfect model of stratified rules;
+   Optionals and Nots of the tests read properties below the rules that read them). [typ]: a property's type;
+   [many]: does it take many values. The expressions are evaluated by the library (Formula_hook.eval), in UTC and
+   "en", TODAY #N/A. *)
+let expr_model ~(typ : int -> Value.typ) ~(many : int -> bool) (rules : Rules.t list) (base : F.t) =
+  let links = Rules.error_links rules in
+  let env var = { Formula_hook.var; today = None; zone = Zone.utc; language = "en" } in
+  let pow10 s = let r = ref 1 in for _ = 1 to s do r := !r * 10 done; !r in
+  let convert ty ((x : Value.t), t) : Value.t option =
+    if t = ty then Some x
+    else
+      match ty, x with
+      | Value.Tfloat, Value.Int n -> Some (Float (float_of_int n))
+      | Tmoney s, Int n -> let m = pow10 s in if abs n < max_int / m then Some (Money (n * m)) else None
+      | Tmoney s, Float f ->
+        let u = Float.round (f *. float_of_int (pow10 s)) in
+        if Float.is_finite u && Float.abs u < 4.6e18 then Some (Money (int_of_float u)) else None
+      | Tmoney s, Money n -> (
+        match t with
+        | Tmoney s' when s' <= s -> let m = pow10 (s - s') in if abs n < max_int / m then Some (Money (n * m)) else None
+        | Tmoney s' ->
+          (* half away from zero, on the exact rational n / 10^(s' - s) *)
+          let d = pow10 (s' - s) in
+          let q = abs n / d and r = abs n mod d in
+          let q = if 2 * r >= d then q + 1 else q in
+          Some (Money (if n < 0 then -q else q))
+        | _ -> None)
+      | Tint, Float f when Float.is_integer f && Float.abs f < 4.6e18 -> Some (Int (int_of_float f))
+      | Ttext, _ -> (
+        match Formula_hook.eval (env (fun _ -> None)) (Expr.Call ("TEXT", [ Lit (x, t); Lit (Text "General", Ttext) ])) with
+        | Value (Text s, _) -> Some (Text s)
+        | _ -> None)
+      | _ -> None
+  in
+  let t_rule (m : F.t) (idx : (int * int, Value.t list) Hashtbl.t) (r : Rules.t) =
+    let nv = max 1 r.vars in
+    let plain (q : Query.pattern) = not (Rules.is_absent q.p || Rules.is_expr q.p) in
+    let pos = List.filter plain r.where in
+    let opts = List.filter_map (fun (q : Query.pattern) -> if Rules.is_optional q.p then Some { q with p = Rules.optional_of q.p } else None) r.where in
+    let steps = Array.of_list (Rules.steps r) in
+    let errs = List.find_map (fun (q : Query.pattern) -> if Rules.is_errors q.p then Some (Rules.errors_of q.p) else None) r.where in
+    let ks = List.sort_uniq compare (List.filter_map (fun (q : Query.pattern) -> if Rules.is_absent q.p then Some (fst (Rules.absent_of q.p)) else None) r.where) in
+    let nots = List.map (fun k -> List.filter_map (fun (q : Query.pattern) -> if Rules.is_absent q.p && fst (Rules.absent_of q.p) = k then Some { q with p = snd (Rules.absent_of q.p) } else None) r.where) ks in
+    let types = Array.make nv Value.Tint and comp = Array.make nv false in
+    List.iter
+      (fun (q : Query.pattern) ->
+        (match q.e with Query.Var x -> types.(x) <- Value.Tlink | _ -> ());
+        match q.v with Query.Var x -> types.(x) <- typ q.p | _ -> ())
+      (pos @ opts);
+    Array.iter (function Rules.Bind (x, k, _) -> comp.(x) <- true; if k >= 0 then comp.(k) <- true | Test _ -> ()) steps;
+    let posv = Array.make nv false in
+    List.iter (fun (q : Query.pattern) -> List.iter (fun x -> posv.(x) <- true) (Rules.pattern_vars q)) pos;
+    let not_ok (row : Value.t option array) =
+      List.for_all
+        (fun ps ->
+          let own = List.concat_map (fun (q : Query.pattern) -> List.filter (fun x -> not posv.(x)) (Rules.pattern_vars q)) ps in
+          bindings m nv ps (List.filter (fun (x, _, _) -> List.mem x own) r.ranges) row = [])
+        nots
+    in
+    let pos_ranges where = List.filter (fun (x, _, _) -> List.exists (fun q -> List.mem x (Rules.pattern_vars q)) where) r.ranges in
+    let rows where n = List.filter not_ok (bindings m n where (pos_ranges where) (Array.make n None)) in
+    let out = ref [] in
+    let term (row : Value.t option array) = function Query.Var x -> row.(x) | Thing c -> Some (Value.Link c) | Val x -> Some x in
+    let subject row = match r.head with Rules.Give h -> (match term row h.e with Some (Value.Link s) -> Some s | _ -> None) | Never -> None in
+    let err row c = match errs, subject row with Some ep, Some s -> out := (s, ep, Value.Text c) :: !out | _ -> () in
+    let codes s p = List.concat_map (fun e -> Option.value (Hashtbl.find_opt idx (s, e)) ~default:[]) (links p) in
+    (* the head's variable and the Binds that reach it *)
+    let hd = match r.head with Rules.Give h when h.p >= 0 -> Some h | _ -> None in
+    let feeds = Array.make nv false in
+    (match hd with Some { v = Query.Var x; _ } when comp.(x) -> feeds.(x) <- true | _ -> ());
+    List.iter (function Rules.Bind (x, _, e) when feeds.(x) -> List.iter (fun y -> feeds.(y) <- true) (Expr.vars e) | _ -> ()) (List.rev (Array.to_list steps));
+    let one = match hd with Some h -> not (many h.p) | None -> false in
+    let give row (vals : (Value.t * Value.typ) option array) =
+      match hd, subject row with
+      | Some h, Some s -> (
+        let hv = match h.v with Query.Var x when comp.(x) -> vals.(x) | Var x -> Option.map (fun y -> y, typ h.p) row.(x) | Thing c -> Some (Value.Link c, Value.Tlink) | Val y -> Some (y, typ h.p) in
+        match hv with None -> () | Some vt -> (match convert (typ h.p) vt with Some y -> out := (s, h.p, y) :: !out | None -> err row "#VALUE!"))
+      | _ -> ()
+    in
+    let rec go row vals i =
+      if i = Array.length steps then give row vals
+      else
+        let ev e =
+          Formula_hook.eval (env (fun j -> if j < 0 || j >= nv then None else if comp.(j) then vals.(j) else Option.map (fun y -> y, types.(j)) row.(j))) e
+        in
+        match steps.(i) with
+        | Rules.Test e -> (
+          let truth (x : Value.t) = match x with Bool b -> `B b | Int n | Money n | Date n -> `B (n <> 0) | Float f -> `B (f <> 0.) | _ -> `Err in
+          match ev e with
+          | Value (x, _) | Values [ (x, _) ] -> (match truth x with `B true -> go row vals (i + 1) | `B false -> () | `Err -> err row "#VALUE!")
+          | Blank | Values [] -> ()
+          | Values _ -> err row "#VALUE!"
+          | Error c -> err row c)
+        | Bind (x, k, e) -> (
+          let with_ v kv = let a = Array.copy vals in a.(x) <- v; if k >= 0 then a.(k) <- kv; a in
+          match ev e with
+          | Value (y, t) -> go row (with_ (Some (y, t)) None) (i + 1)
+          | Blank | Values [] -> go row (with_ None None) (i + 1)
+          | Values [ c ] -> go row (with_ (Some c) None) (i + 1)
+          | Values cells -> if one && feeds.(x) then err row "#VALUE!" else List.iter (fun c -> go row (with_ (Some c) None) (i + 1)) cells
+          | Error c -> if k >= 0 then go row (with_ None (Some (Value.Text c, Value.Ttext))) (i + 1) else err row c)
+    in
+    (* the Optionals of a row, each in turn: its values, or Blank, or nothing (an error read) *)
+    let rec opt row = function
+      | [] -> go row (Array.make nv None) 0
+      | (o : Query.pattern) :: rest -> (
+        match term row o.e, o.v with
+        | Some (Value.Link s), Query.Var y -> (
+          match Option.value (Hashtbl.find_opt idx (s, o.p)) ~default:[], codes s o.p with
+          | [], [] -> opt row rest
+          | [], _ -> ()
+          | vs, _ -> List.iter (fun x -> let row = Array.copy row in row.(y) <- Some x; opt row rest) vs)
+        | _ -> ())
+    in
+    List.iter (fun row -> opt row opts) (rows pos nv);
+    (* an error read through a pattern's or an Optional's error link *)
+    (match errs, r.head with
+     | Some _, Rules.Give _ ->
+       let c = nv in
+       let read where = List.iter (fun row -> match row.(c) with Some (Value.Text code) -> err row code | _ -> ()) (rows where (c + 1)) in
+       List.iteri (fun i (q : Query.pattern) -> List.iter (fun le -> read (List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos)) (links q.p)) pos;
+       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> read (pos @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
+     | _ -> ());
+    !out
+  in
+  let step m =
+    let idx = Hashtbl.create 64 in
+    F.iter (fun (e, p, x) -> Hashtbl.replace idx (e, p) (x :: Option.value (Hashtbl.find_opt idx (e, p)) ~default:[])) m;
+    List.fold_left (fun acc r -> List.fold_left (fun acc f -> F.add f acc) acc (t_rule m idx r)) base rules
+  in
+  let rec fix m n =
+    let m' = step m in
+    if F.equal m m' then m else if n > 200 then (fail "expr_model: no fixpoint in 200 rounds"; m') else fix m' (n + 1)
+  in
+  fix base 0

@@ -1,7 +1,7 @@
 (* What Celestial's knowledge tool asks of a server, on a real one (`cepheus serve`, which carries the EL reasoner's
    plugin): Why on the wire (protocol 16), a proof two rules deep, the reasoner's proof from its axioms, a premise a
-   token of other kinds may not read Hidden, a fact that does not hold, the limit's Cut nodes, and a client of
-   protocol 15 unchanged.
+   token of other kinds may not read Hidden, a fact that does not hold, the limit's Cut nodes, a client of
+   protocol 15 unchanged, and a rule that computes (the formula language's plugin, which the server carries).
 
      server_know.exe DIR *)
 
@@ -80,7 +80,10 @@ let () =
   let w = connect wtext in
   (* the vocabularies of OWL and of the reasoner, the program's own properties *)
   let vocab = List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) (Owl.vocabulary @ Dl.vocabulary) in
-  let own = [ prop "t/price" Tint; prop ~many:true "t/cheap" Tbool; prop ~many:true "t/deal" Tbool; prop "t/name" Ttext ] in
+  let own =
+    [ prop "t/price" Tint; prop ~many:true "t/cheap" Tbool; prop ~many:true "t/deal" Tbool; prop "t/name" Ttext;
+      prop "t/label" Ttext; prop ~many:true "t/inches" Tint; prop ~many:true "t/errors" Ttext ]
+  in
   let db, ids = ok "declare" (Client.declare w "know" (vocab @ own)) in
   let id n = List.nth ids (let rec find i = function [] -> failwith n | (d : Schema.prop) :: r -> if d.name = n then i else find (i + 1) r in find 0 (vocab @ own)) in
   let price = id "t/price" and cheap = id "t/cheap" and deal = id "t/deal" and name = id "t/name" in
@@ -171,6 +174,21 @@ let () =
   C.check (C.contains a2 {|{"head":{},"boolean":true}|}) "REPLACE and a case-sensitive REGEX: %s" a2;
   let a3 = sparql {|ASK { FILTER(REGEX("ABC", "b", "i")) }|} in
   C.check (C.contains a3 {|{"head":{},"boolean":true}|}) "the flag i: %s" a3;
+  Printf.printf "- formula: REGEXTEST in a rule at the server\n%!";
+  let label = id "t/label" and inches = id "t/inches" and errors = id "t/errors" in
+  let parse s = match Expr.of_text s with Ok e -> e | Error m -> failwith m in
+  define w db ~from:1100
+    [ rule "t/screen" 3
+        [ pat (Var 0) label (Var 1); Rules.test (parse {|(REGEXTEST ?1 "^\\w+ (\\d+) pouces$")|}); Rules.bind 2 (parse {|(VALUE (REGEXEXTRACT ?1 "\\d+"))|});
+          Rules.errors_into errors ]
+        (pat (Var 0) inches (Var 2)) ];
+  let r = ok "labels" (Client.write w db [ Resolve.Add (-1, label, Text "Écran 27 pouces"); Add (-2, label, Text "Clavier 2 touches") ]) in
+  let e1 = List.assoc (-1) r.things and e2 = List.assoc (-2) r.things in
+  let facts e = match Client.get w db e with Ok (_, f) -> f | Error _ -> [] in
+  C.check (List.mem (inches, Value.Int 27) (facts e1)) "Écran 27 pouces: 27 inches";
+  C.check (not (List.exists (fun (p, _) -> p = inches || p = errors) (facts e2))) "Clavier 2 touches: no inches, no error";
+  ignore (ok "relabel" (Client.write w db [ Resolve.Add (e1, label, Text "Écran pouces") ]));
+  C.check (not (List.exists (fun (p, _) -> p = inches) (facts e1))) "relabelled without a number: no inches";
   Client.close k;
   Client.close w;
   C.finish "server know"

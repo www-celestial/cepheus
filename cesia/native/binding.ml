@@ -1975,8 +1975,44 @@ let change_give ctx a =
 (* ---- Define: rules, written as Cepheus.define writes them (a rule is a schema thing: its name and its text) ---- *)
 
 let rule_keys = C.keys [| "Rule"; "Vars"; "Body" |]
-let body_keys = C.keys [| "Where"; "Then" |]
+let body_keys = C.keys [| "Where"; "Then"; "Errors" |]
 let where_give = C.keys [| "Where"; "Give" |]
+
+(* a formula as the package formula makes it: a value, a variable, or a call, a name or a lambda *)
+let bind_keys = C.keys [| "Bind"; "Expr"; "Error" |]
+let test_keys = C.keys [| "Test" |]
+let call_keys = C.keys [| "Call"; "Args" |]
+let name_keys = C.keys [| "Name" |]
+let lambda_keys = C.keys [| "Lambda"; "Body" |]
+
+(* the expression of a formula, its variables numbered by [var] *)
+let rec expr_of ctx name (var : C.value -> int option) v : Expr.t =
+  match var v with
+  | Some j -> Expr.Var j
+  | None -> (
+    let what = "a formula: a value, a variable, or formula.Call, formula.Name or formula.Lambda" in
+    match v with
+    | C.Missing -> Expr.Blank
+    | C.Int n -> Lit (Value.Int n, Value.Tint)
+    | C.Float f -> Lit (Float f, Tfloat)
+    | C.Text t -> Lit (Text t, Ttext)
+    | C.Bool b -> Lit (Bool b, Tbool)
+    | C.Map m | C.Struct m -> (
+      match C.fields call_keys m, C.fields name_keys m, C.fields lambda_keys m with
+      | [| C.Text f; args |], _, _ ->
+        let args = match args with C.List l -> List.init (C.length l) (C.item ctx l) | C.Missing -> [] | v -> C.need ctx name "a list of arguments for formula.Call" v in
+        Call (String.uppercase_ascii f, List.map (expr_of ctx name var) args)
+      | _, [| C.Text n |], _ -> Name n
+      | _, _, [| C.List ps; body |] ->
+        let ps = List.init (C.length ps) (fun i -> match C.item ctx ps i with C.Text n -> n | v -> C.need ctx name "a parameter's name for formula.Lambda" v) in
+        Lambda (ps, expr_of ctx name var body)
+      | _ -> C.need ctx name what v)
+    | v -> C.need ctx name what v)
+
+(* a Bind or a Test of a rule's Where *)
+let is_step = function
+  | C.Map m | C.Struct m -> (match C.fields bind_keys m, C.fields test_keys m with [| C.Missing; _; _ |], [| C.Missing |] -> false | _ -> true)
+  | _ -> false
 
 (* the schema's named things of a database: (id, name), and the rules' texts: (id, text); read where Find reads *)
 let named ctx d =
@@ -2000,13 +2036,36 @@ let rule_of ctx name d v =
   match C.fields rule_keys (map_of ctx name v) with
   | [| C.Text rname; C.Int n; body |] -> (
     match C.fields body_keys (map_of ctx name body) with
-    | [| (C.List _ as w); head |] ->
-      let qn = question ~uses:[ head ] ctx name d (C.record ctx where_give [| w; C.record ctx (C.keys [||]) [||] |]) n in
+    | [| C.List wl; head; errs |] ->
+      (* the Binds and Tests apart: the question reads the patterns, Not and Optional; their variables numbered with
+         the question's (each one it uses) *)
+      let items = List.init (C.length wl) (C.item ctx wl) in
+      let steps = List.filter is_step items in
+      let w = C.list ctx (Array.of_list (List.filter (fun x -> not (is_step x)) items)) in
+      let qn = question ~uses:(head :: steps) ctx name d (C.record ctx where_give [| w; C.record ctx (C.keys [||]) [||] |]) n in
+      let var_of = function C.Handle ("cepheus.variable", k) when k < n && qn.ren.(k) >= 0 -> Some qn.ren.(k) | _ -> None in
+      let steps =
+        List.map
+          (fun st ->
+            match st with
+            | C.Map m | C.Struct m -> (
+              match C.fields bind_keys m, C.fields test_keys m with
+              | [| x; e; err |], [| C.Missing |] -> (
+                let error = match err with C.Missing -> None | v -> (match var_of v with Some k -> Some k | None -> C.need ctx name "a variable for formula.Bind's error" v) in
+                match var_of x with
+                | Some j -> Rules.bind ?error j (expr_of ctx name var_of e)
+                | None -> C.need ctx name "a variable first in formula.Bind" x)
+              | _, [| e |] -> Rules.test (expr_of ctx name var_of e)
+              | _ -> C.need ctx name "formula.Bind or formula.Test" st)
+            | v -> C.need ctx name "formula.Bind or formula.Test" v)
+          steps
+      in
       (* a Not of Where is the rule's k-th Not: its patterns' properties [Rules.absent k p], its conditions the ranges
          of its own variables *)
-      let nots = ref 0 and npats = ref [] and nranges = ref [] in
+      let nots = ref 0 and npats = ref [] and nranges = ref [] and opts = ref [] in
       List.iter
         (function
+          | Question.Ask.Optional q -> opts := Rules.optional q :: !opts
           | Question.Ask.Not items ->
             let k = !nots in
             incr nots;
@@ -2020,7 +2079,7 @@ let rule_of ctx name d v =
                   nranges := (j, lo, hi) :: !nranges
                 | _ -> refuse "invalid" "rule %s: a Not of a rule holds patterns, Above, Below and Between" rname)
               items
-          | _ -> refuse "invalid" "rule %s: a rule's Where holds patterns, Not, Above, Below and Between; Or, In, Prefix, Less and Optional are for questions" rname)
+          | _ -> refuse "invalid" "rule %s: a rule's Where holds patterns, Not, Optional, Above, Below, Between, formula.Bind and formula.Test; Or, In, Prefix, Less and Match are for questions" rname)
         qn.extra;
       if !nots > Rules.max_nots then refuse "invalid" "rule %s: at most %d Nots" rname Rules.max_nots;
       let head =
@@ -2049,8 +2108,15 @@ let rule_of ctx name d v =
           Rules.Give { Query.e; p = (match a with Some g -> Rules.aggregate g pid | None -> pid); v }
         | v -> C.need ctx name "Then: a pattern [thing, property, value], or cepheus.Never" v
       in
-      { Rules.name = rname; vars = qn.query.vars; where = qn.query.where @ List.rev !npats; ranges = qn.query.ranges @ List.rev !nranges; head }
-    | _ -> C.need ctx name "a rule {Where: [patterns], Then: pattern}" body)
+      (* Errors: the property the rule's errors go to *)
+      let errs =
+        match errs with
+        | C.Missing -> []
+        | p -> let k, i = property_of ctx name p in [ Rules.errors_into (resolve_kind d k).ids.(i) ]
+      in
+      { Rules.name = rname; vars = qn.query.vars; where = qn.query.where @ List.rev !opts @ steps @ List.rev !npats @ errs;
+        ranges = qn.query.ranges @ List.rev !nranges; head }
+    | _ -> C.need ctx name "a rule {Where: [patterns], Then: pattern, Errors: property}" body)
   | _ -> C.need ctx name "a rule, as cepheus.Rule makes it" v
 
 (* ---- a question of the package's own, whose answers are things: their ids, read where Find reads ---- *)

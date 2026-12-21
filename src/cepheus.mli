@@ -319,6 +319,36 @@ val aggregate : [ `Sum | `Count | `Min | `Max ] -> int -> int
     ints or money, Min and Max ints, dates or money, Count's value is [Val (Int 0)]; a sum past the ints refuses its
     group. The property is that rule's alone: no write asserts it and no other rule gives it. *)
 
+val bind : ?error:int -> int -> Expr.t -> pattern
+(** [bind x e]: in a rule's body, [?x] is the value of the expression [e] (the formula language, {!Expr}), computed
+    on each answer of the patterns from the variables it reads: the patterns', the Optionals', those of the Binds before
+    it. An array binds [?x] to each element in turn, one answer each; into a one-valued head, an array of 2 or more is
+    [#VALUE!]. A Blank value gives no fact. An error makes the answer an error: the rule gives
+    [[subject, errors, code]] to its {!errors_into} property instead of its head, or nothing without one; with
+    [~error:k], [?k] holds the error's code (a Text, Blank when there is none) and [?x] is Blank, and the answer goes
+    on. The head's value is converted to its property's type: an Int to a Float, an Int or a Float to Money (rounded
+    half away from zero), an integral Float to an Int, anything to a Text as [TEXT(v, "General")]; anything else is
+    [#VALUE!]. A rule set where a property depends on itself through a Bind is refused at {!define}, its cycle named
+    ("cycle through a function: r1 → total → r2 → amount → r1"), and so is a volatile function (NOW, RAND,
+    RANDBETWEEN, RANDARRAY); TODAY reads the database's clock. The library is the plugin [cepheus_formula], loaded
+    by the first rule that needs it. *)
+
+val test : Expr.t -> pattern
+(** [test e]: in a rule's body, the answer holds when [e] is TRUE or a number other than 0; FALSE, 0 and Blank drop
+    it; an error makes it an error, as a {!bind}'s does. *)
+
+val optional : pattern -> pattern
+(** [optional q]: in a rule's body, the pattern [q] ([[x, p, ?y]], [?x] a variable of another pattern, [?y] its own),
+    its value [Blank] when [?x] has none: an order without lines still has an answer, and SUM of a Blank is 0. At most
+    4 a rule. A value its property holds as an error (its rule's Errors) is that error. *)
+
+val errors_into : int -> pattern
+(** [errors_into p]: in a rule's body (at most one), the property, of many Texts, that receives the codes of its
+    answers' errors ([#DIV/0!], [#VALUE!], OpenFormula's) as [[subject, p, code]], the subject its head's thing. A
+    formula's error never refuses a write. A rule that reads the property another rule gives with Errors, of a thing
+    whose Errors hold a code, reads that error and gives it to its own Errors. Each rule has its own Errors property,
+    which no head gives. *)
+
 type rule = Rules.t = {
   name : string;  (** unique among the schema's names, properties' included *)
   vars : int;

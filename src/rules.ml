@@ -22,11 +22,13 @@
    them: a rule set where a property depends on its own absence, or on its own aggregate, is refused ([strata]).
 
    The canonical text, one line:
-     vars N; where [E P V] [E P V] ...; range ?X LO HI; ...; not [E P V] ...; ...; give [E P V]
+     vars N; where [E P V] [E P V] ...; optional [E P V]; ...; bind ?X "expr"; bind ?X ?ERR "expr"; test "expr"; ...;
+     range ?X LO HI; ...; not [E P V] ...; ...; errors P; give [E P V]
    or give never, or give F [E P V] with F one of sum, count, min, max (count's value is i0); a term is ?k (a
    variable), #n (a thing), or a value: iN (int), fH (float, hexadecimal, exact), b0 / b1, t"..." (text, OCaml's
-   escapes), dN (date, ms), mN (money, minor units), lN (link); a property is its id or ?k. A text without "not" and
-   aggregates is the text of the rules before them, unchanged. *)
+   escapes), dN (date, ms), mN (money, minor units), lN (link); a property is its id or ?k; an expression is its
+   canonical text (Expr) escaped as a text's. A text without "not" and aggregates is the text of the rules before
+   them, unchanged, and one without optional, bind, test and errors the text of the rules before those. *)
 
 type head = Give of Query.pattern | Never
 
@@ -55,8 +57,56 @@ let every p = every_base + p
 let[@inline] is_every p = p >= every_base && p < every_base + 0x1_0000
 let every_of p = p - every_base
 
-(* the property a pattern reads: its own, decoded from a Not's or a template's *)
-let base_prop p = if is_every p then every_of p else if p >= absent_base && p < absent_base + (max_nots lsl 16) then (p - absent_base) land 0xffff else p
+(* Expressions in a body (functors in Datalog, as Soufflé's: Jordan, Scholz, Subotić, CAV 2016), written into a
+   pattern's property as the Nots are, the expression its canonical text (Expr) in the pattern's value:
+   - [bind ?error x e]: x is the value of e (each element of an array in turn), its property [bind_p] + the error
+     variable + 1 (0 when there is none: an error makes the row an error);
+   - [test e]: the row holds when e is true (or a number other than 0);
+   - [optional q]: q's value when its thing has one, else Blank;
+   - [errors_into p]: the row's errors go to p, a many-valued Text property, as [subject, p, "#DIV/0!"].
+   The engine runs such a rule as internal variants under its one rule thing ([variants]). *)
+let bind_p = 0x0800_0000
+let test_p = 0x0400_0000
+let optional_base = 0x0200_0000
+let errors_p = 0x0100_0000
+
+(* the error twin's mark (internal, never in a rule's text): the head of the rule it stands beside *)
+let twin_base = 0x0080_0000
+
+let[@inline] is_bind p = p >= bind_p && p < bind_p + 0x1_0000
+let[@inline] is_test p = p = test_p
+let[@inline] is_optional p = p >= optional_base && p < optional_base + 0x1_0000
+let[@inline] is_errors p = p >= errors_p && p < errors_p + 0x1_0000
+let[@inline] is_twin p = p >= twin_base && p < twin_base + 0x1_0000
+
+(* a pattern that is no fact's: a Bind, a Test, an Optional (read apart), Errors, a twin's mark *)
+let[@inline] is_expr p = p >= twin_base && p < bind_p + 0x1_0000 && (is_bind p || is_test p || is_optional p || is_errors p || is_twin p)
+
+let bind_error p = p - bind_p - 1
+let optional_of p = p - optional_base
+let errors_of p = p - errors_p
+let twin_of p = p - twin_base
+
+let bind ?error x e =
+  { Query.e = Var x; p = bind_p + (match error with Some k -> k + 1 | None -> 0); v = Val (Text (Expr.text e)) }
+
+let test e = { Query.e = Thing 0; p = test_p; v = Val (Text (Expr.text e)) }
+let optional (q : Query.pattern) = { q with p = optional_base + q.p }
+let errors_into p = { Query.e = Thing 0; p = errors_p + p; v = Val (Int 0) }
+
+let has_exprs r = List.exists (fun (q : Query.pattern) -> is_expr q.p) r.where
+
+(* Optionals a rule, at most: a rule runs as one variant a subset of them present (2^4 = 16) *)
+let max_optionals = 4
+
+(* the property a pattern reads: its own, decoded from a Not's, a template's or an Optional's; -1 for a Bind, a Test,
+   Errors and a twin's mark, which read none *)
+let base_prop p =
+  if is_every p then every_of p
+  else if p >= absent_base && p < absent_base + (max_nots lsl 16) then (p - absent_base) land 0xffff
+  else if is_optional p then optional_of p
+  else if is_expr p then -1
+  else p
 
 type agg = [ `Sum | `Count | `Min | `Max ]
 
@@ -74,7 +124,7 @@ let agg_of p : agg * int =
 type shape = { pos : t; nots : Query.pattern array array; own : int list array; agg : agg option }
 
 let[@inline never] split r =
-  let positive = List.filter (fun (q : Query.pattern) -> not (is_absent q.p)) r.where in
+  let positive = List.filter (fun (q : Query.pattern) -> not (is_absent q.p || is_expr q.p)) r.where in
   let ks = List.sort_uniq compare (List.filter_map (fun (q : Query.pattern) -> if is_absent q.p then Some (fst (absent_of q.p)) else None) r.where) in
   let plain (q : Query.pattern) = { q with p = snd (absent_of q.p) } in
   let nots =
@@ -100,7 +150,29 @@ let[@inline never] split r =
   in
   { pos = { r with where = positive; head }; nots; own; agg }
 
-let is_plain r = List.for_all (fun (q : Query.pattern) -> not (is_absent q.p)) r.where && match r.head with Give h -> not (is_agg h.p) | Never -> true
+let is_plain r =
+  List.for_all (fun (q : Query.pattern) -> not (is_absent q.p || is_expr q.p)) r.where && match r.head with Give h -> not (is_agg h.p) | Never -> true
+
+(* A rule's computations, in their order: a Bind's variable, its error variable (-1 none) and expression, or a Test's
+   expression. An expression that does not read (never in a rule a Define accepted) is a name no function has:
+   #NAME? *)
+type step = Bind of int * int * Expr.t | Test of Expr.t
+
+let expr_of_term = function
+  | Query.Val (Value.Text s) -> (match Expr.of_text s with Ok e -> e | Error _ -> Expr.Name "#bad")
+  | _ -> Expr.Name "#bad"
+
+let steps r =
+  List.filter_map
+    (fun (q : Query.pattern) ->
+      if is_bind q.p then (match q.e with Query.Var x -> Some (Bind (x, bind_error q.p, expr_of_term q.v)) | _ -> None)
+      else if is_test q.p then Some (Test (expr_of_term q.v))
+      else None)
+    r.where
+
+(* the head an error twin stands beside (its mark), None for any other rule *)
+let twin_head r =
+  List.find_map (fun (q : Query.pattern) -> if is_twin q.p then Some { q with p = twin_of q.p } else None) r.where
 
 (* ---- the canonical text ---- *)
 
@@ -123,8 +195,23 @@ let[@inline never] to_text r =
   let b = Buffer.create 64 in
   Printf.bprintf b "vars %d; where" r.vars;
   List.iter (fun q -> Printf.bprintf b " %s" (pattern_text q)) s.pos.where;
+  (* the Optionals, then the Binds and Tests in their order: an expression's text as a text constant's *)
+  List.iter
+    (fun (q : Query.pattern) -> if is_optional q.p then Printf.bprintf b "; optional %s" (pattern_text { q with p = optional_of q.p }))
+    r.where;
+  let expr = function Query.Val (Value.Text t) -> Printf.sprintf "%S" t | _ -> "\"\"" in
+  List.iter
+    (fun (q : Query.pattern) ->
+      if is_bind q.p then begin
+        let x = match q.e with Query.Var x -> x | _ -> -1 in
+        let k = bind_error q.p in
+        if k >= 0 then Printf.bprintf b "; bind ?%d ?%d %s" x k (expr q.v) else Printf.bprintf b "; bind ?%d %s" x (expr q.v)
+      end
+      else if is_test q.p then Printf.bprintf b "; test %s" (expr q.v))
+    r.where;
   List.iter (fun (x, lo, hi) -> Printf.bprintf b "; range ?%d %s %s" x (value_text lo) (value_text hi)) r.ranges;
   Array.iter (fun ps -> Buffer.add_string b "; not"; Array.iter (fun q -> Printf.bprintf b " %s" (pattern_text q)) ps) s.nots;
+  List.iter (fun (q : Query.pattern) -> if is_errors q.p then Printf.bprintf b "; errors %d" (errors_of q.p)) r.where;
   (match s.pos.head, s.agg with
    | Give q, None -> Printf.bprintf b "; give %s" (pattern_text q)
    | Give q, Some f -> Printf.bprintf b "; give %s %s" (agg_name f) (pattern_text q)
@@ -238,6 +325,32 @@ let[@inline never] of_text name text =
         let hi = value () in
         ranges := (x, lo, hi) :: !ranges
       end
+      else if at "optional " then begin
+        word "optional";
+        let q = pattern () in
+        if q.p < 0 || q.p >= Schema.first_thing then fail ();
+        where := { q with p = optional_base + q.p } :: !where
+      end
+      else if at "bind " || at "test " then begin
+        let is_b = at "bind " in
+        word (if is_b then "bind" else "test");
+        let var () = word "?"; let x = int () in if x < 0 || x >= 0xffff then fail (); x in
+        let x = if is_b then var () else 0 in
+        skip ();
+        let k = if is_b && peek () = '?' then var () else -1 in
+        skip ();
+        let s = literal () in
+        (* the expression's canonical text, no other *)
+        (match Expr.of_text s with Ok e when Expr.text e = s -> () | _ -> fail ());
+        where := (if is_b then { Query.e = Var x; p = bind_p + k + 1; v = Val (Text s) } else { Query.e = Thing 0; p = test_p; v = Val (Text s) }) :: !where
+      end
+      else if at "errors " then begin
+        word "errors";
+        skip ();
+        let p = int () in
+        if p < 0 || p >= Schema.first_thing then fail ();
+        where := errors_into p :: !where
+      end
       else if at "not " then begin
         (* a Not's patterns: constant properties *)
         word "not";
@@ -311,14 +424,18 @@ let static_types (v : Store.view) r =
   in
   List.iter
     (fun (q : Query.pattern) ->
-      (match q.e with Query.Var x -> set x Value.Tlink | _ -> ());
-      if q.p < 0 then set (pvar q.p) Value.Tlink
-      else
-        let p = base_prop q.p in
-        match q.v, Schema.find v.schema p with
-        | Query.Var x, Some d -> set x d.typ
-        | Query.Var _, None -> raise (Bad (Printf.sprintf "no property %d" p))
-        | _ -> ())
+      (* a Bind's and an error's variables have the type of each value they hold, none of their own *)
+      if q.p >= 0 && is_expr q.p && not (is_optional q.p) then ()
+      else begin
+        (match q.e with Query.Var x -> set x Value.Tlink | _ -> ());
+        if q.p < 0 then set (pvar q.p) Value.Tlink
+        else
+          let p = base_prop q.p in
+          match q.v, Schema.find v.schema p with
+          | Query.Var x, Some d -> set x d.typ
+          | Query.Var _, None -> raise (Bad (Printf.sprintf "no property %d" p))
+          | _ -> ()
+      end)
     r.where;
   ty
 
@@ -358,6 +475,64 @@ let[@inline never] check (v : Store.view) r =
          if t.e = Query.Var m then bad "every [..] lists the values of a thing, not of itself"
        | _ -> bad "the value of every [..] is a variable: the member")
      | _ -> bad "one every [..] a rule");
+    (* Bind, Test, Optional and Errors: the variables an Optional, a Bind and its error give are their own (in no
+       other pattern and no Not), an expression reads only variables given before it (the patterns', the Optionals',
+       the Binds' before it), and the rule reads and gives constant properties, with no template, aggregate or
+       equality *)
+    let optv = Array.make (max 1 r.vars) false and comp = Array.make (max 1 r.vars) false in
+    if has_exprs r then begin
+      let posv = Array.make r.vars false in
+      List.iter (fun (q : Query.pattern) -> List.iter (fun k -> if k >= 0 && k < r.vars then posv.(k) <- true) (pattern_vars q)) pos.where;
+      let nots_v = Array.make r.vars false in
+      Array.iter (Array.iter (fun (q : Query.pattern) -> List.iter (fun k -> if k >= 0 && k < r.vars then nots_v.(k) <- true) (pattern_vars q))) sh.nots;
+      if has_var_prop r then bad "a rule with Bind, Test, Optional or Errors reads and gives constant properties only";
+      if sh.agg <> None then bad "an aggregate (sum, count, min, max) takes no Bind, Test, Optional or Errors";
+      if List.exists (fun (q : Query.pattern) -> is_every q.p) pos.where then bad "a template (every) takes no Bind, Test, Optional or Errors";
+      (match pos.head with Give h when h.p = Schema.p_same -> bad "a rule that makes things the same takes no Bind, Test, Optional or Errors" | _ -> ());
+      if List.exists (fun (q : Query.pattern) -> is_twin q.p) r.where then bad "a pattern of the engine's own (an error twin's mark)";
+      let opts = List.filter (fun (q : Query.pattern) -> is_optional q.p) r.where in
+      if List.length opts > max_optionals then bad "at most %d Optionals" max_optionals;
+      let own x what = if x < 0 || x >= r.vars then bad "variable ?%d out of range" x else if posv.(x) || nots_v.(x) || optv.(x) || comp.(x) then bad "?%d of %s is its own: in no other pattern, Bind or Not" x what in
+      List.iter
+        (fun (q : Query.pattern) ->
+          let p = optional_of q.p in
+          (match Schema.find v.schema p with None -> bad "no property %d" p | Some _ -> ());
+          if Schema.is_system p then bad "an Optional reads no cepheus/ property";
+          (match q.e with
+           | Query.Var x -> if x < 0 || x >= r.vars || not posv.(x) then bad "the thing ?%d of an Optional is in no pattern outside Optional and Not" x
+           | Thing _ -> ()
+           | Val _ -> bad "the thing of a pattern is a variable or a thing");
+          match q.v with
+          | Query.Var y -> own y "an Optional"; optv.(y) <- true; seen.(y) <- true
+          | _ -> bad "the value of an Optional is a variable")
+        opts;
+      let avail x = x >= 0 && x < r.vars && (posv.(x) || optv.(x) || comp.(x)) in
+      List.iter
+        (fun (q : Query.pattern) ->
+          if is_bind q.p || is_test q.p then begin
+            let e = match q.v with Query.Val (Value.Text s) -> (match Expr.of_text s with Ok e -> e | Error m -> bad "its expression: %s" m) | _ -> bad "an expression is a text" in
+            List.iter (fun x -> if not (avail x) then bad "?%d is read by an expression before anything gives it" x) (Expr.vars e);
+            if is_bind q.p then begin
+              (match q.e with Query.Var x -> own x "a Bind"; comp.(x) <- true; seen.(x) <- true | _ -> bad "a Bind gives a variable");
+              let k = bind_error q.p in
+              if k >= 0 then (own k "a Bind's error"; comp.(k) <- true; seen.(k) <- true)
+            end
+          end)
+        r.where;
+      Array.iteri (fun x n -> if n && (comp.(x) || optv.(x)) then bad "a Not reads no variable of a Bind or an Optional (?%d)" x) nots_v;
+      match List.filter (fun (q : Query.pattern) -> is_errors q.p) r.where with
+      | [] -> ()
+      | [ q ] -> (
+        let ep = errors_of q.p in
+        (match Schema.find v.schema ep with
+         | Some d when d.typ = Value.Ttext && d.many && not (Schema.is_system ep) -> ()
+         | Some d -> bad "Errors goes to a property of many Texts (the errors' codes), not %s" d.name
+         | None -> bad "no property %d for Errors" ep);
+        match pos.head with
+        | Never -> bad "a constraint (give never) has no Errors: an error is no instance of it"
+        | Give h -> if h.p = ep then bad "Errors goes to another property than its head's")
+      | _ -> bad "one Errors a rule"
+    end;
     Array.iteri (fun k s -> if not s then bad "variable ?%d appears in no pattern of the body" k) seen;
     if List.exists (fun (q : Query.pattern) -> base_prop q.p = Schema.p_same) all then
       bad "cepheus/same is read through the classes of equal things, not by a rule's pattern";
@@ -381,6 +556,7 @@ let[@inline never] check (v : Store.view) r =
     let sty = match static_types v r with t -> t | exception Bad m -> bad "%s" m in
     List.iter
       (fun (x, lo, hi) ->
+        if x >= 0 && x < r.vars && (optv.(x) || comp.(x)) then bad "a range is on a variable of a pattern, not of an Optional or a Bind (?%d)" x;
         match if x < 0 || x >= r.vars then None else sty.(x) with
         | Some t when Value.inline t ->
           if not (Value.has_type t lo && Value.has_type t hi) then bad "the bounds of ?%d are not of its type" x
@@ -413,6 +589,7 @@ let[@inline never] check (v : Store.view) r =
         | Query.Var k ->
           (* a variable without a type of its own is checked a thing at each fact derived *)
           if k < 0 || k >= r.vars then bad "variable ?%d out of range" k
+          else if optv.(k) || comp.(k) then bad "the thing of its head is a variable of a pattern, not of an Optional or a Bind (?%d)" k
           else (match sty.(k) with Some Value.Tlink | None -> () | Some _ -> bad "?%d is not a thing" k)
         | Thing t -> if t < Schema.first_thing then bad "its head's thing #%d is not an ordinary thing" t
         | Val _ -> bad "the thing of its head is a variable or a thing");
@@ -578,3 +755,144 @@ let[@inline never] strata (v : Store.view) (rules : t array) =
         members.(c)
     done;
     Ok (Array.init n (fun i -> if comp.(i) < 0 then 0 else cs.(comp.(i))))
+
+(* ---- rules with expressions, as the engine runs them ----
+   The error link (D6: errors propagate through the error link of the property read): a property P that a rule gives
+   with Errors E has E as its link, and a pattern that reads P of a thing whose E holds a code reads that error. The
+   links are the rule set's: a property thing takes only cepheus/ properties, every number below 16 is one already,
+   and first_prop stays 16. A rule's Errors property is its own (Resolve), so that the code read is that rule's. *)
+let error_links (rules : t list) =
+  let h = Hashtbl.create 8 in
+  List.iter
+    (fun r ->
+      match r.head, List.find_opt (fun (q : Query.pattern) -> is_errors q.p) r.where with
+      | Give g, Some q when g.p >= 0 && not (is_agg g.p) ->
+        let e = errors_of q.p in
+        let l = Option.value (Hashtbl.find_opt h g.p) ~default:[] in
+        if not (List.mem e l) then Hashtbl.replace h g.p (l @ [ e ])
+      | _ -> ())
+    rules;
+  fun p -> Option.value (Hashtbl.find_opt h p) ~default:[]
+
+(* A rule with expressions as the plain rules the engine runs, all under the rule's name (and its rule thing):
+   - one a subset of its Optionals present (bit i the i-th): its patterns, the present Optionals as patterns, each
+     absent one a Not of its own (its value the Not's own, so Blank in the expressions) and a Not for each error link
+     of its property (an error read is no absence), then its Binds and Tests. This main variant gives the head, unless
+     its value is an absent Optional's (a Blank gives no fact). With Errors and a Bind or a Test, the error twin
+     beside it gives [subject, E, code] for each row whose computation fails, the main head as its mark;
+   - with Errors, one a pattern (an Optional's too) whose property has an error link: that pattern read on the link,
+     the code into the rule's Errors; the other Optionals, the Binds and the Tests left out (a row of an error computes
+     nothing). Skipped where the pattern's value variable is the only one to bind the head's thing or a Not's outer
+     variable.
+   The variants are a function of the rule and the links: the same rules give the same variants (Reason compares the
+   rules of two views by them). A rule without expressions is itself. *)
+let variants ~(links : int -> int list) r =
+  if not (has_exprs r) then [ r ]
+  else begin
+    let plain (q : Query.pattern) = not (is_absent q.p || is_expr q.p) in
+    let pos = List.filter plain r.where in
+    let nots = List.filter (fun (q : Query.pattern) -> is_absent q.p) r.where in
+    let opts = List.filter_map (fun (q : Query.pattern) -> if is_optional q.p then Some { q with p = optional_of q.p } else None) r.where in
+    let comp = List.filter (fun (q : Query.pattern) -> is_bind q.p || is_test q.p) r.where in
+    let errs = List.find_map (fun (q : Query.pattern) -> if is_errors q.p then Some (errors_of q.p) else None) r.where in
+    let k0 = 1 + List.fold_left (fun m (q : Query.pattern) -> if is_absent q.p then max m (fst (absent_of q.p)) else m) (-1) r.where in
+    let hv = match r.head with Give h -> Some h.v | Never -> None in
+    let out = ref [] in
+    for mask = 0 to (1 lsl List.length opts) - 1 do
+      let vars = ref r.vars and k = ref k0 and blank = ref false in
+      let present = ref [] and gone = ref [] in
+      List.iteri
+        (fun i (o : Query.pattern) ->
+          if mask land (1 lsl i) <> 0 then present := o :: !present
+          else begin
+            gone := { o with p = absent !k o.p } :: !gone;
+            incr k;
+            List.iter
+              (fun ep ->
+                gone := { Query.e = o.e; p = absent !k ep; v = Var !vars } :: !gone;
+                incr vars;
+                incr k)
+              (links o.p);
+            if Some o.v = hv then blank := true
+          end)
+        opts;
+      let where = pos @ List.rev !present @ nots @ List.rev !gone @ comp in
+      if not !blank then out := { r with vars = !vars; where } :: !out;
+      match errs, r.head with
+      | Some ep, Give h when comp <> [] ->
+        let c = !vars in
+        out := { r with vars = c + 1; where = where @ [ { h with p = twin_base + h.p } ]; head = Give { e = h.e; p = ep; v = Var c } } :: !out
+      | _ -> ()
+    done;
+    (match errs, r.head with
+     | Some ep, Give h ->
+       let c = r.vars in
+       let bound_in where x = List.exists (fun (q : Query.pattern) -> q.e = Query.Var x || q.v = Query.Var x) where in
+       let in_nots x = List.exists (fun (q : Query.pattern) -> List.mem x (pattern_vars q)) nots in
+       let needed = (match h.e with Query.Var x -> [ x ] | _ -> []) @ List.filter (bound_in pos) (List.concat_map pattern_vars nots) in
+       let add where =
+         if List.for_all (bound_in where) needed then
+           out :=
+             { r with vars = c + 1; where = where @ nots; ranges = List.filter (fun (x, _, _) -> bound_in where x || in_nots x) r.ranges;
+                      head = Give { e = h.e; p = ep; v = Var c } }
+             :: !out
+       in
+       List.iteri
+         (fun i (q : Query.pattern) ->
+           List.iter (fun le -> add (List.mapi (fun j (a : Query.pattern) -> if j = i then { a with p = le; v = Var c } else a) pos)) (links q.p))
+         pos;
+       List.iter (fun (o : Query.pattern) -> List.iter (fun le -> add (pos @ [ { o with p = le; v = Var c } ])) (links o.p)) opts
+     | _ -> ());
+    List.rev !out
+  end
+
+(* the rules as the engine runs them: each one's variants under the rule set's error links *)
+let expand (rules : t list) =
+  let links = error_links rules in
+  List.concat_map (variants ~links) rules
+
+(* the checks of a rule set's variants at Define: Nots enough for each, and no recursion through a Bind (a cycle of
+   rules, one of which computes a value: its values could grow without end, as n + 1 does; a spreadsheet refuses a
+   circular reference so). The cycle is named, its rules and the properties between them. *)
+let[@inline never] check_expanded (v : Store.view) (rules : t array) =
+  let n = Array.length rules in
+  let sh = Array.map split rules in
+  match List.find_opt (fun i -> Array.length sh.(i).nots > max_nots) (List.init n Fun.id) with
+  | Some i -> Error (Printf.sprintf "rule %s: its Nots and its absent Optionals' (one more an error link) are more than %d" rules.(i).name max_nots)
+  | None ->
+    let heads = Array.map (fun (s : shape) -> match s.pos.head with Give h -> Some (if s.agg <> None then (h.p, -1) else node h) | Never -> None) sh in
+    let reads j = sh.(j).pos.where @ List.concat_map Array.to_list (Array.to_list sh.(j).nots) in
+    let adj =
+      Array.init n (fun i ->
+          match heads.(i) with
+          | None -> []
+          | Some hi -> List.filter (fun j -> List.exists (fun q -> node_match hi (node q)) (reads j)) (List.init n Fun.id))
+    in
+    let binds i = List.exists (fun (q : Query.pattern) -> is_bind q.p) rules.(i).where in
+    let pname p = match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p in
+    let rec find i =
+      if i >= n then Ok ()
+      else if not (binds i) then find (i + 1)
+      else begin
+        (* breadth first from i's successors, back to i *)
+        let from = Array.make n (-1) in
+        let q = Queue.create () in
+        List.iter (fun j -> if from.(j) < 0 then (from.(j) <- i; Queue.add j q)) adj.(i);
+        while from.(i) < 0 && not (Queue.is_empty q) do
+          let x = Queue.pop q in
+          List.iter (fun y -> if from.(y) < 0 then (from.(y) <- x; Queue.add y q)) adj.(x)
+        done;
+        if from.(i) < 0 then find (i + 1)
+        else begin
+          let p = ref [ i ] and x = ref from.(i) in
+          while !x <> i do p := !x :: !p; x := from.(!x) done;
+          let rec text = function
+            | a :: (_ :: _ as rest) -> (rules.(a).name :: (match heads.(a) with Some (p, _) when p >= 0 -> [ pname p ] | _ -> [])) @ text rest
+            | [ a ] -> [ rules.(a).name ]
+            | [] -> []
+          in
+          Error (Printf.sprintf "cycle through a function: %s" (String.concat " \xe2\x86\x92 " (text (i :: !p))))
+        end
+      end
+    in
+    find 0
