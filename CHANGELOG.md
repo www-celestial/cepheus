@@ -35,6 +35,11 @@ For Celestial's knowledge tool:
   `REDUCE`…).
 - Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
 
+Fixed:
+
+- A rule with a Not kept giving its fact when two of the facts it read, which no rule gives, were retracted in one
+  group.
+
 ## 0.1.0 (2026-12-10)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and

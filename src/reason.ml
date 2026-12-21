@@ -4356,10 +4356,10 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
               | Retracted ->
                 (* no longer asserted, but still in the state until B/F decides (Motik et al. 2015: E loses it at
                    once, the materialisation only once it is disproved); not when the group asserted it again after;
-                   with strata, a fact no rule gives is gone at once (no lower stratum may see it present) *)
+                   with strata, a fact no rule gives is gone before the strata (below) *)
                 if base ws x = 0 && not (has ws x 16) then begin
                   set_mark ws x 16;
-                  set_now ws x (if prog.stratified && fact_stratum prog ch.p words.(i) < 0 then 0 else 2);
+                  set_now ws x 2;
                   cands := x :: !cands
                 end
               | Added when r land 1 <> 0 && base ws x = 1 && round ws x <> 0 ->
@@ -4398,13 +4398,24 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
                       end)))
           removed;
         let cands = List.rev !cands in
-        (* with strata, a candidate no rule gives any more (a removed rule's) and not asserted is gone at once, as an
-           asserted retraction of such a fact is: the strata's aggregates and Nots read it absent; B/F still takes its
-           losses to the rules that read it *)
-        if prog.stratified then
-          List.iter
-            (fun x -> if base ws x <> 1 && now ws x > 0 && fact_stratum prog (fp ws x) (fw ws x) < 0 then (set_now ws x 0; count_derived c (-1)))
-            cands;
+        (* with strata, a candidate no rule gives (any more: a removed rule's) and not asserted is gone before the
+           strata, so that their aggregates and Nots read it absent. First, as B/F does, the instances each takes away,
+           over the state before it goes (those gone before it aside): an instance two of them fill is found; B/F
+           decides the heads *)
+        if prog.stratified then begin
+          let gone = List.filter (fun x -> base ws x <> 1 && now ws x > 0 && fact_stratum prog (fp ws x) (fw ws x) < 0) cands in
+          if gone <> [] then begin
+            c.round <- max_int;
+            let f0 = lost_d c in
+            List.iter
+              (fun x ->
+                set_mark ws x 4;
+                run_all f0 (fe ws x) (fp ws x) (fw ws x);
+                set_now ws x 0;
+                if not (has ws x 16) then count_derived c (-1))
+              gone
+          end
+        end;
         (* the strata in order: each one's aggregates, its candidates (B/F), then its insertion (semi-naive); with one
            stratum and no Not and no aggregate, exactly the steps of the rules without them *)
         let ns = prog.nstrata in

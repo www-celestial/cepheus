@@ -652,6 +652,25 @@ let () =
   check_proofs (view db)
 
 let () =
+  section "rules: Not: two facts of one instance retracted in one group take its fact away";
+  let db = fork empty in
+  let ty, parent, member, _, status, label = schema db in
+  let x = Var 0 and y = Var 1 and z = Var 2 in
+  let lone = { name = "lone"; vars = 3; where = [ { e = x; p = ty; v = y }; { e = x; p = parent; v = z }; { e = x; p = absent 0 member; v = Var 2 } ];
+               ranges = []; head = Give { e = x; p = label; v = Val (Text "lone") } } in
+  ignore (ok (define db [ lone ]));
+  let r = ok (write db [ Add (-1, ty, Link (-1)); Add (-1, parent, Link (-2)); Add (-2, status, Text "p") ]) in
+  let a = thing r (-1) and b = thing r (-2) in
+  C.check (values (view db) a label = [ Text "lone" ]) "lone: type, parent, no member";
+  ignore (ok (write db [ Retract (a, ty, Link a); Retract (a, parent, Link b) ]));
+  C.check (values (view db) a label = []) "its type and parent retracted together: not lone";
+  ignore (ok (write db [ Add (a, ty, Link a); Add (a, parent, Link b) ]));
+  ignore (ok (write db [ Retract (a, parent, Link b); Retract (a, ty, Link a); Add (a, ty, Link b) ]));
+  C.check (values (view db) a label = []) "the other order, a type added: not lone";
+  C.check (F.equal (user_facts (view db)) (C.perfect (rules_of (view db)) (asserted_facts (view db)))) "the perfect model";
+  check_proofs (view db)
+
+let () =
   section "rules: Sum, Count, Min, Max, kept up to date by difference; exact sums; their property theirs alone";
   let db = fork empty in
   let line, amount, day, total, count, first, last =
