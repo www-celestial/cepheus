@@ -1,5 +1,5 @@
 ; The plugins of Cepheus (src/plugin.ml), the one way a part of it loads on its first use: the EL reasoner (dl/),
-; SPARQL's engine (sparql/, sparql/plugin/) and full-text search's (search/). Each is built whole from its own
+; SPARQL's engine (sparql/, sparql/plugin/), full-text search's (search/) and the formula language's (formula/). Each is built whole from its own
 ; libraries and none of the program's, linked with only the symbols the runtime's loader asks for exported (on Linux:
 ; plugin.map; every other reference bound inside the file, so that its load looks up no symbol; its relocations done at
 ; the load and then read-only, full RELRO as the program has, on every toolchain: -z now, -z relro), and stripped. A
@@ -41,6 +41,18 @@
     ../sparql/plugin/cepheus_sparql_plugin.cmxa)
    (run strip cepheus_sparql.cmxs))))
 
+(rule
+ (targets cepheus_formula.cmxs)
+ (deps
+  plugin.map
+  ../formula/cepheus_formula.cmxa
+  ../formula/cepheus_formula.a
+  (glob_files ../formula/.cepheus_formula.objs/native/*.cmx))
+ (action
+  (progn
+   (run %{ocamlopt} -shared -linkall %{read-lines:plugin_ldflags} -o cepheus_formula.cmxs ../formula/cepheus_formula.cmxa)
+   (run strip cepheus_formula.cmxs))))
+
 ; their checksums in a header that carried.c includes, so that a new plugin compiles the C file again (a C file of a
 ; folder depends on the folder's headers)
 (rule
@@ -57,12 +69,12 @@
 
 (rule
  (targets carried.h)
- (deps cepheus_dl.cmxs cepheus_sparql.cmxs cepheus_search.cmxs)
+ (deps cepheus_dl.cmxs cepheus_sparql.cmxs cepheus_search.cmxs cepheus_formula.cmxs)
  (action
   (with-stdout-to carried.h
    (progn
     (echo "/* the plugins that carried.c carries (POSIX cksum):\n")
-    (run cksum cepheus_dl.cmxs cepheus_sparql.cmxs cepheus_search.cmxs)
+    (run cksum cepheus_dl.cmxs cepheus_sparql.cmxs cepheus_search.cmxs cepheus_formula.cmxs)
     (echo "*/\n")))))
 
 (library

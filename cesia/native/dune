@@ -12,9 +12,10 @@
 ; Cesia's loader asks for and those stay exported, every other reference is bound inside the file (-Bsymbolic: the
 ; exported ones too), so that its load looks up no symbol (10,148 relocations to about 450, the file 0.7 MB smaller
 ; with SPARQL in it); its relocations done at the load and then read-only, as the plugins' (-z now, -z relro: full
-; RELRO on every toolchain). Full-text search and the EL reasoner (the plugins cepheus_search.cmxs and cepheus_dl.cmxs,
-; the command's) are not in it: each is the file native/NAME-TAG.cmxs beside it, loaded at its first use (a search; a
-; write to a database whose rules name the reasoner) by src/plugin.ml, Plugin.beside, once its bytes match the digest
+; RELRO on every toolchain). Full-text search, the EL reasoner and the formula language (the plugins
+; cepheus_search.cmxs, cepheus_dl.cmxs and cepheus_formula.cmxs, the command's) are not in it: each is the file
+; native/NAME-TAG.cmxs beside it, loaded at its first use (a search; a write to a database whose rules name the
+; reasoner; a formula) by src/plugin.ml, Plugin.beside, once its bytes match the digest
 ; that beside.ml carries; so a program that never searches or reasons pays nothing for them, at its first call or after
 ; (each MB the first call would fingerprint costs about 6 ms). The engine must hold every unit and C function the
 ; plugins bind to: checked once linked (the list: needs). Elsewhere, both are linked in (beside.ml installs them).
@@ -23,10 +24,10 @@
 
 (rule
  (targets engine.map engine_link needs beside.ml)
- (deps plugin.map ../../plugins/cepheus_search.cmxs ../../plugins/cepheus_dl.cmxs)
+ (deps plugin.map ../../plugins/cepheus_search.cmxs ../../plugins/cepheus_dl.cmxs ../../plugins/cepheus_formula.cmxs)
  (action
   (system
-   "S=../../plugins/cepheus_search.cmxs D=../../plugins/cepheus_dl.cmxs\nif [ '%{ocaml-config:system}' = linux ]; then\n  nm -D --undefined-only $S $D | awk '$2 ~ /^(camlCepheus|cepheus_)/ {print $2}' | sort -u > needs\n  { sed -n '1,/^  global:/p' plugin.map; sed 's/.*/    \"&\";/' needs; sed -n '/^  global:/,$p' plugin.map | sed 1d; } > engine.map\n  { printf -- '-ccopt\\n-Wl,--version-script=engine.map\\n-ccopt\\n-Wl,-Bsymbolic\\n-ccopt\\n-Wl,-z,now\\n-ccopt\\n-Wl,-z,relro\\n'; grep '^cepheus_' needs | sed 's/.*/-ccopt\\n-Wl,-u,&/'; } > engine_link\n  printf '(* made by cesia/native/dune: the plugins this engine loads from beside its file, with their digests *)\\nlet () =\\n  Cepheus.Plugin.carried :=\\n    Cepheus.Plugin.beside [ (\"cepheus_search\", \"%s\"); (\"cepheus_dl\", \"%s\") ]\\n' \"$(b2sum -l 256 $S | cut -d' ' -f1)\" \"$(b2sum -l 256 $D | cut -d' ' -f1)\" > beside.ml\nelse\n  : > needs\n  echo '/* not used on this system */' > engine.map\n  printf -- '../../search/cepheus_search.cmxa\\n../../dl/cepheus_dl.cmxa\\n' > engine_link\n  printf '(* made by cesia/native/dune: full-text search and the EL reasoner linked in *)\\nlet () = Cepheus_search.Search.install (); Cepheus_dl.El_view.install ()\\n' > beside.ml\nfi\n")))
+   "S=../../plugins/cepheus_search.cmxs D=../../plugins/cepheus_dl.cmxs F=../../plugins/cepheus_formula.cmxs\nif [ '%{ocaml-config:system}' = linux ]; then\n  nm -D --undefined-only $S $D $F | awk '$2 ~ /^(camlCepheus|cepheus_)/ {print $2}' | sort -u > needs\n  { sed -n '1,/^  global:/p' plugin.map; sed 's/.*/    \"&\";/' needs; sed -n '/^  global:/,$p' plugin.map | sed 1d; } > engine.map\n  { printf -- '-ccopt\\n-Wl,--version-script=engine.map\\n-ccopt\\n-Wl,-Bsymbolic\\n-ccopt\\n-Wl,-z,now\\n-ccopt\\n-Wl,-z,relro\\n'; grep '^cepheus_' needs | sed 's/.*/-ccopt\\n-Wl,-u,&/'; } > engine_link\n  printf '(* made by cesia/native/dune: the plugins this engine loads from beside its file, with their digests *)\\nlet () =\\n  Cepheus.Plugin.carried :=\\n    Cepheus.Plugin.beside [ (\"cepheus_search\", \"%s\"); (\"cepheus_dl\", \"%s\"); (\"cepheus_formula\", \"%s\") ]\\n' \"$(b2sum -l 256 $S | cut -d' ' -f1)\" \"$(b2sum -l 256 $D | cut -d' ' -f1)\" \"$(b2sum -l 256 $F | cut -d' ' -f1)\" > beside.ml\nelse\n  : > needs\n  echo '/* not used on this system */' > engine.map\n  printf -- '../../search/cepheus_search.cmxa\\n../../dl/cepheus_dl.cmxa\\n../../formula/cepheus_formula.cmxa\\n' > engine_link\n  printf '(* made by cesia/native/dune: full-text search, the EL reasoner and the formula language linked in *)\\nlet () = Cepheus_search.Search.install (); Cepheus_dl.El_view.install (); Cepheus_formula.install ()\\n' > beside.ml\nfi\n")))
 
 (rule
  (targets
@@ -60,6 +61,8 @@
   ../../search/cepheus_search.a
   ../../dl/cepheus_dl.cmxa
   ../../dl/cepheus_dl.a
+  ../../formula/cepheus_formula.cmxa
+  ../../formula/cepheus_formula.a
   ../../rdf/base/cepheus_rdf_base.cmxa
   ../../rdf/base/cepheus_rdf_base.a
   ../../sparql/cepheus_sparql.cmxa
@@ -72,6 +75,8 @@
   (glob_files ../../search/.cepheus_search.objs/native/*.cmx)
   (glob_files ../../dl/.cepheus_dl.objs/byte/*.cmi)
   (glob_files ../../dl/.cepheus_dl.objs/native/*.cmx)
+  (glob_files ../../formula/.cepheus_formula.objs/byte/*.cmi)
+  (glob_files ../../formula/.cepheus_formula.objs/native/*.cmx)
   (glob_files ../../rdf/base/.cepheus_rdf_base.objs/byte/*.cmi)
   (glob_files ../../rdf/base/.cepheus_rdf_base.objs/native/*.cmx)
   (glob_files ../../sparql/.cepheus_sparql.objs/byte/*.cmi)
@@ -84,7 +89,8 @@
    -I ../../rdf/base/.cepheus_rdf_base.objs/byte -I ../../rdf/base/.cepheus_rdf_base.objs/native
    -I ../../sparql/.cepheus_sparql.objs/byte -I ../../sparql/.cepheus_sparql.objs/native
    -I ../../search/.cepheus_search.objs/byte -I ../../search/.cepheus_search.objs/native
-   -I ../../dl/.cepheus_dl.objs/byte -I ../../dl/.cepheus_dl.objs/native -I +unix -shared -o cepheus.cmxs
+   -I ../../dl/.cepheus_dl.objs/byte -I ../../dl/.cepheus_dl.objs/native
+   -I ../../formula/.cepheus_formula.objs/byte -I ../../formula/.cepheus_formula.objs/native -I +unix -shared -o cepheus.cmxs
    ../../src/cepheus.cmxa ../../server/cepheus_server.cmxa ../../rdf/base/cepheus_rdf_base.cmxa
    ../../sparql/cepheus_sparql.cmxa %{read-lines:engine_link} beside.ml conn.ml binding.ml)
   (run strip cepheus.cmxs)

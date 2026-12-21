@@ -25,6 +25,8 @@ For Celestial's knowledge tool:
   refused with its cycle.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
+- Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin
+  `cepheus_formula`).
 
 ## 0.1.0 (2026-12-10)
 

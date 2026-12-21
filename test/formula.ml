@@ -1,0 +1,160 @@
+(* The formula language: expressions as canonical text (Expr), and the evaluator of the library cepheus_formula
+   (linked here, so installed at start) through the core's Formula_hook: OpenFormula's types, typed errors, exact
+   money, dates, arrays, LET and LAMBDA, and the evaluator's limits.
+
+     formula.exe *)
+
+open Cepheus
+module C = Check
+
+let env = { Formula_hook.var = (fun _ -> None); today = None; zone = Zone.utc; language = "en" }
+
+let parse s = match Expr.of_text s with Ok e -> e | Error m -> failwith (Printf.sprintf "%s: %s" s m)
+let eval s = Formula_hook.eval env (parse s)
+
+let show = function
+  | Formula_hook.Value (v, t) -> Printf.sprintf "%s : %s" (Value.to_string v) (Value.typ_name t)
+  | Values l -> "[" ^ String.concat "; " (List.map (fun (v, _) -> Value.to_string v) l) ^ "]"
+  | Blank -> "blank"
+  | Error e -> e
+
+let is s expected = let got = eval s in C.check (got = expected) "%s is %s (got %s)" s (show expected) (show got)
+
+(* ---- random expressions ---- *)
+
+let names = [| "x"; "y"; "total"; "i12"; "f1.5"; "_"; "?3"; "#t"; "a b"; "|"; "\\"; "LAMBDA"; ""; "é"; "1"; "@"; "m2:5"; "d9"; "NEG" |]
+let funs = [| "+"; "-"; "*"; "/"; "^"; "&"; "="; "<>"; "<="; "NEG"; "%"; "IF"; "SUM"; "LET"; "LAMBDA"; ""; "a b"; "i3" |]
+let texts = [| ""; "a"; "\"quoted\""; "back\\slash"; "Écran 27 pouces"; "(paren)"; "line\nbreak"; "|bar|"; " " |]
+
+let rec random rng d : Expr.t =
+  let pick a = a.(Rng.int rng (Array.length a)) in
+  match Rng.int rng (if d = 0 then 6 else 9) with
+  | 0 -> (
+    match Rng.int rng 7 with
+    | 0 -> Lit (Int (match Rng.int rng 4 with 0 -> max_int | 1 -> min_int | _ -> Rng.int rng 2000 - 1000), Tint)
+    | 1 -> Lit (Float (match Rng.int rng 3 with 0 -> 1e20 | 1 -> -0.1 | _ -> float_of_int (Rng.int rng 100000) /. 7.), Tfloat)
+    | 2 -> Lit (Bool (Rng.int rng 2 = 0), Tbool)
+    | 3 -> Lit (Text (pick texts), Ttext)
+    | 4 -> Lit (Date (Rng.int rng 2_000_000_000_000 - 1_000_000_000_000), Tdate)
+    | 5 -> let s = Rng.int rng 19 in Lit (Money (Rng.int rng 200000 - 100000), Tmoney s)
+    | _ -> Lit (Link (Rng.int rng 100000), Tlink))
+  | 1 -> Blank
+  | 2 -> Var (Rng.int rng 20)
+  | 3 | 4 | 5 -> Name (pick names)
+  | 6 | 7 -> Call (pick funs, List.init (Rng.int rng 4) (fun _ -> random rng (d - 1)))
+  | _ ->
+    if Rng.int rng 2 = 0 then Lambda (List.init (Rng.int rng 3) (fun _ -> pick names), random rng (d - 1))
+    else Call ("", random rng (d - 1) :: List.init (Rng.int rng 3) (fun _ -> random rng (d - 1)))
+
+let () =
+  Printf.printf "- expr: text round-trips\n%!";
+  let rng = Rng.make 7 in
+  let bad = ref 0 in
+  for _ = 1 to 10_000 do
+    let e = random rng 5 in
+    match Expr.of_text (Expr.text e) with
+    | Ok e' when e' = e -> ()
+    | r ->
+      incr bad;
+      if !bad <= 3 then C.fail "%s reads back as %s" (Expr.text e) (match r with Ok e' -> Expr.text e' | Error m -> m)
+  done;
+  C.check (!bad = 0) "10,000 random expressions read back as themselves";
+  C.check (Expr.vars (parse "(+ ?3 (LET x ?1 (* x ?3)))") = [ 1; 3 ]) "vars: each once, ascending";
+  Printf.printf "- expr: of_text refuses with the offset\n%!";
+  (match Expr.of_text "(+ ?0" with
+   | Error m -> C.check (C.contains m "offset 5") "(+ ?0: %s" m
+   | Ok _ -> C.fail "(+ ?0 read");
+  C.check (match Expr.of_text "(/ 1 0)" with Error m -> C.contains m "offset 3" | Ok _ -> false) "a bare number is no name: i1 is the Int";
+  C.check (match Expr.of_text "(+ i1 i2))" with Error m -> C.contains m "offset 9" | Ok _ -> false) "more after the expression";
+  C.check (Expr.of_text "(LAMBDA x x)" |> Result.is_error) "LAMBDA's parameters in parentheses";
+  Printf.printf "- eval: money stays exact\n%!";
+  is "(+ m2:10 m2:20)" (Value (Money 30, Tmoney 2));
+  is "(* m2:5 f0.5)" (Value (Money 3, Tmoney 2));
+  is "(* m2:-5 f0.5)" (Value (Money (-3), Tmoney 2));
+  is "(+ m2:10 m3:1)" (Value (Money 101, Tmoney 3));
+  is "(* m2:1999 i3)" (Value (Money 5997, Tmoney 2));
+  is "(/ m2:100 i3)" (Value (Money 33, Tmoney 2));
+  is "(/ m2:100 m2:50)" (Value (Float 2., Tfloat));
+  is "(& \"total \" m2:30)" (Value (Text "total 0.30", Ttext));
+  Printf.printf "- eval: errors propagate leftmost\n%!";
+  is "(+ (/ i1 i0) (NA))" (Error "#DIV/0!");
+  is "(+ (NA) (/ i1 i0))" (Error "#N/A");
+  is "(* \"a\" (NA))" (Error "#VALUE!");
+  is "(nofunction i1)" (Error "#NAME?");
+  Printf.printf "- eval: IF does not evaluate the branch not taken\n%!";
+  is "(IF #t i1 (/ i1 i0))" (Value (Int 1, Tint));
+  (* the branch not taken would run without end (#CALC! of the whole) *)
+  let forever = "((LAMBDA (f) (f f)) (LAMBDA (f) (f f)))" in
+  is ("(IF #t i1 " ^ forever ^ ")") (Value (Int 1, Tint));
+  is ("(IF #f " ^ forever ^ " i2)") (Value (Int 2, Tint));
+  is forever (Error "#CALC!");
+  is ("(AND #f " ^ forever ^ ")") (Value (Bool false, Tbool));
+  is ("(OR #t " ^ forever ^ ")") (Value (Bool true, Tbool));
+  is ("(IFS #f " ^ forever ^ " #t i3 " ^ forever ^ " i4)") (Value (Int 3, Tint));
+  is ("(SWITCH i2 i1 " ^ forever ^ " i2 \"two\" " ^ forever ^ ")") (Value (Text "two", Ttext));
+  is "(IF #f i1)" (Value (Bool false, Tbool));
+  is "(IFS #f i1)" (Error "#N/A");
+  is "(SWITCH \"B\" \"a\" i1 \"b\" i2)" (Value (Int 2, Tint));
+  Printf.printf "- eval: LET and LAMBDA\n%!";
+  is "(LET x i2 ((LAMBDA (y) (* x y)) i5))" (Value (Int 10, Tint));
+  is "(LET f (LAMBDA (a b) (- a b)) (f i10 i3))" (Value (Int 7, Tint));
+  is "(LET x i1 x i2 x)" (Value (Int 2, Tint));
+  is "((LAMBDA (a) a) i1 i2)" (Error "#VALUE!");
+  is "(LAMBDA (a) a)" (Error "#CALC!");
+  Printf.printf "- eval: an array plus a number broadcasts\n%!";
+  is "(+ (ARRAY (ARRAYROW i1 i2) (ARRAYROW i3 i4)) i10)" (Values [ (Int 11, Tint); (Int 12, Tint); (Int 13, Tint); (Int 14, Tint) ]);
+  is "(* (ARRAY (ARRAYROW i1 i2)) (ARRAY (ARRAYROW i10) (ARRAYROW i100)))" (Values [ (Int 10, Tint); (Int 20, Tint); (Int 100, Tint); (Int 200, Tint) ]);
+  is "(+ (ARRAY (ARRAYROW i1 i2 i3)) (ARRAY (ARRAYROW i1 i2)))" (Error "#N/A");
+  is "(IF (ARRAY (ARRAYROW #t #f)) \"y\" \"n\")" (Values [ (Text "y", Ttext); (Text "n", Ttext) ]);
+  Printf.printf "- eval: date plus days, date minus date\n%!";
+  is "(+ d0 i1)" (Value (Date 86_400_000, Tdate));
+  is "(+ i2 d0)" (Value (Date 172_800_000, Tdate));
+  is "(- d172800000 d0)" (Value (Float 2., Tfloat));
+  is "(+ d0 f0.5)" (Value (Date 43_200_000, Tdate));
+  is "(+ d0 d0)" (Error "#VALUE!");
+  is "(& \"on \" d1798070400000)" (Value (Text "on 2026-12-24", Ttext));
+  Printf.printf "- eval: depth past 256 is #CALC!\n%!";
+  let nested n = String.concat "" (List.init n (fun _ -> "(+ i1 ")) ^ "i0" ^ String.make n ')' in
+  is (nested 200) (Value (Int 200, Tint));
+  is (nested 300) (Error "#CALC!");
+  Printf.printf "- eval: \"3\" + 1 is 4, \"a\" + 1 is #VALUE!\n%!";
+  is "(+ \"3\" i1)" (Value (Int 4, Tint));
+  is "(+ \"a\" i1)" (Error "#VALUE!");
+  is "(+ \"1.5\" i1)" (Value (Float 2.5, Tfloat));
+  is "(+ _ i1)" (Value (Int 1, Tint));
+  is "(& _ \"a\")" (Value (Text "a", Ttext));
+  is "(+ #t i1)" (Value (Int 2, Tint));
+  Printf.printf "- eval: numbers, comparisons and texts as OpenFormula\n%!";
+  is "(+ i4611686018427387903 i1)" (Value (Float 4611686018427387904., Tfloat));
+  is "(/ i6 i3)" (Value (Int 2, Tint));
+  is "(/ i1 i4)" (Value (Float 0.25, Tfloat));
+  is "(^ i2 i10)" (Value (Int 1024, Tint));
+  is "(^ i0 i0)" (Error "#NUM!");
+  is "(% i50)" (Value (Float 0.5, Tfloat));
+  is "(NEG m2:150)" (Value (Money (-150), Tmoney 2));
+  is "(= \"abc\" \"ABC\")" (Value (Bool true, Tbool));
+  is "(= \"écran\" \"ÉCRAN\")" (Value (Bool true, Tbool));
+  is "(< i3 \"3\")" (Value (Bool true, Tbool));
+  is "(< \"z\" #f)" (Value (Bool true, Tbool));
+  is "(= m2:30 f0.3)" (Value (Bool true, Tbool));
+  is "(= _ i0)" (Value (Bool true, Tbool));
+  is "(& \"a\" f0.30000000000000004)" (Value (Text "a0.3", Ttext));
+  is "(& i1 #t)" (Value (Text "1TRUE", Ttext));
+  let env1 = { env with var = (fun i -> if i = 0 then Some (Value.Int 41, Value.Tint) else None) } in
+  C.check (Formula_hook.eval env1 (parse "(+ ?0 i1)") = Value (Int 42, Tint)) "a variable's value";
+  C.check (Formula_hook.eval env1 (parse "(+ ?1 i1)") = Value (Int 1, Tint)) "a variable with no value is blank";
+  Printf.printf "- eval: over a group's values\n%!";
+  C.check (Formula_hook.eval_over env [| Some (Int 1, Tint); None; Some (Int 2, Tint) |] (parse "(LAMBDA (xs) (+ xs i1))")
+           = Values [ (Int 2, Tint); (Int 1, Tint); (Int 3, Tint) ]) "a LAMBDA over a column";
+  Printf.printf "- check: names, arguments, LET and LAMBDA\n%!";
+  let refused s m = match Formula_hook.check (parse s) with Error got -> C.check (C.contains got m) "%s refused: %s" s got | Ok () -> C.fail "%s passed" s in
+  refused "(NOPE i1)" "NOPE is not a function";
+  refused "(IF i1)" "IF takes 2 to 3 arguments, not 1";
+  refused "(NA i1)" "NA takes 0 arguments, not 1";
+  refused "(LET x i1)" "LET takes names and values in pairs";
+  refused "(LET i1 i2 i3)" "LET's names are names";
+  refused "(+ y i1)" "y is neither a name of LET or LAMBDA nor a function";
+  refused "(LAMBDA (a a) a)" "LAMBDA names a parameter twice";
+  C.check (Formula_hook.check (parse "(LET x i2 f (LAMBDA (y) (* x y)) (f x))") = Ok ()) "LET and LAMBDA's names known";
+  C.check (List.exists (fun (e : Formula_hook.entry) -> e.name = "IF" && e.category = "logic" && e.min_args = 2) (Formula_hook.catalog ())) "the catalog";
+  C.finish "formula"

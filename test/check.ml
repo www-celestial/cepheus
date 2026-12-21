@@ -12,6 +12,12 @@ let check cond fmt =
   incr checks;
   Printf.ksprintf (fun s -> if not cond then (incr failures; Printf.printf "FAIL %s\n%!" s)) fmt
 
+(* whether [sub] occurs in [s] *)
+let contains s sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
 let finish name =
   Printf.printf "%s: %d checks, %d failures\n%!" name !checks !failures;
   exit (if !failures = 0 then 0 else 1)

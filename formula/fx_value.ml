@@ -1,0 +1,322 @@
+(* The values a formula computes with (OASIS OpenFormula, ODF 1.3 Part 4, section 4: Number, Text, Logical, Error,
+   and arrays; with Excel's LAMBDA a function is a value too), the evaluator's limits, the implicit conversions
+   (section 6.3) and the order of comparisons (section 6.4).
+
+   A number keeps the type it came with: an Int, a Float, a Money (exact minor units at a scale) or a Date (an
+   instant). Exact where it can be: Int arithmetic overflows into Float; Money plus Money is exact at the larger
+   scale, Money times Int exact, Money times Float rounded half away from zero at the Money's scale (as Excel's ROUND);
+   Date plus days a Date, Date minus Date a Float of days. A Float that is not finite is #NUM!. *)
+
+type v =
+  | Val of Value.t * Value.typ
+  | Blank
+  | Err of string
+  | Arr of arr
+  | Fn of fn
+
+(* an array, row by row; its cells are Val, Blank or Err *)
+and arr = { rows : int; cols : int; cells : v array }
+
+and fn =
+  | Closure of { params : string list; body : Expr.t; scope : scope }
+  | Builtin of string  (* a library function named as a value (an argument of MAP, BYROW...) *)
+
+(* LET's and LAMBDA's names, innermost first, compared without case; [omitted]: a LAMBDA parameter not given *)
+and scope = (string * binding) list
+
+and binding = { value : v; omitted : bool }
+
+(* an evaluation: its environment, its steps and depth so far, and the evaluator (for the functions that evaluate
+   their own arguments: IF, LET...) *)
+type ctx = {
+  env : Formula_hook.env;
+  mutable steps : int;
+  mutable depth : int;
+  eval : ctx -> scope -> Expr.t -> v;
+}
+
+(* a limit passed: the outcome is #CALC! *)
+exception Calc
+
+(* an error value raised inside a computation, the value it becomes *)
+exception E of string
+
+let max_steps = 1_000_000
+let max_cells = 1_000_000
+let max_depth = 256
+let max_text = 32_767
+
+let e_null = "#NULL!"
+let e_div0 = "#DIV/0!"
+let e_value = "#VALUE!"
+let e_ref = "#REF!"
+let e_name = "#NAME?"
+let e_num = "#NUM!"
+let e_na = "#N/A"
+let e_calc = "#CALC!"
+
+let step c = c.steps <- c.steps + 1; if c.steps > max_steps then raise Calc
+let steps c n = c.steps <- c.steps + n; if c.steps > max_steps then raise Calc
+
+let int i = Val (Int i, Tint)
+let float f = if Float.is_finite f then Val (Float f, Tfloat) else Err e_num
+let bool b = Val (Bool b, Tbool)
+let text s = if String.length s > max_text then Err e_value else Val (Text s, Ttext)
+let money u s = Val (Money u, Tmoney s)
+let date ms = Val (Date ms, Tdate)
+
+let is_err = function Err _ -> true | _ -> false
+let is_arr = function Arr _ -> true | _ -> false
+
+let key n = String.lowercase_ascii n
+let lookup (sc : scope) n = let k = key n in List.assoc_opt k sc
+let bind n value (sc : scope) : scope = (key n, { value; omitted = false }) :: sc
+
+(* ---- numbers ---- *)
+
+type num = I of int | F of float | M of int * int (* minor units, scale *) | D of int (* ms since 1970 *)
+
+let pow10 = Array.init 19 (fun i -> let r = ref 1 in for _ = 1 to i do r := !r * 10 done; !r)
+let day_ms = 86_400_000
+
+let add_ov a b = let s = a + b in if a >= 0 = (b >= 0) && s >= 0 <> (a >= 0) then None else Some s
+
+let mul_ov a b =
+  if a = 0 || b = 0 then Some 0
+  else if (a = -1 && b = min_int) || (b = -1 && a = min_int) then None
+  else let p = a * b in if p / b = a then Some p else None
+
+(* half away from zero, as Excel's ROUND; None past the Int range *)
+let round_int x =
+  let r = if x >= 0. then Float.floor (x +. 0.5) else -.Float.floor (-.x +. 0.5) in
+  if Float.is_finite r && Float.abs r < 4.6e18 then Some (int_of_float r) else None
+
+let to_float = function I i -> float_of_int i | F f -> f | M (u, s) -> float_of_int u /. float_of_int pow10.(s) | D ms -> float_of_int ms /. float_of_int day_ms
+
+(* a text that is a number: an integer, a decimal, an exponent, a percent ("3", " -1.5 ", "1e3", "50%") *)
+let num_of_text s =
+  let s = String.trim s in
+  let pct = String.length s > 1 && s.[String.length s - 1] = '%' in
+  let s = if pct then String.sub s 0 (String.length s - 1) else s in
+  let ok = s <> "" && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = 'e' || c = 'E' || c = '-' || c = '+') s
+           && String.exists (fun c -> c >= '0' && c <= '9') s in
+  if not ok then None
+  else
+    match int_of_string_opt s, float_of_string_opt s with
+    | Some i, _ when not pct && String.for_all (fun c -> c <> 'e' && c <> 'E' && c <> '.') s -> Some (I i)
+    | _, Some f when Float.is_finite f -> Some (F (if pct then f /. 100. else f))
+    | _ -> None
+
+let to_num = function
+  | Val (Int i, _) -> I i
+  | Val (Float f, _) -> F f
+  | Val (Money u, Tmoney s) -> M (u, s)
+  | Val (Money u, _) -> M (u, 0)
+  | Val (Date ms, _) -> D ms
+  | Val (Bool b, _) -> I (if b then 1 else 0)
+  | Val (Text s, _) -> (match num_of_text s with Some n -> n | None -> raise (E e_value))
+  | Val (Link _, _) -> raise (E e_value)
+  | Blank -> I 0
+  | Err e -> raise (E e)
+  | Arr _ | Fn _ -> raise (E e_value)
+
+let of_num = function I i -> int i | F f -> float f | M (u, s) -> money u s | D ms -> date ms
+
+let rescale u s k = mul_ov u pow10.(k - s)
+
+let money_round x s = match round_int x with Some u -> M (u, s) | None -> raise (E e_num)
+
+let neg = function
+  | I i -> if i = min_int then F (-.float_of_int i) else I (-i)
+  | F f -> F (-.f)
+  | M (u, s) -> if u = min_int then F (-.to_float (M (u, s))) else M (-u, s)
+  | D _ -> raise (E e_value)
+
+let rec add a b =
+  match a, b with
+  | I x, I y -> (match add_ov x y with Some z -> I z | None -> F (float_of_int x +. float_of_int y))
+  | M (x, s), M (y, t) -> (
+    let k = max s t in
+    match rescale x s k, rescale y t k with
+    | Some x', Some y' -> (match add_ov x' y' with Some z -> M (z, k) | None -> F (to_float a +. to_float b))
+    | _ -> F (to_float a +. to_float b))
+  | M (x, s), I y | I y, M (x, s) -> add (M (x, s)) (M (y, 0))
+  | M (x, s), F f | F f, M (x, s) -> money_round (float_of_int x +. (f *. float_of_int pow10.(s))) s
+  | D ms, I n | I n, D ms -> (
+    match mul_ov n day_ms with Some d -> (match add_ov ms d with Some z -> D z | None -> raise (E e_num)) | None -> raise (E e_num))
+  | D ms, F f | F f, D ms -> (
+    match round_int (f *. float_of_int day_ms) with Some d -> (match add_ov ms d with Some z -> D z | None -> raise (E e_num)) | None -> raise (E e_num))
+  | D _, (D _ | M _) | M _, D _ -> raise (E e_value)
+  | (I _ | F _), (I _ | F _) -> F (to_float a +. to_float b)
+
+let sub a b =
+  match a, b with
+  | D x, D y -> F (float_of_int (x - y) /. float_of_int day_ms)
+  | (I _ | F _ | M _), D _ -> raise (E e_value)
+  | _ -> add a (neg b)
+
+let is_zero = function I 0 -> true | F f -> f = 0. | M (0, _) -> true | _ -> false
+
+let mul a b =
+  match a, b with
+  | D _, _ | _, D _ -> raise (E e_value)
+  | I x, I y -> (match mul_ov x y with Some z -> I z | None -> F (float_of_int x *. float_of_int y))
+  | M (x, s), I y | I y, M (x, s) -> (match mul_ov x y with Some z -> M (z, s) | None -> F (to_float a *. to_float b))
+  | M (x, s), F f | F f, M (x, s) -> money_round (float_of_int x *. f) s
+  | _ -> F (to_float a *. to_float b)
+
+let div a b =
+  match a, b with
+  | D _, _ | _, D _ -> raise (E e_value)
+  | _ when is_zero b -> raise (E e_div0)
+  | I x, I y -> if x mod y = 0 && not (x = min_int && y = -1) then I (x / y) else F (float_of_int x /. float_of_int y)
+  | M (x, s), I y -> if x mod y = 0 && not (x = min_int && y = -1) then M (x / y, s) else money_round (float_of_int x /. float_of_int y) s
+  | M (x, s), F f -> money_round (float_of_int x /. f) s
+  | _ -> F (to_float a /. to_float b)
+
+let pow a b =
+  match a, b with
+  | D _, _ | _, D _ -> raise (E e_value)
+  | _ when is_zero a && is_zero b -> raise (E e_num)
+  | _ when is_zero a && to_float b < 0. -> raise (E e_div0)
+  | I x, I y when y >= 0 ->
+    (* by squaring, exact until it overflows *)
+    let rec go acc base e =
+      if e = 0 then Some acc
+      else
+        let acc = if e land 1 = 1 then mul_ov acc base else Some acc in
+        match acc with
+        | None -> None
+        | Some acc -> if e = 1 then Some acc else (match mul_ov base base with Some b2 -> go acc b2 (e lsr 1) | None -> None)
+    in
+    (match go 1 x y with Some z -> I z | None -> F (Float.pow (float_of_int x) (float_of_int y)))
+  | _ -> F (Float.pow (to_float a) (to_float b))
+
+let percent a = mul a (F 0.01)
+
+(* numbers in order: exact for Ints, Moneys and Dates among themselves, else as floats *)
+let compare_num a b =
+  match a, b with
+  | I x, I y -> compare x y
+  | D x, D y -> compare x y
+  | M (x, s), M (y, t) -> (
+    let k = max s t in
+    match rescale x s k, rescale y t k with Some x', Some y' -> compare x' y' | _ -> Float.compare (to_float a) (to_float b))
+  | M (x, s), I y -> (match rescale y 0 s with Some y' -> compare x y' | None -> Float.compare (to_float a) (to_float b))
+  | I x, M (y, s) -> (match rescale x 0 s with Some x' -> compare x' y | None -> Float.compare (to_float a) (to_float b))
+  | _ -> Float.compare (to_float a) (to_float b)
+
+(* ---- texts ---- *)
+
+(* without case: ASCII, and Latin-1's capitals in UTF-8 (À to Þ, × aside), as French text needs *)
+let fold s =
+  let b = Bytes.of_string s in
+  let n = Bytes.length b in
+  let i = ref 0 in
+  while !i < n do
+    let c = Bytes.get b !i in
+    if c >= 'A' && c <= 'Z' then Bytes.set b !i (Char.chr (Char.code c + 32))
+    else if c = '\xC3' && !i + 1 < n then (
+      let d = Char.code (Bytes.get b (!i + 1)) in
+      if d >= 0x80 && d <= 0x9E && d <> 0x97 then Bytes.set b (!i + 1) (Char.chr (d + 32));
+      incr i);
+    incr i
+  done;
+  Bytes.unsafe_to_string b
+
+(* a Float as Excel's General format writes it: 15 significant digits at most *)
+let general f =
+  if Float.is_integer f && Float.abs f < 1e15 then Printf.sprintf "%.0f" f
+  else String.map (fun c -> if c = 'e' then 'E' else c) (Printf.sprintf "%.15g" f)
+
+let decimal u s =
+  if s = 0 then string_of_int u
+  else if u = min_int then general (float_of_int u /. float_of_int pow10.(s))
+  else
+    let a = abs u in
+    Printf.sprintf "%s%d.%0*d" (if u < 0 then "-" else "") (a / pow10.(s)) s (a mod pow10.(s))
+
+(* an instant as ISO 8601 in a zone: the day alone at its midnight *)
+let iso zone ms =
+  let secs = Zone.fdiv ms 1000 in
+  let local = secs + Zone.offset zone secs in
+  let days = Zone.fdiv local 86400 and t = Zone.fmod local 86400 in
+  let y, m, d = Zone.civil_from_days days in
+  if t = 0 && Zone.fmod ms 1000 = 0 then Printf.sprintf "%04d-%02d-%02d" y m d
+  else Printf.sprintf "%04d-%02d-%02d %02d:%02d:%02d" y m d (t / 3600) (t / 60 mod 60) (t mod 60)
+
+let to_text zone = function
+  | Val (Text s, _) -> s
+  | Val (Int i, _) -> string_of_int i
+  | Val (Float f, _) -> general f
+  | Val (Bool b, _) -> if b then "TRUE" else "FALSE"
+  | Val (Money u, Tmoney s) -> decimal u s
+  | Val (Money u, _) -> string_of_int u
+  | Val (Date ms, _) -> iso zone ms
+  | Val (Link _, _) -> raise (E e_value)
+  | Blank -> ""
+  | Err e -> raise (E e)
+  | Arr _ | Fn _ -> raise (E e_value)
+
+let to_bool = function
+  | Val (Bool b, _) -> b
+  | Val ((Int _ | Float _ | Money _ | Date _), _) as v -> to_float (to_num v) <> 0.
+  | Val (Text s, _) -> (match String.uppercase_ascii (String.trim s) with "TRUE" -> true | "FALSE" -> false | _ -> raise (E e_value))
+  | Blank -> false
+  | Err e -> raise (E e)
+  | Val (Link _, _) | Arr _ | Fn _ -> raise (E e_value)
+
+(* ---- comparisons (section 6.4): numbers < texts < logicals; texts without case; blank as the other side's zero ---- *)
+
+let rank = function Val ((Int _ | Float _ | Money _ | Date _), _) -> 0 | Val (Text _, _) -> 1 | Val (Bool _, _) -> 2 | Val (Link _, _) -> 3 | _ -> 4
+
+let compare_v a b =
+  let zero_like = function Val (Text _, _) -> Val (Text "", Ttext) | Val (Bool _, _) -> Val (Bool false, Tbool) | _ -> int 0 in
+  let a, b = match a, b with Blank, Blank -> int 0, int 0 | Blank, _ -> zero_like b, b | _, Blank -> a, zero_like a | _ -> a, b in
+  match a, b with
+  | Err e, _ | _, Err e -> raise (E e)
+  | (Arr _ | Fn _), _ | _, (Arr _ | Fn _) -> raise (E e_value)
+  | Val (Text x, _), Val (Text y, _) -> compare (fold x) (fold y)
+  | Val (Bool x, _), Val (Bool y, _) -> compare x y
+  | Val (Link x, _), Val (Link y, _) -> compare x y
+  | _ when rank a <> rank b -> compare (rank a) (rank b)
+  | _ -> compare_num (to_num a) (to_num b)
+
+(* ---- arrays: Excel's broadcasting ---- *)
+
+let make c rows cols cells = if rows * cols > max_cells then raise Calc else (steps c (rows * cols); Arr { rows; cols; cells })
+let cell a r k = a.cells.((r * a.cols) + k)
+
+(* argument [v]'s cell (r, k) in a result of a larger shape: a single row or column repeats, a cell past it is #N/A *)
+let pick v r k =
+  match v with
+  | Arr a ->
+    let r = if a.rows = 1 then 0 else r and k = if a.cols = 1 then 0 else k in
+    if r < a.rows && k < a.cols then cell a r k else Err e_na
+  | v -> v
+
+(* [f] on scalar arguments: a function is #VALUE!; the leftmost error is the result. [f] converts its arguments
+   left to right, so the first it raises (an error argument, or a text that is no number) is the leftmost; an error
+   argument it does not read is the result all the same. *)
+let scalar f args =
+  if List.exists (function Fn _ -> true | _ -> false) args then Err e_value
+  else
+    match f args with
+    | v -> (match List.find_opt is_err args with Some e -> e | None -> v)
+    | exception E e -> Err e
+
+(* [f] lifted over arrays: one result a cell of the broadcast shape *)
+let lift c f args =
+  if not (List.exists is_arr args) then scalar f args
+  else
+    let rows = List.fold_left (fun m v -> match v with Arr a -> max m a.rows | _ -> m) 1 args in
+    let cols = List.fold_left (fun m v -> match v with Arr a -> max m a.cols | _ -> m) 1 args in
+    let rows = if List.exists (function Arr a -> a.rows = 0 | _ -> false) args then 0 else rows in
+    if rows * cols > max_cells then raise Calc;
+    let cells =
+      Array.init (rows * cols) (fun i ->
+          match scalar f (List.map (fun a -> pick a (i / cols) (i mod cols)) args) with
+          | (Arr _ | Fn _) -> Err e_calc
+          | x -> x)
+    in
+    make c rows cols cells

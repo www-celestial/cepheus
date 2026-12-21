@@ -1,0 +1,9 @@
+; The formula language's library (src/formula_hook.ml): a library of its own, so that its code is the plugin
+; cepheus_formula.cmxs that the core maps at the first formula, never in a program that computes none. Linked whole
+; (-linkall), so that every module registers its functions.
+(library
+ (name cepheus_formula)
+ (libraries cepheus)
+ (library_flags (-linkall))
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -open Cepheus -w +a-4-9-40-41-42-44-45-50-70)))

@@ -1,7 +1,8 @@
 /* The plugins the cepheus command carries (src/plugin.ml), their bytes in the program's read-only data, which no start
-   touches: the EL reasoner's (cepheus_dl.cmxs), SPARQL's engine (cepheus_sparql.cmxs) and full-text search's
-   (cepheus_search.cmxs), built beside this file (plugins/dune; carried.h holds their checksums, so that a new plugin
-   compiles this file again). A plugin's file for the runtime's loader is made at its first use from these bytes
+   touches: the EL reasoner's (cepheus_dl.cmxs), SPARQL's engine (cepheus_sparql.cmxs), full-text search's
+   (cepheus_search.cmxs) and the formula language's (cepheus_formula.cmxs), built beside this file (plugins/dune;
+   carried.h holds their checksums, so that a new plugin compiles this file again). A plugin's file for the runtime's
+   loader is made at its first use from these bytes
    (src/plugin_stubs.c: on Linux a sealed memfd; elsewhere a file of the temporary folder, mode 0600). The program's own
    pages of the bytes, read to write the file, are given back at once (madvise(2) MADV_DONTNEED on the whole pages they
    fill: clean pages of the program's file, read again from it if ever touched), so that a plugin costs a process its
@@ -33,10 +34,12 @@
 CARRY("cepheus_dl_bytes", "cepheus_dl.cmxs");
 CARRY("cepheus_sparql_bytes", "cepheus_sparql.cmxs");
 CARRY("cepheus_search_bytes", "cepheus_search.cmxs");
+CARRY("cepheus_formula_bytes", "cepheus_formula.cmxs");
 
 extern const char cepheus_dl_bytes[], cepheus_dl_bytes_end[];
 extern const char cepheus_sparql_bytes[], cepheus_sparql_bytes_end[];
 extern const char cepheus_search_bytes[], cepheus_search_bytes_end[];
+extern const char cepheus_formula_bytes[], cepheus_formula_bytes_end[];
 
 /* the file made from n bytes: src/plugin_stubs.c */
 value cepheus_plugin_file(value vname, const char *start, size_t n);
@@ -66,6 +69,7 @@ CAMLprim value cepheus_plugin_open(value vname)
   if (strcmp(name, "cepheus_dl") == 0) { start = cepheus_dl_bytes; end = cepheus_dl_bytes_end; }
   else if (strcmp(name, "cepheus_sparql") == 0) { start = cepheus_sparql_bytes; end = cepheus_sparql_bytes_end; }
   else if (strcmp(name, "cepheus_search") == 0) { start = cepheus_search_bytes; end = cepheus_search_bytes_end; }
+  else if (strcmp(name, "cepheus_formula") == 0) { start = cepheus_formula_bytes; end = cepheus_formula_bytes_end; }
   else CAMLreturn(Val_none);
   res = cepheus_plugin_file(vname, start, (size_t)(end - start));
   give_back(start, end);

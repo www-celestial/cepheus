@@ -11,6 +11,13 @@
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 
+; the formula language: expressions as text, the evaluator and its library (cepheus_formula, linked)
+(executable
+ (name formula)
+ (modules formula)
+ (libraries cepheus cepheus_formula check unix)
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
 ; the EL reasoner: its ontologies written as facts, and loaded from Turtle by Cepheus_rdf
 (executable
  (name el)

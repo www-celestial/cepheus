@@ -170,6 +170,7 @@ if [ -n "$CESIA_NATIVE" ]; then
   install -m 644 _build/default/cesia/native/cepheus.cmxs "native/cepheus-$tag.cmxs"
   install -m 644 _build/default/plugins/cepheus_search.cmxs "native/cepheus_search-$tag.cmxs"
   install -m 644 _build/default/plugins/cepheus_dl.cmxs "native/cepheus_dl-$tag.cmxs"
+  install -m 644 _build/default/plugins/cepheus_formula.cmxs "native/cepheus_formula-$tag.cmxs"
   for path in "" --no-spec; do
     cesia test $path cesia/tests > "$tmp/cesia-tests.out" 2>&1 || true
     tail -1 "$tmp/cesia-tests.out" | sed "s/^/cesia tests $path: /"
