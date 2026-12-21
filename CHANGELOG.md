@@ -33,6 +33,7 @@ For Celestial's knowledge tool:
   (linear time whatever the pattern).
 - Formula functions: statistics, lookups and Excel's dynamic arrays (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `MAP`,
   `REDUCE`…).
+- Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
 
 ## 0.1.0 (2026-12-10)
 

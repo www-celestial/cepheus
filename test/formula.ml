@@ -203,6 +203,7 @@ let () =
   run_cases "cases: math, logic, info" [ "math"; "logic"; "info" ];
   run_cases "cases: text, date" [ "text"; "date" ];
   run_cases "cases: stat, lookup and dynamic arrays" [ "stat"; "lookup" ];
+  run_cases "cases: finance" [ "finance" ];
   let paris = { env with zone = Zone.find "Europe/Paris" } in
   let in_env env s expected = let got = Formula_hook.eval env (parse s) in C.check (got = expected) "%s is %s (got %s)" s (show expected) (show got) in
   Printf.printf "- text: LEN and MID count characters\n%!";
@@ -267,6 +268,15 @@ let () =
   Printf.printf "- stat: NORM.S.INV(0.975) to 1e-9 (its OpenFormula name, LEGACY.NORMSINV)\n%!";
   xl "LEGACY.NORMSINV(0.975)" (Near (1.959963984540054, 1e-9));
   xl "LEGACY.NORMSINV(0.025)" (Near (-1.959963984540054, 1e-9));
+  Printf.printf "- fin: IRR that does not converge is #NUM!\n%!";
+  xl "IRR({1,2,3})" (E "#NUM!");
+  xl "IRR({-1,-2,-3})" (E "#NUM!");
+  xl "RATE(10,100,1000)" (E "#NUM!");
+  xl "XIRR({-10,-20},{\"2008-01-01\",\"2008-03-01\"})" (E "#NUM!");
+  Printf.printf "- fin: PMT on a Money principal gives a Float\n%!";
+  (match eval "(PMT f0.01 i12 m2:1000000)" with
+   | Value (Float f, Tfloat) -> C.check (Float.abs (f +. 888.4878867834168) < 1e-9) "PMT of m2:1000000 is -888.4878867834168 (got %.17g)" f
+   | got -> C.fail "PMT of m2:1000000 is a Float (got %s)" (show got));
   Printf.printf "- date: TODAY reads the clock's day\n%!";
   in_env { paris with today = Some 1797807600000 } "(TODAY)" (Value (Date 1797807600000, Tdate));
   in_env { paris with today = Some 1797807600000 } "(DAY (TODAY))" (Value (Int 21, Tint));
@@ -295,7 +305,7 @@ let () =
   List.iter (fun (_, src, _) -> walk (F.parse src)) F.cases;
   List.iter
     (fun (e : Formula_hook.entry) ->
-      if List.mem e.category [ "math"; "logic"; "info"; "text"; "date"; "stat"; "lookup" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
+      if List.mem e.category [ "math"; "logic"; "info"; "text"; "date"; "stat"; "lookup"; "finance" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
     (Formula_hook.catalog ());
   C.check
     (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
