@@ -23,6 +23,11 @@ external ndl_register : handle -> string array -> unit = "caml_natdynlink_regist
 external ndl_run : handle -> string -> unit = "caml_natdynlink_run"
 external ndl_getmap : unit -> global list = "caml_natdynlink_getmap"
 
+(** The core's units that only plugins call, linked with this loader so that every program that can load a plugin
+    holds them: the regex engine of SPARQL and of the formula language. A plugin binds to the program's core, never to
+    a copy of its own, and the core is not linked whole (Cesia's engine leaves out Engine and its threads). *)
+let plugins_call = Regex.make
+
 (* Config.cmxs_magic_number of OCaml 5.5: another OCaml writes other headers, which this reading would get wrong *)
 let magic = "Caml1999D037"
 

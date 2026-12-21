@@ -55,6 +55,9 @@ let () =
     let rec upto = function [] -> [] | l :: _ when String.trim l = "[[database]]" -> [] | l :: r -> l :: upto r in
     String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n"
   in
+  (* SPARQL's endpoint: its plugin loaded by this server, beside the core's regex engine *)
+  let hport = if port + 1 < 40000 then port + 1 else port - 1 in
+  let text = text ^ Printf.sprintf "\n[sparql]\nlisten = \"127.0.0.1:%d\"\n" hport in
   write_file cfg text;
   Unix.mkdir (Filename.concat s "r") 0o700;
   let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
@@ -146,6 +149,28 @@ let () =
   C.check (match Client.why w at [ (a, deal, Bool true) ] with Error { code = "invalid"; message } -> message = Client.no_why 15 | _ -> false)
     "a program of 15: Why refused before it is sent";
   C.check (match Client.get w db a with Ok (_, facts) -> List.mem (price, Value.Int 10) facts | Error _ -> false) "and its Get unchanged";
+  Printf.printf "- sparql: REGEX at the server after the move\n%!";
+  (* a POST of a query to the endpoint, its answer read to the end *)
+  let sparql q =
+    let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, hport));
+        let req =
+          Printf.sprintf "POST /know/sparql HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Type: application/sparql-query\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+            wtext (String.length q) q
+        in
+        ignore (Unix.write_substring fd req 0 (String.length req));
+        let b = Buffer.create 256 and buf = Bytes.create 4096 in
+        let rec go () = match Unix.read fd buf 0 4096 with 0 -> () | k -> Buffer.add_subbytes b buf 0 k; go () in
+        go ();
+        Buffer.contents b)
+  in
+  let a1 = sparql {|ASK { FILTER(REGEX("Écran 27 pouces", "^\\w+ (\\d+) pouces$")) }|} in
+  C.check (C.contains a1 {|{"head":{},"boolean":true}|}) "REGEX on an accented text: %s" a1;
+  let a2 = sparql {|ASK { FILTER(REPLACE("Écran 27", "\\d+", "N") = "Écran N" && !REGEX("abc", "B")) }|} in
+  C.check (C.contains a2 {|{"head":{},"boolean":true}|}) "REPLACE and a case-sensitive REGEX: %s" a2;
+  let a3 = sparql {|ASK { FILTER(REGEX("ABC", "b", "i")) }|} in
+  C.check (C.contains a3 {|{"head":{},"boolean":true}|}) "the flag i: %s" a3;
   Client.close k;
   Client.close w;
   C.finish "server know"

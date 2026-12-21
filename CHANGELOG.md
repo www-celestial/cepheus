@@ -29,6 +29,8 @@ For Celestial's knowledge tool:
   `cepheus_formula`).
 - Formula functions: maths, logic and information, as OpenFormula and Excel define them.
 - Formula functions: text and dates, in the database's zone and in English or French.
+- Formula functions `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE`, on SPARQL's regex engine, now one unit in the core
+  (linear time whatever the pattern).
 
 ## 0.1.0 (2026-12-10)
 

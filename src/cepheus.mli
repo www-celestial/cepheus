@@ -580,6 +580,13 @@ module Disk = Disk
 module El_hook = El_hook
 module Expr = Expr
 module Formula_hook = Formula_hook
+
+(** XPath 3.1's regular expressions (F&O 3.1, section 5.6) matched by a Pike VM in time linear in the text whatever the
+    pattern: SPARQL's REGEX and REPLACE, and the formula functions REGEXTEST, REGEXEXTRACT and REGEXREPLACE. *)
+module Regex = Regex
+
+(** UTF-8 decoding: [Utf8.at s i] is the code point at byte [i] and its length, or [(-1, 1)]. *)
+module Utf8 = Utf8
 module Plugin = Plugin
 module Engine = Engine
 module Group = Group

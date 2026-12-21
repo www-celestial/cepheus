@@ -4,7 +4,7 @@
 
 module S = Sparql_term
 module T = Cepheus_rdf_base.Rdf_term
-module Re = Sparql_regex
+module Re = Cepheus.Regex
 
 let err = S.error
 

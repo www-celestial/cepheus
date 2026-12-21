@@ -702,6 +702,46 @@ let cases =
     "text", "TEXTSPLIT(\"a,b;c\",\",\",\";\")", E "#N/A";
     "text", "TEXTSPLIT(\"a,b;c\",\",\",\";\",FALSE,0,\"-\")", A [ T "a"; T "b"; T "c"; T "-" ];
     "text", "TEXTSPLIT(\"a,,b\",\",\",,TRUE)", A [ T "a"; T "b" ];
+    (* Excel's REGEXTEST, REGEXEXTRACT and REGEXREPLACE, after Microsoft's examples; a pattern the engine refuses
+       (lookaround, back-references, named groups) is #VALUE! *)
+    "text", "REGEXTEST(\"alpine\",\"a\")", B true;
+    "text", "REGEXTEST(\"alpine\",\"^a\")", B true;
+    "text", "REGEXTEST(\"alpine\",\"[0-9]\")", B false;
+    "text", "REGEXTEST(\"(378) 555-4195\",\"^\\(?([0-9]{3})\\)?[-. ]?([0-9]{3})[-. ]?([0-9]{4})$\")", B true;
+    "text", "REGEXTEST(\"+1(878) 555-8622\",\"^\\(?([0-9]{3})\\)?[-. ]?([0-9]{3})[-. ]?([0-9]{4})$\")", B false;
+    "text", "REGEXTEST(\"Hello\",\"hello\")", B false;
+    "text", "REGEXTEST(\"Hello\",\"hello\",1)", B true;
+    "text", "REGEXTEST(\"Hello\",\"hello\",2)", E "#VALUE!";
+    "text", "REGEXTEST(\"abc\",\"(?=b)\")", E "#VALUE!";
+    "text", "REGEXTEST(\"aa\",\"(a)\\1\")", E "#VALUE!";
+    "text", "REGEXTEST(\"abc\",\"(?<n>a)\")", E "#VALUE!";
+    "text", "REGEXTEST(\"abc\",\"[\")", E "#VALUE!";
+    "text", "REGEXTEST(\"a1\",\"^\\w\\d$\")", B true;
+    "text", "REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\")", T "Dylan";
+    "text", "REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\",1)", A [ T "Dylan"; T "Williams" ];
+    "text", "REGEXEXTRACT(\"DylanWilliams\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",2)", A [ T "Dylan"; T "Williams" ];
+    "text", "REGEXEXTRACT(\"Sonia Rees(378) 555-4195\",\"[0-9()]+ [0-9-]+\")", T "(378) 555-4195";
+    "text", "REGEXEXTRACT(\"a1b22c333\",\"\\d+\",1)", A [ T "1"; T "22"; T "333" ];
+    "text", "REGEXEXTRACT(\"a1b22\",\"[a-z](\\d+)?x?\",2)", A [ T "1" ];
+    "text", "REGEXEXTRACT(\"abc\",\"\\d\")", E "#N/A";
+    "text", "REGEXEXTRACT(\"abc\",\"a\",2)", E "#N/A";
+    "text", "REGEXEXTRACT(\"abc\",\"a\",3)", E "#VALUE!";
+    "text", "REGEXEXTRACT(\"Total: 42 EUR\",\"\\d+ (eur)\",0,1)", T "42 EUR";
+    "text", "REGEXEXTRACT(\"aaa\",\"a+?\")", T "a";
+    "text", "REGEXREPLACE(\"(378) 555-4195\",\"[0-9]+-\",\"***-\")", T "(378) ***-4195";
+    "text", "REGEXREPLACE(\"SoniaBrown\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",\"$2, $1\")", T "Brown, Sonia";
+    "text", "REGEXREPLACE(\"a-b-c\",\"-\",\"+\")", T "a+b+c";
+    "text", "REGEXREPLACE(\"a-b-c\",\"-\",\"+\",2)", T "a-b+c";
+    "text", "REGEXREPLACE(\"a-b-c\",\"-\",\"+\",-1)", T "a-b+c";
+    "text", "REGEXREPLACE(\"a-b-c\",\"-\",\"+\",-2)", T "a+b-c";
+    "text", "REGEXREPLACE(\"a-b-c\",\"-\",\"+\",3)", T "a-b-c";
+    "text", "REGEXREPLACE(\"abc\",\"x*\",\"-\")", T "-a-b-c-";
+    "text", "REGEXREPLACE(\"baaac\",\"a*\",\"-\")", T "-b--c-";
+    "text", "REGEXREPLACE(\"Price\",\"P\",\"$$\")", T "$rice";
+    "text", "REGEXREPLACE(\"Price\",\"(P)\",\"[${1}$0]\")", T "[PP]rice";
+    "text", "REGEXREPLACE(\"Price\",\"P\",\"$1\")", E "#VALUE!";
+    "text", "REGEXREPLACE(\"abc\",\"(?=b)\",\"-\")", E "#VALUE!";
+    "text", "REGEXREPLACE(\"ÉCRAN écran\",\"é\",\"e\",0,1)", T "eCRAN ecran";
   ]
 
 (* the criteria of COUNTIF on one array, as Excel counts them *)

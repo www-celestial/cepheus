@@ -228,6 +228,28 @@ let () =
   in_env fr "(FIXED f1234.567 i2)" (Value (Text "1\xE2\x80\xAF234,57", Ttext));
   in_env fr "(DOLLAR f-1234.567)" (Value (Text "-1\xE2\x80\xAF234,57\xC2\xA0\xE2\x82\xAC", Ttext));
   in_env fr "(TEXT f1234.5 \"#,##0.00\")" (Value (Text "1\xE2\x80\xAF234,50", Ttext));
+  Printf.printf "- regex: modes 0, 1 and 2 of REGEXEXTRACT\n%!";
+  let xl src expected = let got = Formula_hook.eval env (F.parse src) in C.check (meets got expected) "%s is %s (got %s)" src (show_expect expected) (show got) in
+  xl "REGEXEXTRACT(\"x12y345\",\"(\\d)(\\d+)\")" (T "12");
+  xl "REGEXEXTRACT(\"x12y345\",\"(\\d)(\\d+)\",1)" (A [ T "12"; T "345" ]);
+  xl "REGEXEXTRACT(\"x12y345\",\"(\\d)(\\d+)\",2)" (A [ T "1"; T "2" ]);
+  Printf.printf "- regex: REGEXREPLACE occurrence 2 and -1\n%!";
+  xl "REGEXREPLACE(\"1 2 3\",\"\\d\",\"x\",2)" (T "1 x 3");
+  xl "REGEXREPLACE(\"1 2 3\",\"\\d\",\"x\",-1)" (T "1 2 x");
+  Printf.printf "- regex: case_sensitivity 1 folds \xC3\x89 and \xC3\xA9\n%!";
+  xl "REGEXTEST(\"\xC3\x89cran\",\"^\xC3\xA9cran$\",1)" (B true);
+  xl "REGEXTEST(\"\xC3\x89cran\",\"^\xC3\xA9cran$\")" (B false);
+  Printf.printf "- regex: a lookahead is #VALUE!\n%!";
+  xl "REGEXTEST(\"price\",\"p(?=r)\")" (E "#VALUE!");
+  xl "REGEXEXTRACT(\"price\",\"(?<=p)r\")" (E "#VALUE!");
+  Printf.printf "- regex: (a+)+$ on 30 a's and a b answers within the step budget\n%!";
+  let t0 = Unix.gettimeofday () in
+  xl ("REGEXTEST(\"" ^ String.make 30 'a' ^ "b\",\"^(a+)+$\")") (B false);
+  xl ("REGEXTEST(\"" ^ String.make 30_000 'a' ^ "b\",\"^(a+)+$\")") (B false);
+  C.check (Unix.gettimeofday () -. t0 < 10.) "no hang: %.2f s" (Unix.gettimeofday () -. t0);
+  Printf.printf "- regex: positions count characters\n%!";
+  xl "REGEXEXTRACT(\"\xC3\x89cran 27 pouces\",\"\\d+\")" (T "27");
+  xl "REGEXREPLACE(\"\xC3\x89cran 27 pouces\",\"^.{5}\",\"Moniteur\")" (T "Moniteur 27 pouces");
   Printf.printf "- date: TODAY reads the clock's day\n%!";
   in_env { paris with today = Some 1797807600000 } "(TODAY)" (Value (Date 1797807600000, Tdate));
   in_env { paris with today = Some 1797807600000 } "(DAY (TODAY))" (Value (Int 21, Tint));
