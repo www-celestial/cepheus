@@ -1,0 +1,56 @@
+(** What Celestial's knowledge tool asks of Cepheus, against a real server, as a program uses it: the calls of
+    cesia/tests/declare.test.ce (and the other knowledge tests) that a fork cannot show, made at a server. Each check
+    prints one line; the last line counts them, and a failed one is named.
+
+    CEPHEUS_KNOW=cepheus://... CEPHEUS_TOKEN=... cesia run --allow native=cepheus,env,read src/know.ce *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/list
+use std/result
+use std/sys
+
+url = sys.Env("CEPHEUS_KNOW")
+token = sys.Env("CEPHEUS_TOKEN")
+Client = cepheus.Kind("client", {Name: cepheus.Text()})
+Computer = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Date()})
+
+check(ok, what, checks) = list.Append({Ok: ok, What: what}, checks)
+
+defn declare()
+  (** Declare on a running database at a server, then a second connection that names the new kind. *)
+  c = []
+  db = cepheus.Connect(url, [Client], token = token)?
+  s0 = cepheus.Schema(db)?
+  cepheus.Declare([Computer], db)?
+  s1 = cepheus.Schema(db)?
+  c = check(s1.Properties == s0.Properties + 2 and s1.Free == s0.Free - 2, "declare: the schema's room counts the two fields", c)
+  x = cepheus.Insert(Computer, {Name: "X1", Bought: 1797811200}, db)?
+  c = check(cepheus.Get(Computer, x, db)?.Name == "X1", "declare: the new kind written and read on the same handle", c)
+  c = check(result.IsOk(cepheus.Declare([Computer], db)), "declare: the same kind again", c)
+  other = cepheus.Connect(url, [Client, Computer], token = token)?
+  c = check(cepheus.Get(Computer, x, other)?.Name == "X1", "declare: a second connection reads it", c)
+  cepheus.Close(other)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
+passed = 0
+failed = 0
+for step in [declare]
+  r = step()
+  if result.IsErr(r)
+    failed += 1
+    io.Print("know: an error: $(r.Error)")
+  else
+    for one in r.Value
+      if one.Ok
+        passed += 1
+        io.Print("know: $(one.What): ok")
+      else
+        failed += 1
+        io.Print("know: $(one.What): FAILED")
+      end
+    end
+  end
+end
+io.Print("know: $passed checks passed, $failed failed")

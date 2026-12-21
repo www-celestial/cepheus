@@ -29,6 +29,16 @@ let last_thing = (1 lsl 31) - 1
    (Pack, varints), the wire (zigzag varints) and Bulk hold OCaml's 63-bit int *)
 let last_wide = (1 lsl 46) - 1
 
+(* the schema's room: properties and rules share the numbers [first_prop, first_thing), 16 to 65,535 *)
+let room = first_thing - first_prop
+
+type use = { properties : int; rules : int; free : int }
+
+let full_message u what =
+  Printf.sprintf
+    "schema full: %d properties and %d rules hold the numbers 16 to 65,535, which properties and rules share (%d of them, none free): %s has none"
+    u.properties u.rules room what
+
 let system =
   [| None;
      Some { name = "cepheus/name"; typ = Value.Ttext; many = false; unique = true };

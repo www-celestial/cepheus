@@ -68,6 +68,16 @@ val last_thing : int
     before the wide numbers reads. A group that makes a larger number makes the database wide first (Engine: its meta
     file says so, its runs are of format 12, a binary from before refuses it at its first read). *)
 
+val room : int
+(** 65,520: the numbers properties and rules share, from {!first_prop} to {!first_thing} - 1. *)
+
+type use = { properties : int; rules : int; free : int }
+(** The schema's room: the properties and rules declared, and the numbers neither holds. *)
+
+val full_message : use -> string -> string
+(** [full_message u what]: the refusal of a declaration of [what] past the last free number, starting with
+    ["schema full"]: the counts, and that properties and rules share the numbers 16 to 65,535. *)
+
 val last_wide : int
 (** The largest thing id of a wide database: 2{^46} - 1 (70,368,744,177,663), the widest the reasoner holds (it keys a
     fact by its thing and property in one int); the runs, the journal and the wire hold more. A run counts the things

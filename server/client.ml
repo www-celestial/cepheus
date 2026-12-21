@@ -898,8 +898,8 @@ let cluster_status c = admin c "cluster status"
 let cluster_init c = admin c "cluster init"
 
 (* the kind a property of the database links to, from the facts of the property thing (a Get) *)
-let link_of c db p =
-  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+let link_of_via call db p =
+  match call (Wire.Get { db = db.handle; thing = p }) with
   | Wire.Facts f ->
     let one q = List.find_map (fun (q', (x : Value.t)) -> match x with Text s when q' = q -> Some s | _ -> None) f.facts in
     Ok
@@ -909,36 +909,52 @@ let link_of c db p =
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
 (* the property a property of the database is ordered within, from the facts of the property thing (a Get) *)
-let within_of c db p =
-  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+let within_of_via call db p =
+  match call (Wire.Get { db = db.handle; thing = p }) with
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Link p1 when q = Schema.p_within -> Some p1 | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
 (* the language a property of the database is searchable in, from the facts of the property thing (a Get) *)
-let search_of c db p =
-  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+let search_of_via call db p =
+  match call (Wire.Get { db = db.handle; thing = p }) with
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Text l when q = Schema.p_search -> Some l | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
 (* the days a property of the database is kept, from the facts of the property thing (a Get) *)
-let keep_of c db p =
-  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+let keep_of_via call db p =
+  match call (Wire.Get { db = db.handle; thing = p }) with
   | Wire.Facts f -> Ok (List.find_map (fun (q, (x : Value.t)) -> match x with Int d when q = Schema.p_keep -> Some d | _ -> None) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
 
 (* Is a property of a database at the server a link to another database (cepheus/outside)? *)
-let outside_of c db p =
-  match read_call c (Wire.Get { db = db.handle; thing = p }) with
+let outside_of_via call db p =
+  match call (Wire.Get { db = db.handle; thing = p }) with
   | Wire.Facts f -> Ok (List.exists (fun (q, (x : Value.t)) -> q = Schema.p_outside && x = Bool true) f.facts)
   | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Get" })
+
+let link_of c = link_of_via (read_call c)
+let within_of c = within_of_via (read_call c)
+let search_of c = search_of_via (read_call c)
+let keep_of c = keep_of_via (read_call c)
+let outside_of c = outside_of_via (read_call c)
+
+(* How a declaration reaches the server: [Client]'s own calls on a connection no other code reads yet (Connect's), or
+   those of a connection shared by a program's fibers (the Cesia binding's Declare); one code path declares for both. *)
+type via = {
+  vcall : Wire.request -> Wire.reply;  (* a read, sent again as it is *)
+  vfind : db -> Question.item list -> Top.order -> Query.t -> (Value.t array list, error) result;
+  vwrite : db -> why:string -> Resolve.op list -> (unit, error) result;
+  vopen : local:bool -> string -> (db, error) result;
+  vspoken : unit -> int;  (* the protocol the server speaks now *)
+}
 
 (* The schema of a database read at the server: the facts of its schema things (Migrate.schema_props, a Find each),
    made a view that holds them (Migrate.mirror). [Ok None] when no property ever changed (no cepheus/was) and [only]
    asks for that case alone, or the server knows no change of the schema (an older one). *)
-let schema_mirror ?(only = false) c db =
+let schema_mirror_via ?(only = false) via db =
   let find query extra order =
-    match find c db ~extra ~order query with
-    | Ok (_, rows) -> rows
+    match via.vfind db extra order query with
+    | Ok rows -> rows
     | Error e -> raise (Migrate.Failed { code = e.code; message = e.message })
   in
   match find { Query.vars = 2; where = [ { e = Var 0; p = Schema.p_was; v = Var 1 } ]; ranges = [] } [] Top.none with
@@ -958,29 +974,37 @@ let schema_mirror ?(only = false) c db =
 (* a name renamed, dropped or given another type by a change of the schema: what became of it, from the schema's
    history (Resolve.declare on its mirror), rather than a new, empty property; read only when a name is new to the
    database or declared otherwise *)
-let history c db (props : Schema.prop list) =
+let history via db (props : Schema.prop list) =
   if not (List.exists (fun (d : Schema.prop) -> match prop db d.name with None -> true | Some p -> List.assoc p db.props <> d) props) then None
   else
-    match schema_mirror ~only:true c db with
+    match schema_mirror_via ~only:true via db with
     | Ok (Some v) -> (match Resolve.declare v props with Error m -> Some m | Ok _ -> None)
     | _ -> None
 
-let rec declare ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) ?(outside = []) c name (props : Schema.prop list) =
-  match open_db ~local:false c name with
+let rec declare_via ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = []) ?(keeps = []) ?(outside = []) via name (props : Schema.prop list) =
+  match via.vopen ~local:false name with
   | Error e -> Error e
   | Ok db -> (
-    match if avoid = [] then history c db props else None with
+    match if avoid = [] then history via db props else None with
     | Some m -> Error { code = "invalid"; message = m }
-    | None -> declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db props)
+    | None -> declared ~avoid ~links ~withins ~searches ~keeps ~outside via name db props)
 
-and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props : Schema.prop list) =
+and declared ~avoid ~links ~withins ~searches ~keeps ~outside via name db (props : Schema.prop list) =
     let used = avoid @ List.map fst db.props in
     let next = ref Schema.first_prop and ops = ref [] and ids = ref [] and bad = ref None in
-    let free () =
+    (* past the last number: schema full (every number held, by the properties Open lists and the rest by rules) *)
+    let full what =
+      let properties = List.length (List.filter (fun (p, _) -> p >= Schema.first_prop) db.props) in
+      Schema.full_message { Schema.properties; rules = Schema.room - properties; free = 0 } what
+    in
+    let free what =
       while List.mem !next used do incr next done;
-      let p = !next in
-      incr next;
-      p
+      if !next >= Schema.first_thing then (if !bad = None then bad := Some { code = "invalid"; message = full what }; None)
+      else begin
+        let p = !next in
+        incr next;
+        Some p
+      end
     in
     List.iter
       (fun (d : Schema.prop) ->
@@ -988,13 +1012,15 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
         | Some p ->
           let cur = List.assoc p db.props in
           if cur.typ <> d.typ || cur.many <> d.many || cur.unique <> d.unique then
-            bad := Some { code = "invalid"; message = d.name ^ " is declared already as another kind of property" };
+            bad := Some { code = "invalid"; message = d.name ^ " is declared already as another kind of property: its type changes by a Migrate" };
           ids := p :: !ids
-        | None ->
-          let p = free () in
-          ids := p :: !ids;
-          ops := Resolve.Expect (p, Schema.p_name, None) :: !ops;
-          List.iter (fun (e, q, x) -> ops := Resolve.Add (e, q, x) :: !ops) (Schema.facts p d))
+        | None -> (
+          match free d.name with
+          | None -> ids := 0 :: !ids
+          | Some p ->
+            ids := p :: !ids;
+            ops := Resolve.Expect (p, Schema.p_name, None) :: !ops;
+            List.iter (fun (e, q, x) -> ops := Resolve.Add (e, q, x) :: !ops) (Schema.facts p d)))
       props;
     (* the links: by the id each name has now (in the database, or in this write) *)
     let id_of n = List.assoc n (List.combine (List.map (fun (d : Schema.prop) -> d.name) props) (List.rev !ids)) in
@@ -1007,7 +1033,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
           match acc with
           | Error _ -> acc
           | Ok () when fresh p -> Hashtbl.replace current p None; acc
-          | Ok () -> (match link_of c db p with Ok l -> Hashtbl.replace current p l; Ok () | Error e -> Error e))
+          | Ok () -> (match link_of_via via.vcall db p with Ok l -> Hashtbl.replace current p l; Ok () | Error e -> Error e))
         (Ok ()) named
     in
     let lops =
@@ -1031,7 +1057,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
               match acc with
               | Error _ -> acc
               | Ok () when fresh p2 -> Hashtbl.replace current p2 None; acc
-              | Ok () -> (match within_of c db p2 with Ok w -> Hashtbl.replace current p2 w; Ok () | Error e -> Error e))
+              | Ok () -> (match within_of_via via.vcall db p2 with Ok w -> Hashtbl.replace current p2 w; Ok () | Error e -> Error e))
             (Ok ()) named
         in
         let name_of p = match List.find_opt (fun (q, _) -> q = p) db.props with Some (_, d) -> d.Schema.name | None -> string_of_int p in
@@ -1047,7 +1073,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
     let sops =
       match wops with
       | Error e -> Error e
-      | Ok _ when searches <> [] && c.spoken < 11 -> Error { code = "invalid"; message = no_match c.spoken }
+      | Ok _ when searches <> [] && via.vspoken () < 11 -> Error { code = "invalid"; message = no_match (via.vspoken ()) }
       | Ok _ -> (
         let named = List.map (fun (n, l) -> let p = id_of n in p, n, (List.find (fun (d : Schema.prop) -> d.name = n) props).typ, l) searches in
         let current = Hashtbl.create 4 in
@@ -1057,7 +1083,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
               match acc with
               | Error _ -> acc
               | Ok () when fresh p -> Hashtbl.replace current p None; acc
-              | Ok () -> (match search_of c db p with Ok l -> Hashtbl.replace current p l; Ok () | Error e -> Error e))
+              | Ok () -> (match search_of_via via.vcall db p with Ok l -> Hashtbl.replace current p l; Ok () | Error e -> Error e))
             (Ok ()) named
         in
         match read with
@@ -1072,7 +1098,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
     let kops =
       match sops with
       | Error e -> Error e
-      | Ok _ when keeps <> [] && c.spoken < 12 -> Error { code = "invalid"; message = no_erase c.spoken }
+      | Ok _ when keeps <> [] && via.vspoken () < 12 -> Error { code = "invalid"; message = no_erase (via.vspoken ()) }
       | Ok _ ->
         List.fold_left
           (fun acc (n, d) ->
@@ -1081,7 +1107,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
             | Ok l when d < 1 -> ignore l; Error { code = "invalid"; message = Printf.sprintf "%s: a retention is 1 day or more, not %d" n d }
             | Ok l -> (
               let p = id_of n in
-              match if fresh p then Ok None else keep_of c db p with
+              match if fresh p then Ok None else keep_of_via via.vcall db p with
               | Error e -> Error e
               | Ok (Some d') when d' = d -> Ok l
               | Ok old -> Ok (Resolve.Add (p, Schema.p_keep, Int d) :: Resolve.Expect (p, Schema.p_keep, Option.map (fun x -> Value.Int x) old) :: l)))
@@ -1092,7 +1118,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
     let oops =
       match kops with
       | Error e -> Error e
-      | Ok _ when outside <> [] && c.spoken < 15 -> Error { code = "invalid"; message = no_outside c.spoken }
+      | Ok _ when outside <> [] && via.vspoken () < 15 -> Error { code = "invalid"; message = no_outside (via.vspoken ()) }
       | Ok _ ->
         List.fold_left
           (fun acc n ->
@@ -1100,7 +1126,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
             | Error _ -> acc
             | Ok l -> (
               let p = id_of n in
-              match if fresh p then Ok false else outside_of c db p with
+              match if fresh p then Ok false else outside_of_via via.vcall db p with
               | Error e -> Error e
               | Ok true -> Ok l
               | Ok false -> Ok (Resolve.Add (p, Schema.p_outside, Bool true) :: l)))
@@ -1117,12 +1143,25 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside c name db (props :
       let all = List.rev_append !ops lops in
       if all = [] then Ok (db, List.rev !ids)
       else
-        match write c db ~why:"cepheus: declare" all with
-        | Ok _ -> ( match open_db c name with Ok db -> Ok (db, List.rev !ids) | Error e -> Error e)
+        match via.vwrite db ~why:"cepheus: declare" all with
+        | Ok () -> ( match via.vopen ~local:true name with Ok db -> Ok (db, List.rev !ids) | Error e -> Error e)
         | Error { code = "conflict"; _ } ->
           let tried = List.filter_map (function Resolve.Expect (p, q, None) when q = Schema.p_name -> Some p | _ -> None) !ops in
-          declare ~avoid:(tried @ avoid) ~links ~withins ~searches ~keeps ~outside c name props
+          declare_via ~avoid:(tried @ avoid) ~links ~withins ~searches ~keeps ~outside via name props
         | Error e -> Error e)
+
+(* the transport of a connection no other code reads (Client's own calls) *)
+let via_of c =
+  { vcall = read_call c;
+    vfind = (fun db extra order q -> Result.map snd (find c db ~extra ~order q));
+    vwrite = (fun db ~why ops -> Result.map ignore (write c db ~why ops));
+    vopen = (fun ~local name -> open_db ~local c name);
+    vspoken = (fun () -> c.spoken) }
+
+let schema_mirror ?only c db = schema_mirror_via ?only (via_of c) db
+
+let declare ?avoid ?links ?withins ?searches ?keeps ?outside c name props =
+  declare_via ?avoid ?links ?withins ?searches ?keeps ?outside (via_of c) name props
 
 (* ---- live questions ----
    A watch at the server: [watch] sends it, [next_push] gives its messages in order: the answer (or same), then the

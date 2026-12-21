@@ -2384,4 +2384,43 @@ let () =
   C.check (match refused [ Add (client, Schema.p_outside, Bool true) ] with Some m -> contains m "names a kind" | None -> false)
     "links outside: on a link that names a kind, refused: its things are of this database"
 
+(* ---- the schema's room: properties and rules share the numbers 16 to 65,535 ---- *)
+
+let () =
+  section "schema: the last free number, then \"schema full\"";
+  let db = fork empty in
+  let u0 = schema_use (view db) in
+  C.check (u0.properties = 0 && u0.rules = 0 && u0.free = Schema.first_thing - Schema.first_prop) "schema: an empty database has every number free";
+  let[@warning "-8"] (Ok _) = declare db [ prop "a/x" Ttext; prop "a/y" Tint ] in
+  let[@warning "-8"] (Ok _) =
+    define db [ { name = "r1"; vars = 1; where = [ { e = Var 0; p = Option.get (property (view db) "a/y"); v = Val (Int 1) } ]; ranges = [];
+                  head = Give { e = Var 0; p = Option.get (property (view db) "a/x"); v = Val (Text "one") } } ]
+  in
+  let u1 = schema_use (view db) in
+  C.check (u1.properties = 2 && u1.rules = 1 && u1.free = u0.free - 3) "schema: two properties and a rule take three numbers";
+  (* in groups of 256 declarations: a group keeps the schema it makes at each property thing it writes *)
+  let rec fill from =
+    if from >= u1.free then true
+    else
+      let n = min 256 (u1.free - from) in
+      let ok = Result.is_ok (declare db (List.init n (fun i -> prop (Printf.sprintf "f/p%d" (from + i)) Tint))) in
+      (* the copies of the schema made meanwhile are garbage: collected before the next group, so that the test stays
+         within the memory cap *)
+      Gc.full_major ();
+      ok && fill (from + n)
+  in
+  C.check (fill 0) "schema: the last free numbers are declared";
+  let full = view db in
+  C.check ((schema_use full).free = 0) "schema: no number is free";
+  C.check
+    (match declare db [ prop "f/more" Tint ] with
+     | Error (Invalid m) -> String.length m > 11 && String.sub m 0 11 = "schema full" && contains m "65,535"
+     | _ -> false)
+    "schema: the next declaration is \"schema full\", naming the room";
+  C.check (match define db [ { name = "r2"; vars = 1; where = [ { e = Var 0; p = Option.get (property (view db) "a/y"); v = Val (Int 2) } ]; ranges = [];
+                                head = Give { e = Var 0; p = Option.get (property (view db) "a/x"); v = Val (Text "two") } } ] with
+           | Error (Invalid m) -> String.sub m 0 11 = "schema full" | _ -> false)
+    "schema: a rule is refused too";
+  C.check ((view db).group = full.group && property (view db) "f/more" = None) "schema: the view is unchanged"
+
 let () = C.finish "unit"

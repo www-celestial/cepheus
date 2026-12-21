@@ -13,6 +13,11 @@ For a server of many databases, one a tenant of an app (Centauri's `APP_TENANT_D
 - `cepheus.ListDatabases(db)` in Cesia: each database of the server, open and closed, with its state, last use, size
   and last backup, as `cepheus db list --details` gives them, for a token of an admin.
 
+For Celestial's knowledge tool:
+
+- `Declare(items, db)` declares kinds on a running database; `Schema(db)` tells how many of the 65,535 numbers are
+  free.
+
 ## 0.1.0 (2026-12-10)
 
 The first version. From it on, nothing that works may break: the names of the OCaml library above its internals and

@@ -121,6 +121,18 @@ val declare : db -> prop list -> (int list, error) result
 val property : view -> string -> int option
 val describe : view -> int -> prop option
 
+type schema_use = Schema.use = {
+  properties : int;  (** the properties declared, the old ones of a change included *)
+  rules : int;  (** the rules defined *)
+  free : int;  (** the numbers no property and no rule holds *)
+}
+(** The schema's room. Properties and rules are schema things of one space, the numbers 16 to 65,535, which they
+    share. A declaration ({!declare}, {!define}) that needs more numbers than are free is {!Invalid}, its message
+    starting with ["schema full"]; nothing of it is written. *)
+
+val schema_use : view -> schema_use
+(** How many properties and rules the schema holds, and how many numbers are free for more. *)
+
 (** {2 Links that name a kind: foreign keys}
 
     A thing is of a kind while it has a fact of one of the kind's properties that a write asserted (a fact only

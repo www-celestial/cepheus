@@ -1,0 +1,43 @@
+(* Declare on a running database (a fork here; test/cesia-know.ce at a server): kinds added after the start, the same
+   kind declared twice, a field's type changed (refused: that is Migrate), and the schema's room. *)
+use cesia/cepheus
+use std/bug
+use std/result
+use std/text
+
+Client = cepheus.Kind("client", {Name: cepheus.Text()})
+Computer = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Date()})
+
+defn isDeclareOnARunningFork()
+  t = cepheus.Fork(cepheus.Empty, [Client])?
+  cepheus.Declare([Computer], t)?
+  c = cepheus.Insert(Computer, {Name: "X1", Bought: 1797811200}, t)?
+  cepheus.Get(Computer, c, t)?.Name == "X1"
+end
+
+defn isDeclareTwiceIsTheSame()
+  t = cepheus.Fork(cepheus.Empty, [Client])?
+  cepheus.Declare([Computer], t)?
+  s1 = cepheus.Schema(t)?
+  again = cepheus.Declare([Computer, Client], t)
+  bug.Assert(result.IsOk(again), "the same kinds again: Ok")
+  cepheus.Schema(t)?.Properties == s1.Properties
+end
+
+defn isDeclareChangedTypeRefused()
+  t = cepheus.Fork(cepheus.Empty, [Computer])?
+  Other = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Text()})
+  r = cepheus.Declare([Other], t)
+  bug.Assert(result.IsErr(r), "a field of another type is refused")
+  e = r.Error
+  e.Code == "invalid" and text.Contains("computer/Bought", e.Message) and text.Contains("Migrate", e.Message)
+end
+
+defn isSchemaCountsRoom()
+  t = cepheus.Fork(cepheus.Empty, [Client])?
+  s0 = cepheus.Schema(t)?
+  cepheus.Declare([Computer], t)?
+  s1 = cepheus.Schema(t)?
+  bug.Assert(s0.Rules == 0, "no rule yet")
+  s1.Properties == s0.Properties + 2 and s1.Free == s0.Free - 2
+end

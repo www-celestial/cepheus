@@ -382,6 +382,15 @@ let park ctx f = C.suspend ctx f
 let server_error (r : Wire.reply) what =
   match r with Wire.Err e -> refuse e.code "%s" e.message | _ -> refuse "protocol" "an unexpected reply to %s" what
 
+(* a server's declarations through [via], the database's handle read again *)
+let server_declare via dbname (ks : kind array) ~outside =
+  let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
+  let withins = List.concat_map withins_of (Array.to_list ks) in
+  let searches = List.concat_map searches_of (Array.to_list ks) in
+  let keeps = List.concat_map keeps_of (Array.to_list ks) in
+  let outside = if outside then List.concat_map outsides_of (Array.to_list ks) else [] in
+  Client.declare_via ~links ~withins ~searches ~keeps ~outside via dbname props
+
 (* ---- Connect ---- *)
 
 (* cepheus://HOST:PORT/DATABASE, or ?socket=DIR for a Unix socket in another directory than /run/cepheus; several
@@ -491,11 +500,7 @@ let connect ctx a =
   let address = List.hd addresses in
   let tcp = List.find_map (function Client.Tcp (h, _) -> Some h | Client.Unix_socket _ -> None) addresses in
   Option.iter (C.need_read ctx) ca;
-  let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
-  let withins = List.concat_map withins_of (Array.to_list ks) in
-  let searches = List.concat_map searches_of (Array.to_list ks) in
-  let keeps = List.concat_map keeps_of (Array.to_list ks) in
-  let outside = if Array.length a > 5 && bool ctx name a.(5) then List.concat_map outsides_of (Array.to_list ks) else [] in
+  let outside = Array.length a > 5 && bool ctx name a.(5) in
   (* the handshake, the declarations (a write: an fsync) and the Opens wait at the server: in a domain of their own,
      the calling fiber parked meanwhile, so that the program's other fibers run (a silent peer holds only this call,
      for the handshake's time) *)
@@ -516,7 +521,7 @@ let connect ctx a =
     let fail code m = Client.close cl; refuse code "%s" m in
     (* declare reads the schema at the server, and opens the database to read it here once it wrote *)
     let cdb =
-      match Client.declare ~links ~withins ~searches ~keeps ~outside cl dbname props with
+      match server_declare (Client.via_of cl) dbname ks ~outside with
       | Ok (db, _) when db.wants_local -> db
       | Ok _ -> (match Client.open_db cl dbname with Ok d -> d | Error e -> fail e.code e.message)
       | Error e -> fail e.code e.message
@@ -1527,6 +1532,100 @@ let close_watch i =
 
 (* ---- forks and Close ---- *)
 
+(* ---- declaring kinds: Connect, Fork and Declare, one code each side ----
+   A fork's declarations are the operations of one group on its state (none when every kind is declared); a server's
+   are made there by Client.declare_via, through Connect's own connection before it is shared, or through the
+   program's shared one (Declare). [outside]: the links of no kind may name a thing of another database. *)
+
+let fork_declare_ops ctx name (from : Store.view) (ks : kind array) ~outside =
+  let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
+  let withins = List.concat_map withins_of (Array.to_list ks) in
+  let searches = List.concat_map searches_of (Array.to_list ks) in
+  ignore ctx;
+  ignore name;
+  match Resolve.declare from props with
+  | Error m -> refuse "invalid" "%s" m
+  | Ok (ids, ops) -> (
+    (* the links and the pairs, in the same group: by the id each property has now, in the fork or in this group *)
+    let id_of n = List.assoc n (List.combine (List.map (fun (d : Schema.prop) -> d.name) props) ids) in
+    let name_of p = match Schema.find from.schema p with Some d -> d.name | None -> string_of_int p in
+    match Resolve.link_ops (Schema.link from.schema) (List.map (fun (n, l) -> id_of n, n, l) links) with
+    | Error m -> refuse "invalid" "%s" m
+    | Ok lops -> (
+      match
+        Resolve.within_ops (fun p2 -> Option.map (fun p1 -> p1, name_of p1) (Schema.within from.schema p2))
+          (List.map (fun (n2, n1) -> id_of n2, n2, id_of n1, n1) withins)
+      with
+      | Error m -> refuse "invalid" "%s" m
+      | Ok wops -> (
+        let typ_of n = (List.find (fun (d : Schema.prop) -> d.name = n) props).typ in
+        match
+          Resolve.search_ops (fun p -> Option.map Lang.name (Schema.search from.schema p))
+            (List.map (fun (n, l) -> id_of n, n, typ_of n, l) searches)
+        with
+        | Error m -> refuse "invalid" "%s" m
+        | Ok sops ->
+          (* the retentions: kept on a fork as in a database (a fork has no files to expire) *)
+          let kops =
+            List.concat_map
+              (fun (n, d) ->
+                let p = id_of n in
+                let cur = ref None in
+                Store.iter_values from p Schema.p_keep (fun w -> cur := Some (Store.value from Value.Tint w));
+                if !cur = Some (Value.Int d) then [] else [ Resolve.Add (p, Schema.p_keep, Int d) ])
+              (List.concat_map keeps_of (Array.to_list ks))
+          in
+          (* the links of no kind that name a thing of another database, with outside = true *)
+          let oops =
+            if outside then
+              List.concat_map
+                (fun n ->
+                  let p = id_of n in
+                  let cur = ref false in
+                  Store.iter_values from p Schema.p_outside (fun w -> if w <> 0 then cur := true);
+                  if !cur then [] else [ Resolve.Add (p, Schema.p_outside, Bool true) ])
+                (List.concat_map outsides_of (Array.to_list ks))
+            else []
+          in
+          ops @ lops @ wops @ sops @ kops @ oops)))
+
+(* the program's shared connection as Client.declare_via's transport (the calling fiber parked at each round trip) *)
+let conn_via ctx (conn : Conn.t) (cdb : Client.db) : Client.via =
+  let read req = Conn.read (park ctx) conn req in
+  let fail what = function
+    | Wire.Err e -> Error { Client.code = e.code; message = e.message }
+    | _ -> Error { Client.code = "protocol"; message = "an unexpected reply to " ^ what }
+  in
+  { vcall = read;
+    vfind =
+      (fun (db : Client.db) extra order query ->
+        match read (Wire.Find { db = db.handle; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
+        | Wire.Rows r -> Ok r.rows
+        | r -> fail "Find" r);
+    vwrite =
+      (fun (db : Client.db) ~why ops -> match Conn.write (park ctx) conn ~db:db.handle ~by:0 ~why ops with Wire.Receipt _ -> Ok () | r -> fail "Write" r);
+    vopen =
+      (fun ~local:_ name ->
+        match read (Wire.Open name) with
+        | Wire.Opened o -> Ok { cdb with handle = o.db; group = o.group; props = o.props }
+        | r -> fail "Open" r);
+    vspoken = (fun () -> conn.cl.spoken) }
+
+(* kinds declared in database [d], a fork or a server's: the same declarations Connect and Fork make *)
+let declare_items ctx name d (ks : kind array) ~outside =
+  (match d.src with
+   | Fork f -> (
+     match fork_declare_ops ctx name f.fv ks ~outside with
+     | [] -> ()
+     | ops -> ignore (commit ctx d ~by:0 ~why:"cepheus: declare" ops))
+   | Server s -> (
+     match server_declare (conn_via ctx s.conn s.cdb) s.dbname ks ~outside with
+     | Ok (cdb, _) -> s.cdb <- cdb
+     | Error e -> refuse e.code "%s" e.message));
+  d.resolved <- [||]
+
+(* ---- forks and Close ---- *)
+
 let fork ctx a =
   let name = "cepheus.Fork" in
   try
@@ -1540,65 +1639,20 @@ let fork ctx a =
         | None -> refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is read at the server")
     in
     let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
-    let props = List.concat_map props_of (Array.to_list ks) and links = List.concat_map links_of (Array.to_list ks) in
-    let withins = List.concat_map withins_of (Array.to_list ks) in
-    let searches = List.concat_map searches_of (Array.to_list ks) in
-    let declared =
-      match Resolve.declare from props with
-      | Error m -> refuse "invalid" "%s" m
-      | Ok (ids, ops) -> (
-        (* the links and the pairs, in the same group: by the id each property has now, in the fork or in this group *)
-        let id_of n = List.assoc n (List.combine (List.map (fun (d : Schema.prop) -> d.name) props) ids) in
-        let name_of p = match Schema.find from.schema p with Some d -> d.name | None -> string_of_int p in
-        match Resolve.link_ops (Schema.link from.schema) (List.map (fun (n, l) -> id_of n, n, l) links) with
-        | Error m -> refuse "invalid" "%s" m
-        | Ok lops -> (
-          match
-            Resolve.within_ops (fun p2 -> Option.map (fun p1 -> p1, name_of p1) (Schema.within from.schema p2))
-              (List.map (fun (n2, n1) -> id_of n2, n2, id_of n1, n1) withins)
-          with
-          | Error m -> refuse "invalid" "%s" m
-          | Ok wops -> (
-            let typ_of n = (List.find (fun (d : Schema.prop) -> d.name = n) props).typ in
-            match
-              Resolve.search_ops (fun p -> Option.map Lang.name (Schema.search from.schema p))
-                (List.map (fun (n, l) -> id_of n, n, typ_of n, l) searches)
-            with
-            | Error m -> refuse "invalid" "%s" m
-            | Ok sops ->
-              (* the retentions: kept on a fork as in a database (a fork has no files to expire) *)
-              let kops =
-                List.concat_map
-                  (fun (n, d) ->
-                    let p = id_of n in
-                    let cur = ref None in
-                    Store.iter_values from p Schema.p_keep (fun w -> cur := Some (Store.value from Value.Tint w));
-                    if !cur = Some (Value.Int d) then [] else [ Resolve.Add (p, Schema.p_keep, Int d) ])
-                  (List.concat_map keeps_of (Array.to_list ks))
-              in
-              (* the links of no kind that name a thing of another database, with outside = true *)
-              let oops =
-                if Array.length a > 2 && bool ctx name a.(2) then
-                  List.concat_map
-                    (fun n ->
-                      let p = id_of n in
-                      let cur = ref false in
-                      Store.iter_values from p Schema.p_outside (fun w -> if w <> 0 then cur := true);
-                      if !cur then [] else [ Resolve.Add (p, Schema.p_outside, Bool true) ])
-                    (List.concat_map outsides_of (Array.to_list ks))
-                else []
-              in
-              ops @ lops @ wops @ sops @ kops @ oops)))
-    in
-    let v =
-      match declared with
-      | [] -> from
-      | ops -> (
-        match Resolve.resolve from ~n:(from.group + 1) ~time:(Disk.real.now ()) ~by:0 ~why:"cepheus: declare" ops with
-        | Ok (v, _, _) -> v
-        | Error e -> let code, m = resolve_code e in refuse code "%s" m)
-    in
-    C.ok ctx (new_handle (Fork { fv = v; fhub = None }))
+    let d = { src = Fork { fv = from; fhub = None }; resolved = [||] } in
+    declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
+    C.ok ctx (C.Handle ("cepheus.database", add dbs d))
+  with Refused (code, m) -> failure ctx code m
+
+(* ---- Declare: kinds on a running database; Schema: its room ---- *)
+
+let declare ctx a =
+  let name = "cepheus.Declare" in
+  try
+    let d = db_of ctx name a.(0) in
+    let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
+    declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
+    C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Change: the schema's changes (Migrate, src/migrate.ml), a step a call: the program's function converts the
@@ -1918,6 +1972,31 @@ let define ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* ---- Schema: the room of a database's schema ---- *)
+
+let schema_keys = C.keys [| "Properties"; "Rules"; "Free" |]
+
+let schema ctx a =
+  let name = "cepheus.Schema" in
+  try
+    let d = db_of ctx name a.(0) in
+    let u =
+      match local_state d with
+      | Some v -> Resolve.schema_use v
+      | None -> (
+        (* at the server: the numbers held by a name (properties, rules), and the rules among them *)
+        let names, rules = named ctx d in
+        let props = match d.src with Server s -> s.cdb.props | Fork _ -> [] in
+        let held = Hashtbl.create 64 in
+        let room e = e >= Schema.first_prop && e < Schema.first_thing in
+        List.iter (fun (e, _) -> if room e then Hashtbl.replace held e ()) names;
+        List.iter (fun (e, _) -> if room e then Hashtbl.replace held e ()) props;
+        { Schema.properties = List.length (List.filter (fun (e, _) -> room e) props); rules = List.length (List.filter (fun (e, _) -> room e) rules);
+          free = Schema.room - Hashtbl.length held })
+    in
+    C.ok ctx (C.record ctx schema_keys [| Int u.properties; Int u.rules; Int u.free |])
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- Snippet: a text's best window for a search, and its matched words, here (no server) ---- *)
 
 let snippet_keys = C.keys [| "Text"; "Marks" |]
@@ -2086,4 +2165,4 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give ]
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema ]

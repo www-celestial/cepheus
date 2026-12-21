@@ -89,6 +89,10 @@ let prop ?(many = false) ?(unique = false) name typ = { name; typ; many; unique 
 let property (v : view) n = Schema.by_name v.schema n
 let describe (v : view) p = Schema.find v.schema p
 
+type schema_use = Schema.use = { properties : int; rules : int; free : int }
+
+let schema_use = Resolve.schema_use
+
 type on_delete = Schema.on_delete = Refuse | Cascade | Clear
 
 let link (v : view) p = match Schema.link v.schema p with Some l -> Some (l.kind, l.on_delete) | None -> None
@@ -203,12 +207,6 @@ type rule = Rules.t = { name : string; vars : int; where : pattern list; ranges 
 let rec define db (rules : rule list) =
   let v = view db in
   let next = ref Schema.first_prop in
-  let free () =
-    while Schema.find v.schema !next <> None || Store.has_value v !next Schema.p_name do incr next done;
-    let p = !next in
-    incr next;
-    p
-  in
   let ops = ref [] and ids = ref [] and bad = ref None in
   List.iter
     (fun (r : rule) ->
@@ -221,11 +219,12 @@ let rec define db (rules : rule list) =
          | _ -> ops := Add (id, Schema.p_rule, Text text) :: !ops)
       | None ->
         if Schema.by_name v.schema r.name <> None then bad := Some (Invalid (Printf.sprintf "%s is the name of a property" r.name))
-        else begin
-          let id = free () in
-          ids := id :: !ids;
-          ops := Add (id, Schema.p_rule, Text text) :: Add (id, Schema.p_name, Text r.name) :: Expect (id, Schema.p_name, None) :: !ops
-        end)
+        else if !bad = None then (
+          match Resolve.free_number v next r.name with
+          | Error m -> bad := Some (Invalid m)
+          | Ok id ->
+            ids := id :: !ids;
+            ops := Add (id, Schema.p_rule, Text text) :: Add (id, Schema.p_name, Text r.name) :: Expect (id, Schema.p_name, None) :: !ops))
     rules;
   match !bad with
   | Some e -> Error e

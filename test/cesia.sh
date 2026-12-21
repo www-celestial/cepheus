@@ -31,7 +31,7 @@ cfg=$tmp/s/cluster.toml
 mkdir -p "$tmp/s/r"
 sed -i "s/127.0.0.1:7400/127.0.0.1:$port/; s/^socket = \"run\"/socket = \"r\"/; /^\[\[database\]\]/,\$d" "$cfg"
 rights=""
-for d in $examples tls local restart files owl; do
+for d in $examples tls local restart files owl know; do
   printf '[[database]]\nname = "%s"\n' "$d" >> "$cfg"
   rights="$rights --database $d=write"
 done
@@ -105,6 +105,12 @@ other=$($B token add other --database "files=read:person;add:person" --config "$
 sleep 1.5
 CEPHEUS_URL="cepheus://localhost:$port/files?socket=$tmp/s/r" CEPHEUS_OTHER=$other timeout 60 cesia run --allow native=cepheus,env,read src/files.ce < /dev/null > "$tmp/files.out" 2>&1 || { cat "$tmp/files.out"; exit 1; }
 printf 'files: read whole: true true\nfiles: a range: 5678901\nfiles: the end: 10\nfiles: past the end: invalid\nfiles: get: log.txt 4000000 text/plain true 64\nfiles: list: 2\nfiles: no owner, no erasure: invalid\nfiles: a fork holds none: invalid\nfiles: another kind'"'"'s token reads: denied\nfiles: deleted, list: 1\nfiles: erased owner: erased erased\n' | diff - "$tmp/files.out" || { echo "cesia files: the output differs"; exit 1; }
+
+# Celestial's knowledge tool: its calls made at a server (test/cesia-know.ce), each check a line, the last one the count
+cp "$root/test/cesia-know.ce" src/know.ce
+CEPHEUS_KNOW="cepheus://localhost:$port/know?socket=$tmp/s/r" timeout 120 cesia run --allow native=cepheus,env,read src/know.ce < /dev/null > "$tmp/know.out" 2>&1 || { cat "$tmp/know.out"; exit 1; }
+grep -q '^know: [0-9]* checks passed, 0 failed$' "$tmp/know.out" || { echo "cesia know: a check failed"; cat "$tmp/know.out"; exit 1; }
+echo "cesia know: $(sed -n 's/^know: \([0-9]*\) checks passed, 0 failed$/\1/p' "$tmp/know.out") checks of the knowledge tool's calls at a server"
 
 # kill -9 while the program writes, then a new server on the same data: the client connects again and sends again
 export CEPHEUS_URL="cepheus://localhost:$port/restart?socket=$tmp/s/r"

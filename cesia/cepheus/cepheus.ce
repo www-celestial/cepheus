@@ -491,6 +491,23 @@ defn Fork(from, kinds = [], migrations = [], outside = false)
   t
 end
 
+(** These kinds declared in a running database, a server's or a fork, as Connect and Fork declare theirs: those it
+    lacks are added in one group, and every later call on db reads and writes them. A kind declared already is left
+    as it is; a field of another type, many values or unique flag is an Err of Code "invalid" (its type changes by
+    Migrate, through Change). An Ok of missing. outside, as Connect's.
+
+      Computer = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Date()})
+      cepheus.Declare([Computer], db)?
+      cepheus.Insert(Computer, {Name: "X1"}, db)? *)
+Declare(items, db, outside = false) = declare(db, items, outside)
+
+(** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
+    Free counts those neither holds. A declaration past the last one is an Err whose message starts with
+    "schema full".
+
+      cepheus.Schema(cepheus.Fork(cepheus.Empty)?)?.Free --> 65520 *)
+Schema(db) = schema(db)
+
 (** A change of the schema: the field to (as Client.FullName) is the field that was named from (its former name in
     the kind, "Name", or a property's whole name, "person/Name"): its id and its values are kept, the old name stays
     its own (no field ever takes it again), and a program that declares the old name gets an Err that says what

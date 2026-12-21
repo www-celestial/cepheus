@@ -1349,16 +1349,36 @@ let other_kind (v : Store.view) (d : Schema.prop) =
           | _ -> ());
       !r
   in
-  match was with Some x -> retired_message v x | None -> d.name ^ " is declared already as another kind of property"
+  match was with Some x -> retired_message v x | None -> d.name ^ " is declared already as another kind of property: its type changes by a Migrate"
+
+(* The schema's room: properties and rules are schema things of one space, the numbers [first_prop, first_thing)
+   (16 to 65,535). A number is held by a property, a rule, or a name being declared (cepheus/name); the free ones are
+   the rest. *)
+let schema_use (v : Store.view) : Schema.use =
+  let properties = ref 0 and rules = ref 0 and held = ref 0 in
+  for e = Schema.first_prop to Schema.first_thing - 1 do
+    let p = Schema.find v.schema e <> None and r = Schema.rule v.schema e <> None in
+    if p then incr properties;
+    if r then incr rules;
+    if p || r || Store.has_value v e Schema.p_name then incr held
+  done;
+  { Schema.properties = !properties; rules = !rules; free = Schema.room - !held }
+
+(* the message of a declaration (a property or a rule named [what]) past the last free number *)
+let schema_full (v : Store.view) what = Schema.full_message (schema_use v) what
+
+(* the next number no property, rule or name holds, from [next] on; Error past the last one (schema full) *)
+let free_number (v : Store.view) next what =
+  while !next < Schema.first_thing && (Schema.find v.schema !next <> None || Store.has_value v !next Schema.p_name) do incr next done;
+  if !next >= Schema.first_thing then Error (schema_full v what)
+  else begin
+    let p = !next in
+    incr next;
+    Ok p
+  end
 
 let declare (v : Store.view) (props : Schema.prop list) =
   let next = ref Schema.first_prop in
-  let free () =
-    while Schema.find v.schema !next <> None || Store.has_value v !next Schema.p_name do incr next done;
-    let p = !next in
-    incr next;
-    p
-  in
   let ops = ref [] and ids = ref [] and bad = ref None in
   List.iter
     (fun (d : Schema.prop) ->
@@ -1368,11 +1388,14 @@ let declare (v : Store.view) (props : Schema.prop list) =
         if (cur.typ <> d.typ || cur.many <> d.many || cur.unique <> d.unique) && !bad = None then bad := Some (other_kind v d);
         ids := p :: !ids
       | None when was_message v d.name <> None -> if !bad = None then bad := was_message v d.name
-      | None ->
-        let p = free () in
-        ids := p :: !ids;
-        ops := Expect (p, Schema.p_name, None) :: !ops;
-        List.iter (fun (e, q, x) -> ops := Add (e, q, x) :: !ops) (Schema.facts p d))
+      | None when !bad <> None -> ()
+      | None -> (
+        match free_number v next d.name with
+        | Error m -> bad := Some m
+        | Ok p ->
+          ids := p :: !ids;
+          ops := Expect (p, Schema.p_name, None) :: !ops;
+          List.iter (fun (e, q, x) -> ops := Add (e, q, x) :: !ops) (Schema.facts p d)))
     props;
   match !bad with Some m -> Error m | None -> Ok (List.rev !ids, List.rev !ops)
 
