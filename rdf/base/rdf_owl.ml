@@ -9,7 +9,9 @@
      owl/Second), through a property of its own for each middle step when n > 2.
    - AllDisjointClasses, AllDifferent, AllDisjointProperties (owl:members, owl:distinctMembers) and
      owl:disjointUnionOf give their pairs, in rdf/ pair properties that rules turn into owl/DisjointWith,
-     owl/DifferentFrom, owl/PropertyDisjointWith (a pair needs x <> y, which no rule says).
+     owl/DifferentFrom, owl/PropertyDisjointWith (a pair needs two places of the list, which no rule says). A pair is
+     two places, not two members (OWL 2 Direct Semantics, 2.3: CEi and CEj for i < j): a class twice in the list is
+     disjoint with itself, so empty, and an individual twice different from itself.
    - A predicate under another (rdfs:subPropertyOf, owl:equivalentProperty, owl:inverseOf, owl:propertyDisjointWith):
      the other's member of each kind the first has is made, so that the rules have a property to give. *)
 
@@ -137,7 +139,7 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
       | Ok (xs, _) when not (List.mem None xs) ->
         let xs = List.filter_map Fun.id xs in
         List.iter (fun x -> add c o.union_of (Link x)) xs;
-        List.iter (fun (a, b) -> add a vo.disjoint_pair (Link b)) (pairs (List.sort_uniq compare xs))
+        List.iter (fun (a, b) -> add a vo.disjoint_pair (Link b)) (List.sort_uniq compare (pairs xs))
       | _ -> note rep "<owl:disjointUnionOf> whose list is not of classes" (iri_of c))
     (facts (T.owl ^ "disjointUnionOf"));
   (* 2. keys *)
@@ -166,7 +168,7 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
           let l = match members_list x (T.owl ^ "members") with Some l -> Some l | None -> members_list x (T.owl ^ "distinctMembers") in
           match Option.map list_of l with
           | Some (Ok (xs, _)) when not (List.mem None xs) ->
-            List.iter (fun (a, b) -> add a field (Link b)) (pairs (List.sort_uniq compare (List.filter_map Fun.id xs)))
+            List.iter (fun (a, b) -> add a field (Link b)) (List.sort_uniq compare (pairs (List.filter_map Fun.id xs)))
           | _ -> note rep ("<owl:" ^ cls ^ "> without a list of members") (iri_of x))
         (typed cls))
     [ "AllDisjointClasses", vo.disjoint_pair; "AllDifferent", vo.different_pair; "AllDisjointProperties", vo.pdw_pair ];

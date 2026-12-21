@@ -127,7 +127,20 @@ let () =
   check (Printf.sprintf "the dump gives the load back (%d quads, %d loaded)" (List.length !back) (List.length src)) (Rdf_iso.iso (List.map canon src) !back);
   let derived = ref 0 in
   ignore (Rdf_dump.dump ~derived:true (view db) vo { Rdf_out.quad = (fun _ -> incr derived); finish = ignore });
-  check "a dump with the derived facts holds more" (!derived > List.length !back)
+  check "a dump with the derived facts holds more" (!derived > List.length !back);
+  (* a class twice in AllDisjointClasses: disjoint with itself (a pair is two places of the list) *)
+  let db = fork empty in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  ignore (ok_or "define" (Result.map_error message (define db (Owl.rl vo.o @ Rdf_map.rules (view db) vo))));
+  ignore
+    (load_err "load AllDisjointClasses (A B A)"
+       (Rdf_load.load_string db vo (Rdf_load.default Rdf.Turtle)
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> . [] a owl:AllDisjointClasses ; owl:members ( <http://ex.org/A> <http://ex.org/B> <http://ex.org/A> ) ."));
+  ignore (ok_or "last step" (Result.map_error message (Rdf_owl.map db vo)));
+  let v = view db in
+  let th iri = match Rdf_map.thing_of v vo ("http://ex.org/" ^ iri) with Some t -> t | None -> -1 in
+  check "AllDisjointClasses (A B A): A disjoint with A" (List.mem (Link (th "A")) (values v (th "A") vo.o.disjoint_with));
+  check "AllDisjointClasses (A B A): A disjoint with B" (List.mem (Link (th "B")) (values v (th "A") vo.o.disjoint_with))
 
 (* ---- a file loaded twice, a load resumed ---- *)
 let () =
