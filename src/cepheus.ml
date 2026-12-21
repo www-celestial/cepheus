@@ -34,6 +34,7 @@ module Value = Value
 module Wal = Wal
 module Zone = Zone
 module Formula_clock = Formula_clock
+module History = History
 
 type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 type typ = Value.typ = Tint | Tfloat | Tbool | Ttext | Tdate | Tmoney of int | Tlink
@@ -50,7 +51,9 @@ type error = Engine.error =
 
 let message = Engine.message
 
-type fork = { mutable fv : Store.view; fm : Mutex.t }
+(* a fork's history is its groups, kept in memory, the newest first: at most History.cap changes (and a quarter more
+   before the oldest go); [oldest] the oldest view it reaches *)
+type fork = { mutable fv : Store.view; fm : Mutex.t; mutable past : Group.t list; mutable past_n : int; mutable oldest : int }
 type db = Durable of Engine.live | Temporary of fork
 type view = Store.view
 
@@ -60,7 +63,24 @@ let jump_next db n = match db with Durable l -> Engine.jump_next l n | Temporary
 let close = function Durable l -> Engine.stop l | Temporary _ -> ()
 let view = function Durable l -> Atomic.get l.e.published | Temporary f -> f.fv
 let group (v : view) = v.group
-let fork v = Temporary { fv = Store.fork v; fm = Mutex.create () }
+let fork v = Temporary { fv = Store.fork v; fm = Mutex.create (); past = []; past_n = 0; oldest = v.group }
+
+(* a group a fork wrote, kept: the oldest groups past History.cap changes go *)
+let keep_group f (g : Group.t) =
+  f.past <- g :: f.past;
+  f.past_n <- f.past_n + Array.length g.changes;
+  if f.past_n > !History.cap + (!History.cap / 4) then begin
+    let rec take acc n = function
+      | [] -> List.rev acc, n, None
+      | (x : Group.t) :: r ->
+        let n' = n + Array.length x.changes in
+        if n' > !History.cap && acc <> [] then List.rev acc, n, Some x.n else take (x :: acc) n' r
+    in
+    let kept, n, cut = take [] 0 f.past in
+    f.past <- kept;
+    f.past_n <- n;
+    Option.iter (fun m -> f.oldest <- m) cut
+  end
 let empty = Resolve.empty
 
 type op = Resolve.op =
@@ -79,8 +99,9 @@ let write db ?(by = 0) ?(why = "") ops =
     Mutex.protect f.fm (fun () ->
         let v = f.fv in
         match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
-        | Ok (v', _, temps) ->
+        | Ok (v', g, temps) ->
           f.fv <- v';
+          keep_group f g;
           Ok { group = v'.group; things = temps }
         | Error e -> Error (Engine.of_resolve e))
 
@@ -558,3 +579,56 @@ let verify dir =
   | Disk.Io m -> Error (Io m)
 
 let notes = function Durable l -> l.e.notes | Temporary _ -> []
+
+(* ---- the history (History) ---- *)
+
+type filter = History.filter = {
+  by : int option;
+  why_prefix : string option;
+  from_ : float option;
+  until : float option;
+  after : int option;
+  before : int option;
+  things : int list;
+  limit : int;
+}
+
+let any_group = History.all
+
+type revert_report = History.revert_report = { reverted : int; skipped : (int * int * value * int) list; kept : int }
+
+let past_source = function
+  | Durable l ->
+    let j = l.e.journal in
+    { History.newest = Atomic.get l.e.published; first = Journal.first_group j; back = (fun ~before f -> Journal.read_backwards j ~before f) }
+  | Temporary f ->
+    Mutex.protect f.fm (fun () ->
+        let past = f.past in
+        let back ~before g =
+          let rec go = function
+            | [] -> ()
+            | (x : Group.t) :: r -> if x.n >= before then go r else (match g x with `Go -> go r | `Stop -> ())
+          in
+          go past
+        in
+        { History.newest = f.fv; first = f.oldest + 1; back })
+
+let history_error = function
+  | Journal.Damaged m -> Some (Damaged m)
+  | Disk.Io m -> Some (Io m)
+  | Resolve.Fail e -> Some (Engine.of_resolve e)
+  | _ -> None
+
+let at db n =
+  match History.at (past_source db) n with
+  | Ok v -> Ok v
+  | Error (Too_old m) -> Error (`Too_old m)
+  | Error (Failed e) -> Error (`Failed (Engine.of_resolve e))
+  | exception e -> (match history_error e with Some e -> Error (`Failed e) | None -> raise e)
+
+let read_groups f = match f () with Ok r -> Ok r | Error e -> Error (Engine.of_resolve e) | exception e -> (match history_error e with Some e -> Error e | None -> raise e)
+let groups db filter = read_groups (fun () -> History.groups (past_source db) filter)
+let history db things ~limit ~before = read_groups (fun () -> History.history (past_source db) things ~limit ~before)
+
+let revert_ops v gs ~later ~partial = Result.map_error Engine.of_resolve (History.revert_ops v gs ~later ~partial)
+let restore_ops v ~past things = History.restore_ops v ~past things

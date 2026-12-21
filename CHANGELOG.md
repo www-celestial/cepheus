@@ -40,6 +40,8 @@ For Celestial's knowledge tool:
 - `Locale(db, zone, language)`; `TODAY()` in rules moves at the database's local midnight.
 - `use cesia/cepheus/formula`: Bind, Test and Over in rules and questions, the function catalog, and Evaluate for a
   preview (protocol 16).
+- The history: a database as it was at a past group, its groups read by author, reason, time and thing, and the
+  operations that revert a group or restore a thing.
 
 Fixed:
 

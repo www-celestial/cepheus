@@ -1033,6 +1033,61 @@ let read_after disk dir id after f =
   let from = Option.map (fun s -> { segment = s; offset = seg_header; next = s }) start in
   ignore (scan ~after disk dir id from (fun g -> if g.Group.n > after then f g))
 
+(* ---- The journal read backwards: the history (History) ----
+   The groups before [before], newest first, from the segments newest first. A segment's frames are found by their
+   headers from its start (a frame's place is known only from the one before it), the frames that hold groups before
+   [before] kept as (offset, length, body CRC), then decoded the newest first: a frame's groups are given the newest
+   first. The writer appends after [before] meanwhile: a frame that does not check, at the end of the newest segment,
+   holds no group before [before] (a durable group's frame checks), and ends the walk. The segment files open read
+   only; a compaction that renames a segment over the old one leaves the open one readable (POSIX). *)
+let read_backwards (j : t) ~before f =
+  let disk = j.disk and dir = j.dir and id = j.id in
+  let all = segments disk dir in
+  let newest = List.fold_left max 0 all in
+  let segs = List.sort (fun a b -> compare b a) (List.filter (fun s -> s < before) all) in
+  let rec segs_from = function
+    | [] -> ()
+    | s :: rest ->
+      let name = segment_name s in
+      let fd = disk.Disk.openf (path dir s) false in
+      let go_on =
+        Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) @@ fun () ->
+        let r = reader disk fd in
+        let hb = Bytes.create seg_header in
+        if r.size < seg_header then damaged "%s: shorter than its header" name;
+        disk.pread fd 0 hb 0 seg_header;
+        if read_header hb id name <> Some s then damaged "%s: its header does not check" name;
+        let frames = ref [] in
+        let rec walk p =
+          if p < r.size then
+            match header_at r p with
+            | Some (len, f0, count, bc, _) when f0 < before ->
+              frames := (p, len, f0, count, bc) :: !frames;
+              walk (p + fh + len + ft)
+            | Some _ -> ()
+            | None -> if s <> newest then damaged "%s: the frame at %d does not check" name p
+        in
+        walk seg_header;
+        let rec back = function
+          | [] -> true
+          | (p, len, _, count, bc) :: older -> (
+            match frame_body r p len bc with
+            | None -> damaged "%s: the frame at %d does not check" name p
+            | Some (b, o) ->
+              let rd = Codec.reader b o len in
+              let gs = (try Array.init count (fun _ -> Group.decode rd) with Codec.Short -> damaged "%s: the frame at %d does not decode" name p) in
+              let rec give i = i < 0 || (if gs.(i).Group.n >= before then give (i - 1) else match f gs.(i) with `Go -> give (i - 1) | `Stop -> false) in
+              give (count - 1) && back older)
+        in
+        back !frames
+      in
+      if go_on then segs_from rest
+  in
+  segs_from segs
+
+(* the first group the journal holds: its oldest segment's (1 when it keeps its whole history) *)
+let first_group (j : t) = match List.sort compare (segments j.disk j.dir) with s :: _ -> s | [] -> j.next
+
 (* ---- Format 1, converted once ----
    A segment of format 1 codes its groups a change after the other (Group.decode_v1). At open, before anything reads
    the journal, each such segment is rewritten in format 2, its frames as they were (the same groups, first group and

@@ -182,6 +182,16 @@ val cut_after : Disk.t -> string -> string -> int -> bool
 val read : Disk.t -> string -> string -> (Group.t -> unit) -> unit
 (** Every group of the journal, in order, without changing a file; raises {!Damaged}. *)
 
+val read_backwards : t -> before:int -> (Group.t -> [ `Go | `Stop ]) -> unit
+(** [read_backwards j ~before f]: [f] on every group before [before] the journal holds, the newest first, until it
+    returns [`Stop]; the segments' frames read by their headers, then decoded the newest first. The writer may append
+    meanwhile: groups at [before] or after are passed over. Raises {!Damaged} on a frame before [before] that does not
+    check, [Disk.Io]. *)
+
+val first_group : t -> int
+(** The first group the journal holds: 1, or past it for a memory database's journal, which forgets its older
+    segments ({!forget}). *)
+
 val segment_name : int -> string
 
 val write_us : Histogram.t

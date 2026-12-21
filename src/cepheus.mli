@@ -578,6 +578,64 @@ val decode : view -> query -> int -> int -> value
     variable out of the question or a question {!fold} refuses, and {!Unreadable} when the text's page cannot be
     read. *)
 
+(** {1 History}
+
+    The journal keeps every group: a database as it was after a past group, its groups read by who, why, when and
+    which things, and the operations that revert a group or restore a thing. SQL:2011's FOR SYSTEM_TIME AS OF, here
+    from the journal read backwards: a past view is the newest one with the groups after it undone (Added and
+    Retracted, Derived and Underived, Now_asserted and Now_derived the inverses of each other), the facts asserted and
+    derived that a replay of the groups up to it gives, and no rule runs. A fork keeps its own groups, in memory. *)
+
+type filter = History.filter = {
+  by : int option;  (** groups written by this author *)
+  why_prefix : string option;  (** whose reason starts so *)
+  from_ : float option;  (** written at this time or later: seconds since 1970, as the database's clock *)
+  until : float option;  (** written at this time or before *)
+  after : int option;  (** numbered after this group *)
+  before : int option;  (** numbered before this group *)
+  things : int list;  (** that changed one of these things ([] for any) *)
+  limit : int;  (** at most this many, at least 1 *)
+}
+
+val any_group : filter
+(** The filter every group passes, 50 at most: [{ any_group with by = Some 7 }]. *)
+
+type revert_report = History.revert_report = {
+  reverted : int;  (** the facts the operations put back *)
+  skipped : (int * int * value * int) list;
+      (** with [partial]: each fact a later group changed, (thing, property, value, that group), left as it is *)
+  kept : int;  (** the changes kept: the schema's, the rules', the clock's, an erasure's *)
+}
+
+val at : db -> int -> (view, [ `Too_old of int | `Failed of error ]) result
+(** [at db n]: the database as it was after group [n], read only: its facts, asserted and derived, then, and its
+    rules then; the schema now (a property renamed since reads its facts under its new name). An erased thing's facts
+    read missing before its erasure, and the view's [erased] is set. [`Too_old m] when [n] is out of reach, [m] the
+    oldest group it reaches: at most [History.cap] changes (1,000,000) are undone for a view, and a fork reaches back to
+    the view it started from (or its groups past the cap, which it forgets). *)
+
+val groups : db -> filter -> (Group.t list * int option, error) result
+(** The groups that pass the filter, the newest first, whole (their changes asserted and derived); with the [before]
+    to give again for the next ones when it stopped with groups left: at its limit, or past [History.cap] changes
+    read in one call. *)
+
+val history : db -> int list -> limit:int -> before:int option -> (Group.t list * int option, error) result
+(** [history db things ~limit ~before]: the groups that changed these things, the newest first, each with only their
+    changes; and the [before] of the next ones, as {!groups}. *)
+
+val revert_ops : view -> Group.t list -> later:Group.t list -> partial:bool -> (op list * revert_report, error) result
+(** [revert_ops v gs ~later ~partial]: the operations that undo the asserted changes of the groups [gs] on [v] (the
+    newest group first), each guarded by an [Expect] of the state the group left; the derived facts follow by the
+    rules. The schema's facts, the rules', the clock's and an erasure stay, counted in [kept]. A fact a later group
+    changed (its value now is not the one the group left) is a {!Conflict} naming that group, found in [later], the
+    groups after them that changed their things ({!history}); with [partial], it is left as it is and listed in
+    [skipped]. *)
+
+val restore_ops : view -> past:view -> int list -> op list
+(** [restore_ops v ~past things]: the operations that give each thing the asserted facts it had in [past] (a view of
+    {!at}): those it has now and had not retracted, those it had and has not added. The schema's facts and the
+    clock's aside. *)
+
 (** {1 Operations} *)
 
 val snapshot : db -> (unit, error) result
@@ -656,3 +714,6 @@ module Zone = Zone
 (** A database's clock of formulas: the day TODAY reads in its rules, and the zone and language its formulas print in
     (cepheus.Locale). *)
 module Formula_clock = Formula_clock
+
+(** The history's walks ({!at}, {!groups}, {!revert_ops}); [History.cap], the changes one call undoes or reads. *)
+module History = History
