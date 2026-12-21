@@ -1,0 +1,56 @@
+(* Why from Cesia on forks of Empty: the proof of an asserted fact, of a fact two rules deep, of a list of facts, the
+   limit's More, and a fact that does not hold. *)
+use cesia/cepheus
+use std/bug
+use std/result
+use std/text
+use std/value
+
+Gear = cepheus.Kind("gear", {Price: cepheus.Int(), Name: cepheus.Text(), Cheap: cepheus.Bool(many = true), Deal: cepheus.Bool(many = true)})
+
+defn shop()
+  (** [x price 10] gives [x cheap true]; with [x name "x"] it gives [x deal true]. *)
+  t = cepheus.Fork(cepheus.Empty, [Gear])?
+  cheap = cepheus.Rule("cheap", 1, (x) -> {Where: [[x, Gear.Price, 10]], Then: [x, Gear.Cheap, true]})
+  deal = cepheus.Rule("deal", 1, (x) -> {Where: [[x, Gear.Cheap, true], [x, Gear.Name, "x"]], Then: [x, Gear.Deal, true]})
+  cepheus.Define([cheap, deal], t)?
+  a = cepheus.Write([cepheus.Add(cepheus.New(1), Gear.Price, 10), cepheus.Add(cepheus.New(1), Gear.Name, "x")], t)?.Things[1]
+  result.Ok({Db: t, A: a})
+end
+
+defn isWhyGiven()
+  u = shop()?
+  p = cepheus.Why([u.A, Gear.Price, 10], u.Db)?
+  p.Given and value.Equal(p.Fact, [u.A, "gear/Price", 10])
+end
+
+defn isWhyTwoRules()
+  u = shop()?
+  p = cepheus.Why([u.A, Gear.Deal, true], u.Db)?
+  bug.Assert(p.Rule == "deal", "the last rule first")
+  bug.Assert(value.Len(p.From) == 2, "its two premises")
+  p.From[1].Rule == "cheap" and p.From[1].From[1].Given and p.From[2].Given
+end
+
+defn isWhyList()
+  u = shop()?
+  l = cepheus.Why([[u.A, Gear.Price, 10], [u.A, Gear.Cheap, true]], u.Db)?
+  value.Len(l) == 2 and l[1].Given and l[2].Rule == "cheap"
+end
+
+defn isWhyMore()
+  u = shop()?
+  p = cepheus.Why([u.A, Gear.Deal, true], u.Db, limit = 3)?
+  p.From[1].From[1].Given and p.From[2].More and value.Equal(p.From[2].Fact, [u.A, "gear/Name", "x"])
+end
+
+defn isWhyNotAFact()
+  u = shop()?
+  cepheus.Why([u.A, Gear.Price, 11], u.Db)? == missing
+end
+
+defn isWhyLimitRefused()
+  u = shop()?
+  r = cepheus.Why([u.A, Gear.Price, 10], u.Db, limit = 0)
+  result.IsErr(r) and r.Error.Code == "invalid" and text.Contains("100,000", r.Error.Message)
+end

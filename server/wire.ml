@@ -1,4 +1,4 @@
-(* The wire protocol, versions 1 to 15. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
+(* The wire protocol, versions 1 to 16. Version 2 adds the question's extension (Not, Or, In, Prefix, Sort, Limit,
    After: below), version 3 the files of the vault (Put, Piece, Load: below), version 4 the operation Incr (tag 4 of
    put_op), version 5 a Watch's Sort and Limit (its extension's order, which an older server refuses), version 6 a
    question's time (a Find's or a Watch's, after its extension), version 7 the operators Less, Less_or_equal and
@@ -11,8 +11,9 @@
    of put_op) and the retention of a kind (the facts of cepheus/keep, property 12, in a Write), version 13 the times
    to live of a memory database's things (a Write's expire list, after its operations: Expire), version 14 Reads (a
    connection's reads served by any member of a Raft cluster, kind 18), version 15 the links that name a thing of
-   another database (the facts of cepheus/outside, property 15, in a Write), and nothing else: a server speaks all
-   fifteen, a program says in
+   another database (the facts of cepheus/outside, property 15, in a Write), version 16 Why (kind 19: the proofs of
+   facts, Proofs, each node of a property the token may not read Hidden, past a number of nodes Cut), and nothing
+   else: a server speaks all sixteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -27,7 +28,7 @@ open Cepheus
 module Ask = Question.Ask
 module Top = Question.Top
 
-let version = 15
+let version = 16
 
 (* the oldest version a server still speaks *)
 let oldest = 1
@@ -69,6 +70,9 @@ let k_erase = 17
    cluster, each read first waiting for an index the leader confirms (ReadIndex, Ongaro's thesis 6.4); its reply is a
    Status ("reads", "follower" or "leader": what the server will do) *)
 let k_reads = 18
+
+(* version 16: the proofs of facts (Why's reply, Proofs: each a node in preorder, below) *)
+let k_why = 19
 
 let f_more = 1
 let f_error = 2
@@ -141,6 +145,17 @@ type request =
   | Load of { db : int; thing : int; prop : int; from : int; len : int  (** -1: to the end *) }
   | Erase of { db : int; owner : int }
   | Reads of bool  (** version 14: true, the reads at any member of a Raft cluster; false, at the leader *)
+  | Why of { db : int; view : int; facts : (int * int * Value.t) list; limit : int }
+      (** version 16: the proofs of facts (thing, property, value) in the database ([view] 0: as it is now), at most
+          [limit] nodes in all (1 to 100,000), the ones past it Cut *)
+
+(* a node of a proof as the wire carries it (version 16): an asserted fact, a fact a rule derived from its premises, a
+   node the token may not read (nothing of it said), and a fact past the answer's limit (its proof not given) *)
+type proof =
+  | Given of { e : int; p : int; v : Value.t }
+  | By of { rule : string; e : int; p : int; v : Value.t; from : proof list }
+  | Hidden
+  | Cut of { e : int; p : int; v : Value.t }
 
 type reply =
   | Welcome of { server : string; cluster : string; session : int; frame : int; inflight : int }
@@ -157,6 +172,7 @@ type reply =
   | Data of string  (** bytes of a file (a Load's reply joins its frames') *)
   | Erased
   | Err of { code : string; message : string }
+  | Proofs of proof option list  (** version 16: Why's reply, a proof a fact asked, None for one that is no fact *)
 
 exception Malformed of string
 
@@ -477,6 +493,7 @@ let request_kind = function
   | Load _ -> k_load
   | Erase _ -> k_erase
   | Reads _ -> k_reads
+  | Why _ -> k_why
 
 let put_request b = function
   | Hello h ->
@@ -524,6 +541,9 @@ let put_request b = function
   | Load l -> Codec.put_varint b l.db; Codec.put_varint b l.thing; Codec.put_varint b l.prop; Codec.put_varint b l.from; Codec.put_int b l.len
   | Erase e -> Codec.put_varint b e.db; Codec.put_varint b e.owner
   | Reads f -> Codec.put_varint b (if f then 1 else 0)
+  | Why w ->
+    Codec.put_varint b w.db; Codec.put_varint b w.view; Codec.put_varint b w.limit; Codec.put_varint b (List.length w.facts);
+    List.iter (fun (e, p, v) -> Codec.put_varint b e; Codec.put_varint b p; Value.encode b v) w.facts
 
 (* the rest of a frame's body *)
 let rest (r : Codec.reader) = let s = Bytes.sub_string r.buf r.pos (r.stop - r.pos) in r.pos <- r.stop; s
@@ -602,6 +622,12 @@ let get_request kind (r : Codec.reader) =
       | 0 -> Reads false
       | 1 -> Reads true
       | _ -> raise (Malformed "Reads is 0 (the leader) or 1 (any member)"))
+    else if kind = k_why then
+      let db = Codec.get_varint r in
+      let view = Codec.get_varint r in
+      let limit = Codec.get_varint r in
+      let facts = List.init (count r) (fun _ -> let e = Codec.get_varint r in let p = Codec.get_varint r in let v = Value.decode r in e, p, v) in
+      Why { db; view; facts; limit }
     else raise (Malformed (Printf.sprintf "unknown request kind %d" kind))
   in
   if not (Codec.at_end r) then raise (Malformed "bytes after the request");
@@ -628,7 +654,7 @@ let put_runs b runs = Codec.put_varint b (List.length runs); List.iter (fun (lo,
 
 let get_runs r = List.init (count r) (fun _ -> let lo = Codec.get_varint r in let hi = Codec.get_varint r in lo, hi)
 
-let put_reply b = function
+let rec put_reply b = function
   | Welcome w ->
     Codec.put_string b w.server; Codec.put_string b w.cluster; Codec.put_varint b w.session; Codec.put_varint b w.frame;
     Codec.put_varint b w.inflight
@@ -654,6 +680,19 @@ let put_reply b = function
   | Data s -> Buffer.add_string b s
   | Erased -> ()
   | Err e -> Codec.put_string b e.code; Codec.put_string b e.message
+  | Proofs l ->
+    Codec.put_varint b (List.length l);
+    List.iter (function None -> Buffer.add_char b '\000' | Some n -> Buffer.add_char b '\001'; put_proof b n) l
+
+(* a proof in preorder: a tag (0 Given, 1 By, 2 Hidden, 3 Cut), then the fact (thing, property, value) but for
+   Hidden, then for By the rule's name and the number of its premises, each coded after it *)
+and put_proof b = function
+  | Given g -> Buffer.add_char b '\000'; Codec.put_varint b g.e; Codec.put_varint b g.p; Value.encode b g.v
+  | By y ->
+    Buffer.add_char b '\001'; Codec.put_varint b y.e; Codec.put_varint b y.p; Value.encode b y.v; Codec.put_string b y.rule;
+    Codec.put_varint b (List.length y.from); List.iter (put_proof b) y.from
+  | Hidden -> Buffer.add_char b '\002'
+  | Cut c -> Buffer.add_char b '\003'; Codec.put_varint b c.e; Codec.put_varint b c.p; Value.encode b c.v
 
 (* an error that names where to ask instead (a Raft cluster's not_leader): the address after the message, which
    [get_reply] skips (as every decoder since protocol 1 does: none checks an error's end); [moved] reads it *)
@@ -733,6 +772,51 @@ let moved flags (r : Codec.reader) =
     | x -> x
     | exception Codec.Short -> None
 
+(* a proof, its depth bounded as a question's items are (a peer's bytes never overflow the stack) *)
+let rec get_proof depth (r : Codec.reader) =
+  if depth > 100_000 then raise (Malformed "a proof deeper than 100,000 nodes");
+  let fact () = let e = Codec.get_varint r in let p = Codec.get_varint r in let v = Value.decode r in e, p, v in
+  match Codec.get_byte r with
+  | 0 -> let e, p, v = fact () in Given { e; p; v }
+  | 1 ->
+    let e, p, v = fact () in
+    let rule = Codec.get_string r in
+    let from = List.init (count r) (fun _ -> get_proof (depth + 1) r) in
+    By { rule; e; p; v; from }
+  | 2 -> Hidden
+  | 3 -> let e, p, v = fact () in Cut { e; p; v }
+  | _ -> raise Codec.Short
+
+(* ---- Why: the proofs of facts of a view, as the wire carries them ---- *)
+
+let why_limit = 100_000
+
+(* the proofs of [facts] in [v] (Reason.why: a thing, and a thing as the value, read as its class's representative),
+   at most [limit] nodes in all, in preorder: the nodes past it Cut; a node whose property [hidden] says is not to be
+   read Hidden, and nothing below it *)
+let proofs ?(hidden = fun _ -> false) (v : Store.view) ~limit (facts : (int * int * Value.t) list) =
+  let left = ref limit in
+  let rec node (pr : Reason.proof) =
+    let e, p, x = match pr with Given g -> g.e, g.p, g.v | By y -> y.e, y.p, y.v in
+    if hidden p then (decr left; Hidden)
+    else if !left <= 0 then Cut { e; p; v = x }
+    else begin
+      decr left;
+      match pr with
+      | Given _ -> Given { e; p; v = x }
+      | By y -> let from = List.map node y.from in By { rule = y.rule; e; p; v = x; from }
+    end
+  in
+  List.map
+    (fun (e, p, x) ->
+      if hidden p then (decr left; Some Hidden)
+      else
+        let e = Query.rep v e and x = match x with Value.Link t -> Value.Link (Query.rep v t) | x -> x in
+        match Store.word v x with
+        | None -> None
+        | Some w -> Option.map node (Reason.why v e p w))
+    facts
+
 let get_reply kind flags (r : Codec.reader) =
   if flags land f_error <> 0 then
     let code = Codec.get_string r in
@@ -783,6 +867,8 @@ let get_reply kind flags (r : Codec.reader) =
   else if kind = k_erase then Erased
   else if kind = k_reads then
     Status (List.init (count r) (fun _ -> let k = Codec.get_string r in let v = Codec.get_string r in k, v))
+  else if kind = k_why then
+    Proofs (List.init (count r) (fun _ -> match Codec.get_byte r with 0 -> None | 1 -> Some (get_proof 0 r) | _ -> raise Codec.Short))
   else raise (Malformed (Printf.sprintf "unknown reply kind %d" kind))
 
 (* ---- the follow stream's pushes (request id 0) ----

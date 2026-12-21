@@ -160,6 +160,10 @@ step 1 env CEPHEUS_TMP="$tmp" $b/erase.exe
 rm -rf "$tmp/cepheus-erase"
 step 1 $b/erase_server.exe "$tmp/cepheus-erase-server"
 rm -rf "$tmp/cepheus-erase-server"
+# Celestial's knowledge tool at a server: Why on the wire (protocol 16)
+mkdir -p "$tmp/cepheus-know"
+step 1 $b/server_know.exe "$tmp/cepheus-know"
+rm -rf "$tmp/cepheus-know"
 if [ -n "$CESIA_NATIVE" ]; then
   mkdir -p native
   tag=$(cesia run tools/tag.ce)

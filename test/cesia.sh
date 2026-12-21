@@ -97,7 +97,7 @@ cp "$root/test/cesia-kinds.ce" src/kinds.ce
 kinds=$($B token add kinds --database "local=read:note;add:note" --config "$cfg" 2>/dev/null)
 sleep 1.5
 CEPHEUS_TOKEN=$kinds timeout 60 cesia run --allow native=cepheus,env,read src/kinds.ce < /dev/null > "$tmp/kinds.out" 2>&1 || { cat "$tmp/kinds.out"; exit 1; }
-printf 'kinds declare secret: denied\nkinds: 50 writes, each read at once: 50\nkinds find: 50\n' | diff - "$tmp/kinds.out" || { echo "cesia kinds: the output differs"; exit 1; }
+printf 'kinds declare secret: denied\nkinds: 50 writes, each read at once: 50\nkinds find: 50\nkinds why: true true\n' | diff - "$tmp/kinds.out" || { echo "cesia kinds: the output differs"; exit 1; }
 
 # files: a file kind, Put, Read whole and by ranges, List, Get, Delete, Erase, and a token of another kind
 cp "$root/test/cesia-files.ce" src/files.ce

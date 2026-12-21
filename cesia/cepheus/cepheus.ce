@@ -524,6 +524,21 @@ Thing(iri, db) = thingOf(iri, db)
 (** The IRI of a thing: an Ok of a Text, or of missing for a thing no IRI names. *)
 IriOf(thing, db) = iriOf(thing, db)
 
+(** The proof of a fact: why it holds. fact is [thing, field, value], or a list of them for one proof each. An Ok of
+    the proof, or of missing when the fact does not hold; a proof is a map:
+
+      {Fact: [thing, "client/Name", "Ada"], Given: true}    a fact a program wrote
+      {Fact: [...], Rule: "warranty", From: [proof, ...]}    a fact a rule gave, from the facts of From
+      {Hidden: true}                                         one this token may not read (nothing of it is said)
+      {Fact: [...], More: true}                              one past limit nodes: its own proof is not given
+
+    A Fact's property is its name. limit is 1 to 100,000 nodes in all (1000 by default), an Err of Code "invalid"
+    past it. A fact the EL reasoner gave has the Rule "dl/el", From the axioms it follows from.
+
+      p = cepheus.Why([lea, Care.Warranty, true], db)?
+      p.Rule --> "warranty" *)
+Why(fact, db, limit = 1000) = why(db, fact, limit)
+
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
     Free counts those neither holds. A declaration past the last one is an Err whose message starts with
     "schema full".

@@ -982,6 +982,24 @@ let put_start c ~id ~more d (req : Wire.request) =
                 put_feed c ~id ~more d st p.data)))
   | _ -> ()
 
+(* Why (version 16): the proofs of facts of the database as it is now ([view] 0), at most [limit] nodes; for a token
+   with rights per kind, a node of a property it may not read (Reason.sources' rule: its kind and every kind its
+   derived facts come from) is Hidden, and nothing below it is said *)
+let why c ~id ~kind d ~view ~limit facts =
+  if limit < 1 || limit > Wire.why_limit then err c ~id ~kind "invalid" "Why's limit is 1 to 100,000 nodes, not %d" limit
+  else if view <> 0 then err c ~id ~kind "invalid" "there is no view %d on this connection" view
+  else
+    let v = d.view () in
+    let hidden =
+      match c.rights.(d.index) with
+      | Some (Tokens.Kinds _ as r) -> let t = kinds_table c d.index v r in fun p -> not (bit t p 1)
+      | _ -> fun _ -> false
+    in
+    match Wire.proofs ~hidden v ~limit facts with
+    | l -> reply c ~id ~kind (Wire.Proofs l)
+    | exception Failure m -> err c ~id ~kind "invalid" "%s" m
+    | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m
+
 (* a file's bytes from [from], [len] of them (-1: to the end), in frames of a MiB with the flag more but the last;
    a failure after some frames ends the reply with an error frame *)
 let load c ~id ~kind d ~thing ~prop ~from ~len =
@@ -1342,6 +1360,11 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
            | Some d -> if kinds_read c ~id ~kind d w.query w.wextra then watch c ~id ~kind d w.query w.select ~from:w.from ~extra:w.wextra ~order:w.worder ~timeout:w.wtimeout);
           Continue
         | _, Wire.Unwatch w -> unwatch c ~id ~kind w; Continue
+        | _, Wire.Why w ->
+          (match readable c ~id ~kind w.db with
+           | None -> ()
+           | Some d -> why c ~id ~kind d ~view:w.view ~limit:w.limit w.facts);
+          Continue
         | _, (Wire.Put p as req) ->
           let more = flags land Wire.f_more <> 0 in
           (match writable c ~id ~kind p.db with

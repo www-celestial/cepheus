@@ -833,6 +833,27 @@ let erase c db ~owner =
 
 let ping c s = match read_call c (Wire.Ping s) with Wire.Pong p -> Ok p | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "Ping" })
 
+(* Why (version 16) to a server that speaks less: refused here, never sent *)
+let no_why v = Printf.sprintf "Why needs protocol 16: this server speaks %d" v
+
+(* [why c db facts]: the proofs of facts of the database ([view] 0: as it is now), at most [limit] nodes in all (1 to
+   100,000), those past it Cut; a fact that does not hold, None. Read where the database is read: here when this
+   program follows it (Reason.why on the local view), else at the server, which hides what the token may not read *)
+let why c db ?(view = 0) ?(limit = 1000) facts =
+  if limit < 1 || limit > Wire.why_limit then Error { code = "invalid"; message = Printf.sprintf "Why's limit is 1 to 100,000 nodes, not %d" limit }
+  else
+    match local_view c db with
+    | Some v when view = 0 -> (
+      match Wire.proofs v ~limit facts with
+      | l -> Ok l
+      | exception Failure m -> Error { code = "invalid"; message = m }
+      | exception Pages.Unreadable m -> Error { code = "damaged"; message = m })
+    | _ when c.spoken < 16 -> Error { code = "invalid"; message = no_why c.spoken }
+    | _ -> (
+      match read_call c (Wire.Why { db = db.handle; view; facts; limit }) with
+      | Wire.Proofs l -> Ok l
+      | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Why" }))
+
 let status c =
   match read_call c (Wire.Admin "status") with
   | Wire.Status l -> Ok l

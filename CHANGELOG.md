@@ -23,6 +23,8 @@ For Celestial's knowledge tool:
   use.
 - Rules may read the EL reasoner's facts (`dl/Type`, `dl/SubClassOf`…); a rule that would feed the reasoner back is
   refused with its cycle.
+- `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
+  hidden.
 
 ## 0.1.0 (2026-12-10)
 

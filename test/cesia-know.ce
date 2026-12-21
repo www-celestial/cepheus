@@ -84,9 +84,25 @@ defn el()
   result.Ok(c)
 end
 
+defn why()
+  (** Why at a server: the proof of a fact two rules deep, then of a fact that does not hold. *)
+  c = []
+  Item = cepheus.Kind("item", {Price: cepheus.Int(), Cheap: cepheus.Bool(many = true), Deal: cepheus.Bool(many = true)})
+  db = cepheus.Connect(url, [Item], token = token)?
+  cheap = cepheus.Rule("item-cheap", 1, (x) -> {Where: [[x, Item.Price, 10]], Then: [x, Item.Cheap, true]})
+  deal = cepheus.Rule("item-deal", 1, (x) -> {Where: [[x, Item.Cheap, true]], Then: [x, Item.Deal, true]})
+  cepheus.Define([cheap, deal], db)?
+  a = cepheus.Write([cepheus.Add(cepheus.New(1), Item.Price, 10)], db)?.Things[1]
+  p = cepheus.Why([a, Item.Deal, true], db)?
+  c = check(p.Rule == "item-deal" and p.From[1].Rule == "item-cheap" and p.From[1].From[1].Given, "why: a proof two rules deep", c)
+  c = check(cepheus.Why([a, Item.Price, 11], db)? == missing, "why: a fact that does not hold", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el]
+for step in [declare, rdf, el, why]
   r = step()
   if result.IsErr(r)
     failed += 1

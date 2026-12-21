@@ -1,0 +1,151 @@
+(* What Celestial's knowledge tool asks of a server, on a real one (`cepheus serve`, which carries the EL reasoner's
+   plugin): Why on the wire (protocol 16), a proof two rules deep, the reasoner's proof from its axioms, a premise a
+   token of other kinds may not read Hidden, a fact that does not hold, the limit's Cut nodes, and a client of
+   protocol 15 unchanged.
+
+     server_know.exe DIR *)
+
+open Cepheus
+open Cepheus_server
+module C = Check
+
+let bin = Filename.concat (Filename.dirname (Filename.dirname Sys.executable_name)) "bin/main.exe"
+let run args = Sys.command (String.concat " " (List.map Filename.quote (bin :: args)) ^ " > /dev/null 2>&1")
+let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> ""
+let write_file path s = Out_channel.with_open_bin path (fun oc -> output_string oc s)
+
+let wait_for ?(limit = 60.) what f =
+  let t0 = Unix.gettimeofday () in
+  let rec go () = if f () then true else if Unix.gettimeofday () -. t0 > limit then (C.fail "timed out: %s" what; false) else (Thread.delay 0.02; go ()) in
+  go ()
+
+let ok what = function Ok x -> x | Error (e : Client.error) -> failwith (Printf.sprintf "%s: %s %s" what e.code e.message)
+
+let replace_line s prefix line =
+  String.concat "\n" (List.map (fun l -> if String.length l >= String.length prefix && String.sub l 0 (String.length prefix) = prefix then line else l) (String.split_on_char '\n' s))
+
+(* rules written as the schema's things, as Cepheus.define writes them: a free number each *)
+let define c db (rules : Rules.t list) ~from =
+  let ops =
+    List.concat
+      (List.mapi
+         (fun i (r : Rules.t) ->
+           let id = from + i in
+           [ Resolve.Expect (id, Schema.p_name, None); Add (id, Schema.p_name, Text r.name); Add (id, Schema.p_rule, Text (Rules.to_text r)) ])
+         rules)
+  in
+  ignore (ok "define" (Client.write c db ops))
+
+let rule name vars where head = { Rules.name; vars; where; ranges = []; head = Give head }
+let pat e p v = { Query.e; p; v }
+
+let () =
+  let dir = Sys.argv.(1) in
+  let s = Filename.concat dir "s" in
+  C.check (run [ "cluster"; "init"; "know"; "--dir"; s ] = 0) "cluster init";
+  let cfg = Filename.concat s "cluster.toml" in
+  let port = 20000 + (Unix.getpid () mod 20000) in
+  let text = read cfg in
+  let text = replace_line text "listen = " (Printf.sprintf "listen = \"127.0.0.1:%d\"" port) in
+  let text = replace_line text "socket = " "socket = \"r\"" in
+  let text = replace_line text "cache = " "cache = \"64M\"" in
+  (* its databases: know alone *)
+  let text =
+    let lines = String.split_on_char '\n' text in
+    let rec upto = function [] -> [] | l :: _ when String.trim l = "[[database]]" -> [] | l :: r -> l :: upto r in
+    String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n"
+  in
+  write_file cfg text;
+  Unix.mkdir (Filename.concat s "r") 0o700;
+  let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
+  Tokens.save (Filename.concat s "tokens.toml")
+    (Tokens.with_tokens Tokens.empty
+       [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write ]; admin = false };
+         { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false } ]);
+  let _pid = Serve.start bin cfg in
+  let sock = Filename.concat s (Printf.sprintf "r/.s.cepheus.%d" port) in
+  ignore (wait_for "the server's socket" (fun () -> Sys.file_exists sock));
+  let connect tok =
+    let rec go n =
+      match Client.connect (Client.Unix_socket sock) tok with
+      | Ok c -> c
+      | Error _ when n > 0 -> Thread.delay 0.05; go (n - 1)
+      | Error m -> failwith ("connect: " ^ m)
+    in
+    go 200
+  in
+  let w = connect wtext in
+  (* the vocabularies of OWL and of the reasoner, the program's own properties *)
+  let vocab = List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) (Owl.vocabulary @ Dl.vocabulary) in
+  let own = [ prop "t/price" Tint; prop ~many:true "t/cheap" Tbool; prop ~many:true "t/deal" Tbool; prop "t/name" Ttext ] in
+  let db, ids = ok "declare" (Client.declare w "know" (vocab @ own)) in
+  let id n = List.nth ids (let rec find i = function [] -> failwith n | (d : Schema.prop) :: r -> if d.name = n then i else find (i + 1) r in find 0 (vocab @ own)) in
+  let price = id "t/price" and cheap = id "t/cheap" and deal = id "t/deal" and name = id "t/name" in
+  let sub = id "owl/SubClassOf" and builtin = id "owl/Builtin" and dl_sub = id "dl/SubClassOf" and reasoner = id "dl/Reasoner" in
+  let r = ok "builtins" (Client.write w db [ Resolve.Add (-1, builtin, Text "Thing"); Add (-2, builtin, Text "Nothing") ]) in
+  let thing = List.assoc (-1) r.things in
+  (* two rules, one on the other: [x price 10] gives [x cheap true], which gives [x deal true] *)
+  define w db ~from:1000
+    [ rule "t/cheaper" 1 [ pat (Var 0) price (Val (Int 10)) ] (pat (Var 0) cheap (Val (Bool true)));
+      rule "t/dealer" 1 [ pat (Var 0) cheap (Val (Bool true)); pat (Var 0) name (Val (Text "x")) ] (pat (Var 0) deal (Val (Bool true)));
+      El_hook.rule ~thing ~reasoner ];
+  let r = ok "write" (Client.write w db [ Resolve.Add (-1, price, Int 10); Add (-1, name, Text "x");
+                                          Add (-2, name, Text "Laptop"); Add (-3, name, Text "Computer"); Add (-4, name, Text "Equipment") ]) in
+  let a = List.assoc (-1) r.things and laptop = List.assoc (-2) r.things and computer = List.assoc (-3) r.things and equipment = List.assoc (-4) r.things in
+  ignore (ok "axioms" (Client.write w db [ Resolve.Add (laptop, sub, Link computer); Add (computer, sub, Link equipment) ]));
+  (* Why at the server: a handle whose reads go there (a program that follows the database answers Why itself) *)
+  let at = ok "open" (Client.open_db ~local:false w "know") in
+  Printf.printf "- why: a proof two rules deep comes back whole\n%!";
+  (match Client.why w at [ (a, deal, Bool true) ] with
+   | Ok [ Some (Wire.By { rule = "t/dealer"; from = [ Wire.By { rule = "t/cheaper"; from = [ Wire.Given g ]; _ }; Wire.Given n ]; _ }) ] ->
+     C.check (g.e = a && g.p = price && g.v = Int 10 && n.p = name) "the premises: the price, the name"
+   | Ok _ -> C.fail "why: another proof"
+   | Error e -> C.fail "why: %s %s" e.code e.message);
+  Printf.printf "- why: dl/SubClassOf's proof is rule dl/el from the axioms used\n%!";
+  (match Client.why w at [ (laptop, dl_sub, Link equipment) ] with
+   | Ok [ Some (Wire.By { rule = "dl/el"; from; _ }) ] ->
+     let axioms = List.sort compare (List.filter_map (function Wire.Given g -> Some (g.e, g.p, g.v) | _ -> None) from) in
+     C.check (axioms = List.sort compare [ (laptop, sub, Link computer); (computer, sub, Link equipment) ] && List.length from = 2)
+       "from Laptop ⊑ Computer and Computer ⊑ Equipment"
+   | Ok _ -> C.fail "why dl/SubClassOf: another proof"
+   | Error e -> C.fail "why dl/SubClassOf: %s %s" e.code e.message);
+  Printf.printf "- why: a token of one kind gets Hidden for the other kind's premise\n%!";
+  let k = connect ktext in
+  let kat = ok "open for kinds dl and t" (Client.open_db k "know") in
+  (match Client.why k kat [ (laptop, dl_sub, Link equipment) ] with
+   | Ok [ Some (Wire.By { rule = "dl/el"; from; _ }) ] -> C.check (from <> [] && List.for_all (fun x -> x = Wire.Hidden) from) "the owl/ axioms are Hidden"
+   | Ok _ -> C.fail "why for kinds dl and t: another proof"
+   | Error e -> C.fail "why for kinds dl and t: %s %s" e.code e.message);
+  Printf.printf "- why: a fact that does not hold is None\n%!";
+  C.check (Client.why w at [ (a, price, Int 11); (a, deal, Bool true) ] |> function Ok [ None; Some _ ] -> true | _ -> false) "None, then a proof";
+  Printf.printf "- why: limit 3 cuts with Cut nodes\n%!";
+  (match Client.why w at ~limit:3 [ (a, deal, Bool true) ] with
+   | Ok [ Some (Wire.By { from = [ Wire.By { from = [ Wire.Given _ ]; _ }; Wire.Cut c ]; _ }) ] -> C.check (c.p = name) "the fourth node Cut"
+   | Ok _ -> C.fail "why limit 3: another shape"
+   | Error e -> C.fail "why limit 3: %s %s" e.code e.message);
+  C.check (match Client.why w at ~limit:0 [ (a, deal, Bool true) ] with Error { code = "invalid"; _ } -> true | _ -> false) "limit 0 refused";
+  C.check (match Client.why w at ~limit:100_001 [ (a, deal, Bool true) ] with Error { code = "invalid"; _ } -> true | _ -> false) "limit 100,001 refused";
+  Printf.printf "- why: a client of protocol 15 is never sent Proofs\n%!";
+  (* a Hello of 15 is welcome; a program that speaks 15 sends no Why, and reads as before *)
+  let fd = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+  Unix.connect fd (Unix.ADDR_UNIX sock);
+  let b = Buffer.create 64 and f = Buffer.create 64 in
+  Wire.put_request b (Wire.Hello { version = 15; token = wtext; program = "old"; session = 0 });
+  Wire.add_frame f ~id:1 ~kind:Wire.k_hello ~flags:0 b;
+  ignore (Unix.write_substring fd (Buffer.contents f) 0 (Buffer.length f));
+  let head = Bytes.create Wire.header in
+  let rec fill buf o n = if n > 0 then (let r = Unix.read fd buf o n in if r = 0 then raise End_of_file; fill buf (o + r) (n - r)) in
+  fill head 0 Wire.header;
+  let len = Wire.u32 head 0 - 6 in
+  let body = Bytes.create len in
+  fill body 0 len;
+  C.check (match Wire.get_reply (Bytes.get_uint8 head 8) (Bytes.get_uint8 head 9) (Codec.reader body 0 len) with Wire.Welcome _ -> true | _ -> false)
+    "a Hello of protocol 15 is welcome";
+  Unix.close fd;
+  w.spoken <- 15;
+  C.check (match Client.why w at [ (a, deal, Bool true) ] with Error { code = "invalid"; message } -> message = Client.no_why 15 | _ -> false)
+    "a program of 15: Why refused before it is sent";
+  C.check (match Client.get w db a with Ok (_, facts) -> List.mem (price, Value.Int 10) facts | Error _ -> false) "and its Get unchanged";
+  Client.close k;
+  Client.close w;
+  C.finish "server know"

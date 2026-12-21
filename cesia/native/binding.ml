@@ -1725,6 +1725,71 @@ let declare ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* ---- Why: the proof of a fact ---- *)
+
+let given_keys = C.keys [| "Fact"; "Given" |]
+let by_keys = C.keys [| "Fact"; "Rule"; "From" |]
+let hidden_keys = C.keys [| "Hidden" |]
+let more_keys = C.keys [| "Fact"; "More" |]
+
+(* Why(fact, db, limit): the proof of a fact [thing, property, value], or of each of a list of them: a map a node,
+   {Fact, Given: true} an asserted fact, {Fact, Rule, From} a fact a rule gave from the proofs of From, {Hidden: true}
+   one the token may not read, {Fact, More: true} one past the limit; a Fact's property is its name. Where the
+   database is read here (a fork, a server's database on its machine) by Reason.why, else at the server
+   (protocol 16) *)
+let why ctx a =
+  let name = "cepheus.Why" in
+  try
+    let d = db_of ctx name a.(0) in
+    let limit = match a.(2) with C.Missing -> 1000 | v -> int ctx name v in
+    if limit < 1 || limit > Wire.why_limit then refuse "invalid" "%s: the limit is 1 to 100,000 nodes, not %d" name limit;
+    let fact v =
+      match v with
+      | C.List l when C.length l = 3 ->
+        let e = int ctx name (C.item ctx l 0) in
+        let k, i = property_of ctx name (C.item ctx l 1) in
+        let f = k.fields.(i) in
+        let p = (resolve_kind d k).ids.(i) in
+        e, p, value_in d f.pname f.typ (C.item ctx l 2)
+      | v -> C.need ctx name "a fact, [thing, property, value], or a list of them" v
+    in
+    let many, facts =
+      match a.(1) with
+      | C.List l when C.length l > 0 && (match C.item ctx l 0 with C.List _ -> true | _ -> false) ->
+        true, List.init (C.length l) (fun j -> fact (C.item ctx l j))
+      | v -> false, [ fact v ]
+    in
+    let proofs, prop =
+      match local_state d with
+      | Some v -> (
+        match Wire.proofs v ~limit facts with
+        | l -> l, Schema.find v.schema
+        | exception Failure m -> refuse "invalid" "%s: %s" name m
+        | exception Pages.Unreadable m -> refuse "damaged" "%s" m)
+      | None -> (
+        match d.src with
+        | Fork _ -> assert false
+        | Server s -> (
+          match Conn.read (park ctx) s.conn (Wire.Why { db = s.cdb.handle; view = 0; facts; limit }) with
+          | Wire.Proofs l -> l, fun p -> List.assoc_opt p s.cdb.props
+          | rep -> server_error rep "Why"))
+    in
+    let fact e p x =
+      (* a property this handle has not seen declared: its number, its value as it comes (money in minor units) *)
+      let unknown = match x with Value.Float _ -> Value.Tfloat | Bool _ -> Tbool | Text _ -> Ttext | Date _ -> Tdate | Link _ -> Tlink | Int _ | Money _ -> Tint in
+      let pname, typ = match prop p with Some (pd : Schema.prop) -> pd.name, pd.typ | None -> Printf.sprintf "#%d" p, unknown in
+      C.list ctx [| Int e; Text pname; to_cesia typ x |]
+    in
+    let rec node : Wire.proof -> C.value = function
+      | Given g -> C.record ctx given_keys [| fact g.e g.p g.v; Bool true |]
+      | By y -> C.record ctx by_keys [| fact y.e y.p y.v; Text y.rule; C.list ctx (Array.of_list (List.map node y.from)) |]
+      | Hidden -> C.record ctx hidden_keys [| Bool true |]
+      | Cut c -> C.record ctx more_keys [| fact c.e c.p c.v; Bool true |]
+    in
+    let one = function Some pr -> node pr | None -> C.Missing in
+    C.ok ctx (if many then C.list ctx (Array.of_list (List.map one proofs)) else one (List.hd proofs))
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- Predicate, Thing, IriOf: RDF's facts written by a program ---- *)
 
 (* the predicates made, by their property's name: the same handle for the same predicate *)
@@ -2341,4 +2406,4 @@ let () =
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema;
-      "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of ]
+      "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why ]
