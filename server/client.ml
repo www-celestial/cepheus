@@ -263,7 +263,7 @@ let rec frames c id =
     frames c id
 
 (* a reply in several frames joined: the rows of a Find, the bytes of a Load, the facts of a Get and the properties of
-   an Open too long for one frame (a server of an earlier version sends those in one) *)
+   an Open too long for one frame (a server of an earlier version sends those in one), the parts of a Module's *)
 let join parts =
   let two () = raise (Broken "a reply in parts of two kinds") in
   match List.find_opt (function Wire.Err _ -> true | _ -> false) parts with
@@ -273,6 +273,13 @@ let join parts =
     | Wire.Data _ :: _ -> Wire.Data (String.concat "" (List.map (function Wire.Data s -> s | _ -> two ()) parts))
     | Wire.Facts f :: _ -> Wire.Facts { f with facts = List.concat_map (function Wire.Facts x -> x.facts | _ -> two ()) parts }
     | Wire.Opened o :: _ -> Wire.Opened { o with props = List.concat_map (function Wire.Opened x -> x.props | _ -> two ()) parts }
+    | Wire.Extracted _ :: _ ->
+      let xs = List.map (function Wire.Extracted x -> x | _ -> two ()) parts in
+      let all f = List.concat_map f xs in
+      let texts = List.filter_map (fun (x : Wire.extracted) -> x.text) xs in
+      Wire.Extracted
+        { signature = all (fun x -> x.signature); axioms = all (fun x -> x.axioms); rules = all (fun x -> x.rules);
+          text = (if texts = [] then None else Some (String.concat "" texts)) }
     | _ ->
       let group = ref 0 and cols = ref 0 in
       let rows =
@@ -958,6 +965,16 @@ let rdf_dump c db ?(things = []) ?(derived = false) ~syntax () =
     match read_call c (Wire.RdfDump { db = db.handle; syntax; things; derived }) with
     | Wire.Data s -> Ok s
     | r -> unexpected "RdfDump" r
+    | exception Broken m -> Error { code = "unreachable"; message = m }
+
+(* the ⊥-module of [signature] (IRIs, and properties' names) and [things] (by their IRIs) in [db] (Rdf_module): with
+   [data], the assertions about individuals too; with [syntax], its triples written in it *)
+let rdf_module c db ?(things = []) ?(data = false) ?syntax signature =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_rdf c.spoken }
+  else
+    match read_call c (Wire.Module { db = db.handle; signature; things; data; syntax }) with
+    | Wire.Extracted x -> Ok x
+    | r -> unexpected "Module" r
     | exception Broken m -> Error { code = "unreachable"; message = m }
 
 (* the records of the RDF documents loaded into [db] *)

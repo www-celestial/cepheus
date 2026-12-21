@@ -1,4 +1,4 @@
-; The server's RDF requests (RdfLoad, RdfDump), apart from the server's library: Cesia's engine links that library's
+; The server's RDF requests (RdfLoad, RdfDump, RdfLoads, Module), apart from the server's library: Cesia's engine links that library's
 ; client side, and no RDF loader. The command's main installs them (Server_rdf.install).
 (library
  (name cepheus_server_rdf)

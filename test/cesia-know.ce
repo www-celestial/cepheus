@@ -245,9 +245,61 @@ defn load()
   result.Ok(c)
 end
 
+defn modules()
+  (** cesia/tests/module.test.ce at a server: the piece of a park a template takes for a laptop, its rules, and the
+      module classified alone in a fork. *)
+  c = []
+  p = "https://celestial.app/o/park#"
+  park = text.Join("\n", [
+    "Prefix(:=<https://celestial.app/o/park#>)",
+    "Ontology(<https://celestial.app/o/park>",
+    "SubClassOf(:Laptop :Computer) SubClassOf(:Computer :Equipment) SubClassOf(:Equipment :Asset)",
+    "EquivalentClasses(:Portable ObjectIntersectionOf(:Computer ObjectSomeValuesFrom(:hasBattery :Battery)))",
+    "SubClassOf(:Laptop ObjectSomeValuesFrom(:hasBattery :Battery))",
+    "SubObjectPropertyOf(:hasBattery :hasPart)",
+    "ObjectPropertyDomain(:locatedIn :Asset)",
+    "SubClassOf(:Invoice :Document) SubClassOf(:Pet :Animal)",
+    "AnnotationAssertion(rdfs:label :Laptop \"Ordinateur portable\"@fr)",
+    "ClassAssertion(:Laptop :lea-screen))"])
+  needs = [
+    "SubClassOf(<$(p)Laptop> <$(p)Computer>)", "SubClassOf(<$(p)Computer> <$(p)Equipment>)",
+    "SubClassOf(<$(p)Equipment> <$(p)Asset>)",
+    "SubClassOf(<$(p)Laptop> ObjectSomeValuesFrom(<$(p)hasBattery> <$(p)Battery>))",
+    "SubObjectPropertyOf(<$(p)hasBattery> <$(p)hasPart>)",
+    "EquivalentClasses(<$(p)Portable> ObjectIntersectionOf(<$(p)Computer> ObjectSomeValuesFrom(<$(p)hasBattery> <$(p)Battery>)))",
+    "AnnotationAssertion(rdfs:label <$(p)Laptop> \"Ordinateur portable\"@fr)"]
+  db = cepheus.Connect(url, [owl.Vocabulary], token = token)?
+  cepheus.Load(park, "functional", db, name = "server park")?
+  bought = cepheus.Predicate("$(p)bought", cepheus.Date())?
+  cepheus.Declare([bought], db)?
+  computer = cepheus.Thing("$(p)Computer", db)?
+  warranted = cepheus.Thing("$(p)UnderWarranty", db)?
+  invoice = cepheus.Thing("$(p)Invoice", db)?
+  late = cepheus.Thing("$(p)Late", db)?
+  cepheus.Define([
+    cepheus.Rule("park/warranty", 2, (x, d) -> {Where: [[x, owl.Type, computer], [x, bought, d]], Then: [x, owl.Type, warranted]}),
+    cepheus.Rule("park/late", 1, (x) -> {Where: [[x, owl.Type, invoice]], Then: [x, owl.Type, late]})], db)?
+  m = cepheus.Module(["$(p)Laptop"], db, format = "turtle")?
+  others = [a for a in m.Axioms if not text.StartsWith("Declaration(", a)]
+  c = check(value.Equal(list.Sort(others), list.Sort(needs)), "module: the axioms a laptop needs, made at the server", c)
+  w = cepheus.Module(["$(p)Laptop", bought], db)?
+  c = check("park/warranty" in w.Rules and not ("park/late" in w.Rules) and w.Text == missing, "module: with bought, warranty in and late out", c)
+  laptop = cepheus.Thing("$(p)Laptop", db)?
+  withData = cepheus.Module(laptop, db, data = true)?
+  c = check("ClassAssertion(<$(p)Laptop> <$(p)lea-screen>)" in withData.Axioms, "module: a thing's, with the data", c)
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary])?
+  cepheus.Load(m.Text, "turtle", t)?
+  cepheus.Define(dl.El(), t)?
+  l = cepheus.Thing("$(p)Laptop", t)?
+  supers = [cepheus.IriOf(r.C, t)? for r in cepheus.Find(1, (x) -> {Where: [[l, dl.SubClassOf, x]], Give: {C: x}}, t)?]
+  c = check(value.Equal(list.Sort(supers), ["$(p)Asset", "$(p)Computer", "$(p)Equipment", "$(p)Portable"]), "module: its Turtle classified alone in a fork", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why, locale, formulas, history, load]
+for step in [declare, rdf, el, why, locale, formulas, history, load, modules]
   r = step()
   if result.IsErr(r)
     failed += 1

@@ -52,6 +52,8 @@ For Celestial's knowledge tool:
 - A database's OWL axioms are read back from its triples and written in Functional-Style Syntax (`cepheus dump
   --format ofn`, `Dump(…, "functional", db)`); a class or property no axiom declares is declared by its use.
 - `Dump(…, "owlxml", db)` and `cepheus dump --format owx` write OWL/XML, as Protégé saves it.
+- `Module(signature, db)`: the piece of a database's axioms and rules that a set of types needs (its ⊥-module), in
+  Turtle for a template (protocol 16).
 
 Fixed:
 

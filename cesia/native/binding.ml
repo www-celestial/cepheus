@@ -2077,6 +2077,7 @@ module Rdf_load = Cepheus_rdf_base.Rdf_load
 module Rdf_dump = Cepheus_rdf_base.Rdf_dump
 module Rdf_out = Cepheus_rdf_base.Rdf_out
 module Rdf_src = Cepheus_rdf_base.Rdf_src
+module Rdf_module = Cepheus_rdf_base.Rdf_module
 
 let loaded_keys = C.keys [| "Load"; "Triples"; "Groups"; "Skipped"; "Outside" |]
 let outside_keys = C.keys [| "What"; "Count"; "Examples" |]
@@ -2217,6 +2218,60 @@ let rdf_dump ctx a =
       match Out_channel.with_open_bin p (fun oc -> Out_channel.output_string oc out) with
       | () -> C.ok ctx C.Missing
       | exception Sys_error m -> refuse "io" "%s: %s" name m)
+  with Refused (code, m) -> failure ctx code m
+
+(* rdfModule(db, signature, data, format): the ⊥-module of a signature (Rdf_module), {Signature, Axioms, Rules, Text};
+   the signature's items are IRIs, things (by their IRIs) and properties (a kind's field, a predicate) *)
+let module_keys = C.keys [| "Signature"; "Axioms"; "Rules"; "Text" |]
+
+let rdf_module ctx a =
+  let name = "cepheus.Module" in
+  try
+    let d = db_of ctx name a.(0) in
+    let items = match a.(1) with C.List _ as v -> Array.to_list (list_of ctx name v) | v -> [ v ] in
+    let names = ref [] and things = ref [] in
+    List.iter
+      (function
+        | C.Text s -> names := s :: !names
+        | C.Int e -> things := e :: !things
+        | C.Handle ("cepheus.property", _) as v -> let k, i = property_of ctx name v in names := k.fields.(i).pname :: !names
+        | v -> C.need ctx name "an IRI (a Text), a thing or a property" v)
+      items;
+    let signature = List.rev !names and things = List.rev !things in
+    let data = bool ctx name a.(2) in
+    let format = opt_text ctx name a.(3) in
+    let syntax = Option.map (syntax_named name) format in
+    let x : Wire.extracted =
+      match d.src with
+      | Server s -> (
+        rdf_at name s.conn;
+        match Conn.read (park ctx) s.conn (Wire.Module { db = target d.src; signature; things; data; syntax = format }) with
+        | Wire.Extracted x -> x
+        | rep -> server_error rep name)
+      | Fork f -> (
+        match Cepheus_rdf_base.Rdf_kinds.vocab_of f.fv with
+        | None ->
+          if things <> [] then refuse "invalid" "%s: thing %d has no IRI: the database holds no RDF" name (List.hd things);
+          { signature = List.sort_uniq compare signature; axioms = []; rules = []; text = Option.map (fun _ -> "") syntax }
+        | Some vo -> (
+          let iri e =
+            match Cepheus_rdf_base.Rdf_kinds.term_of_thing f.fv vo e with
+            | Cepheus_rdf_base.Rdf_term.Iri s -> s
+            | _ -> refuse "invalid" "%s: thing %d has no IRI" name e
+          in
+          let signature = signature @ List.map iri things in
+          match
+            let m = Rdf_module.module_of f.fv vo ~signature ~data in
+            { Wire.signature = m.signature; axioms = Rdf_module.axiom_texts m; rules = m.rules; text = Option.map (Rdf_module.text m) syntax }
+          with
+          | x -> x
+          | exception Cepheus_rdf_base.Owl_struct.Unprintable m -> refuse "invalid" "%s: %s" name m
+          | exception Rdf_out.Unwritable m -> refuse "invalid" "%s: %s" name m))
+    in
+    let texts l = C.list ctx (Array.of_list (List.map (fun s -> C.Text s) l)) in
+    C.ok ctx
+      (C.record ctx module_keys
+         [| texts x.signature; texts x.axioms; texts x.rules; (match x.text with Some t -> C.Text t | None -> C.Missing) |])
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Predicate, Thing, IriOf: RDF's facts written by a program ---- *)
@@ -2991,4 +3046,5 @@ let () =
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
       "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
-      "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump ]
+      "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump;
+      "rdfModule", 4, 4, rdf_module ]

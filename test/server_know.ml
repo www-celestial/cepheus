@@ -59,7 +59,7 @@ let () =
   let text =
     let lines = String.split_on_char '\n' text in
     let rec upto = function [] -> [] | l :: _ when String.trim l = "[[database]]" -> [] | l :: r -> l :: upto r in
-    String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n\n[[database]]\nname = \"rdf\"\n\n[[database]]\nname = \"rdf2\"\n"
+    String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n\n[[database]]\nname = \"rdf\"\n\n[[database]]\nname = \"rdf2\"\n\n[[database]]\nname = \"rdfbig\"\n"
   in
   (* SPARQL's endpoint: its plugin loaded by this server, beside the core's regex engine *)
   let hport = if port + 1 < 40000 then port + 1 else port - 1 in
@@ -75,7 +75,7 @@ let () =
   let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
   Tokens.save (Filename.concat s "tokens.toml")
     (Tokens.with_tokens Tokens.empty
-       [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write; "rdf", Tokens.Write; "rdf2", Tokens.Write ]; admin = false };
+       [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write; "rdf", Tokens.Write; "rdf2", Tokens.Write; "rdfbig", Tokens.Write ]; admin = false };
          { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false } ]);
   let _pid = Serve.start bin cfg in
   let sock = Filename.concat s (Printf.sprintf "r/.s.cepheus.%d" port) in
@@ -366,6 +366,59 @@ let () =
   in
   C.check (match Client.rdf_dump w rdf ~syntax:"nt" ~things:[ laptop ] () with Ok s -> List.length (quads Rdf.Ntriples s) = 6 | Error _ -> false)
     "a thing's dump: its triples and its restriction's";
+  Printf.printf "- module: a server's equals a local one, its rules too\n%!";
+  let thing_named iri =
+    match Client.find w rdf { Query.vars = 1; where = [ { Query.e = Var 0; p = iri_p; v = Val (Text iri) } ]; ranges = [] } with
+    | Ok (_, [ [| Value.Link e |] ]) | Ok (_, [ [| Value.Int e |] ]) -> e
+    | _ -> C.fail "the thing of %s" iri; 0
+  in
+  let ex = "https://celestial.app/o/shop#" in
+  let ty = Option.get (Client.prop (ok "open again" (Client.open_db ~local:false w "rdf")) "owl/Type") in
+  define w rdf ~from:1300 [ rule "laptops" 1 [ pat (Var 0) ty (Thing laptop) ] (pat (Var 0) ty (Thing (thing_named (ex ^ "Computer")))) ];
+  let local_module ~data =
+    let ldb = Cepheus.fork Cepheus.empty in
+    let vo = Result.get_ok (Rdf_map.setup ldb) in
+    (match Rdf_load.load_string ldb vo (Rdf_load.default Rdf.Turtle) shop with Ok _ -> () | Error (e, _) -> C.fail "the local load: %s" (Rdf_load.error_message e));
+    let v = Cepheus.view ldb in
+    let th n = Option.get (Rdf_map.thing_of v vo (ex ^ n)) in
+    ignore (Result.get_ok (Cepheus.define ldb [ rule "laptops" 1 [ pat (Var 0) vo.o.type_ (Thing (th "Laptop")) ] (pat (Var 0) vo.o.type_ (Thing (th "Computer"))) ]));
+    let m = Rdf_module.module_of (Cepheus.view ldb) vo ~signature:[ ex ^ "Laptop" ] ~data in
+    m, Rdf_module.axiom_texts m, Rdf_module.text m Rdf.Turtle
+  in
+  let same ~data =
+    let m, axioms, text = local_module ~data in
+    match Client.rdf_module w rdf ~things:[ laptop ] ~data ~syntax:"ttl" [] with
+    | Ok (x : Wire.extracted) ->
+      x.signature = m.signature && List.sort compare x.axioms = List.sort compare axioms && x.rules = m.rules && x.rules = [ "laptops" ]
+      && Rdf_iso.iso (quads Rdf.Turtle (Option.value x.text ~default:"")) (quads Rdf.Turtle text)
+    | Error e -> C.fail "module: %s %s" e.code e.message; false
+  in
+  C.check (same ~data:false) "a module at the server: its signature, axioms, rules and Turtle are a local one's";
+  C.check (same ~data:true) "and with the data";
+  C.check
+    (match Client.rdf_module w rdf [ ex ^ "Laptop" ] with
+     | Ok { text = None; axioms; _ } -> List.mem "SubClassOf(<https://celestial.app/o/shop#Laptop> <https://celestial.app/o/shop#Computer>)" axioms
+     | _ -> false)
+    "by its IRI, no syntax asked: no text";
+  C.check (match Client.rdf_module w rdf ~syntax:"pdf" [] with Error { code = "invalid"; _ } -> true | _ -> false) "an unknown syntax: invalid";
+  C.check (match Client.rdf_module k at [] with Error { code = "denied"; _ } -> true | _ -> false) "a token with rights per kind may not read a module";
+  Printf.printf "- module: past a frame, in parts joined\n%!";
+  let big = ok "open big" (Client.open_db ~local:false w "rdfbig") in
+  let label i = Printf.sprintf "%02d%s" i (String.make (1 lsl 20) 'a') in
+  let doc =
+    String.concat "\n"
+      ([ "@prefix ex: <https://e.org/big#> ."; "@prefix owl: <http://www.w3.org/2002/07/owl#> ."; "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .";
+         "ex:Big a owl:Class ." ]
+       @ List.init 18 (fun i -> Printf.sprintf "ex:Big rdfs:label \"%s\" ." (label i)))
+  in
+  ignore (ok "load big" (Client.rdf_load w big ~syntax:"ttl" ~group:4 doc));
+  C.check
+    (match Client.rdf_module w big ~syntax:"nt" [ "https://e.org/big#Big" ] with
+     | Ok x ->
+       let labels = List.filter_map (fun (q : Rdf_term.quad) -> match q.o with Rdf_term.Literal { lex; _ } -> Some lex | _ -> None) (quads Rdf.Ntriples (Option.value x.text ~default:"")) in
+       List.length x.axioms = 19 && List.sort compare labels = List.init 18 label
+     | Error e -> C.fail "a big module: %s %s" e.code e.message; false)
+    "18 labels of a MiB: 19 axioms and their triples, whole";
   C.check (match Client.rdf_load k at ~syntax:"ttl" shop with Error { code = "denied"; _ } -> true | _ -> false) "a token with rights per kind may not load";
   Printf.printf "- load: cut at a piece and sent again, each triple once\n%!";
   let rdf2 = ok "open rdf2" (Client.open_db ~local:false w "rdf2") in

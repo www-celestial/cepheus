@@ -124,6 +124,13 @@ let dump = Rdf_dump.dump
 (* each OWL axiom a view's asserted facts make, with the triples it came from (Owl_struct.read_triples) *)
 let axioms = Rdf_axioms.axioms
 
+module Rdf_module = Rdf_module
+
+type module_ = Rdf_module.module_ = { signature : string list; axioms : (Owl_struct.axiom * Rdf_term.quad list) list; rules : string list }
+
+(* the ⊥-module of a signature: the axioms and rules it needs (Rdf_module) *)
+let module_of = Rdf_module.module_of
+
 (* the thing of an IRI (or of a blank node's skolem name "_:scope:label"), if the database has one *)
 let thing = Rdf_map.thing_of
 

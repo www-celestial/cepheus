@@ -1,6 +1,7 @@
 (* The server's RDF requests (protocol 16): RdfLoad, a document loaded into a database or a Suppose view in groups,
    resumable, its record kept (Rdf_load.load_document_via), its bytes coming in Pieces; RdfDump, a database's or a
-   view's RDF (Rdf_dump) in Data frames. Installed in Core by the command's main ([install]): a library apart, so that
+   view's RDF (Rdf_dump) in Data frames; RdfLoads, its loads' records; Module, the ⊥-module of a signature
+   (Rdf_module). Installed in Core by the command's main ([install]): a library apart, so that
    the server's library, whose client side Cesia's engine links, links no loader.
 
    A load's parser reads the bytes as they come: once it has read every piece come so far it waits (the effect
@@ -176,10 +177,92 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
             end)))
   | _ -> ()
 
-(* RdfDump: the RDF of a database or a view, its bytes in frames of about a MiB; RdfLoads: its loads' records *)
+(* Module's reply: one frame when it fits, else parts of about a MiB, each an Extracted holding whole texts of the
+   lists and a slice of the triples' text, all but the last with the flag more; a text of a list too long for a frame
+   by itself refuses it *)
+let send_module c ~id (x : Wire.extracted) =
+  let kind = Wire.k_module in
+  let b = Buffer.create 4096 in
+  Wire.put_reply b (Wire.Extracted x);
+  if Buffer.length b + 32 <= Wire.max_frame then Core.send_body c ~id ~kind ~flags:0 b
+  else
+    match List.find_opt (fun s -> String.length s + 64 > Wire.max_frame) (x.signature @ x.axioms @ x.rules) with
+    | Some s -> Core.err c ~id ~kind "too_large" "a module's axiom of %d bytes passes the frame limit of %d bytes" (String.length s) Wire.max_frame
+    | None -> (
+      let parts = ref [] and size = ref 0 in
+      let empty = { Wire.signature = []; axioms = []; rules = []; text = None } in
+      let cur = ref empty in
+      let flush () = if !cur <> empty then (parts := !cur :: !parts; cur := empty; size := 0) in
+      let add s f = if !size + String.length s + 16 > Core.chunk then flush (); size := !size + String.length s + 8; cur := f !cur in
+      List.iter (fun s -> add s (fun p -> { p with signature = s :: p.signature })) x.signature;
+      List.iter (fun s -> add s (fun p -> { p with axioms = s :: p.axioms })) x.axioms;
+      List.iter (fun s -> add s (fun p -> { p with rules = s :: p.rules })) x.rules;
+      cur := { !cur with signature = List.rev !cur.signature; axioms = List.rev !cur.axioms; rules = List.rev !cur.rules };
+      parts := List.map (fun (p : Wire.extracted) -> { p with signature = List.rev p.signature; axioms = List.rev p.axioms; rules = List.rev p.rules }) !parts;
+      (match x.text with
+       | None -> ()
+       | Some t ->
+         let n = String.length t in
+         let room = max 0 (Core.chunk - !size) in
+         let first = min n room in
+         cur := { !cur with text = Some (String.sub t 0 first) };
+         let o = ref first in
+         while !o < n do
+           flush ();
+           let k = min Core.chunk (n - !o) in
+           cur := { empty with text = Some (String.sub t !o k) };
+           size := k;
+           o := !o + k
+         done);
+      flush ();
+      let rec send = function
+        | [] -> ()
+        | p :: rest ->
+          Buffer.clear b;
+          Wire.put_reply b (Wire.Extracted p);
+          Core.send_body c ~id ~kind ~flags:(if rest = [] then 0 else Wire.f_more) b;
+          c.flush ();
+          if not (c.gone ()) then send rest
+      in
+      send (List.rev !parts))
+
+(* Module: the ⊥-module of a signature in a database or a view (Rdf_module), its things named by their IRIs *)
+let extract c ~id (t : Core.rdf_target) (r : Wire.request) =
+  let kind = Wire.k_module in
+  match r with
+  | Wire.Module r -> (
+    let v = match t.tview with Some h -> Core.view_state h | None -> t.tdb.view () in
+    match Option.map (fun s -> s, Rdf.syntax_of_name s) r.syntax with
+    | Some (s, None) -> Core.err c ~id ~kind "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl" s
+    | syntax -> (
+      let syntax = Option.bind syntax snd in
+      match Rdf_map.vocab_of v with
+      | None ->
+        if r.things <> [] then Core.err c ~id ~kind "invalid" "thing %d has no IRI: the database holds no RDF" (List.hd r.things)
+        else
+          send_module c ~id
+            { signature = List.sort_uniq compare r.signature; axioms = []; rules = []; text = Option.map (fun _ -> "") syntax }
+      | Some vo -> (
+        let iri e = match Rdf_map.term_of_thing v vo e with Rdf_term.Iri s -> Some s | _ -> None in
+        match List.find_opt (fun e -> iri e = None) r.things with
+        | Some e -> Core.err c ~id ~kind "invalid" "thing %d has no IRI" e
+        | None -> (
+          match
+            let m = Rdf_module.module_of v vo ~signature:(r.signature @ List.filter_map iri r.things) ~data:r.data in
+            { Wire.signature = m.signature; axioms = Rdf_module.axiom_texts m; rules = m.rules; text = Option.map (Rdf_module.text m) syntax }
+          with
+          | x -> send_module c ~id x
+          | exception Owl_struct.Unprintable m -> Core.err c ~id ~kind "invalid" "%s" m
+          | exception Rdf_out.Unwritable m -> Core.err c ~id ~kind "invalid" "%s" m
+          | exception Pages.Unreadable m -> Core.err c ~id ~kind "damaged" "%s" m))))
+  | _ -> ()
+
+(* RdfDump: the RDF of a database or a view, its bytes in frames of about a MiB; RdfLoads: its loads' records; Module:
+   a ⊥-module (extract) *)
 let dump c ~id (t : Core.rdf_target) (req : Wire.request) =
   let kind = Wire.k_rdf_dump in
   match req with
+  | Wire.Module _ -> extract c ~id t req
   | Wire.RdfLoads _ ->
     let v = match t.tview with Some h -> Core.view_state h | None -> t.tdb.view () in
     let rs = match Rdf_map.vocab_of v with Some vo -> Rdf_load.records v vo | None -> [] in

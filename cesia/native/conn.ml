@@ -259,7 +259,7 @@ type t = {
 
 let error code message = Wire.Err { code; message }
 
-(* the reply of a request in several frames: the rows of a Find, the bytes of a Load, joined *)
+(* the reply of a request in several frames: the rows of a Find, the bytes of a Load, the parts of a Module, joined *)
 let assemble parts =
   let decode (k, f, b) = Client.decode k f b in
   match parts with

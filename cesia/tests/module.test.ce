@@ -1,0 +1,78 @@
+(* ⊥-modules from Cesia, on forks of Empty: a park's classes in OWL's functional syntax, two rules of the program,
+   and the piece a template takes for a laptop: the axioms Laptop needs and not the others, the rule that reads only
+   what the signature names, the module in Turtle classified alone as the whole is, and the assertions with data.
+   test/cesia-know.ce runs the same at a server. *)
+use cesia/cepheus
+use cesia/cepheus/owl
+use cesia/cepheus/dl
+use std/bug
+use std/list
+use std/result
+use std/text
+use std/value
+
+p = "https://celestial.app/o/park#"
+
+park = text.Join("\n", [
+  "Prefix(:=<https://celestial.app/o/park#>)",
+  "Ontology(<https://celestial.app/o/park>",
+  "SubClassOf(:Laptop :Computer) SubClassOf(:Computer :Equipment) SubClassOf(:Equipment :Asset)",
+  "EquivalentClasses(:Portable ObjectIntersectionOf(:Computer ObjectSomeValuesFrom(:hasBattery :Battery)))",
+  "SubClassOf(:Laptop ObjectSomeValuesFrom(:hasBattery :Battery))",
+  "SubObjectPropertyOf(:hasBattery :hasPart)",
+  "ObjectPropertyDomain(:locatedIn :Asset)",
+  "SubClassOf(:Invoice :Document) SubClassOf(:Pet :Animal)",
+  "AnnotationAssertion(rdfs:label :Laptop \"Ordinateur portable\"@fr)",
+  "ClassAssertion(:Laptop :lea-screen))"])
+
+laptopNeeds = [
+  "SubClassOf(<$(p)Laptop> <$(p)Computer>)", "SubClassOf(<$(p)Computer> <$(p)Equipment>)",
+  "SubClassOf(<$(p)Equipment> <$(p)Asset>)",
+  "SubClassOf(<$(p)Laptop> ObjectSomeValuesFrom(<$(p)hasBattery> <$(p)Battery>))",
+  "SubObjectPropertyOf(<$(p)hasBattery> <$(p)hasPart>)",
+  "EquivalentClasses(<$(p)Portable> ObjectIntersectionOf(<$(p)Computer> ObjectSomeValuesFrom(<$(p)hasBattery> <$(p)Battery>)))",
+  "AnnotationAssertion(rdfs:label <$(p)Laptop> \"Ordinateur portable\"@fr)"]
+
+assertion = "ClassAssertion(<$(p)Laptop> <$(p)lea-screen>)"
+
+defn parkDb()
+  (** The park loaded into a fork, the predicate bought declared, and two rules: warranty reads bought on a Computer,
+      late reads an Invoice. {Db, Bought}. *)
+  db = cepheus.Fork(cepheus.Empty, [owl.Vocabulary])?
+  cepheus.Load(park, "functional", db)?
+  bought = cepheus.Predicate("$(p)bought", cepheus.Date())?
+  cepheus.Declare([bought], db)?
+  computer = cepheus.Thing("$(p)Computer", db)?
+  warranted = cepheus.Thing("$(p)UnderWarranty", db)?
+  invoice = cepheus.Thing("$(p)Invoice", db)?
+  late = cepheus.Thing("$(p)Late", db)?
+  cepheus.Define([
+    cepheus.Rule("warranty", 2, (x, d) -> {Where: [[x, owl.Type, computer], [x, bought, d]], Then: [x, owl.Type, warranted]}),
+    cepheus.Rule("late", 1, (x) -> {Where: [[x, owl.Type, invoice]], Then: [x, owl.Type, late]})], db)?
+  result.Ok({Db: db, Bought: bought})
+end
+
+defn isModuleForATemplate()
+  u = parkDb()?
+  m = cepheus.Module(["$(p)Laptop"], u.Db, format = "turtle")?
+  others = [a for a in m.Axioms if not text.StartsWith("Declaration(", a)]
+  bug.Assert(value.Equal(list.Sort(others), list.Sort(laptopNeeds)), "the axioms Laptop needs, not locatedIn's domain, Invoice, Pet or the assertion")
+  bug.Assert("Declaration(Class(<$(p)Battery>))" in m.Axioms, "the declarations of what they name")
+  bug.Assert(value.Len(m.Rules) == 0, "no rule reads only the signature")
+  w = cepheus.Module(["$(p)Laptop", u.Bought], u.Db)?
+  bug.Assert(value.Equal(w.Rules, ["warranty"]), "with bought: warranty in, late out")
+  bug.Assert(w.Text == missing, "no format, no text")
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary])?
+  cepheus.Load(m.Text, "turtle", t)?
+  cepheus.Define(dl.El(), t)?
+  laptop = cepheus.Thing("$(p)Laptop", t)?
+  supers = [cepheus.IriOf(r.C, t)? for r in cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, t)?]
+  value.Equal(list.Sort(supers), ["$(p)Asset", "$(p)Computer", "$(p)Equipment", "$(p)Portable"])
+end
+
+defn isModuleOfAThingWithItsData()
+  u = parkDb()?
+  laptop = cepheus.Thing("$(p)Laptop", u.Db)?
+  bug.Assert(assertion in cepheus.Module(laptop, u.Db, data = true)?.Axioms, "the assertion, with data")
+  not (assertion in cepheus.Module(laptop, u.Db)?.Axioms)
+end

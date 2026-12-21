@@ -678,6 +678,27 @@ Loads(db) = rdfLoads(db)
       cepheus.Dump("functional", db)? *)
 Dump(format, db, things = missing, derived = false, to = missing) = rdfDump(db, format, things, derived, to)
 
+(** The piece of db's axioms and rules that a set of types needs, its ⊥-module: what a template takes. signature
+    lists IRIs (Text), things (by their IRIs) and properties (a kind's field, a predicate); the module holds every
+    axiom that says something of them, again for each entity such an axiom brings in, until none is left (an axiom
+    holds while the classes and properties outside the signature are empty: it says nothing of the signature, and
+    is left out). So it keeps a class's superclasses, the restrictions on it, its properties' superproperties,
+    domains and ranges, and leaves out its subclasses and what is unrelated. A rule of the program joins when all
+    the properties and classes its positive patterns read are in the signature, and brings in all it names. The
+    declarations and annotations (labels, comments) of every entity in the end are kept; the assertions about
+    individuals only with data.
+
+    An Ok of {Signature, Axioms, Rules, Text}: Signature the IRIs (and properties' names) in the end, Axioms each
+    axiom in OWL 2's functional syntax, Rules the names of the rules, Text the module's triples written in format
+    (the names of Dump; missing without one). At a server it is made there. Classified alone, the module gives what
+    db gives between the classes of the signature.
+
+      m = cepheus.Module(["https://celestial.app/o/park#Laptop"], db, format = "turtle")?
+      m.Axioms --> ["SubClassOf(<https://celestial.app/o/park#Laptop> <https://celestial.app/o/park#Computer>)", ...]
+      m.Rules --> []
+      template = m.Text *)
+Module(signature, db, data = false, format = missing) = rdfModule(db, signature, data, format)
+
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
     Free counts those neither holds. A declaration past the last one is an Err whose message starts with
     "schema full".

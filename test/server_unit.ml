@@ -212,7 +212,14 @@ let rand_request r =
         { db = Rng.int r 4; syntax = "ttl"; base = String.make (Rng.int r 3) 'b'; graphs = (if Rng.bool r then "keep" else "http://g/1");
           why = "load"; name = opt (fun () -> "schema"); digest = "0123456789abcdef"; size = Rng.int r 5000; replaces = opt (fun () -> 65536 + Rng.int r 9);
           group = Rng.int r 1000; data = String.make (Rng.int r 40) 'x' }
-    | 6 -> if Rng.bool r then Wire.RdfDump { db = Rng.int r 4; syntax = "nt"; things = ints 4; derived = Rng.bool r } else Wire.RdfLoads (Rng.int r 4)
+    | 6 -> (
+      match Rng.int r 3 with
+      | 0 -> Wire.RdfDump { db = Rng.int r 4; syntax = "nt"; things = ints 4; derived = Rng.bool r }
+      | 1 -> Wire.RdfLoads (Rng.int r 4)
+      | _ ->
+        Wire.Module
+          { db = Rng.int r 4; signature = List.init (Rng.int r 3) (fun i -> Printf.sprintf "http://e/C%d" i); things = ints 4;
+            data = Rng.bool r; syntax = opt (fun () -> "ttl") })
     | _ -> Wire.Restore { db = Rng.int r 4; things = ints 4; group = Rng.int r 1000; by = Rng.int r 10 - 5; why = "back" })
   | _ -> Wire.Admin "status"
 
@@ -363,7 +370,9 @@ let wire () =
       Wire.Reverted { receipt = { group = 12; things = [] }; reverted = 3; skipped = [ 65536, 16, Value.Text "Paris", 11 ]; kept = 1 };
       Wire.RdfLoaded { load = 65540; triples = 12; skipped = 3; groups = [ 7; 8 ]; outside = [ "owl:hasKey", 2, [ "a"; "b" ] ] };
       Wire.Records
-        [ { load = 65541; name = Some "schema"; ontology = Some "http://e/o"; version = None; imports = [ "http://e/i" ]; groups = [ 3; 4 ]; digest = "00ff" } ] ]
+        [ { load = 65541; name = Some "schema"; ontology = Some "http://e/o"; version = None; imports = [ "http://e/i" ]; groups = [ 3; 4 ]; digest = "00ff" } ];
+      Wire.Extracted { signature = [ "http://e/A"; "p" ]; axioms = [ "SubClassOf(<http://e/A> <http://e/B>)" ]; rules = [ "r" ]; text = Some "" };
+      Wire.Extracted { signature = []; axioms = []; rules = []; text = None } ]
   in
   List.iter
     (fun rep ->
@@ -372,7 +381,7 @@ let wire () =
         | Receipt _ -> Wire.k_write | Pong _ -> Wire.k_ping | Status _ -> Wire.k_admin | Start _ -> Wire.k_follow
         | Unwatched -> Wire.k_unwatch | Data _ -> Wire.k_load | Erased -> Wire.k_erase | Err _ -> Wire.k_get
         | Proofs _ -> Wire.k_why | Viewed _ -> Wire.k_view | Unviewed -> Wire.k_unview | Grouped _ -> Wire.k_groups
-        | Reverted _ -> Wire.k_revert | RdfLoaded _ -> Wire.k_rdf_load | Records _ -> Wire.k_rdf_loads in
+        | Reverted _ -> Wire.k_revert | RdfLoaded _ -> Wire.k_rdf_load | Records _ -> Wire.k_rdf_loads | Extracted _ -> Wire.k_module in
       let flags = match rep with Wire.Err _ -> Wire.f_error | _ -> 0 in
       let b = Buffer.create 64 in
       Wire.put_reply b rep;

@@ -4,7 +4,7 @@
 
 (** Each OWL axiom a view's asserted facts make, with the triples it came from (none for a declaration made from
     use), in the order the mapping's tables read them *)
-let axioms (v : Cepheus.view) (vo : Rdf_map.vocab) =
+let axioms (v : Cepheus.view) (vo : Rdf_kinds.vocab) =
   let qs = ref [] in
   ignore (Rdf_dump.dump v vo { Rdf_out.quad = (fun q -> qs := q :: !qs); finish = ignore });
   let ontology = Option.bind (Rdf_load.document_header v vo) (fun (h : Owl_struct.ontology) -> h.iri) in

@@ -1284,7 +1284,7 @@ type rdf_target = { tdb : db; tview : held option }
 type rdf_handlers = {
   rdf_load : conn -> id:int -> more:bool -> rdf_target -> Wire.request -> unit;
       (* RdfLoad's first frame: it answers, or registers its feed in [c.feeds] for its Pieces *)
-  rdf_dump : conn -> id:int -> rdf_target -> Wire.request -> unit;  (* RdfDump, and RdfLoads *)
+  rdf_dump : conn -> id:int -> rdf_target -> Wire.request -> unit;  (* RdfDump, RdfLoads and Module *)
 }
 
 let rdf : rdf_handlers option Atomic.t = Atomic.make None
@@ -1770,7 +1770,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
             if Hashtbl.mem c.feeds id || Hashtbl.mem c.puts id then err c ~id ~kind "invalid" "an RdfLoad on the id of a request not finished"
             else (match rdf_target c ~id ~kind db ~write:true with Some t -> h.rdf_load c ~id ~more:(flags land Wire.f_more <> 0) t req | None -> ());
             Continue)
-        | _, ((Wire.RdfDump { db; _ } | Wire.RdfLoads db) as req) -> (
+        | _, ((Wire.RdfDump { db; _ } | Wire.RdfLoads db | Wire.Module { db; _ }) as req) -> (
           match Atomic.get rdf with
           | None -> err c ~id ~kind "invalid" "this server dumps no RDF"; Continue
           | Some h -> (match rdf_target c ~id ~kind db ~write:false with Some t -> h.rdf_dump c ~id t req | None -> ()); Continue)

@@ -493,6 +493,79 @@ let owx_out dir =
     !passed (List.length both) !known;
   a && b && !failed = 0
 
+(* ---- ⊥-modules on ELK's inputs: random signatures, each module classified alone ---- *)
+
+(* the classification's lines of a database classified by dl/el, those about [sigma]'s classes: SUB between two of
+   them, UNSAT of one, or INCONSISTENT. Each class of [sigma] is named by the tautology C ⊑ owl:Thing, as the reasoner
+   classifies the classes an axiom names and a module may hold one only by its declaration *)
+let classified ~sigma syntax text =
+  let db = fork empty in
+  let vo = ok (setup db) in
+  let d = ok (Dl.setup db) in
+  let load syntax text =
+    match Rdf_load.load_string db vo (Rdf_load.default syntax) text with Ok _ -> () | Error (e, _) -> failwith (Rdf_load.error_message e)
+  in
+  load syntax text;
+  load Rdf.Ntriples (String.concat "" (List.map (fun c -> Printf.sprintf "<%s> <%ssubClassOf> <%sThing> .\n" c T.rdfs T.owl) sigma));
+  ignore (ok (map_owl db vo));
+  ignore (ok (define db (rules (view db) vo)));
+  ignore (ok (define db [ Dl.el d ]));
+  let v = view db in
+  let named x = match iri v vo x with Iri s when List.mem s sigma -> Some s | _ -> None in
+  if Store.mem v d.owl.thing d.equivalent_class d.owl.nothing then [ "INCONSISTENT" ]
+  else begin
+    let l = ref [] in
+    Store.iter_prop v d.sub_class_of (fun e w -> match named e, named w with Some a, Some b -> l := Printf.sprintf "SUB %s %s" a b :: !l | _ -> ());
+    Store.iter_prop v d.equivalent_class (fun e w -> match named e with Some a when w = d.owl.nothing -> l := ("UNSAT " ^ a) :: !l | _ -> ());
+    List.sort_uniq compare !l
+  end
+
+let modules dir =
+  let inputs = elk_inputs dir in
+  let rng = Random.State.make [| 23 |] in
+  let passed = ref 0 and total = ref 0 and sizes = ref 0 and whole = ref 0 in
+  List.iter
+    (fun (name, _, text) ->
+      let db = fork empty in
+      let vo = ok (setup db) in
+      (match Rdf_load.load_string db vo (Rdf_load.default Rdf.Functional) text with Ok _ -> () | Error (e, _) -> failwith (Rdf_load.error_message e));
+      let v = view db in
+      let all = axioms v vo in
+      let classes =
+        Array.of_list
+          (List.sort_uniq compare
+             (List.concat_map
+                (fun ((a : O.axiom), _) -> let l = ref [] in O.iter_entities (function O.Class_entity c when not (O.reserved c) -> l := c :: !l | _ -> ()) a; !l)
+                all))
+      in
+      if Array.length classes > 0 then
+        for _ = 1 to 20 do
+          incr total;
+          let sigma = List.sort_uniq compare (List.init (1 + Random.State.int rng 3) (fun _ -> classes.(Random.State.int rng (Array.length classes)))) in
+          let m = module_of v vo ~signature:sigma ~data:true in
+          sizes := !sizes + List.length m.axioms;
+          whole := !whole + List.length all;
+          let inside = Hashtbl.create 64 in
+          List.iter (fun s -> Hashtbl.replace inside s ()) m.signature;
+          let kept = Hashtbl.create 64 in
+          List.iter (fun (a, _) -> Hashtbl.replace kept a ()) m.axioms;
+          let not_local =
+            List.filter (fun ((a : O.axiom), _) -> (not (Hashtbl.mem kept a)) && not (Rdf_module.local (fun s -> O.reserved s || Hashtbl.mem inside s) a)) all
+          in
+          let w = classified ~sigma Rdf.Functional text and md = classified ~sigma Rdf.Ntriples (Rdf_module.text m Rdf.Ntriples) in
+          if not_local = [] && w = md then incr passed
+          else begin
+            Printf.printf "  %s, Σ = %s: " name (String.concat " " sigma);
+            if not_local <> [] then Printf.printf "%d axioms left out are not local (%s); " (List.length not_local) (O.print_axiom [] (fst (List.hd not_local)));
+            if w <> md then Printf.printf "the whole: %s; the module: %s" (String.concat ", " w) (String.concat ", " md);
+            print_newline ()
+          end
+        done)
+    inputs;
+  Printf.printf "module: ELK's inputs, 20 random signatures each: %d / %d modules entail what the whole does about Σ, every axiom left out local (%d of %d axioms kept)\n%!"
+    !passed !total !sizes !whole;
+  !passed = !total
+
 let () =
   El_view.install ();
   let dir = Sys.argv.(1) in
@@ -501,4 +574,5 @@ let () =
   let c = primer dir in
   let (ep, en), (wp, wn) = round_trips dir in
   let d = owx_out dir in
-  exit (if a && b && c && ep = en && wp = wn && d then 0 else 1)
+  let e = modules dir in
+  exit (if a && b && c && ep = en && wp = wn && d && e then 0 else 1)
