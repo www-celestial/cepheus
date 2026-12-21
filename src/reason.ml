@@ -4597,9 +4597,12 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
           let first =
             if not prog.stratified then List.rev !first
             else begin
+              (* the facts present before the group too are old here (round -1), whatever round they took so far:
+                 one retracted and asserted again in the group (round 0 above), or derived again by a lower stratum;
+                 a join reads them at any position *)
               let l = ref [] in
               for x = ws.n - 1 downto 0 do
-                if now ws x > 0 && old ws x = 0 then (set_round ws x 0; l := x :: !l)
+                if now ws x > 0 then if old ws x = 0 then (set_round ws x 0; l := x :: !l) else if round ws x >= 0 then set_round ws x (-1)
               done;
               !l
             end

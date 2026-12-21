@@ -41,6 +41,8 @@ Fixed:
 
 - A rule with a Not kept giving its fact when two of the facts it read, which no rule gives, were retracted in one
   group.
+- A rule with a Not missed its fact when a group asserted again a fact it read (retracted, or replaced, then put back)
+  and added another it read.
 
 ## 0.1.0 (2026-12-10)
 

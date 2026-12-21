@@ -671,6 +671,24 @@ let () =
   check_proofs (view db)
 
 let () =
+  section "rules: Not: a fact retracted and asserted again in a group joins the group's new facts";
+  let db = fork empty in
+  let ty, parent, member, _, status, label = schema db in
+  let x = Var 0 and y = Var 1 and z = Var 2 in
+  let lone = { name = "lone"; vars = 4; where = [ { e = x; p = status; v = y }; { e = x; p = parent; v = z }; { e = x; p = absent 0 member; v = Var 3 } ];
+               ranges = []; head = Give { e = x; p = label; v = Val (Text "lone") } } in
+  ignore (ok (define db [ lone ]));
+  let r = ok (write db [ Add (-1, status, Text "p"); Add (-2, ty, Link (-2)) ]) in
+  let a = thing r (-1) and b = thing r (-2) in
+  ignore (ok (write db [ Add (a, parent, Link b); Retract (a, status, Text "p"); Add (a, status, Text "p") ]));
+  C.check (values (view db) a label = [ Text "lone" ]) "a parent added, the status retracted and asserted again: lone";
+  ignore (ok (write db [ Retract (a, parent, Link b) ]));
+  ignore (ok (write db [ Add (a, status, Text "q"); Add (a, parent, Link b); Add (a, status, Text "p") ]));
+  C.check (values (view db) a label = [ Text "lone" ]) "the status replaced and put back, a parent added: lone";
+  C.check (F.equal (user_facts (view db)) (C.perfect (rules_of (view db)) (asserted_facts (view db)))) "the perfect model";
+  check_proofs (view db)
+
+let () =
   section "rules: Sum, Count, Min, Max, kept up to date by difference; exact sums; their property theirs alone";
   let db = fork empty in
   let line, amount, day, total, count, first, last =
