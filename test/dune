@@ -14,7 +14,7 @@
 ; the formula language: expressions as text, the evaluator and its library (cepheus_formula, linked)
 (executable
  (name formula)
- (modules formula)
+ (modules formula formula_cases)
  (libraries cepheus cepheus_formula check unix)
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
 

@@ -305,9 +305,9 @@ let scalar f args =
     | v -> (match List.find_opt is_err args with Some e -> e | None -> v)
     | exception E e -> Err e
 
-(* [f] lifted over arrays: one result a cell of the broadcast shape *)
-let lift c f args =
-  if not (List.exists is_arr args) then scalar f args
+(* [one] lifted over arrays: one result a cell of the broadcast shape *)
+let lift_with c one args =
+  if not (List.exists is_arr args) then one args
   else
     let rows = List.fold_left (fun m v -> match v with Arr a -> max m a.rows | _ -> m) 1 args in
     let cols = List.fold_left (fun m v -> match v with Arr a -> max m a.cols | _ -> m) 1 args in
@@ -315,8 +315,64 @@ let lift c f args =
     if rows * cols > max_cells then raise Calc;
     let cells =
       Array.init (rows * cols) (fun i ->
-          match scalar f (List.map (fun a -> pick a (i / cols) (i mod cols)) args) with
+          match one (List.map (fun a -> pick a (i / cols) (i mod cols)) args) with
           | (Arr _ | Fn _) -> Err e_calc
           | x -> x)
     in
     make c rows cols cells
+
+(* [f] lifted over arrays: one result a cell of the broadcast shape, the leftmost error of a cell's arguments its value *)
+let lift c f args = lift_with c (scalar f) args
+
+(* [f] lifted over arrays, an error given to it as any value (ISERROR, IFERROR, ERROR.TYPE...) *)
+let lift_any c f args = lift_with c (fun a -> try f a with E e -> Err e) args
+
+(* ---- arguments ---- *)
+
+(* a value's cells, row by row: a scalar is one cell *)
+let cells_of = function Arr a -> a.cells | v -> [| v |]
+
+let shape = function Arr a -> a.rows, a.cols | _ -> 1, 1
+
+(* the numbers of arguments as SUM reads them (OpenFormula 6.16.61): an array's numbers, its texts, logicals and
+   blanks left out; an argument given alone converted (a text that is a number, a logical as 0 or 1), blank left out;
+   the first error raised *)
+let numbers args =
+  let acc = ref [] in
+  List.iter
+    (function
+      | Arr a ->
+        Array.iter
+          (function Val ((Int _ | Float _ | Money _ | Date _), _) as v -> acc := to_num v :: !acc | Err e -> raise (E e) | _ -> ())
+          a.cells
+      | Blank -> ()
+      | Fn _ -> raise (E e_value)
+      | v -> acc := to_num v :: !acc)
+    args;
+  List.rev !acc
+
+let floats args = List.map to_float (numbers args)
+
+(* a number as a whole number, toward zero (the integer arguments of OpenFormula: "truncated"); past the Int range #NUM! *)
+let int_of v =
+  match to_num v with
+  | I i -> i
+  | n ->
+    let f = Float.trunc (to_float n) in
+    if Float.abs f < 4.6e18 then int_of_float f else raise (E e_num)
+
+let fnum v = to_float (to_num v)
+
+(* a text's characters (UTF-8 sequences; a stray byte is a character of its own) *)
+let chars s =
+  let n = String.length s in
+  let l = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    let c = Char.code s.[!i] in
+    let len = if c < 0x80 then 1 else if c land 0xE0 = 0xC0 then 2 else if c land 0xF0 = 0xE0 then 3 else if c land 0xF8 = 0xF0 then 4 else 1 in
+    let len = if !i + len > n then 1 else len in
+    l := String.sub s !i len :: !l;
+    i := !i + len
+  done;
+  Array.of_list (List.rev !l)

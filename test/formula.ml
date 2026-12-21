@@ -157,4 +157,76 @@ let () =
   refused "(LAMBDA (a a) a)" "LAMBDA names a parameter twice";
   C.check (Formula_hook.check (parse "(LET x i2 f (LAMBDA (y) (* x y)) (f x))") = Ok ()) "LET and LAMBDA's names known";
   C.check (List.exists (fun (e : Formula_hook.entry) -> e.name = "IF" && e.category = "logic" && e.min_args = 2) (Formula_hook.catalog ())) "the catalog";
+  (* ---- the library's cases (test/formula_cases.ml) ---- *)
+  let module F = Formula_cases in
+  let num v (t : Value.typ) =
+    match v, t with
+    | Value.Int i, _ -> Some (float_of_int i)
+    | Float f, _ -> Some f
+    | Money u, Tmoney s -> Some (float_of_int u /. (10. ** float_of_int s))
+    | Date ms, _ -> Some (float_of_int ms /. 86_400_000.)
+    | _ -> None
+  in
+  let close tol a b = a = b || Float.abs (a -. b) <= tol *. Float.max (Float.abs a) (Float.abs b) in
+  let rec meets (got : Formula_hook.outcome) (e : F.expect) =
+    match e, got with
+    | N f, Value (v, t) -> (match num v t with Some g -> close 1e-12 g f | None -> false)
+    | Near (f, tol), Value (v, t) -> (match num v t with Some g -> close tol g f | None -> false)
+    | I i, Value (Int j, _) -> i = j
+    | T x, Value (Text y, _) -> x = y
+    | B x, Value (Bool y, _) -> x = y
+    | E x, Error y -> x = y
+    | Bl, Blank -> true
+    | A l, Values vs -> List.length l = List.length vs && List.for_all2 (fun e (v, t) -> meets (Value (v, t)) e) l vs
+    | _ -> false
+  in
+  let rec show_expect (e : F.expect) =
+    match e with
+    | N f -> Printf.sprintf "%.17g" f | Near (f, t) -> Printf.sprintf "%.10g (to %g)" f t | I i -> string_of_int i | T x -> Printf.sprintf "%S" x
+    | B b -> string_of_bool b | E x -> x | Bl -> "blank" | A l -> "{" ^ String.concat "," (List.map show_expect l) ^ "}"
+  in
+  let run_cases section cats =
+    Printf.printf "- %s\n%!" section;
+    List.iter
+      (fun (cat, src, e) ->
+        if List.mem cat cats then
+          match F.parse src with
+          | exception F.Syntax m -> C.fail "%s: %s" src m
+          | x ->
+            C.check (Formula_hook.check x = Ok ()) "%s checks" src;
+            let got = Formula_hook.eval env x in
+            C.check (meets got e) "%s is %s (got %s)" src (show_expect e) (show got))
+      F.cases
+  in
+  run_cases "cases: math, logic, info" [ "math"; "logic"; "info" ];
+  Printf.printf "- money: the rounding functions keep a Money's scale\n%!";
+  is "(ROUND m2:1234 i1)" (Value (Money 1230, Tmoney 2));
+  is "(ROUND m2:-1250 i0)" (Value (Money (-1300), Tmoney 2));
+  is "(ROUNDDOWN m2:1299 i0)" (Value (Money 1200, Tmoney 2));
+  is "(SUM m2:10 m2:20 f0.5)" (Value (Money 80, Tmoney 2));
+  is "(MOD m2:550 i2)" (Value (Money 150, Tmoney 2));
+  is "(ABS m2:-5)" (Value (Money 5, Tmoney 2));
+  Printf.printf "- criteria: wildcards and comparisons as Excel\n%!";
+  List.iter
+    (fun (crit, n) ->
+      let src = "COUNTIF(" ^ F.criteria_cells ^ "," ^ crit ^ ")" in
+      let got = Formula_hook.eval env (F.parse src) in
+      C.check (got = Value (Int n, Tint)) "COUNTIF(cells, %s) is %d (got %s)" crit n (show got))
+    F.criteria;
+  Printf.printf "- catalog: every registered name has a case\n%!";
+  let called = Hashtbl.create 256 in
+  let rec walk (e : Expr.t) =
+    match e with
+    | Call (n, args) -> Hashtbl.replace called n (); List.iter walk args
+    | Lambda (_, b) -> walk b
+    | _ -> ()
+  in
+  List.iter (fun (_, src, _) -> walk (F.parse src)) F.cases;
+  List.iter
+    (fun (e : Formula_hook.entry) ->
+      if List.mem e.category [ "math"; "logic"; "info" ] then C.check (Hashtbl.mem called e.name) "%s (%s) has a case" e.name e.category)
+    (Formula_hook.catalog ());
+  C.check
+    (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
+    "RAND and RANDBETWEEN alone are volatile";
   C.finish "formula"
