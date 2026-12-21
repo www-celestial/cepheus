@@ -857,6 +857,62 @@ let why c db ?(view = 0) ?(limit = 1000) facts =
       | Wire.Proofs l -> Ok l
       | r -> Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to Why" }))
 
+(* ---- views and the history (version 16) ---- *)
+
+let no_history v = Printf.sprintf "views and the history need protocol 16: this server speaks %d" v
+
+(* the error of a reply that is not the one asked *)
+let unexpected what r = Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to " ^ what })
+
+(* [view c db ~at ()]: the database as it was after group [at], read only; without [at], a fork of it now with these
+   rules defined and these operations written, where the writes made through it stay (Suppose). A database to read
+   at the server (never followed here), held by this connection: [unview] closes it, as the connection's end and 600
+   s unused do. *)
+let view c db ?at ?(ops = []) ?(rules = []) () =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else
+    let rules = List.map (fun (r : Rules.t) -> r.name, Rules.to_text r) rules in
+    match read_call c (Wire.View { db = db.handle; at; ops; rules }) with
+    | Wire.Viewed id -> Ok { db with handle = id; group = Option.value at ~default:db.group; local = None; wants_local = false }
+    | r -> unexpected "View" r
+
+(* the view closed at the server: its watches end; a view closed already is no error *)
+let unview c db =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else match read_call c (Wire.Unview db.handle) with Wire.Unviewed -> Ok () | r -> unexpected "Unview" r
+
+(* the groups that pass the filter, the newest first, each with its number of changes and those [changes] asks (at
+   most Wire.max_changes a group); the [before] that gives the next ones *)
+let groups c db ?(changes = Wire.Without) (filter : History.filter) =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else
+    match read_call c (Wire.Groups { db = db.handle; filter; changes }) with
+    | Wire.Grouped g -> Ok (g.groups, g.before)
+    | r -> unexpected "Groups" r
+
+(* Revert and Restore are sent once: a connection that breaks before the reply leaves them applied once or not at
+   all (a revert sent again would find its own changes, and refuse them as later ones) *)
+let once c what req k =
+  match call c req with
+  | r -> k r
+  | exception Moved (Some a) -> Error { code = "not_leader"; message = "this server takes no writes: the leader is at " ^ a }
+  | exception Moved None -> Error { code = "no_leader"; message = "the Raft cluster has no leader now: try again" }
+  | exception Broken m -> Error { code = "unreachable"; message = Printf.sprintf "%s: the %s was applied once or not at all" m what }
+
+(* a write that undoes the asserted changes of these groups: Error conflict when a later group changed one of their
+   facts, unless [partial], which leaves those (the report's skipped: thing, property, value and the later group) *)
+let revert c db ?(partial = false) ?(by = 0) ?(why = "") groups =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else
+    once c "revert" (Wire.Revert { db = db.handle; groups; partial; by; why }) (function
+      | Wire.Reverted v -> Ok (v.receipt, { History.reverted = v.reverted; skipped = v.skipped; kept = v.kept })
+      | r -> unexpected "Revert" r)
+
+(* a write that gives these things the facts they had after group [group] *)
+let restore c db ?(by = 0) ?(why = "") things ~group =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else once c "restore" (Wire.Restore { db = db.handle; things; group; by; why }) (function Wire.Receipt r -> Ok r | r -> unexpected "Restore" r)
+
 let status c =
   match read_call c (Wire.Admin "status") with
   | Wire.Status l -> Ok l

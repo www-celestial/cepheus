@@ -21,6 +21,7 @@ type db = {
   memory : bool;  (* held in memory only (Mem_disk): no file, no local reader, not replicated *)
   expiry : Expiry.t;  (* a memory database's times to live (Expire) *)
   gone : bool Atomic.t;  (* dropped while the server ran (cepheus db drop): its index names nothing from then on *)
+  journal : unit -> Journal.t option;  (* its journal, which the history reads (History); None: none to read here *)
 }
 
 (* the databases, by index: one added while the server runs takes the next index; one dropped leaves its index empty
@@ -123,7 +124,12 @@ and conn = {
   mutable qdb : int;
   mutable qdom : int;
   mutable follower : bool;  (* Reads true (wire version 14): its reads at any member of a Raft cluster *)
+  views : held Views.t;  (* the views it holds (View, version 16) *)
 }
+
+(* a view a connection holds (Views): the database as it was after a group (At), read only, or a fork of it (Suppose)
+   whose writes stay in it; its watches on a hub of its own, made at the first *)
+and held = { hdb : db; past : bool; hm : Mutex.t; mutable hv : Store.view; mutable hhub : Live.hub option }
 
 let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight = 1024) ?(more = fun () -> [])
     ?(read_only = fun () -> None) ?(lead = fun () -> None) ?reads ?(raft = false) ?(members = fun () -> []) ?(primary = fun () -> "") ?(peers = fun () -> []) ?(ops = fun _ _ -> None) ?(memory_gate = fun _ -> None) ?(sweep = fun _ -> ())
@@ -146,7 +152,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
           inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
           closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; t0 = 0;
-          qring = [||]; qdb = -1; qdom = -1; follower = false }
+          qring = [||]; qdb = -1; qdom = -1; follower = false; views = Views.create () }
       in
       Hashtbl.replace srv.conns cid c;
       c)
@@ -241,6 +247,9 @@ let reopen_db srv (d : db) =
 (* a watch no longer held by the connection: out of the server's counts *)
 let let_go c cells = ignore (Atomic.fetch_and_add c.srv.watches (-1)); ignore (Atomic.fetch_and_add c.srv.kept (-cells)); c.kept_cells <- c.kept_cells - cells
 
+(* a view closed: its watches end *)
+let close_view (h : held) message = Option.iter (fun hub -> Live.stop hub "closed" message) (Mutex.protect h.hm (fun () -> h.hhub))
+
 let disconnect c =
   let ws =
     Mutex.protect c.pm (fun () ->
@@ -252,6 +261,7 @@ let disconnect c =
         l)
   in
   List.iter (fun (_, (h, s, _)) -> Live.unsubscribe h s) ws;
+  List.iter (fun h -> close_view h "the connection that held this view ended") (Views.take_all c.views);
   (* the files not finished are dropped: their chunks stored already are cited by no fact *)
   Hashtbl.reset c.puts;
   Mutex.protect c.srv.cm (fun () ->
@@ -515,10 +525,10 @@ let unaddable c i (v : Store.view) r ops =
     ops
 
 (* a question that a token with rights per kind may not read: denied, when it arrives *)
-let kinds_read c ~id ~kind d q extra =
+let kinds_read ?view c ~id ~kind d q extra =
   match c.rights.(d.index) with
   | Some (Tokens.Kinds _ as r) -> (
-    let v = d.view () in
+    let v = match view with Some v -> v | None -> d.view () in
     match unreadable (kinds_table c d.index v r) v q extra with
     | Some k -> err c ~id ~kind "denied" "this token may not read the kind %s of %s" k d.name; false
     | None -> true)
@@ -572,8 +582,8 @@ let send_items c ~id ~kind ~head ~count ~size items =
     frame ~more:false
   end
 
-let get c ~id ~kind d thing =
-  let v = d.view () in
+let get ?view c ~id ~kind d thing =
+  let v = match view with Some v -> v | None -> d.view () in
   (* a token with rights per kind gets the facts of the kinds it reads, as if the thing had no other *)
   let t = match c.rights.(d.index) with Some (Tokens.Kinds _ as r) -> Some (kinds_table c d.index v r) | _ -> None in
   (* the thing read as its class's representative, as Cepheus.get reads it, for a token that may read the classes
@@ -725,9 +735,9 @@ let timed_question c d ~t0 ~stop ~rows ~outcome ~what (v : Store.view) q sel ext
    come (Answer.stream, on one domain), none held: it is never refused for its size (nothing was sent of the first
    try, which ends in the fold). The work budget and the memory one end the reply too_large, a damaged page met while
    the rows are coded (a text read from its run) damaged: after the frames sent, if any. *)
-let find c ~id ~kind d (q : Query.t) (sel : Wire.select) extra order ~timeout =
+let find ?view c ~id ~kind d (q : Query.t) (sel : Wire.select) extra order ~timeout =
   let t0 = start c in
-  let v = d.view () in
+  let v = match view with Some v -> v | None -> d.view () in
   let budget = Answer.work_budget q extra in
   let stop = question_stop c timeout in
   let rows = ref 0 in
@@ -838,7 +848,7 @@ let expire_refusal d ops expire =
         else None)
       expire
 
-let write c ~id ~kind d ?(expire = []) ~serial ~floor ~by ~why ops =
+let write ?(report = fun r -> Wire.Receipt r) c ~id ~kind d ?(expire = []) ~serial ~floor ~by ~why ops =
   let t0 = start c in
   if Origin.has_marker why then err c ~id ~kind "invalid" "a why may not start with the server's marker"
   else
@@ -871,7 +881,7 @@ let write c ~id ~kind d ?(expire = []) ~serial ~floor ~by ~why ops =
             Buffer.clear b;
             let flags =
               match res with
-              | Ok r -> Wire.put_reply b (Wire.Receipt r); 0
+              | Ok r -> Wire.put_reply b (report r); 0
               | Error e when Engine.is_not_leader e ->
                 (* this server stopped leading before the commit: where to send it again *)
                 moved_body b (match c.srv.lead () with Some x -> x | None -> "no_leader", Engine.lost_leadership, "");
@@ -915,7 +925,7 @@ let write c ~id ~kind d ?(expire = []) ~serial ~floor ~by ~why ops =
     match Sessions.start d.sessions ~sid:c.session ~token:tok.name ~serial ~floor ~published ~now:(c.srv.now ()) ops answer with
     | exception e -> not_in_flight (); raise e
     | Sessions.Refuse (code, m) -> not_in_flight (); err c ~id ~kind code "%s" m
-    | Sessions.Replay r -> not_in_flight (); reply c ~id ~kind (Wire.Receipt r)
+    | Sessions.Replay r -> not_in_flight (); reply c ~id ~kind (report r)
     | Sessions.Wait -> ()
     | Sessions.Fresh p -> (
       let o = { Origin.token = tok.name; session = c.session; serial; floor } in
@@ -1004,11 +1014,11 @@ let put_start c ~id ~more d (req : Wire.request) =
 (* Why (version 16): the proofs of facts of the database as it is now ([view] 0), at most [limit] nodes; for a token
    with rights per kind, a node of a property it may not read (Reason.sources' rule: its kind and every kind its
    derived facts come from) is Hidden, and nothing below it is said *)
-let why c ~id ~kind d ~view ~limit facts =
+let why ?held c ~id ~kind d ~view ~limit facts =
   if limit < 1 || limit > Wire.why_limit then err c ~id ~kind "invalid" "Why's limit is 1 to 100,000 nodes, not %d" limit
-  else if view <> 0 then err c ~id ~kind "invalid" "there is no view %d on this connection" view
+  else if view <> 0 then err c ~id ~kind "invalid" "a view is named in place of the database, not in Why's view (%d)" view
   else
-    let v = d.view () in
+    let v = match held with Some v -> v | None -> d.view () in
     let hidden =
       match c.rights.(d.index) with
       | Some (Tokens.Kinds _ as r) -> let t = kinds_table c d.index v r in fun p -> not (bit t p 1)
@@ -1018,6 +1028,235 @@ let why c ~id ~kind d ~view ~limit facts =
     | l -> reply c ~id ~kind (Wire.Proofs l)
     | exception Failure m -> err c ~id ~kind "invalid" "%s" m
     | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m
+
+(* ---- views and the history (version 16) ----
+   A view is held by the connection that asked it (Views): the database as it was after a past group (History.at, on
+   its journal), read only, or a fork of it now (Suppose), where writes and rules stay. Its id, named in place of the
+   database, reads with the token's rights on the database, checked at each request as for the database. *)
+
+(* the history of database [d], from its journal; None: none here (a test's database). A group's why is the
+   application's, the origin the server put before it taken away (Origin) *)
+let history_source d =
+  match d.journal () with
+  | Some j ->
+    let back ~before f = Journal.read_backwards j ~before (fun (g : Group.t) -> f { g with why = Origin.why g.why }) in
+    Some { History.newest = d.view (); first = Journal.first_group j; back }
+  | None -> None
+
+let idle_message () = Printf.sprintf "this view was closed: unused for %d s" (Views.idle / 1000)
+
+(* the views of a connection unused too long, closed (at each view's request, and by the server's ticker) *)
+let close_idle c = List.iter (fun h -> close_view h (idle_message ())) (Views.take_idle c.views ~now:(clock_now ()))
+
+let idle_views srv = List.iter close_idle (Mutex.protect srv.cm (fun () -> Hashtbl.fold (fun _ c l -> c :: l) srv.conns []))
+
+(* a history's failure as a reply: a group out of reach is too_old, the oldest group reached named *)
+let history_err c ~id ~kind d = function
+  | History.Too_old m ->
+    err c ~id ~kind "too_old" "the history of %s reaches back to group %d here (at most %d changes are undone)" d.name m !History.cap
+  | History.Failed e -> let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
+
+(* a walk of the journal that met what it cannot read *)
+let walked c ~id ~kind f =
+  match f () with
+  | () -> ()
+  | exception Journal.Damaged m -> err c ~id ~kind "damaged" "%s" m
+  | exception Disk.Io m -> err c ~id ~kind "io" "%s" (hidden c ~id ~kind m)
+  | exception Resolve.Fail e -> let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
+  | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m
+
+(* a held view, by its id: one not held (closed, or never given) refused *)
+let held_view c ~id ~kind vid =
+  close_idle c;
+  match Views.find c.views ~now:(clock_now ()) vid with
+  | Some h -> Some h
+  | None ->
+    err c ~id ~kind "closed" "view %d is not held by this connection: it was closed (Close, %d s unused, or the connection ended)" vid
+      (Views.idle / 1000);
+    None
+
+(* a request's view, with the token's rights on its database now: to read it, or to write it (a Suppose view, with
+   a right to write the database: a write is checked the same wherever it goes) *)
+let view_of c ~id ~kind vid ~write =
+  match held_view c ~id ~kind vid with
+  | None -> None
+  | Some h ->
+    let d = h.hdb in
+    let right = if d.index < Array.length c.rights then c.rights.(d.index) else None in
+    if Atomic.get d.gone then (err c ~id ~kind "unknown_database" "database %s was dropped" d.name; None)
+    else if right = None then (err c ~id ~kind "denied" "this token may not read %s" d.name; None)
+    else if write && h.past then (err c ~id ~kind "invalid" "a past view is read-only"; None)
+    else if write && not (match right with Some (Tokens.Write | Tokens.Kinds { add = _ :: _; _ }) -> true | _ -> false) then (
+      err c ~id ~kind "denied" "this token may not write %s" d.name;
+      None)
+    else Some (d, h)
+
+let view_state h = Mutex.protect h.hm (fun () -> h.hv)
+
+(* a view's watches: a hub of its own, made at the first; a fork's writes are its frames *)
+let view_hub h =
+  Mutex.protect h.hm (fun () ->
+      match h.hhub with
+      | Some x -> x
+      | None -> let x = Live.create h.hv ~tag:h.hv.group ~durable:h.hv.group in h.hhub <- Some x; x)
+
+let hold c ~id ~kind d ~past v =
+  let h = { hdb = d; past; hm = Mutex.create (); hv = v; hhub = None } in
+  close_idle c;
+  match Views.add c.views ~now:(clock_now ()) h with
+  | None -> err c ~id ~kind "too_large" "a connection holds %d views at most: close one first" Views.max
+  | Some vid ->
+    (* the database stays open while the connection holds a view of it ([storage] idle_close) *)
+    Mutex.protect c.srv.cm (fun () -> if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened);
+    reply c ~id ~kind (Wire.Viewed vid)
+
+(* a write in a Suppose view: resolved there at once, the database untouched *)
+let view_write c ~id ~kind d h ~by ~why ops =
+  if Origin.has_marker why then err c ~id ~kind "invalid" "a why may not start with the server's marker"
+  else
+    let v = view_state h in
+    match write_bounds v ops with
+    | Some (code, m) -> err c ~id ~kind code "%s" m
+    | None -> (
+      match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) -> unaddable c d.index v r ops | _ -> None with
+      | Some m -> err c ~id ~kind "denied" "%s of %s" m d.name
+      | None -> (
+        match Mutex.protect h.hm (fun () ->
+            let v = h.hv in
+            match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
+            | Ok (v', g, temps) -> h.hv <- v'; Ok (v', g, temps, h.hhub)
+            | Error e -> Error e) with
+        | Ok (v', g, temps, hub) ->
+          Option.iter (fun x -> Live.frame x ~tag:v'.group [ g ] v'; Live.durable x v'.group) hub;
+          reply c ~id ~kind (Wire.Receipt { group = v'.group; things = temps })
+        | Error e -> let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
+        | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m))
+
+(* View: a past view (at), or a fork now with these rules and operations (Suppose) *)
+let view_open c ~id ~kind d ~at ~ops ~rules =
+  match at with
+  | Some n -> (
+    match history_source d with
+    | None -> err c ~id ~kind "invalid" "%s keeps no history on this server" d.name
+    | Some src ->
+      walked c ~id ~kind (fun () ->
+          match History.at src n with Ok v -> hold c ~id ~kind d ~past:true v | Error e -> history_err c ~id ~kind d e))
+  | None -> (
+    let v = Store.fork (d.view ()) in
+    let parsed = List.map (fun (name, text) -> Rules.of_text name text) rules in
+    match List.find_map (function Error m -> Some m | Ok _ -> None) parsed with
+    | Some m -> err c ~id ~kind "invalid" "%s" m
+    | None -> (
+      let rules = List.filter_map Result.to_option parsed in
+      match Cepheus.define_ops v rules with
+      | Error e -> let code, m = Wire.code_of_error e in err c ~id ~kind code "%s" m
+      | Ok (defs, _) -> (
+        let resolve v ops =
+          if ops = [] then Ok v
+          else match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by:0 ~why:"suppose" ops with
+            | Ok (v', _, _) -> Ok v'
+            | Error e -> Error e
+        in
+        match match write_bounds v ops with Some (code, m) -> Error (code, m) | None -> Ok () with
+        | Error (code, m) -> err c ~id ~kind code "%s" m
+        | Ok () -> (
+          match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) when ops <> [] -> unaddable c d.index v r ops | _ -> None with
+          | Some m -> err c ~id ~kind "denied" "%s of %s" m d.name
+          | None -> (
+            match Result.bind (resolve v defs) (fun v -> resolve v ops) with
+            | Ok v -> hold c ~id ~kind d ~past:false v
+            | Error e -> let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
+            | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m)))))
+
+let unview c ~id ~kind vid =
+  match Views.remove c.views vid with
+  | Some h -> close_view h "the view was closed"; reply c ~id ~kind Wire.Unviewed
+  | None -> reply c ~id ~kind Wire.Unviewed
+
+(* Groups' reply in one frame: each group with its number of changes and those that fit; past the frame, [before] the
+   next group's, to go on from *)
+let grouped (gs : Group.t list) ~changes ~before =
+  let budget = Wire.max_frame - 4096 and b = Buffer.create 64 and size = ref 16 in
+  let rec go acc = function
+    | [] -> List.rev acc, before
+    | (g : Group.t) :: rest ->
+      let head = 48 + String.length g.why in
+      if acc <> [] && !size + head > budget then List.rev acc, Some (g.n + 1)
+      else begin
+        size := !size + head;
+        let given = ref [] and k = ref 0 and full = ref false in
+        if changes then
+          Array.iter
+            (fun (ch : Group.change) ->
+              if (not !full) && !k < Wire.max_changes then begin
+                Buffer.clear b;
+                Value.encode b ch.v;
+                let n = 24 + Buffer.length b in
+                if !size + n <= budget then (size := !size + n; given := ch :: !given; incr k) else full := true
+              end)
+            g.changes;
+        go (({ g with changes = Array.of_list (List.rev !given) }, Array.length g.changes) :: acc) rest
+      end
+  in
+  go [] gs
+
+let groups c ~id ~kind d (f : History.filter) ~changes =
+  if f.limit < 1 || f.limit > Wire.max_groups then err c ~id ~kind "invalid" "a limit of %d groups: 1 to %d" f.limit Wire.max_groups
+  else
+    match history_source d with
+    | None -> err c ~id ~kind "invalid" "%s keeps no history on this server" d.name
+    | Some src ->
+      walked c ~id ~kind (fun () ->
+          match History.groups src f with
+          | Error e -> history_err c ~id ~kind d (Failed e)
+          | Ok (gs, before) ->
+            let gs =
+              match changes with
+              | Wire.Of_things when f.things <> [] ->
+                List.map (fun (g : Group.t) -> { g with changes = Array.of_list (List.filter (fun (c : Group.change) -> List.mem c.e f.things) (Array.to_list g.changes)) }) gs
+              | _ -> gs
+            in
+            (* a token with rights per kind reads the changes of the kinds it reads; a group with none of them is not
+               said at all (its author and reason neither) *)
+            let gs =
+              match c.rights.(d.index) with
+              | Some (Tokens.Kinds _ as r) ->
+                let t = kinds_table c d.index src.newest r in
+                List.filter_map
+                  (fun (g : Group.t) ->
+                    match List.filter (fun (ch : Group.change) -> bit t ch.p 1) (Array.to_list g.changes) with
+                    | [] -> None
+                    | l -> Some { g with changes = Array.of_list l })
+                  gs
+              | _ -> gs
+            in
+            let groups, before = grouped gs ~changes:(changes <> Wire.Without) ~before in
+            reply c ~id ~kind (Wire.Grouped { groups; before }))
+
+(* Revert and Restore: the operations from the history, written as a write of the session (serial 0: not sent again) *)
+let revert c ~id ~kind d ~groups ~partial ~by ~why =
+  if List.length groups > Wire.max_groups then err c ~id ~kind "invalid" "a revert of %d groups at most" Wire.max_groups
+  else
+    match history_source d with
+    | None -> err c ~id ~kind "invalid" "%s keeps no history on this server" d.name
+    | Some src ->
+      walked c ~id ~kind (fun () ->
+          match History.revert src groups ~partial with
+          | Error e -> history_err c ~id ~kind d e
+          | Ok (ops, (r : History.revert_report)) ->
+            let report receipt = Wire.Reverted { receipt; reverted = r.reverted; skipped = r.skipped; kept = r.kept } in
+            write ~report c ~id ~kind d ~serial:0 ~floor:0 ~by ~why ops)
+
+let restore c ~id ~kind d ~things ~group ~by ~why =
+  if List.length things > Wire.max_groups then err c ~id ~kind "invalid" "a restore of %d things at most" Wire.max_groups
+  else
+    match history_source d with
+    | None -> err c ~id ~kind "invalid" "%s keeps no history on this server" d.name
+    | Some src ->
+      walked c ~id ~kind (fun () ->
+          match History.restore src things group with
+          | Error e -> history_err c ~id ~kind d e
+          | Ok ops -> write c ~id ~kind d ~serial:0 ~floor:0 ~by ~why ops)
 
 (* a file's bytes from [from], [len] of them (-1: to the end), in frames of a MiB with the flag more but the last;
    a failure after some frames ends the reply with an error frame *)
@@ -1081,7 +1320,7 @@ let move_pushes c =
 let max_watches = ref 1024
 let max_server_watches = ref 65_536
 
-let watch c ~id ~kind d (q : Query.t) (sel : Wire.select) ~from ~extra ~order ~timeout =
+let watch ?view ?hub c ~id ~kind d (q : Query.t) (sel : Wire.select) ~from ~extra ~order ~timeout =
   let t0 = start c in
   let tok = Option.get c.token in
   let rec columns = function
@@ -1101,7 +1340,7 @@ let watch c ~id ~kind d (q : Query.t) (sel : Wire.select) ~from ~extra ~order ~t
           | None -> false
           | Some (Tokens.Read | Tokens.Write) -> true
           | Some (Tokens.Kinds _ as r) ->
-            let v = d.view () in
+            let v = match view with Some v -> v | None -> d.view () in
             List.for_all (fun (pt : Query.pattern) -> reads_prop v r pt.p) (Ask.patterns q extra))
         | None -> false
     end;
@@ -1146,7 +1385,7 @@ let watch c ~id ~kind d (q : Query.t) (sel : Wire.select) ~from ~extra ~order ~t
     ok
   in
   let emit m = match push m with ok -> ok | exception e -> broke c e; true in
-  let h = d.hub () in
+  let h = match hub with Some h -> h | None -> d.hub () in
   (* under the hub's lock, its first answer made: kept, or refused before any of it is (the hub, then the pushes'
      lock, as a push takes them); the watches the hub ended are dropped from the counts first *)
   let admit s =
@@ -1186,7 +1425,7 @@ let watch c ~id ~kind d (q : Query.t) (sel : Wire.select) ~from ~extra ~order ~t
     | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m; "damaged"
     | exception Failure m -> err c ~id ~kind "stopping" "%s" m; "stopping"
   in
-  timed_question c d ~t0 ~stop ~rows:None ~outcome ~what:"watch" (d.view ()) q sel extra order
+  timed_question c d ~t0 ~stop ~rows:None ~outcome ~what:"watch" (match view with Some v -> v | None -> d.view ()) q sel extra order
 
 let unwatch c ~id ~kind w =
   let found = Mutex.protect c.pm (fun () ->
@@ -1357,6 +1596,61 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
                (fun k -> List.iter (fun x -> Buffer.clear one; Wire.put_prop one x; k one) !props)
           in
           opening 3;
+          Continue
+        | _, Wire.Get g when Views.is_view g.db ->
+          (match view_of c ~id ~kind g.db ~write:false with
+           | None -> ()
+           | Some (d, h) -> ( try get ~view:(view_state h) c ~id ~kind d g.thing with Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m));
+          Continue
+        | _, Wire.Find f when Views.is_view f.db ->
+          (match view_of c ~id ~kind f.db ~write:false with
+           | None -> ()
+           | Some (d, h) ->
+             let view = view_state h in
+             if kinds_read ~view c ~id ~kind d f.query f.extra then find ~view c ~id ~kind d f.query f.select f.extra f.order ~timeout:f.timeout);
+          Continue
+        | _, Wire.Write w when Views.is_view w.db ->
+          (match view_of c ~id ~kind w.db ~write:true with
+           | None -> ()
+           | Some _ when w.expire <> [] -> err c ~id ~kind "invalid" "a view is no memory database: Expire is for one"
+           | Some (d, h) -> view_write c ~id ~kind d h ~by:w.by ~why:w.why w.ops);
+          Continue
+        | _, Wire.Watch w when Views.is_view w.db ->
+          (match view_of c ~id ~kind w.db ~write:false with
+           | None -> ()
+           | Some (d, h) ->
+             let view = view_state h in
+             if kinds_read ~view c ~id ~kind d w.query w.wextra then
+               watch ~view ~hub:(view_hub h) c ~id ~kind d w.query w.select ~from:w.from ~extra:w.wextra ~order:w.worder ~timeout:w.wtimeout);
+          Continue
+        | _, Wire.Why w when Views.is_view w.db ->
+          (match view_of c ~id ~kind w.db ~write:false with
+           | None -> ()
+           | Some (d, h) -> why ~held:(view_state h) c ~id ~kind d ~view:w.view ~limit:w.limit w.facts);
+          Continue
+        | _, (Wire.Put { db; _ } | Wire.Load { db; _ } | Wire.Erase { db; _ } | Wire.Follow db
+             | Wire.View { db; _ } | Wire.Groups { db; _ } | Wire.Revert { db; _ } | Wire.Restore { db; _ }) when Views.is_view db ->
+          err c ~id ~kind "invalid" "a view's files, history and follow stream are its database's: name the database";
+          Continue
+        | _, Wire.View v ->
+          (match readable c ~id ~kind v.db with
+           | None -> ()
+           | Some d when v.at = None && (v.ops <> [] || v.rules <> []) && writable c ~id ~kind v.db = None -> ignore d
+           | Some d -> view_open c ~id ~kind d ~at:v.at ~ops:v.ops ~rules:v.rules);
+          Continue
+        | _, Wire.Unview vid -> unview c ~id ~kind vid; Continue
+        | _, Wire.Groups g ->
+          (match readable c ~id ~kind g.db with None -> () | Some d -> groups c ~id ~kind d g.filter ~changes:g.changes);
+          Continue
+        | _, Wire.Revert r ->
+          (match writable c ~id ~kind r.db with
+           | None -> ()
+           | Some d -> revert c ~id ~kind d ~groups:r.groups ~partial:r.partial ~by:r.by ~why:r.why);
+          Continue
+        | _, Wire.Restore r ->
+          (match writable c ~id ~kind r.db with
+           | None -> ()
+           | Some d -> restore c ~id ~kind d ~things:r.things ~group:r.group ~by:r.by ~why:r.why);
           Continue
         | _, Wire.Get g ->
           (match readable c ~id ~kind g.db with

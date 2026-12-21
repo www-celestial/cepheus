@@ -216,7 +216,7 @@ let start_server w =
           s.hub <- Some h;
           h
       in
-      let core_db = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "main"; index = 0; dir; view = (fun () -> Follow.view follow); sessions;
+      let core_db = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "main"; index = 0; dir; view = (fun () -> Follow.view follow); sessions;
                       more = (fun () -> Follow.status follow); hub;
                       files = Files.cell ~disk:w.disk ~master:(fun () -> Ok (String.make 32 'k')) (Filename.concat dir "vault") } in
       let core =

@@ -314,9 +314,17 @@ let float_bound (x : C.value) ~low ~strict =
 
 type resolved = { ids : int array; typs : Value.typ array; slot : int array (* property id -> field, or -1 *) }
 
+(* A view (At, Suppose) is a handle of its own on the same source: at a server, the id of the view its connection holds
+   there ([vid], named in place of the database; 0: the database), read only for a past one ([vro]); in a fork, a
+   fork of the view, read only for a past one ([fro]). A fork keeps its groups (History.kept) for its history. *)
 type source =
-  | Server of { conn : Conn.t; mutable cdb : Client.db; dbname : string }
-  | Fork of { mutable fv : Store.view; mutable fhub : Live.hub option (* its watches, made at the first *) }
+  | Server of { conn : Conn.t; mutable cdb : Client.db; dbname : string; vid : int; vro : bool }
+  | Fork of {
+      mutable fv : Store.view;
+      mutable fhub : Live.hub option;  (* its watches, made at the first *)
+      kept : History.kept;
+      fro : bool;
+    }
 
 type db = {
   src : source;
@@ -333,6 +341,18 @@ let new_handle src = C.Handle ("cepheus.database", add dbs { src; resolved = [||
 let fork_hub = function
   | Fork f -> (match f.fhub with Some h -> h | None -> let h = Live.create f.fv ~tag:f.fv.group ~durable:f.fv.group in f.fhub <- Some h; h)
   | Server _ -> invalid_arg "fork_hub"
+
+(* the database or view a request at the server names *)
+let target = function Server s when s.vid > 0 -> s.vid | Server s -> s.cdb.handle | Fork _ -> invalid_arg "target"
+
+let past_only = "a past view is read-only"
+
+(* what a view does not do: it holds no file, declares no kind, sets no clock: its database does *)
+let not_view name d =
+  match d.src with
+  | Server s when s.vid > 0 -> refuse "invalid" "%s: a view's kinds, files and clock are its database's: name the database" name
+  | Fork f when f.fro -> refuse "invalid" "%s: %s" name past_only
+  | _ -> ()
 
 (* handles are never given twice: one no longer in the table was closed *)
 let db_of ctx name = function
@@ -388,6 +408,7 @@ let[@inline never] value_in d pname (typ : Value.typ) (x : C.value) : Value.t =
 let local_state d =
   match d.src with
   | Fork f -> Some f.fv
+  | Server s when s.vid > 0 -> None
   | Server s -> Client.local_view s.conn.Conn.cl s.cdb
 
 let park ctx f = C.suspend ctx f
@@ -397,6 +418,7 @@ let server_error (r : Wire.reply) what =
 
 let commit ctx d ~by ~why ?(expire = []) ops =
   match d.src with
+  | Fork { fro = true; _ } | Server { vro = true; _ } -> refuse "invalid" "%s" past_only
   | Fork _ when expire <> [] ->
     refuse "invalid" "a fork is no memory database of a server: Expire is for one (memory = true, or cepheus db add --memory)"
   | Fork f -> (
@@ -404,6 +426,7 @@ let commit ctx d ~by ~why ?(expire = []) ops =
     match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
     | Ok (v', g, temps) ->
       f.fv <- v';
+      History.keep f.kept g;
       Option.iter (fun h -> Live.frame h ~tag:v'.group [ g ] v'; Live.durable h v'.group) f.fhub;
       v'.group, temps
     | Error e -> let code, m = resolve_code e in refuse code "%s" m)
@@ -412,7 +435,7 @@ let commit ctx d ~by ~why ?(expire = []) ops =
     if s.conn.cl.spoken < 8 && Client.needs_8 ops then refuse "invalid" "%s" (Client.no_delete s.conn.cl.spoken);
     if s.conn.cl.spoken < 12 && Client.needs_12 ops then refuse "invalid" "%s" (Client.no_erase s.conn.cl.spoken);
     if s.conn.cl.spoken < 13 && expire <> [] then refuse "invalid" "%s" (Client.no_expire s.conn.cl.spoken);
-    match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ~expire ops with
+    match Conn.write (park ctx) s.conn ~db:(target d.src) ~by ~why ~expire ops with
     | Wire.Receipt r -> r.group, r.things
     | rep -> server_error rep "Write")
 
@@ -617,7 +640,7 @@ let connect ctx a =
   in
   match off_domain ctx made ~drop:(fun (cl, _) -> Client.close cl) with
   | cl, cdb -> (
-    let h = new_handle (Server { conn = Conn.start cl; cdb; dbname }) in
+    let h = new_handle (Server { conn = Conn.start cl; cdb; dbname; vid = 0; vro = false }) in
     match rdf_describe ctx name (db_of ctx name h) ks with
     | () -> C.ok ctx h
     | exception Refused (code, m) -> failure ctx code m)
@@ -669,7 +692,7 @@ let get_thing ctx d (k : kind) thing =
     match d.src with
     | Fork _ -> assert false
     | Server s -> (
-      match Conn.read (park ctx) s.conn (Wire.Get { db = s.cdb.handle; thing }) with
+      match Conn.read (park ctx) s.conn (Wire.Get { db = target d.src; thing }) with
       | Wire.Facts fs ->
         record_of ctx k (fun f ->
             List.iter (fun (p, x) -> if p < ns then (let i = slot.(p) in if i >= 0 then f i (to_cesia typs.(i) x))) fs.facts)
@@ -867,7 +890,9 @@ let file_field ctx name (k : kind) f =
   let rec find i = if k.fields.(i).fname = f then i else find (i + 1) in
   find 0
 
-let server_of name d = match d.src with Server s -> s.conn, s.cdb | Fork _ -> refuse "invalid" "%s: a fork holds no file: files are kept in a server's vault" name
+let server_of name d =
+  not_view name d;
+  match d.src with Server s -> s.conn, s.cdb | Fork _ -> refuse "invalid" "%s: a fork holds no file: files are kept in a server's vault" name
 
 let put ctx a =
   let name = "cepheus.Put" in
@@ -1569,7 +1594,7 @@ let find ctx a =
         | Server s when s.conn.cl.spoken < 10 && Wire.needs_10 qn.select -> refuse "invalid" "%s" (Client.no_window s.conn.cl.spoken)
         | Server _ when List.length query.where > Wire.max_patterns -> refuse "invalid" "%s" (Client.too_many_patterns query)
         | Server s -> (
-          match Conn.read (park ctx) s.conn (Wire.Find { db = s.cdb.handle; query; select; extra = qn.extra; order = qn.order; timeout = Client.timeout_ms timeout }) with
+          match Conn.read (park ctx) s.conn (Wire.Find { db = target d.src; query; select; extra = qn.extra; order = qn.order; timeout = Client.timeout_ms timeout }) with
           | Wire.Rows rw -> records ctx qn rw.rows
           | rep -> server_error rep "Find"))
     in
@@ -1604,7 +1629,7 @@ let find_source d (sh : Conn.shared) =
   match d.src with
   | Fork _ -> local (fork_hub d.src)
   | Server s -> (
-    match Client.local_hub s.conn.cl s.cdb with
+    match if s.vid > 0 then None else Client.local_hub s.conn.cl s.cdb with
     | Some hub when local hub -> true
     | _ when sh.extra <> [] && s.conn.cl.spoken < 2 -> Conn.finish sh "invalid" Client.older; true
     | _ when sh.order <> Question.Top.none && s.conn.cl.spoken < 5 -> Conn.finish sh "invalid" (Client.no_sorted_watch s.conn.cl.spoken); true
@@ -1615,7 +1640,7 @@ let find_source d (sh : Conn.shared) =
     | _ when List.length sh.query.where > Wire.max_patterns -> Conn.finish sh "invalid" (Client.too_many_patterns sh.query); true
     | _ ->
       Mutex.protect sh.sm (fun () -> sh.src <- Remote);
-      Conn.watch s.conn sh (Wire.Watch { db = s.cdb.handle; query = sh.query; select = sh.select; from; wextra = sh.extra; worder = sh.order; wtimeout = Client.timeout_ms sh.timeout }))
+      Conn.watch s.conn sh (Wire.Watch { db = target d.src; query = sh.query; select = sh.select; from; wextra = sh.extra; worder = sh.order; wtimeout = Client.timeout_ms sh.timeout }))
 
 (* a watch's source stops: the server's watch, or the hub's *)
 let stop_source d (sh : Conn.shared) =
@@ -1788,7 +1813,7 @@ let fork ctx a =
         | None -> refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is read at the server")
     in
     let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
-    let d = { src = Fork { fv = from; fhub = None }; resolved = [||]; vocab = None } in
+    let d = { src = Fork { fv = from; fhub = None; kept = History.kept_from from.group; fro = false }; resolved = [||]; vocab = None } in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx (C.Handle ("cepheus.database", add dbs d))
   with Refused (code, m) -> failure ctx code m
@@ -1799,12 +1824,20 @@ let declare ctx a =
   let name = "cepheus.Declare" in
   try
     let d = db_of ctx name a.(0) in
+    not_view name d;
     let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Why: the proof of a fact ---- *)
+
+(* a fact as Cesia reads it, [thing, property's name, value]; a property this handle has not seen declared: its
+   number, its value as it comes (money in minor units) *)
+let fact_of ctx (prop : int -> Schema.prop option) e p (x : Value.t) =
+  let unknown = match x with Value.Float _ -> Value.Tfloat | Bool _ -> Tbool | Text _ -> Ttext | Date _ -> Tdate | Link _ -> Tlink | Int _ | Money _ -> Tint in
+  let pname, typ = match prop p with Some (pd : Schema.prop) -> pd.name, pd.typ | None -> Printf.sprintf "#%d" p, unknown in
+  C.list ctx [| Int e; Text pname; to_cesia typ x |]
 
 let given_keys = C.keys [| "Fact"; "Given" |]
 let by_keys = C.keys [| "Fact"; "Rule"; "From" |]
@@ -1849,16 +1882,11 @@ let why ctx a =
         match d.src with
         | Fork _ -> assert false
         | Server s -> (
-          match Conn.read (park ctx) s.conn (Wire.Why { db = s.cdb.handle; view = 0; facts; limit }) with
+          match Conn.read (park ctx) s.conn (Wire.Why { db = target d.src; view = 0; facts; limit }) with
           | Wire.Proofs l -> l, fun p -> List.assoc_opt p s.cdb.props
           | rep -> server_error rep "Why"))
     in
-    let fact e p x =
-      (* a property this handle has not seen declared: its number, its value as it comes (money in minor units) *)
-      let unknown = match x with Value.Float _ -> Value.Tfloat | Bool _ -> Tbool | Text _ -> Ttext | Date _ -> Tdate | Link _ -> Tlink | Int _ | Money _ -> Tint in
-      let pname, typ = match prop p with Some (pd : Schema.prop) -> pd.name, pd.typ | None -> Printf.sprintf "#%d" p, unknown in
-      C.list ctx [| Int e; Text pname; to_cesia typ x |]
-    in
+    let fact = fact_of ctx prop in
     let rec node : Wire.proof -> C.value = function
       | Given g -> C.record ctx given_keys [| fact g.e g.p g.v; Bool true |]
       | By y -> C.record ctx by_keys [| fact y.e y.p y.v; Text y.rule; C.list ctx (Array.of_list (List.map node y.from)) |]
@@ -1867,6 +1895,179 @@ let why ctx a =
     in
     let one = function Some pr -> node pr | None -> C.Missing in
     C.ok ctx (if many then C.list ctx (Array.of_list (List.map one proofs)) else one (List.hd proofs))
+  with Refused (code, m) -> failure ctx code m
+
+(* ---- the history: Groups, At, Suppose, Revert, Restore (protocol 16 at a server) ---- *)
+
+let filter_keys = C.keys [| "By"; "Why"; "From"; "Until"; "After"; "Before"; "Things"; "Limit"; "Changes" |]
+let group_keys = C.keys [| "Group"; "Time"; "By"; "Why"; "Count"; "Changes" |]
+let change_keys_h = C.keys [| "Kind"; "Fact" |]
+let groups_keys = C.keys [| "Groups"; "Before" |]
+let reverted_keys = C.keys [| "Group"; "Reverted"; "Skipped"; "Kept" |]
+let receipt_keys = C.keys [| "Group" |]
+let skipped_keys = C.keys [| "Fact"; "Group" |]
+
+let change_word : Group.kind -> string = function
+  | Added -> "added" | Retracted -> "retracted" | Derived -> "derived" | Underived -> "underived"
+  | Now_asserted -> "asserted" | Now_derived -> "unasserted" | Erased -> "erased"
+
+(* the history at a server: of a database, not of a view; protocol 16 *)
+let history_at name (s : Conn.t) vid =
+  if vid > 0 then refuse "invalid" "%s: a view's history is its database's: name the database" name;
+  if s.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_history s.cl.spoken)
+
+(* the properties a handle knows, by number: its state's schema, or the server's declarations *)
+let prop_of d =
+  match local_state d, d.src with
+  | Some v, _ -> Schema.find v.schema
+  | None, Server s -> fun p -> List.assoc_opt p s.cdb.props
+  | None, Fork _ -> fun _ -> None
+
+let history_failure = function
+  | History.Too_old m -> refuse "too_old" "the history reaches back to group %d here (at most %d changes are undone)" m !History.cap
+  | History.Failed e -> let code, m = resolve_code e in refuse code "%s" m
+
+(* Groups(db, filter, things): the groups that pass the filter, the newest first, {Group, Time, By, Why, Count,
+   Changes} each, Changes ({Kind, Fact} each) missing unless the filter asks them, or [things] (History: only the
+   things' changes) *)
+let groups ctx a =
+  let name = "cepheus.Groups" in
+  try
+    let d = db_of ctx name a.(0) in
+    let only = bool ctx name a.(2) in
+    let fs = C.fields filter_keys (map_of ctx name a.(1)) in
+    let opt_int = function C.Missing -> None | v -> Some (int ctx name v) in
+    let secs = function
+      | C.Missing -> None
+      | C.Int i -> Some (float_of_int i)
+      | C.Float f -> Some f
+      | v -> C.need ctx name "a time, in seconds since 1970" v
+    in
+    let things = match fs.(6) with C.Missing -> [] | C.Int e -> [ e ] | v -> Array.to_list (Array.map (int ctx name) (list_of ctx name v)) in
+    let limit = match fs.(7) with C.Missing -> 50 | v -> int ctx name v in
+    if limit < 1 || limit > Wire.max_groups then refuse "invalid" "%s: a limit of %d groups: 1 to %d" name limit Wire.max_groups;
+    if only && things = [] then refuse "invalid" "%s: the history of no thing" name;
+    let filter =
+      { History.by = opt_int fs.(0); why_prefix = opt_text ctx name fs.(1); from_ = secs fs.(2); until = secs fs.(3); after = opt_int fs.(4);
+        before = opt_int fs.(5); things; limit }
+    in
+    let changes = if only then Wire.Of_things else if bool ctx name fs.(8) then Wire.Whole else Wire.Without in
+    let gs, before =
+      match d.src with
+      | Fork f -> (
+        match History.groups (History.kept_source f.kept f.fv) filter with
+        | Error e -> let code, m = resolve_code e in refuse code "%s" m
+        | Ok (gs, before) ->
+          let mine (c : Group.change) = changes <> Wire.Of_things || List.mem c.e things in
+          List.map (fun (g : Group.t) -> let l = List.filter mine (Array.to_list g.changes) in { g with changes = Array.of_list l }, List.length l) gs, before)
+      | Server s -> (
+        history_at name s.conn s.vid;
+        match Conn.read (park ctx) s.conn (Wire.Groups { db = s.cdb.handle; filter; changes }) with
+        | Wire.Grouped g -> g.groups, g.before
+        | rep -> server_error rep name)
+    in
+    let prop = prop_of d in
+    let one ((g : Group.t), count) =
+      let cs =
+        if changes = Wire.Without then C.Missing
+        else C.list ctx (Array.map (fun (c : Group.change) -> C.record ctx change_keys_h [| Text (change_word c.kind); fact_of ctx prop c.e c.p c.v |]) g.changes)
+      in
+      C.record ctx group_keys [| C.Int g.n; to_cesia Tdate (Date g.time); Int g.by; Text g.why; Int count; cs |]
+    in
+    C.ok ctx (C.record ctx groups_keys [| C.list ctx (Array.of_list (List.map one gs)); (match before with Some b -> Int b | None -> Missing) |])
+  with Refused (code, m) -> failure ctx code m
+
+(* a new handle on the same source, its kinds resolved as its database's *)
+let view_handle d src = C.Handle ("cepheus.database", add dbs { src; resolved = Array.copy d.resolved; vocab = d.vocab })
+
+(* At(db, group): the database as it was after the group, read only *)
+let at ctx a =
+  let name = "cepheus.At" in
+  try
+    let d = db_of ctx name a.(0) in
+    let n = int ctx name a.(1) in
+    match d.src with
+    | Fork f -> (
+      match History.at (History.kept_source f.kept f.fv) n with
+      | Ok v -> C.ok ctx (view_handle d (Fork { fv = v; fhub = None; kept = History.kept_from v.group; fro = true }))
+      | Error e -> history_failure e
+      | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
+    | Server s -> (
+      history_at name s.conn s.vid;
+      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = Some n; ops = []; rules = [] }) with
+      | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = true }))
+      | rep -> server_error rep name)
+  with Refused (code, m) -> failure ctx code m
+
+(* suppose(db): a fork of the database now, where writes and rules stay (Suppose defines and writes through it) *)
+let suppose ctx a =
+  let name = "cepheus.Suppose" in
+  try
+    let d = db_of ctx name a.(0) in
+    match d.src with
+    | Fork f -> C.ok ctx (view_handle d (Fork { fv = Store.fork f.fv; fhub = None; kept = History.kept_from f.fv.group; fro = false }))
+    | Server s -> (
+      if s.conn.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_history s.conn.cl.spoken);
+      if s.vid > 0 then refuse "invalid" "%s: a view of a view: name the database" name;
+      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = None; ops = []; rules = [] }) with
+      | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = false }))
+      | rep -> server_error rep name)
+  with Refused (code, m) -> failure ctx code m
+
+(* a thing or a group, or a list of them *)
+let ints ctx name = function C.Int i -> [ i ] | v -> Array.to_list (Array.map (int ctx name) (list_of ctx name v))
+
+(* Revert(db, groups, partial, by, why): a write that undoes the groups' asserted changes; {Group, Reverted, Skipped,
+   Kept}, Skipped the facts a later group changed (with partial), [thing, property, value] and Group each *)
+let revert ctx a =
+  let name = "cepheus.Revert" in
+  try
+    let d = db_of ctx name a.(0) in
+    let ns = ints ctx name a.(1) in
+    let partial = bool ctx name a.(2) and by = int ctx name a.(3) and why = text ctx name a.(4) in
+    if ns = [] then refuse "invalid" "%s: a revert of no group" name;
+    let (receipt : Engine.receipt), (r : History.revert_report) =
+      match d.src with
+      | Fork f -> (
+        match History.revert (History.kept_source f.kept f.fv) ns ~partial with
+        | Error e -> history_failure e
+        | Ok (ops, r) -> let group, things = commit ctx d ~by ~why ops in { group; things }, r
+        | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
+      | Server s -> (
+        history_at name s.conn s.vid;
+        match Conn.call (park ctx) s.conn (Wire.Revert { db = s.cdb.handle; groups = ns; partial; by; why }) with
+        | Wire.Reverted v -> v.receipt, { reverted = v.reverted; skipped = v.skipped; kept = v.kept }
+        | rep -> server_error rep name)
+    in
+    let prop = prop_of d in
+    let skipped =
+      List.map (fun (e, p, x, g) -> C.record ctx skipped_keys [| fact_of ctx prop e p x; Int g |]) r.skipped
+    in
+    C.ok ctx (C.record ctx reverted_keys [| Int receipt.group; Int r.reverted; C.list ctx (Array.of_list skipped); Int r.kept |])
+  with Refused (code, m) -> failure ctx code m
+
+(* Restore(db, things, group, by, why): a write that gives the things the facts they had after the group; {Group} *)
+let restore ctx a =
+  let name = "cepheus.Restore" in
+  try
+    let d = db_of ctx name a.(0) in
+    let things = ints ctx name a.(1) in
+    let n = int ctx name a.(2) and by = int ctx name a.(3) and why = text ctx name a.(4) in
+    if things = [] then refuse "invalid" "%s: a restore of no thing" name;
+    let group =
+      match d.src with
+      | Fork f -> (
+        match History.restore (History.kept_source f.kept f.fv) things n with
+        | Error e -> history_failure e
+        | Ok ops -> fst (commit ctx d ~by ~why ops)
+        | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
+      | Server s -> (
+        history_at name s.conn s.vid;
+        match Conn.call (park ctx) s.conn (Wire.Restore { db = s.cdb.handle; things; group = n; by; why }) with
+        | Wire.Receipt r -> r.group
+        | rep -> server_error rep name)
+    in
+    C.ok ctx (C.record ctx receipt_keys [| Int group |])
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Predicate, Thing, IriOf: RDF's facts written by a program ---- *)
@@ -1967,7 +2168,7 @@ let change_source d (cur : C.ctx ref) =
   | Fork f -> Migrate.local ~view:(fun () -> f.fv) ~write
   | Server s ->
     let find query extra order =
-      match Conn.read (park !cur) s.conn (Wire.Find { db = s.cdb.handle; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
+      match Conn.read (park !cur) s.conn (Wire.Find { db = target d.src; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
       | Wire.Rows rw -> rw.rows
       | Wire.Err e -> raise (Migrate.Failed { code = e.code; message = e.message })
       | _ -> raise (Migrate.Failed { code = "protocol"; message = "an unexpected reply to Find" })
@@ -2069,7 +2270,7 @@ let named ctx d =
       match d.src with
       | Fork _ -> []
       | Server s -> (
-        match Conn.read (park ctx) s.conn (Wire.Find { db = s.cdb.handle; query = q; select = Wire.Give [| 0; 1 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
+        match Conn.read (park ctx) s.conn (Wire.Find { db = target d.src; query = q; select = Wire.Give [| 0; 1 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
         | Wire.Rows rw -> List.filter_map (function [| Value.Link e; Value.Text t |] | [| Value.Int e; Value.Text t |] -> Some (e, t) | _ -> None) rw.rows
         | rep -> server_error rep "Define"))
   in
@@ -2182,7 +2383,7 @@ let ask_ids ctx d (q : Query.t) extra =
     match d.src with
     | Fork _ -> []
     | Server s -> (
-      match Conn.read (park ctx) s.conn (Wire.Find { db = s.cdb.handle; query = q; select = Wire.Give cols; extra; order = Question.Top.none; timeout = 0 }) with
+      match Conn.read (park ctx) s.conn (Wire.Find { db = target d.src; query = q; select = Wire.Give cols; extra; order = Question.Top.none; timeout = 0 }) with
       | Wire.Rows rw -> List.map (Array.map (function Value.Link e | Value.Int e -> e | _ -> refuse "protocol" "an unexpected row")) rw.rows
       | rep -> server_error rep "a question"))
 
@@ -2352,6 +2553,7 @@ let locale ctx a =
   let name = "cepheus.Locale" in
   try
     let d = db_of ctx name a.(0) in
+    not_view name d;
     let l = text ctx name a.(1), text ctx name a.(2) in
     (match Formula_clock.check_locale l with Error m -> refuse "invalid" "%s" m | Ok () -> ());
     let now = Formula_hook.now_ms () in
@@ -2614,7 +2816,10 @@ let close ctx a =
         | Some w when w.wdb == d -> Conn.finish w.c.sh "closed" "the database was closed"; watches.items.(k) <- None; ignore (Conn.leave w.c); stop_source d w.c.sh
         | _ -> ()
       done;
-      (match d.src with Server s -> Conn.close s.conn | Fork _ -> ());
+      (match d.src with
+       | Server s when s.vid > 0 -> (try ignore (Conn.call (park ctx) s.conn (Wire.Unview s.vid)) with Refused _ -> ())
+       | Server s -> Conn.close s.conn
+       | Fork _ -> ());
       C.Missing
     | None -> C.Missing)
   | C.Handle ("cepheus.watch", i) -> close_watch i; C.Text "watch"
@@ -2635,4 +2840,5 @@ let () =
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
-      "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why ]
+      "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
+      "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore ]

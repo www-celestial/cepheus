@@ -549,6 +549,87 @@ IriOf(thing, db) = iriOf(thing, db)
       p.Rule --> "warranty" *)
 Why(fact, db, limit = 1000) = why(db, fact, limit)
 
+(** The groups of db that pass the filter, the newest first: an Ok of {Groups, Before}. Each group is a map {Group,
+    Time, By, Why, Count, Changes}: its number, when it was written (seconds since 1970), its author and its reason as
+    Write gave them, its number of changes, asserted and derived, and those changes when the filter asks them
+    (missing otherwise). The filter's keys, each one optional:
+
+      By       groups of this author          From     written at this time or later
+      Why      whose reason starts so          Until    written at this time or before
+      After    numbered after this group       Before   numbered before this group
+      Things   that changed one of these       Limit    at most so many (50 by default, 1000 at most)
+      Changes  true: each group's Changes, a list of {Kind, Fact} (Fact as Why's, Kind "added", "retracted",
+               "derived", "underived", "asserted" a derived fact now asserted too, "unasserted" an asserted one a
+               rule still derives, "erased" the marker of an Erase); at most 1000 a group at a server
+
+    Before, when there are more: give it again as the filter's Before for the next ones. The journal is the
+    history: a server reads it back as far as its files hold it, a fork its own groups since it started. A token
+    with rights per kind sees the changes of the kinds it reads, and no group that has none.
+
+      g = cepheus.Groups({Why: "import", Limit: 10}, db)?
+      g.Groups[1].By --> 7 *)
+Groups(filter, db) = groups(db, filter, false)
+
+(** The groups that changed these things (a thing or a list of them), the newest first, as Groups gives them with
+    their Changes: only those of the things. limit and before as Groups' Limit and Before.
+
+      h = cepheus.History([page], db)?
+      h.Groups[1].Changes[1].Fact --> [page, "page/Title", "Lyon"] *)
+History(things, db, limit = 50, before = missing) = groups(db, {Things: things, Limit: limit, Before: before, Changes: true}, true)
+
+(** db as it was after group: an Ok of a database handle to read, as any, with Get, Find, Watch and Why: its facts,
+    asserted and derived then, its rules then, its schema now (a field renamed since reads its old values under its
+    new name). It is read only: a write is an Err of Code "invalid", "a past view is read-only". A group older than the
+    history reaches is an Err of Code "too_old", its message naming the oldest group reached (at most 1,000,000
+    changes are undone for a view). At a server the view is held by the connection: Close it when done; it is closed
+    after 600 s unused, and with the connection (a connection holds 16 views at most, an Err of Code "too_large"
+    past them).
+
+      before = cepheus.At(g.Groups[1].Group - 1, db)?
+      cepheus.Get(Page, page, before)?.Title --> "Lyon" *)
+At(group, db) = at(db, group)
+
+(** A hypothesis: a fork of db now, these rules defined in it (as Define's) then these operations written (as
+    Write's): an Ok of a database handle where everything written stays, read with the rules applied, db untouched.
+    At a server the view is held by the connection, as At's; elsewhere it is a fork in the program's memory.
+
+      q = cepheus.Suppose(db, [cepheus.Add(lyon, Place.Name, "Lyon")])?
+      cepheus.Get(Place, lyon, q)?.Name --> "Lyon"
+      cepheus.Close(q) *)
+defn Suppose(db, ops = [], rules = [])
+  v = suppose(db)?
+  if not isNone(rules)
+    made = define(v, rules)
+    if result.IsErr(made)
+      Close(v)
+      return made
+    end
+  end
+  if not isNone(ops)
+    written = write(v, ops, 0, "suppose")
+    if result.IsErr(written)
+      Close(v)
+      return written
+    end
+  end
+  result.Ok(v)
+end
+
+(** A write that undoes the changes groups (a group or a list of them) asserted: an Ok of {Group, Reverted, Skipped,
+    Kept}, Group the write's. The derived facts follow by the rules; the schema's, the rules' and the clock's changes
+    stay (Kept counts them). A fact a later group changed is an Err of Code "conflict" that names that group, and
+    nothing is written; with partial, it is left as it is and listed in Skipped, {Fact, Group} each.
+
+      r = cepheus.Revert(41, db, why = "undo the import")?
+      r.Reverted --> 12 *)
+Revert(groups, db, partial = false, by = 0, why = "") = revert(db, groups, partial, by, why)
+
+(** A write that gives these things (a thing or a list of them) the facts they had after group: an Ok of {Group},
+    the write's. What a thing has now and had not then is retracted, what it had then and has not now is added.
+
+      cepheus.Restore(page, 40, db, why = "back to Monday's text")? *)
+Restore(things, group, db, by = 0, why = "") = restore(db, things, group, by, why)
+
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
     Free counts those neither holds. A declaration past the last one is an Err whose message starts with
     "schema full".
@@ -704,7 +785,8 @@ defn closing(until, w)
 end
 
 defn Close(x)
-  (** Ends a connection, a watch, or forgets a fork. A watch's channel closes once its last message is taken. *)
+  (** Ends a connection, a watch, or forgets a fork or a view (At, Suppose). A watch's channel closes once its last
+      message is taken. *)
   if close(x) == "watch"
     while result.IsOk(fiber.Receive(x.Changes, timeout = 0))
     end

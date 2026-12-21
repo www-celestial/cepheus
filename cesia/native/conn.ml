@@ -396,7 +396,19 @@ let reconnect t =
     | Some sh, Wire.Watch x -> sh.parts <- None; Wire.Watch { x with from = (if sh.started then sh.group else 0) }
     | _ -> w.req
   in
-  let resend ws = List.iter (fun w -> w.parts <- []; Hashtbl.replace t.by_id (Client.send t.cl (req_of w)) w) ws in
+  (* a Revert, a Restore and a View are sent once: a revert sent again would find its own changes and refuse them as
+     later ones, a view belonged to the connection that ended; they end unreachable, applied once or not at all *)
+  let once = ref [] in
+  let resend ws =
+    List.iter
+      (fun w ->
+        match w.req with
+        | Wire.Revert _ | Wire.Restore _ | Wire.View _ ->
+          Option.iter (fun k -> once := k :: !once)
+            (answer w (error "unreachable" "the connection to the server broke: the request was applied once or not at all"))
+        | _ -> w.parts <- []; Hashtbl.replace t.by_id (Client.send t.cl (req_of w)) w)
+      ws
+  in
   (* following the server that takes writes: Client.seek, from the address named; else this one again *)
   let connect () = if t.cl.seek_writes then Client.seek ~deadline t.cl else Client.reconnect t.cl in
   let rec go pause =
@@ -430,7 +442,8 @@ let reconnect t =
              !Client.retry_budget m)
   in
   go 0.01;
-  Mutex.unlock t.wm
+  Mutex.unlock t.wm;
+  List.iter (fun k -> k ()) !once
 
 let rec read_loop t =
   Mutex.lock t.m;

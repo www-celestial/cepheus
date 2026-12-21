@@ -51,9 +51,8 @@ type error = Engine.error =
 
 let message = Engine.message
 
-(* a fork's history is its groups, kept in memory, the newest first: at most History.cap changes (and a quarter more
-   before the oldest go); [oldest] the oldest view it reaches *)
-type fork = { mutable fv : Store.view; fm : Mutex.t; mutable past : Group.t list; mutable past_n : int; mutable oldest : int }
+(* a fork's history is its groups, kept in memory (History.kept) *)
+type fork = { mutable fv : Store.view; fm : Mutex.t; past : History.kept }
 type db = Durable of Engine.live | Temporary of fork
 type view = Store.view
 
@@ -63,24 +62,7 @@ let jump_next db n = match db with Durable l -> Engine.jump_next l n | Temporary
 let close = function Durable l -> Engine.stop l | Temporary _ -> ()
 let view = function Durable l -> Atomic.get l.e.published | Temporary f -> f.fv
 let group (v : view) = v.group
-let fork v = Temporary { fv = Store.fork v; fm = Mutex.create (); past = []; past_n = 0; oldest = v.group }
-
-(* a group a fork wrote, kept: the oldest groups past History.cap changes go *)
-let keep_group f (g : Group.t) =
-  f.past <- g :: f.past;
-  f.past_n <- f.past_n + Array.length g.changes;
-  if f.past_n > !History.cap + (!History.cap / 4) then begin
-    let rec take acc n = function
-      | [] -> List.rev acc, n, None
-      | (x : Group.t) :: r ->
-        let n' = n + Array.length x.changes in
-        if n' > !History.cap && acc <> [] then List.rev acc, n, Some x.n else take (x :: acc) n' r
-    in
-    let kept, n, cut = take [] 0 f.past in
-    f.past <- kept;
-    f.past_n <- n;
-    Option.iter (fun m -> f.oldest <- m) cut
-  end
+let fork v = Temporary { fv = Store.fork v; fm = Mutex.create (); past = History.kept_from v.group }
 let empty = Resolve.empty
 
 type op = Resolve.op =
@@ -101,7 +83,7 @@ let write db ?(by = 0) ?(why = "") ops =
         match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
         | Ok (v', g, temps) ->
           f.fv <- v';
-          keep_group f g;
+          History.keep f.past g;
           Ok { group = v'.group; things = temps }
         | Error e -> Error (Engine.of_resolve e))
 
@@ -235,8 +217,8 @@ let errors_into = Rules.errors_into
 let over_head = Rules.over_head
 type rule = Rules.t = { name : string; vars : int; where : pattern list; ranges : (int * value * value) list; head : head }
 
-let rec define db (rules : rule list) =
-  let v = view db in
+(* the operations that define the rules in view [v]: their things, found by name, and the new ones' numbers *)
+let define_ops (v : view) (rules : rule list) =
   let next = ref Schema.first_prop in
   let ops = ref [] and ids = ref [] and bad = ref None in
   List.iter
@@ -257,15 +239,17 @@ let rec define db (rules : rule list) =
             ids := id :: !ids;
             ops := Add (id, Schema.p_rule, Text text) :: Add (id, Schema.p_name, Text r.name) :: Expect (id, Schema.p_name, None) :: !ops))
     rules;
-  match !bad with
-  | Some e -> Error e
-  | None ->
-    if !ops = [] then Ok (List.rev !ids)
-    else (
-      match write db ~why:"cepheus: rules" (List.rev !ops) with
-      | Ok _ -> Ok (List.rev !ids)
-      | Error (Conflict _) -> define db rules
-      | Error e -> Error e)
+  match !bad with Some e -> Error e | None -> Ok (List.rev !ops, List.rev !ids)
+
+let rec define db (rules : rule list) =
+  match define_ops (view db) rules with
+  | Error e -> Error e
+  | Ok ([], ids) -> Ok ids
+  | Ok (ops, ids) -> (
+    match write db ~why:"cepheus: rules" ops with
+    | Ok _ -> Ok ids
+    | Error (Conflict _) -> define db rules
+    | Error e -> Error e)
 
 let undefine db names =
   let v = view db in
@@ -601,17 +585,7 @@ let past_source = function
   | Durable l ->
     let j = l.e.journal in
     { History.newest = Atomic.get l.e.published; first = Journal.first_group j; back = (fun ~before f -> Journal.read_backwards j ~before f) }
-  | Temporary f ->
-    Mutex.protect f.fm (fun () ->
-        let past = f.past in
-        let back ~before g =
-          let rec go = function
-            | [] -> ()
-            | (x : Group.t) :: r -> if x.n >= before then go r else (match g x with `Go -> go r | `Stop -> ())
-          in
-          go past
-        in
-        { History.newest = f.fv; first = f.oldest + 1; back })
+  | Temporary f -> Mutex.protect f.fm (fun () -> History.kept_source f.past f.fv)
 
 let history_error = function
   | Journal.Damaged m -> Some (Damaged m)

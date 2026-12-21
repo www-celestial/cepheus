@@ -13,8 +13,11 @@
    connection's reads served by any member of a Raft cluster, kind 18), version 15 the links that name a thing of
    another database (the facts of cepheus/outside, property 15, in a Write), version 16 Why (kind 19: the proofs of
    facts, Proofs, each node of a property the token may not read Hidden, past a number of nodes Cut) and the formulas
-   of a question (Bind and Test, tags 11 and 12 of put_item: a formula as its canonical text, Expr), and nothing
-   else: a server speaks all sixteen, a program says in
+   of a question (Bind and Test, tags 11 and 12 of put_item: a formula as its canonical text, Expr), the views a
+   connection holds (View, kind 20, and Unview, 21: a past group's view, read only, or a fork of the database where
+   writes stay; its id, from 2^30 up, is named in place of a database in Get, Find, Watch, Why and Write), the history
+   (Groups, kind 22, Revert, 23, Restore, 24), and nothing else (kinds 25 to 27 are kept for the next requests of
+   version 16): a server speaks all sixteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -74,6 +77,20 @@ let k_reads = 18
 
 (* version 16: the proofs of facts (Why's reply, Proofs: each a node in preorder, below) *)
 let k_why = 19
+
+(* version 16: views held by a connection, and the history *)
+
+(** The changes a Groups reply gives of each group: none, all of them (Cepheus.groups), or those of the filter's
+    things (Cepheus.history) *)
+type changes = Without | Whole | Of_things
+let k_view = 20
+let k_unview = 21
+let k_groups = 22
+let k_revert = 23
+let k_restore = 24
+
+(* the first id of a connection's views: no database's index reaches it *)
+let view_base = 1 lsl 30
 
 let f_more = 1
 let f_error = 2
@@ -147,8 +164,20 @@ type request =
   | Erase of { db : int; owner : int }
   | Reads of bool  (** version 14: true, the reads at any member of a Raft cluster; false, at the leader *)
   | Why of { db : int; view : int; facts : (int * int * Value.t) list; limit : int }
-      (** version 16: the proofs of facts (thing, property, value) in the database ([view] 0: as it is now), at most
-          [limit] nodes in all (1 to 100,000), the ones past it Cut *)
+      (** version 16: the proofs of facts (thing, property, value) in the database, at most [limit] nodes in all (1 to
+          100,000), the ones past it Cut; [view] is 0 (a view's id is named in place of the database, as for any
+          read) *)
+  | View of { db : int; at : int option; ops : Resolve.op list; rules : (string * string) list }
+      (** version 16: a view held for the connection: [at], the database as it was after that group, read only; none,
+          a fork of the database now (Suppose), these rules (name, text) defined in it then these operations written:
+          its writes stay in it. Its id (Viewed) is named in place of the database *)
+  | Unview of int  (** a view's id: closed, its watches ended *)
+  | Groups of { db : int; filter : History.filter; changes : changes }
+      (** the groups that pass the filter, the newest first, with their changes as asked *)
+  | Revert of { db : int; groups : int list; partial : bool; by : int; why : string }
+      (** a write that undoes the groups' asserted changes (History.revert_ops) *)
+  | Restore of { db : int; things : int list; group : int; by : int; why : string }
+      (** a write that gives the things the facts they had after the group *)
 
 (* a node of a proof as the wire carries it (version 16): an asserted fact, a fact a rule derived from its premises, a
    node the token may not read (nothing of it said), and a fact past the answer's limit (its proof not given) *)
@@ -174,6 +203,12 @@ type reply =
   | Erased
   | Err of { code : string; message : string }
   | Proofs of proof option list  (** version 16: Why's reply, a proof a fact asked, None for one that is no fact *)
+  | Viewed of int  (** View's reply: the view's id *)
+  | Unviewed
+  | Grouped of { groups : (Group.t * int) list; before : int option }
+      (** Groups' reply: each group with its number of changes (its changes given at most [max_changes], none when
+          not asked); [before], the next ones' *)
+  | Reverted of { receipt : Engine.receipt; reverted : int; skipped : (int * int * Value.t * int) list; kept : int }
 
 exception Malformed of string
 
@@ -220,6 +255,15 @@ let count r =
   let n = Codec.get_varint r in
   if n > r.Codec.stop - r.Codec.pos then raise Codec.Short;
   n
+
+(* an optional int, a byte 0 (none) or 1 then the int; an optional text the same *)
+let put_opt b = function None -> Buffer.add_char b '\000' | Some x -> Buffer.add_char b '\001'; Codec.put_int b x
+let get_opt r = match Codec.get_byte r with 0 -> None | 1 -> Some (Codec.get_int r) | _ -> raise (Malformed "an option is 0 or 1")
+let put_opt_string b = function None -> Buffer.add_char b '\000' | Some x -> Buffer.add_char b '\001'; Codec.put_string b x
+let get_opt_string r = match Codec.get_byte r with 0 -> None | 1 -> Some (Codec.get_string r) | _ -> raise (Malformed "an option is 0 or 1")
+
+(* the changes of a group a Grouped reply gives at most *)
+let max_changes = 1000
 
 (* the patterns of a question over the wire, at most: as many as its variables may be (64), so that the planner and
    the join's lookups (each candidate is looked up in every other pattern of its variable) stay in proportion to a
@@ -519,6 +563,11 @@ let request_kind = function
   | Erase _ -> k_erase
   | Reads _ -> k_reads
   | Why _ -> k_why
+  | View _ -> k_view
+  | Unview _ -> k_unview
+  | Groups _ -> k_groups
+  | Revert _ -> k_revert
+  | Restore _ -> k_restore
 
 let put_request b = function
   | Hello h ->
@@ -569,6 +618,32 @@ let put_request b = function
   | Why w ->
     Codec.put_varint b w.db; Codec.put_varint b w.view; Codec.put_varint b w.limit; Codec.put_varint b (List.length w.facts);
     List.iter (fun (e, p, v) -> Codec.put_varint b e; Codec.put_varint b p; Value.encode b v) w.facts
+  | View v ->
+    Codec.put_varint b v.db;
+    put_opt b v.at;
+    Codec.put_varint b (List.length v.rules);
+    List.iter (fun (n, t) -> Codec.put_string b n; Codec.put_string b t) v.rules;
+    Codec.put_varint b (List.length v.ops);
+    List.iter (put_op b) v.ops
+  | Unview id -> Codec.put_varint b id
+  | Groups g ->
+    let f = g.filter in
+    let ms = Option.map (fun t -> Float.to_int (Float.round (t *. 1000.))) in
+    Codec.put_varint b g.db; put_opt b f.by; put_opt_string b f.why_prefix; put_opt b (ms f.from_); put_opt b (ms f.until);
+    put_opt b f.after; put_opt b f.before; Codec.put_varint b (List.length f.things); List.iter (Codec.put_varint b) f.things;
+    Codec.put_varint b f.limit; Buffer.add_char b (match g.changes with Without -> '\000' | Whole -> '\001' | Of_things -> '\002')
+  | Revert v ->
+    Codec.put_varint b v.db; Codec.put_varint b (List.length v.groups); List.iter (Codec.put_varint b) v.groups;
+    Buffer.add_char b (if v.partial then '\001' else '\000'); Codec.put_int b v.by; Codec.put_string b v.why
+  | Restore v ->
+    Codec.put_varint b v.db; Codec.put_varint b (List.length v.things); List.iter (Codec.put_varint b) v.things;
+    Codec.put_varint b v.group; Codec.put_int b v.by; Codec.put_string b v.why
+
+(* the at most [max_views] views of a connection, and the groups a request asks at most *)
+let max_views = 16
+let max_groups = 1000
+
+let get_bool r = match Codec.get_byte r with 0 -> false | 1 -> true | _ -> raise (Malformed "a bool is 0 or 1")
 
 (* the rest of a frame's body *)
 let rest (r : Codec.reader) = let s = Bytes.sub_string r.buf r.pos (r.stop - r.pos) in r.pos <- r.stop; s
@@ -653,6 +728,42 @@ let get_request kind (r : Codec.reader) =
       let limit = Codec.get_varint r in
       let facts = List.init (count r) (fun _ -> let e = Codec.get_varint r in let p = Codec.get_varint r in let v = Value.decode r in e, p, v) in
       Why { db; view; facts; limit }
+    else if kind = k_view then
+      let db = Codec.get_varint r in
+      let at = get_opt r in
+      let rules = List.init (count r) (fun _ -> let n = Codec.get_string r in n, Codec.get_string r) in
+      let ops = List.init (count r) (fun _ -> get_op r) in
+      View { db; at; ops; rules }
+    else if kind = k_unview then Unview (Codec.get_varint r)
+    else if kind = k_groups then
+      let db = Codec.get_varint r in
+      let by = get_opt r in
+      let why_prefix = get_opt_string r in
+      let secs = Option.map (fun ms -> float_of_int ms /. 1000.) in
+      let from_ = secs (get_opt r) in
+      let until = secs (get_opt r) in
+      let after = get_opt r in
+      let before = get_opt r in
+      let things = List.init (count r) (fun _ -> Codec.get_varint r) in
+      let limit = Codec.get_varint r in
+      let changes =
+        match Codec.get_byte r with 0 -> Without | 1 -> Whole | 2 -> Of_things | _ -> raise (Malformed "a Groups' changes are 0, 1 or 2")
+      in
+      Groups { db; filter = { by; why_prefix; from_; until; after; before; things; limit }; changes }
+    else if kind = k_revert then
+      let db = Codec.get_varint r in
+      let groups = List.init (count r) (fun _ -> Codec.get_varint r) in
+      let partial = get_bool r in
+      let by = Codec.get_int r in
+      let why = Codec.get_string r in
+      Revert { db; groups; partial; by; why }
+    else if kind = k_restore then
+      let db = Codec.get_varint r in
+      let things = List.init (count r) (fun _ -> Codec.get_varint r) in
+      let group = Codec.get_varint r in
+      let by = Codec.get_int r in
+      let why = Codec.get_string r in
+      Restore { db; things; group; by; why }
     else raise (Malformed (Printf.sprintf "unknown request kind %d" kind))
   in
   if not (Codec.at_end r) then raise (Malformed "bytes after the request");
@@ -708,6 +819,24 @@ let rec put_reply b = function
   | Proofs l ->
     Codec.put_varint b (List.length l);
     List.iter (function None -> Buffer.add_char b '\000' | Some n -> Buffer.add_char b '\001'; put_proof b n) l
+  | Viewed id -> Codec.put_varint b id
+  | Unviewed -> ()
+  | Grouped g ->
+    Codec.put_varint b (List.length g.groups);
+    List.iter (fun (x, n) -> put_group b x n) g.groups;
+    put_opt b g.before
+  | Reverted v ->
+    put_reply b (Receipt v.receipt);
+    Codec.put_varint b v.reverted;
+    Codec.put_varint b v.kept;
+    Codec.put_varint b (List.length v.skipped);
+    List.iter (fun (e, p, x, h) -> Codec.put_varint b e; Codec.put_varint b p; Value.encode b x; Codec.put_varint b h) v.skipped
+
+(* a group of Grouped: its number, time, author and reason, its number of changes, then those given *)
+and put_group b (g : Group.t) n =
+  Codec.put_varint b g.n; Codec.put_int b g.time; Codec.put_int b g.by; Codec.put_string b g.why; Codec.put_varint b n;
+  Codec.put_varint b (Array.length g.changes);
+  Array.iter (fun (c : Group.change) -> Buffer.add_char b (Char.chr (Group.code c.kind)); Codec.put_varint b c.e; Codec.put_varint b c.p; Value.encode b c.v) g.changes
 
 (* a proof in preorder: a tag (0 Given, 1 By, 2 Hidden, 3 Cut), then the fact (thing, property, value) but for
    Hidden, then for By the rule's name and the number of its premises, each coded after it *)
@@ -842,6 +971,23 @@ let proofs ?(hidden = fun _ -> false) (v : Store.view) ~limit (facts : (int * in
         | Some w -> Option.map node (Reason.why v e p w))
     facts
 
+(* a group of Grouped, as put_group codes it *)
+let get_group r =
+  let n = Codec.get_varint r in
+  let time = Codec.get_int r in
+  let by = Codec.get_int r in
+  let why = Codec.get_string r in
+  let total = Codec.get_varint r in
+  let changes =
+    Array.init (count r) (fun _ ->
+        let kind = match Group.of_code (Codec.get_byte r) with Some k -> k | None -> raise (Malformed "a change's kind") in
+        let e = Codec.get_varint r in
+        let p = Codec.get_varint r in
+        let v = Value.decode r in
+        { Group.kind; e; p; v })
+  in
+  { Group.n; time; by; why; first_new = 0; count_new = 0; changes }, total
+
 let get_reply kind flags (r : Codec.reader) =
   if flags land f_error <> 0 then
     let code = Codec.get_string r in
@@ -894,6 +1040,22 @@ let get_reply kind flags (r : Codec.reader) =
     Status (List.init (count r) (fun _ -> let k = Codec.get_string r in let v = Codec.get_string r in k, v))
   else if kind = k_why then
     Proofs (List.init (count r) (fun _ -> match Codec.get_byte r with 0 -> None | 1 -> Some (get_proof 0 r) | _ -> raise Codec.Short))
+  else if kind = k_view then Viewed (Codec.get_varint r)
+  else if kind = k_unview then Unviewed
+  else if kind = k_groups then
+    let groups = List.init (count r) (fun _ -> get_group r) in
+    Grouped { groups; before = get_opt r }
+  else if kind = k_revert then
+    let group = Codec.get_varint r in
+    let things = List.init (count r) (fun _ -> let t = Codec.get_int r in let e = Codec.get_varint r in t, e) in
+    let reverted = Codec.get_varint r in
+    let kept = Codec.get_varint r in
+    let skipped = List.init (count r) (fun _ -> let e = Codec.get_varint r in let p = Codec.get_varint r in let x = Value.decode r in e, p, x, Codec.get_varint r) in
+    Reverted { receipt = { group; things }; reverted; skipped; kept }
+  else if kind = k_restore then
+    let group = Codec.get_varint r in
+    let things = List.init (count r) (fun _ -> let t = Codec.get_int r in let e = Codec.get_varint r in t, e) in
+    Receipt { group; things }
   else raise (Malformed (Printf.sprintf "unknown reply kind %d" kind))
 
 (* ---- the follow stream's pushes (request id 0) ----

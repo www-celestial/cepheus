@@ -117,7 +117,7 @@ let () =
   let word = ref 0 in
   let follow = Follow.create e { Follow.get = (fun () -> !word); set = (fun v -> word := v) } in
   let core =
-    { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = Filename.concat dir "shop"; view; sessions = Sessions.create (); more = (fun () -> []);
+    { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = Filename.concat dir "shop"; view; sessions = Sessions.create (); more = (fun () -> []);
       hub = (fun () -> Watch.hub watch); files = Files.cell ~master:(fun () -> Ok (String.make 32 'k')) (Filename.concat dir "shop/vault") }
   in
   let page = Unix.openfile "/dev/null" [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 in

@@ -37,6 +37,40 @@ type source = { newest : Store.view; first : int; back : before:int -> (Group.t 
 
 type error = Too_old of int | Failed of Resolve.error
 
+(* The groups of a database with no journal (a fork), kept in memory, the newest first: at most [cap] changes, and a
+   quarter more before the oldest go; [oldest], the oldest view they reach *)
+type kept = { mutable past : Group.t list; mutable past_n : int; mutable oldest : int }
+
+let kept_from group = { past = []; past_n = 0; oldest = group }
+
+let keep k (g : Group.t) =
+  k.past <- g :: k.past;
+  k.past_n <- k.past_n + Array.length g.changes;
+  if k.past_n > !cap + (!cap / 4) then begin
+    let rec take acc n = function
+      | [] -> List.rev acc, n, None
+      | (x : Group.t) :: r ->
+        let n' = n + Array.length x.changes in
+        if n' > !cap && acc <> [] then List.rev acc, n, Some x.n else take (x :: acc) n' r
+    in
+    let past, n, cut = take [] 0 k.past in
+    k.past <- past;
+    k.past_n <- n;
+    Option.iter (fun m -> k.oldest <- m) cut
+  end
+
+(* the source of kept groups, at [newest] (the state they lead to); read at once: later groups are not in it *)
+let kept_source k (newest : Store.view) =
+  let past = k.past in
+  let back ~before g =
+    let rec go = function
+      | [] -> ()
+      | (x : Group.t) :: r -> if x.n >= before then go r else (match g x with `Go -> go r | `Stop -> ())
+    in
+    go past
+  in
+  { newest; first = k.oldest + 1; back }
+
 let inverse : Group.kind -> Group.kind = function
   | Added -> Retracted
   | Retracted -> Added
@@ -290,3 +324,56 @@ let restore_ops (v : Store.view) ~(past : Store.view) things =
         @ List.filter_map (fun ((p, x) as f) -> if mem f now then None else Some (Resolve.Add (e, p, x))) was
       end)
     things
+
+(* ---- Revert and restore from a source: what a server or a program's fork writes ---- *)
+
+(* the groups of these numbers, the newest first: Too_old when one is before the source's first group *)
+let by_numbers (src : source) ns =
+  let ns = List.sort_uniq compare ns in
+  let newest = src.newest.group in
+  match List.find_opt (fun n -> n < 1 || n > newest) ns with
+  | Some n -> Error (Failed (Invalid (Printf.sprintf "no group %d: the database is at group %d" n newest)))
+  | None -> (
+    match List.find_opt (fun n -> n < src.first) ns with
+    | Some _ -> Error (Too_old src.first)
+    | None ->
+      (* one walk from the newest asked down to the oldest *)
+      let want = Hashtbl.create 8 in
+      List.iter (fun n -> Hashtbl.replace want n ()) ns;
+      let oldest = List.hd ns and acc = ref [] in
+      src.back ~before:(List.fold_left max 0 ns + 1) (fun g ->
+          if Hashtbl.mem want g.n then acc := g :: !acc;
+          if g.n <= oldest then `Stop else `Go);
+      if List.length !acc = List.length ns then Ok (List.rev !acc)
+      else
+        let n = List.find (fun n -> not (List.exists (fun (g : Group.t) -> g.n = n) !acc)) ns in
+        Error (Failed (Invalid (Printf.sprintf "the history lacks group %d" n))))
+
+(* the groups after the oldest of [gs] (but those) that changed one of their things, at most [cap] changes read:
+   where revert_ops finds who changed a fact since *)
+let later_than (src : source) (gs : Group.t list) =
+  let oldest = List.fold_left (fun m (g : Group.t) -> min m g.n) max_int gs in
+  let things = Hashtbl.create 64 and mine = Hashtbl.create 8 in
+  List.iter (fun (g : Group.t) -> Hashtbl.replace mine g.n (); Array.iter (fun (c : Group.change) -> Hashtbl.replace things c.e ()) g.changes) gs;
+  let acc = ref [] and read = ref 0 in
+  src.back ~before:(src.newest.group + 1) (fun g ->
+      if g.n <= oldest || !read > !cap then `Stop
+      else begin
+        read := !read + Array.length g.changes;
+        if (not (Hashtbl.mem mine g.n)) && Array.exists (fun (c : Group.change) -> Hashtbl.mem things c.e) g.changes then acc := g :: !acc;
+        `Go
+      end);
+  !acc
+
+(* the operations that revert the groups of these numbers, and what they do (revert_ops) *)
+let revert (src : source) ns ~partial =
+  if ns = [] then Error (Failed (Invalid "a revert of no group"))
+  else
+    match by_numbers src ns with
+    | Error e -> Error e
+    | Ok gs -> Result.map_error (fun e -> Failed e) (revert_ops src.newest gs ~later:(later_than src gs) ~partial)
+
+(* the operations that give these things the facts they had after group [n] *)
+let restore (src : source) things n =
+  if things = [] then Error (Failed (Invalid "a restore of no thing"))
+  else Result.map (fun past -> restore_ops src.newest ~past things) (at src n)

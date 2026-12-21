@@ -42,6 +42,7 @@ For Celestial's knowledge tool:
   preview (protocol 16).
 - The history: a database as it was at a past group, its groups read by author, reason, time and thing, and the
   operations that revert a group or restore a thing.
+- `Groups`, `History`, `At`, `Revert`, `Restore` and `Suppose` from Cesia, on forks and servers (protocol 16).
 
 Fixed:
 

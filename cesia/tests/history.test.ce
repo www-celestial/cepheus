@@ -1,0 +1,140 @@
+(* The history from Cesia, on forks of Empty: a thing's history, a past view read only, a revert and the conflict of a
+   later change, a restore, and Suppose's hypotheses, the EL reasoner's DL query among them. A fork keeps its own
+   groups; a server reads its journal (test/cesia-know.ce runs the same there). *)
+use cesia/cepheus
+use cesia/cepheus/owl
+use cesia/cepheus/dl
+use std/bug
+use std/list
+use std/result
+use std/text
+use std/value
+
+Page = cepheus.Kind("page", {Title: cepheus.Text(), Tags: cepheus.Text(many = true)})
+Gear = cepheus.Kind("gear", {LocatedIn: cepheus.Link(many = true)})
+
+defn pages()
+  (** A page titled Lyon, then Paris, then Rome: Created, Renamed and Again, its three groups. *)
+  db = cepheus.Fork(cepheus.Empty, [Page])?
+  p = cepheus.Insert(Page, {Title: "Lyon"}, db, by = 7, why = "create")?
+  renamed = cepheus.Update(Page, p, {Title: "Paris"}, db, by = 8, why = "rename")?
+  again = cepheus.Update(Page, p, {Title: "Rome"}, db, by = 7, why = "rename again")?
+  result.Ok({Db: db, Page: p, Created: renamed - 1, Renamed: renamed, Again: again})
+end
+
+defn title(id, db)
+  (** The page's title in db. *)
+  cepheus.Get(Page, id, db)?.Title
+end
+
+defn isHistoryOfAThing()
+  u = pages()?
+  h = cepheus.History(u.Page, u.Db)?
+  bug.Assert(value.Equal([g.Group for g in h.Groups], [u.Again, u.Renamed, u.Created]), "its three groups, the newest first")
+  bug.Assert(h.Groups[1].By == 7 and h.Groups[1].Why == "rename again" and h.Before == missing, "who and why")
+  changes = h.Groups[1].Changes
+  bug.Assert(value.Equal({Kind: "added", Fact: [u.Page, "page/Title", "Rome"]}, list.FindFirst((c) -> c.Kind == "added", changes)), "Rome added")
+  bug.Assert(value.Equal({Kind: "retracted", Fact: [u.Page, "page/Title", "Paris"]}, list.FindFirst((c) -> c.Kind == "retracted", changes)), "Paris retracted")
+  by7 = cepheus.Groups({By: 7}, u.Db)?
+  bug.Assert(value.Equal([g.Group for g in by7.Groups], [u.Again, u.Created]), "Groups by author")
+  bug.Assert(by7.Groups[1].Changes == missing and by7.Groups[1].Count == 2, "no Changes unless asked, their count")
+  one = cepheus.Groups({Why: "rename", Limit: 1}, u.Db)?
+  bug.Assert(value.Equal([g.Group for g in one.Groups], [u.Again]) and one.Before == u.Again, "Limit 1: the next ones before it")
+  next = cepheus.Groups({Why: "rename", Limit: 1, Before: one.Before}, u.Db)?
+  value.Equal([g.Group for g in next.Groups], [u.Renamed])
+end
+
+defn isAtReadsThePast()
+  u = pages()?
+  past = cepheus.At(u.Renamed, u.Db)?
+  bug.Assert(title(u.Page, past) == "Paris", "Paris after the rename")
+  bug.Assert(title(u.Page, cepheus.At(u.Created, u.Db)?) == "Lyon", "Lyon at its creation")
+  rows = cepheus.Find(1, (x) -> {Where: [[x, Page.Title, "Paris"]], Give: {X: x}}, past)?
+  bug.Assert(value.Len(rows) == 1, "a question on the past view")
+  far = cepheus.At(-1, u.Db)
+  bug.Assert(result.IsErr(far) and far.Error.Code == "invalid", "no group -1")
+  title(u.Page, u.Db) == "Rome"
+end
+
+defn isAtIsReadOnly()
+  u = pages()?
+  past = cepheus.At(u.Renamed, u.Db)?
+  r = cepheus.Update(Page, u.Page, {Title: "Oslo"}, past)
+  bug.Assert(result.IsErr(r) and r.Error.Code == "invalid" and r.Error.Message == "a past view is read-only", "a write refused")
+  cepheus.Close(past)
+  title(u.Page, u.Db) == "Rome"
+end
+
+defn isRevertUndoesAGroup()
+  u = pages()?
+  r = cepheus.Revert(u.Again, u.Db, why = "undo")?
+  bug.Assert(r.Reverted == 1 and value.Len(r.Skipped) == 0 and r.Group > u.Again, "one fact put back, in a new group")
+  bug.Assert(title(u.Page, u.Db) == "Paris", "Paris again")
+  h = cepheus.History(u.Page, u.Db)?
+  h.Groups[1].Group == r.Group and h.Groups[1].Why == "undo" and value.Len(h.Groups) == 4
+end
+
+defn isRevertConflictNamesTheGroup()
+  u = pages()?
+  r = cepheus.Revert(u.Renamed, u.Db)
+  bug.Assert(result.IsErr(r) and r.Error.Code == "conflict", "a later group changed the title")
+  bug.Assert(text.Contains("by group $(u.Again) after group $(u.Renamed)", r.Error.Message), "the later group named")
+  bug.Assert(title(u.Page, u.Db) == "Rome", "nothing written")
+  p = cepheus.Revert([u.Renamed], u.Db, partial = true)?
+  bug.Assert(p.Reverted == 0 and value.Len(p.Skipped) == 1, "partial: the fact left")
+  value.Equal(p.Skipped[1], {Fact: [u.Page, "page/Title", "Paris"], Group: u.Again})
+end
+
+defn isRestoreAThing()
+  u = pages()?
+  r = cepheus.Restore(u.Page, u.Created, u.Db, why = "back to Lyon")?
+  bug.Assert(r.Group > u.Again, "a new group")
+  bug.Assert(title(u.Page, u.Db) == "Lyon", "Lyon again")
+  old = cepheus.Restore([u.Page], -5, u.Db)
+  result.IsErr(old) and old.Error.Code == "invalid"
+end
+
+defn isSupposeStaysInside()
+  u = pages()?
+  q = cepheus.Suppose(u.Db, [cepheus.Add(u.Page, Page.Tags, "city")])?
+  bug.Assert(value.Equal(cepheus.Get(Page, u.Page, q)?.Tags, ["city"]), "the hypothesis read in the view")
+  cepheus.Update(Page, u.Page, {Title: "Nice"}, q)?
+  bug.Assert(title(u.Page, q) == "Nice", "a write in the view stays there")
+  bug.Assert(value.Equal(cepheus.Get(Page, u.Page, u.Db)?.Tags, []) and title(u.Page, u.Db) == "Rome", "the database untouched")
+  cepheus.Close(q)
+  bad = cepheus.Suppose(u.Db, [cepheus.Expect(u.Page, Page.Title, "Oslo")])
+  result.IsErr(bad) and bad.Error.Code == "conflict"
+end
+
+defn isSupposeWithElAnswersADlQuery()
+  (** The DL query of a knowledge base: Q ≡ Computer ⊓ ∃locatedIn.{lyon}, supposed, then the things of type Q. *)
+  db = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, Gear])?
+  n(k) = cepheus.New(k)
+  o = cepheus.Write([
+    cepheus.Add(n(1), owl.SubClassOf, n(2)), cepheus.Add(n(3), owl.SubClassOf, n(4)),
+    cepheus.Add(n(5), owl.Type, n(1)), cepheus.Add(n(5), Gear.LocatedIn, n(7)),
+    cepheus.Add(n(6), owl.Type, n(1)), cepheus.Add(n(6), Gear.LocatedIn, n(8)),
+    cepheus.Add(n(9), owl.Type, n(4)), cepheus.Add(n(9), Gear.LocatedIn, n(7)),
+    cepheus.Add(n(10), owl.SubClassOf, n(3)),
+  ], db)?
+  cepheus.Define(dl.El(), db)?
+  c = o.Things
+  laptop = c[1]
+  computer = c[2]
+  lyon = c[7]
+  inLyon = c[5]
+  inParis = c[6]
+  chair = c[9]
+  q = c[10]
+  s = cepheus.Suppose(db, [
+    cepheus.Add(q, owl.EquivalentClass, n(1)),
+    cepheus.Add(n(1), owl.IntersectionOf, computer), cepheus.Add(n(1), owl.IntersectionOf, n(2)),
+    cepheus.Add(n(2), owl.OnProperty, Gear.LocatedIn), cepheus.Add(n(2), owl.HasValue, lyon),
+  ])?
+  ofType(d) = list.Sort([r.X for r in cepheus.Find(1, (x) -> {Where: [[x, dl.Type, q]], Give: {X: x}}, d)?])
+  bug.Assert(value.Equal(ofType(s), [inLyon]), "the laptop in Lyon is a Q; the one in Paris and the chair are not")
+  bug.Assert(laptop != q and chair != inLyon and inParis != inLyon, "distinct things")
+  bug.Assert(value.Equal(ofType(db), []), "the database has no Q")
+  cepheus.Close(s)
+  true
+end

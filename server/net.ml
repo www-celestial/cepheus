@@ -627,7 +627,7 @@ let open_memory (cfg : Config.t) i name =
           { Core.name; index = i; dir; view = (fun () -> Follow.view d.follow); sessions; more = (fun () -> Follow.status d.follow @ Watch.status d.watch @ memory_lines d);
             hub = (fun () -> Watch.hub d.watch);
             files = Files.cell ~master:(fun () -> Error "a memory database holds no file") (Filename.concat dir "vault");
-            memory = true; expiry = Expiry.create (); gone = Atomic.make false };
+            memory = true; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> Some d.live.e.journal) };
         live; follow; watch; page = None; checkpointed = 0; replica = ref false; mem = Some md; term = -1; rm = Mutex.create () }
     in
     Ok (d, ref (fun () -> []))
@@ -763,7 +763,7 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
               files =
                 Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
                   ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault");
-              memory = false; expiry = Expiry.create (); gone = Atomic.make false }
+              memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> Some e.journal) }
           in
           (* the vault keys of erased things: those a crash left before their erase too (each erased once) *)
           e.on_erase <- erase_keys name dir core.files;
@@ -1656,6 +1656,8 @@ let serve (cfg : Config.t) =
                      Unix.kill (Unix.getpid ()) Sys.sigterm
                    | _ -> ())
                 dbs;
+              (* the views the connections hold, unused too long, closed *)
+              Core.idle_views srv;
               (* last, so that nothing above meets a database closed this second *)
               park_idle ch
             done

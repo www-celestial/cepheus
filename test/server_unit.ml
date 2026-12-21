@@ -143,7 +143,7 @@ let rand_value r =
 let rand_term r = match Rng.int r 3 with 0 -> Query.Var (Rng.int r 4) | 1 -> Query.Thing (Rng.int r 70000) | _ -> Query.Val (rand_value r)
 
 let rand_request r =
-  match Rng.int r 8 with
+  match Rng.int r 9 with
   | 0 -> Wire.Hello { version = Rng.int r 3; token = "cph_" ^ string_of_int (Rng.int r 1000); program = "p"; session = Rng.int r 1_000_000 }
   | 1 -> Wire.Open "shop"
   | 2 -> Wire.Get { db = Rng.int r 4; thing = Rng.int r 1_000_000 }
@@ -189,6 +189,25 @@ let rand_request r =
     let q = { Query.vars = 1 + Rng.int r 3; where = List.init (Rng.int r 4) (fun _ -> { Query.e = rand_term r; p = Rng.int r 40; v = rand_term r }); ranges = [] } in
     let worder = if Rng.bool r then Top.none else { Top.keys = List.init (1 + Rng.int r 3) (fun _ -> { Top.col = Rng.int r 3; desc = Rng.bool r }); limit = Rng.int r 5; after = None } in
     Wire.Watch { db = Rng.int r 4; query = q; select = Wire.Give (Array.init (Rng.int r 3) (fun _ -> Rng.int r 3)); from = Rng.int r 1000; wextra = []; worder; wtimeout = 0 }
+  | 8 when Rng.bool r -> (
+    (* the views and the history (version 16) *)
+    let opt f = if Rng.bool r then None else Some (f ()) in
+    let ints k = List.init (Rng.int r k) (fun _ -> Rng.int r 100_000) in
+    match Rng.int r 5 with
+    | 0 ->
+      Wire.View { db = Rng.int r 4; at = opt (fun () -> Rng.int r 1000);
+                  ops = List.init (Rng.int r 3) (fun _ -> Resolve.Add (Rng.int r 100 - 50, Rng.int r 40, rand_value r));
+                  rules = List.init (Rng.int r 2) (fun i -> Printf.sprintf "r%d" i, "rule text") }
+    | 1 -> Wire.Unview (Wire.view_base + Rng.int r 20)
+    | 2 ->
+      let filter =
+        { History.by = opt (fun () -> Rng.int r 10 - 5); why_prefix = opt (fun () -> String.make (Rng.int r 5) 'w');
+          from_ = opt (fun () -> float_of_int (Rng.int r 2_000_000_000)); until = opt (fun () -> float_of_int (Rng.int r 2_000_000_000) +. 0.25);
+          after = opt (fun () -> Rng.int r 1000); before = opt (fun () -> Rng.int r 1000); things = ints 4; limit = 1 + Rng.int r 1000 }
+      in
+      Wire.Groups { db = Rng.int r 4; filter; changes = (match Rng.int r 3 with 0 -> Wire.Without | 1 -> Whole | _ -> Of_things) }
+    | 3 -> Wire.Revert { db = Rng.int r 4; groups = ints 4; partial = Rng.bool r; by = Rng.int r 10 - 5; why = "undo" }
+    | _ -> Wire.Restore { db = Rng.int r 4; things = ints 4; group = Rng.int r 1000; by = Rng.int r 10 - 5; why = "back" })
   | _ -> Wire.Admin "status"
 
 let wire () =
@@ -320,14 +339,23 @@ let wire () =
       Wire.Rows { group = 5; cols = 2; rows = [ [| Value.Int 1; Value.Text "a" |]; [| Value.Int 2; Value.Text "b" |] ] };
       Wire.Receipt { group = 4; things = [ -1, 65536; -2, 65537 ] }; Wire.Pong "x"; Wire.Status [ "a", "b" ];
       Wire.Start { id = "0123456789abcdef"; vseq = 77; runs = [ 40, 90; 0, 40 ] };
-      Wire.Err { code = "denied"; message = "no" } ]
+      Wire.Err { code = "denied"; message = "no" }; Wire.Viewed (Wire.view_base + 3); Wire.Unviewed;
+      Wire.Grouped
+        { groups =
+            [ { Group.n = 9; time = 1_700_000_000_123; by = 7; why = "import"; first_new = 0; count_new = 0;
+                changes = [| { Group.kind = Added; e = 65536; p = 16; v = Value.Text "Lyon" }; { kind = Underived; e = 65537; p = 17; v = Value.Int 3 } |] }, 2;
+              { Group.n = 4; time = 0; by = 0; why = ""; first_new = 0; count_new = 0; changes = [||] }, 1200 ];
+          before = Some 4 };
+      Wire.Reverted { receipt = { group = 12; things = [] }; reverted = 3; skipped = [ 65536, 16, Value.Text "Paris", 11 ]; kept = 1 } ]
   in
   List.iter
     (fun rep ->
       let kind = match rep with
         | Wire.Welcome _ -> Wire.k_hello | Opened _ -> Wire.k_open | Facts _ -> Wire.k_get | Rows _ -> Wire.k_find
         | Receipt _ -> Wire.k_write | Pong _ -> Wire.k_ping | Status _ -> Wire.k_admin | Start _ -> Wire.k_follow
-        | Unwatched -> Wire.k_unwatch | Data _ -> Wire.k_load | Erased -> Wire.k_erase | Err _ -> Wire.k_get in
+        | Unwatched -> Wire.k_unwatch | Data _ -> Wire.k_load | Erased -> Wire.k_erase | Err _ -> Wire.k_get
+        | Proofs _ -> Wire.k_why | Viewed _ -> Wire.k_view | Unviewed -> Wire.k_unview | Grouped _ -> Wire.k_groups
+        | Reverted _ -> Wire.k_revert in
       let flags = match rep with Wire.Err _ -> Wire.f_error | _ -> 0 in
       let b = Buffer.create 64 in
       Wire.put_reply b rep;
@@ -405,7 +433,7 @@ let rights () =
   disk.mkdir "/d";
   let open_db name =
     let e = Result.get_ok (Engine.open_ disk ("/d/" ^ name)) in
-    e, { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name; index = (if name = "shop" then 0 else 1); dir = "/d/" ^ name; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+    e, { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name; index = (if name = "shop" then 0 else 1); dir = "/d/" ^ name; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
          more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
          files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) ("/d/" ^ name ^ "/vault") }
   in
@@ -561,7 +589,7 @@ let rights_kinds () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/k";
   let e = Result.get_ok (Engine.open_ disk "/k/compta") in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "compta"; index = 0; dir = "/k/compta"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "compta"; index = 0; dir = "/k/compta"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/k/compta/vault" } in
   let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
@@ -744,7 +772,7 @@ let rights_derived () =
     let disk = Sim_disk.disk sim in
     disk.mkdir "/r";
     let e = Result.get_ok (Engine.open_ disk "/r/db") in
-    let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "db"; index = 0; dir = "/r/db"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+    let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "db"; index = 0; dir = "/r/db"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
               more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
               files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/db/vault" } in
     let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
@@ -1093,7 +1121,7 @@ let versions () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/v";
   let e = Result.get_ok (Engine.open_ disk "/v/shop") in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/v/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/v/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/v/shop/vault" } in
   let toks = Tokens.with_tokens Tokens.empty [ { Tokens.name = "r"; hash = Tokens.hash_of_text "cph_r"; databases = [ "shop", Tokens.Read ]; admin = false } ] in
@@ -1220,7 +1248,7 @@ let files () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/f";
   let e = Result.get_ok (Engine.open_ disk "/f/shop") in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/f/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/f/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/f/shop/vault" } in
   let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
@@ -1472,7 +1500,7 @@ let watch_window () =
   let e = Result.get_ok (Engine.open_ disk "/w/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/w/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/w/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/w/shop/vault" } in
   (* the writer, each group given to the hub at once (durable at once) *)
   let submit (_ : Core.db) ops by why k =
@@ -1609,7 +1637,7 @@ let sums_wire () =
   let e = Result.get_ok (Engine.open_ disk "/s/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/s/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/s/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/s/shop/vault" } in
   let submit (_ : Core.db) ops by why k =
     let b = Engine.prepare e [| ops, by, why |] in
@@ -1690,7 +1718,7 @@ let answer_bounds () =
   let e = Result.get_ok (Engine.open_ disk "/b/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/b/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/b/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/b/shop/vault" } in
   let commit ops =
     let b = Engine.prepare e [| ops, 0, "t" |] in
@@ -1831,7 +1859,7 @@ let timeouts () =
   let e = Result.get_ok (Engine.open_ disk "/t/shop") in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/t/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/t/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/t/shop/vault" } in
   let commit ops =
     let b = Engine.prepare e [| ops, 0, "t" |] in
@@ -1925,7 +1953,7 @@ let reply_bounds () =
   let disk = Sim_disk.disk sim in
   disk.mkdir "/r";
   let e = Result.get_ok (Engine.open_ disk "/r/shop") in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/r/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/r/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/shop/vault" } in
   let commit ops = let b = Engine.prepare e [| ops, 0, "t" |] in (Engine.commit e b).(0) in
@@ -2001,7 +2029,7 @@ let hello_once () =
   disk.mkdir "/h";
   let e = Result.get_ok (Engine.open_ disk "/h/shop") in
   let secret = "/srv/secret-place/cluster/vault.key" in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/h/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/h/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
             more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
             files = Files.cell ~disk ~master:(fun () -> Error (secret ^ " is readable by others (mode 644): chmod 600 it")) "/h/shop/vault" } in
   let submit (_ : Core.db) ops by why k = let b = Engine.prepare e [| ops, by, why |] in k (Engine.commit e b).(0) in
@@ -2067,7 +2095,7 @@ let guard () =
   let view () = (match !boom with Some x -> raise x | None -> ()); Atomic.get e.published in
   let v0 = Atomic.get e.published in
   let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
-  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; name = "shop"; index = 0; dir = "/g/shop"; view; sessions = Sessions.create (); more = (fun () -> []); hub = (fun () -> hub);
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/g/shop"; view; sessions = Sessions.create (); more = (fun () -> []); hub = (fun () -> hub);
             files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/g/shop/vault" } in
   (* the writer, its groups given to the hub at once; [handoff] makes the next hand-off fail before the write is taken *)
   let handoff = ref None in

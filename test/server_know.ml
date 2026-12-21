@@ -1,8 +1,10 @@
 (* What Celestial's knowledge tool asks of a server, on a real one (`cepheus serve`, which carries the EL reasoner's
    plugin): Why on the wire (protocol 16), a proof two rules deep, the reasoner's proof from its axioms, a premise a
    token of other kinds may not read Hidden, a fact that does not hold, the limit's Cut nodes, a client of
-   protocol 15 unchanged, a rule that computes (the formula language's plugin, which the server carries), and the
-   clock TODAY reads, moved by the server at each local midnight (its time driven by CEPHEUS_CLOCK_FILE).
+   protocol 15 unchanged, a rule that computes (the formula language's plugin, which the server carries), the clock
+   TODAY reads, moved by the server at each local midnight (its time driven by CEPHEUS_CLOCK_FILE), and the views a
+   connection holds (a past group's, read only; a Suppose fork, its writes inside; 16 at most, closed unused 600 s by
+   that clock) and the history read from the journal (Groups, Revert, Restore), with a token's rights per kind.
 
      server_know.exe DIR *)
 
@@ -190,11 +192,11 @@ let () =
           Rules.errors_into errors ]
         (pat (Var 0) inches (Var 2)) ];
   let r = ok "labels" (Client.write w db [ Resolve.Add (-1, label, Text "Écran 27 pouces"); Add (-2, label, Text "Clavier 2 touches") ]) in
-  let e1 = List.assoc (-1) r.things and e2 = List.assoc (-2) r.things in
+  let e1 = List.assoc (-1) r.things and e2 = List.assoc (-2) r.things and labelled = r.group in
   let facts e = match Client.get w db e with Ok (_, f) -> f | Error _ -> [] in
   C.check (List.mem (inches, Value.Int 27) (facts e1)) "Écran 27 pouces: 27 inches";
   C.check (not (List.exists (fun (p, _) -> p = inches || p = errors) (facts e2))) "Clavier 2 touches: no inches, no error";
-  ignore (ok "relabel" (Client.write w db [ Resolve.Add (e1, label, Text "Écran pouces") ]));
+  let relabelled = (ok "relabel" (Client.write w db [ Resolve.Add (e1, label, Text "Écran pouces") ])).group in
   C.check (not (List.exists (fun (p, _) -> p = inches) (facts e1))) "relabelled without a number: no inches";
   Printf.printf "- clock: one TODAY a local day across the DST change\n%!";
   let due = id "t/due" and left = id "t/left" in
@@ -223,6 +225,75 @@ let () =
   set_clock (utc 2027 3 29 0 0);
   still 3 "2027-03-29 02:00 in Paris";
   C.check (fst (read x) - g0 = 2) "exactly two clock groups (%d)" (fst (read x) - g0);
+  Printf.printf "- views: a past view, read only; a Suppose view, its writes inside\n%!";
+  w.spoken <- 16;
+  let past = ok "at" (Client.view w at ~at:labelled ()) in
+  let facts_in d e = match Client.get w d e with Ok (_, f) -> f | Error e -> C.fail "get: %s %s" e.code e.message; [] in
+  C.check (List.mem (label, Value.Text "Écran 27 pouces") (facts_in past e1) && List.mem (inches, Value.Int 27) (facts_in past e1))
+    "at the group of the labels: its label and the inches derived then";
+  C.check (List.mem (label, Value.Text "Écran pouces") (facts_in at e1)) "the database itself: the new label";
+  C.check (match Client.write w past [ Resolve.Add (e1, label, Text "x") ] with Error { code = "invalid"; message } -> message = "a past view is read-only" | _ -> false)
+    "a write on a past view: invalid, read-only";
+  C.check (match Client.view w at ~at:0 () with Ok v -> ignore (Client.unview w v); true | Error e -> C.fail "at 0: %s %s" e.code e.message; false) "at 0, the empty database";
+  let sup = ok "suppose" (Client.view w at ~ops:[ Resolve.Add (e1, label, Text "Écran 32 pouces") ] ()) in
+  C.check (List.mem (inches, Value.Int 32) (facts_in sup e1)) "suppose: the rule derives in the fork";
+  ignore (ok "suppose write" (Client.write w sup [ Resolve.Add (e2, label, Text "Écran 15 pouces") ]));
+  C.check (List.mem (inches, Value.Int 15) (facts_in sup e2)) "suppose: a write in the fork derives there";
+  C.check (not (List.exists (fun (p, _) -> p = inches) (facts_in at e2)) && List.mem (label, Value.Text "Écran pouces") (facts_in at e1))
+    "suppose: the database untouched";
+  Printf.printf "- views: 17th view refused, idle view closed after 600 s (test clock)\n%!";
+  let more = List.init 14 (fun i -> ok (Printf.sprintf "view %d" (i + 3)) (Client.view w at ~at:labelled ())) in
+  C.check (match Client.view w at ~at:labelled () with Error { code = "too_large"; _ } -> true | _ -> false) "the 17th view: too_large";
+  ignore (ok "unview" (Client.unview w (List.hd more)));
+  let again = ok "a view once one closed" (Client.view w at ~at:labelled ()) in
+  C.check (match Client.get w (List.hd more) e1 with Error { code = "closed"; _ } -> true | _ -> false) "a closed view: closed";
+  set_clock (utc 2027 3 29 0 9);
+  ignore (facts_in again e1);
+  set_clock (utc 2027 3 29 0 10);
+  Thread.delay 1.5;
+  C.check (match Client.get w past e1 with Error { code = "closed"; _ } -> true | _ -> false) "unused 600 s: closed by the ticker";
+  C.check (List.mem (label, Value.Text "Écran 27 pouces") (facts_in again e1)) "one used 60 s ago: still held";
+  Printf.printf "- views: a Kinds token reads a past view with its rights\n%!";
+  let kpast = ok "kinds at" (Client.view k kat ~at:relabelled ()) in
+  (match Client.get k kpast laptop with
+   | Ok (_, f) -> C.check (List.mem (name, Value.Text "Laptop") f && not (List.exists (fun (p, _) -> p = sub) f)) "its kind t, not owl/"
+   | Error e -> C.fail "kinds get: %s %s" e.code e.message);
+  C.check (match Client.find k kpast { Query.vars = 2; where = [ pat (Var 0) sub (Var 1) ]; ranges = [] } with Error { code = "denied"; _ } -> true | _ -> false)
+    "a question on owl/ in the past view: denied";
+  let changed tok d =
+    match Client.groups tok d ~changes:Wire.Whole { History.all with things = [ laptop ]; limit = 100 } with
+    | Ok (gs, _) -> List.concat_map (fun ((g : Group.t), _) -> List.map (fun (c : Group.change) -> c.p) (Array.to_list g.changes)) gs
+    | Error e -> C.fail "groups: %s %s" e.code e.message; []
+  in
+  C.check (List.mem sub (changed w at) && List.mem name (changed w at)) "the history of Laptop, all of it to w";
+  C.check ((not (List.mem sub (changed k kat))) && List.mem name (changed k kat)) "to a token of kinds dl and t: no owl/ change";
+  (match Client.groups w at ~changes:Wire.Of_things { History.all with things = [ e1 ] } with
+   | Ok (gs, _) ->
+     C.check (List.length gs >= 2 && List.for_all (fun ((g : Group.t), _) -> Array.for_all (fun (c : Group.change) -> c.e = e1) g.changes) gs)
+       "the changes of e1 alone, %d groups" (List.length gs)
+   | Error e -> C.fail "groups of things: %s %s" e.code e.message);
+  Printf.printf "- history: groups by reason, revert and restore at the server\n%!";
+  (match Client.groups w at { History.all with why_prefix = Some "clock"; limit = 10 } with
+   | Ok (gs, _) -> C.check (List.length gs >= 2 && List.for_all (fun ((g : Group.t), _) -> g.why = "clock") gs) "the clock's groups by their why"
+   | Error e -> C.fail "groups by why: %s %s" e.code e.message);
+  (match Client.revert w at ~why:"undo the relabel" [ relabelled ] with
+   | Ok (_, rep) -> C.check (rep.reverted = 1 && rep.skipped = []) "one change reverted"
+   | Error e -> C.fail "revert: %s %s" e.code e.message);
+  C.check (List.mem (label, Value.Text "Écran 27 pouces") (facts_in at e1) && List.mem (inches, Value.Int 27) (facts_in at e1)) "the label back, its inches derived again";
+  C.check
+    (match Client.groups w at { History.all with why_prefix = Some "undo the"; limit = 5 } with
+     | Ok ([ ((g : Group.t), _) ], None) -> g.why = "undo the relabel"
+     | _ -> false)
+    "a program's why, as it wrote it: the server's origin taken away";
+  C.check (match Client.revert w at [ relabelled ] with Error { code = "conflict"; message } -> C.contains message "after group" | _ -> false)
+    "reverted twice: the revert's group changed it after";
+  ignore (ok "relabel again" (Client.write w db [ Resolve.Add (e1, label, Text "Écran 40 pouces") ]));
+  ignore (ok "restore" (Client.restore w at [ e1 ] ~group:relabelled));
+  C.check (List.mem (label, Value.Text "Écran pouces") (facts_in at e1)) "restored as it was after the relabel";
+  C.check (match Client.revert k kat [ relabelled ] with Error { code = "denied"; _ } -> true | _ -> false) "a token that may not write: denied";
+  C.check (match Client.view w at ~at:(1 lsl 29) () with Error { code = "invalid"; _ } -> true | _ -> false) "a view past the newest group: invalid";
+  w.spoken <- 15;
+  C.check (match Client.view w at () with Error { code = "invalid"; message } -> message = Client.no_history 15 | _ -> false) "a program of 15: View refused before it is sent";
   Client.close k;
   Client.close w;
   C.finish "server know"

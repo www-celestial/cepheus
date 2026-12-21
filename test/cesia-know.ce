@@ -167,9 +167,63 @@ defn formulas()
   result.Ok(c)
 end
 
+Page = cepheus.Kind("page", {Title: cepheus.Text(), Tags: cepheus.Text(many = true)})
+
+defn history()
+  (** The history at a server, read from its journal: a thing's groups, a past view held by the connection and read
+      only, a revert and the conflict of a later change, a restore, and Suppose's hypotheses, a DL query among them. *)
+  c = []
+  Gear = cepheus.Kind("gear", {LocatedIn: cepheus.Link(many = true)})
+  db = cepheus.Connect(url, [Page, owl.Vocabulary, dl.Vocabulary, Gear], token = token)?
+  p = cepheus.Insert(Page, {Title: "Lyon"}, db, by = 7, why = "create")?
+  renamed = cepheus.Update(Page, p, {Title: "Paris"}, db, by = 8, why = "rename")?
+  again = cepheus.Update(Page, p, {Title: "Rome"}, db, by = 7, why = "rename again")?
+  title(d) = cepheus.Get(Page, p, d)?.Title
+  h = cepheus.History(p, db)?
+  c = check(value.Equal([g.Group for g in h.Groups], [again, renamed, renamed - 1]) and h.Groups[1].Why == "rename again", "history: a thing's three groups", c)
+  byWhy = cepheus.Groups({Why: "rename", Limit: 1}, db)?
+  c = check(value.Equal([g.Group for g in byWhy.Groups], [again]) and byWhy.Before == again, "history: Groups by reason, the next ones before", c)
+  past = cepheus.At(renamed, db)?
+  c = check(title(past) == "Paris" and title(db) == "Rome", "history: At reads the past at the server", c)
+  w = cepheus.Update(Page, p, {Title: "Oslo"}, past)
+  c = check(result.IsErr(w) and w.Error.Message == "a past view is read-only", "history: a past view is read-only", c)
+  cepheus.Close(past)
+  gone = cepheus.Get(Page, p, past)
+  c = check(result.IsErr(gone) and gone.Error.Code == "closed", "history: a closed view", c)
+  bad = cepheus.Revert(renamed, db)
+  c = check(result.IsErr(bad) and bad.Error.Code == "conflict", "history: a revert refused when a later group changed the fact", c)
+  r = cepheus.Revert(again, db, why = "undo")?
+  c = check(r.Reverted == 1 and title(db) == "Paris", "history: Revert undoes a group", c)
+  cepheus.Restore(p, renamed - 1, db)?
+  c = check(title(db) == "Lyon", "history: Restore a thing", c)
+  q = cepheus.Suppose(db, [cepheus.Add(p, Page.Tags, "city")])?
+  cepheus.Update(Page, p, {Title: "Nice"}, q)?
+  c = check(value.Equal(cepheus.Get(Page, p, q)?.Tags, ["city"]) and title(q) == "Nice" and title(db) == "Lyon", "history: Suppose stays inside", c)
+  cepheus.Close(q)
+  n(k) = cepheus.New(k)
+  o = cepheus.Write([
+    cepheus.Add(n(1), owl.SubClassOf, n(2)), cepheus.Add(n(3), owl.SubClassOf, n(4)),
+    cepheus.Add(n(5), owl.Type, n(1)), cepheus.Add(n(5), Gear.LocatedIn, n(7)),
+    cepheus.Add(n(6), owl.Type, n(1)), cepheus.Add(n(6), Gear.LocatedIn, n(8)),
+    cepheus.Add(n(9), owl.SubClassOf, n(3)),
+  ], db)?
+  t = o.Things
+  cepheus.Define(dl.El(), db)?
+  qs = cepheus.Suppose(db, [
+    cepheus.Add(t[9], owl.EquivalentClass, n(1)),
+    cepheus.Add(n(1), owl.IntersectionOf, t[2]), cepheus.Add(n(1), owl.IntersectionOf, n(2)),
+    cepheus.Add(n(2), owl.OnProperty, Gear.LocatedIn), cepheus.Add(n(2), owl.HasValue, t[7]),
+  ])?
+  ofType(d) = [x.X for x in cepheus.Find(1, (x) -> {Where: [[x, dl.Type, t[9]]], Give: {X: x}}, d)?]
+  c = check(value.Equal(ofType(qs), [t[5]]) and value.Equal(ofType(db), []), "history: Suppose answers a DL query, the database untouched", c)
+  cepheus.Close(qs)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why, locale, formulas]
+for step in [declare, rdf, el, why, locale, formulas, history]
   r = step()
   if result.IsErr(r)
     failed += 1

@@ -374,6 +374,10 @@ val define : db -> rule list -> (int list, error) result
     changed. The writer checks each one (types, range restriction, its head's property) and derives at once what it
     gives over the whole database, under the budget. *)
 
+val define_ops : view -> rule list -> (op list * int list, error) result
+(** What {!define} writes in view [v]: the operations (none when every rule is there as it is), and the rule things,
+    in order. *)
+
 val undefine : db -> string list -> (unit, error) result
 (** Removes these rules (by name) in one group: the facts that only they derived go with them. *)
 
