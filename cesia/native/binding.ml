@@ -2070,6 +2070,153 @@ let restore ctx a =
     C.ok ctx (C.record ctx receipt_keys [| Int group |])
   with Refused (code, m) -> failure ctx code m
 
+(* ---- RDF documents: Load, Loads, Dump; at a server they run there (protocol 16), in a fork here ---- *)
+
+module Rdf = Cepheus_rdf_base.Rdf
+module Rdf_load = Cepheus_rdf_base.Rdf_load
+module Rdf_dump = Cepheus_rdf_base.Rdf_dump
+module Rdf_out = Cepheus_rdf_base.Rdf_out
+module Rdf_src = Cepheus_rdf_base.Rdf_src
+
+let loaded_keys = C.keys [| "Load"; "Triples"; "Groups"; "Skipped"; "Outside" |]
+let outside_keys = C.keys [| "What"; "Count"; "Examples" |]
+let record_keys_l = C.keys [| "Load"; "Name"; "Ontology"; "Version"; "Imports"; "Groups"; "Digest" |]
+let path_keys = C.keys [| "Path" |]
+
+(* a file's path given as {Path} *)
+let path_of ctx name v = match (C.fields path_keys (map_of ctx name v)).(0) with C.Text p -> p | v -> C.need ctx name "{Path: a Text}" v
+
+(* a document's bytes: a Text, or {Path}, a file the program may read *)
+let document ctx name = function
+  | C.Text s -> s
+  | v ->
+    let p = path_of ctx name v in
+    C.need_read ctx p;
+    (try In_channel.with_open_bin p In_channel.input_all with Sys_error m -> refuse "io" "%s: %s" name m)
+
+let syntax_named name format =
+  match Rdf.syntax_of_name format with
+  | Some s -> s
+  | None -> refuse "invalid" "%s: no RDF syntax %S: nt, nq, ttl, trig, xml or jsonld" name format
+
+(* the RDF requests at a server: protocol 16 *)
+let rdf_at name (s : Conn.t) = if s.cl.spoken < 16 then refuse "invalid" "%s: %s" name (Client.no_rdf s.cl.spoken)
+
+let load_failure name : Rdf_load.error -> 'a = function
+  | Syntax { line; col; msg } -> refuse "syntax" "%s: line %d, column %d: %s" name line col msg
+  | Refused (Conflict m) -> refuse "conflict" "%s" m
+  | Refused (Not_unique m) -> refuse "unique" "%s" m
+  | Refused e -> refuse "invalid" "%s" (rdf_message e)
+  | Failed m -> refuse "invalid" "%s: %s" name m
+
+(* rdfLoad(db, source, format, base, graphs, why, name, replaces): {Load, Triples, Groups, Skipped, Outside} *)
+let rdf_load ctx a =
+  let name = "cepheus.Load" in
+  try
+    let d = db_of ctx name a.(0) in
+    let data = document ctx name a.(1) in
+    let format = text ctx name a.(2) in
+    let syntax = syntax_named name format in
+    let base = Option.value (opt_text ctx name a.(3)) ~default:"" in
+    let graphs = Option.value (opt_text ctx name a.(4)) ~default:"keep" in
+    let why = Option.value (opt_text ctx name a.(5)) ~default:"rdf load" in
+    let lname = opt_text ctx name a.(6) in
+    let replaces = match a.(7) with C.Missing -> None | v -> Some (int ctx name v) in
+    let digest = Client.rdf_digest data and size = String.length data in
+    let load, triples, skipped, groups, outside =
+      match d.src with
+      | Server s -> (
+        if s.vro then refuse "invalid" "%s: a past view is read-only" name;
+        rdf_at name s.conn;
+        match
+          Conn.call (park ctx) s.conn
+            (Wire.RdfLoad { db = target d.src; syntax = format; base; graphs; why; name = lname; digest; size; replaces; group = 0; data })
+        with
+        | Wire.RdfLoaded l -> l.load, l.triples, l.skipped, l.groups, l.outside
+        | rep -> server_error rep name)
+      | Fork f -> (
+        if f.fro then refuse "invalid" "%s: a past view is read-only" name;
+        let vo = rdf_vocab ctx name d in
+        let graphs = match graphs with "keep" -> Rdf_load.Keep | "merge" -> Merge | g -> Into g in
+        let opt = { (Rdf_load.default syntax) with base; graphs; why } in
+        let replaces = Option.map (fun l -> l, History.kept_source f.kept f.fv) replaces in
+        match
+          Rdf_load.load_document_via (rdf_backend ctx name d) vo opt ?name:lname ?replaces ~digest ~size (Rdf_src.of_string data)
+        with
+        | Ok o -> o.thing, o.written, o.skipped, o.doc_groups, o.outside
+        | Error (e, _) -> load_failure name e
+        | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
+    in
+    let texts l = C.list ctx (Array.of_list (List.map (fun s -> C.Text s) l)) in
+    let outside = List.map (fun (what, n, ex) -> C.record ctx outside_keys [| Text what; Int n; texts ex |]) outside in
+    C.ok ctx
+      (C.record ctx loaded_keys
+         [| Int load; Int triples; C.list ctx (Array.of_list (List.map (fun g -> C.Int g) groups)); Int skipped; C.list ctx (Array.of_list outside) |])
+  with Refused (code, m) -> failure ctx code m
+
+(* rdfLoads(db): the records of the documents loaded, {Load, Name, Ontology, Version, Imports, Groups, Digest} each *)
+let rdf_loads ctx a =
+  let name = "cepheus.Loads" in
+  try
+    let d = db_of ctx name a.(0) in
+    let rs =
+      match d.src with
+      | Server s -> (
+        rdf_at name s.conn;
+        match Conn.read (park ctx) s.conn (Wire.RdfLoads (target d.src)) with Wire.Records l -> l | rep -> server_error rep name)
+      | Fork f -> (
+        match Cepheus_rdf_base.Rdf_kinds.vocab_of f.fv with
+        | None -> []
+        | Some vo ->
+          List.map
+            (fun (r : Rdf_load.record) ->
+              { Wire.load = r.load; name = r.name; ontology = r.ontology; version = r.version; imports = r.imports; groups = r.groups; digest = r.digest })
+            (Rdf_load.records f.fv vo))
+    in
+    let opt = function Some s -> C.Text s | None -> C.Missing in
+    let one (r : Wire.rdf_record) =
+      C.record ctx record_keys_l
+        [| Int r.load; opt r.name; opt r.ontology; opt r.version; C.list ctx (Array.of_list (List.map (fun s -> C.Text s) r.imports));
+           C.list ctx (Array.of_list (List.map (fun g -> C.Int g) r.groups)); Text r.digest |]
+    in
+    C.ok ctx (C.list ctx (Array.of_list (List.map one rs)))
+  with Refused (code, m) -> failure ctx code m
+
+(* rdfDump(db, format, things, derived, to): the RDF as a Text, or written to the file {Path} (then missing) *)
+let rdf_dump ctx a =
+  let name = "cepheus.Dump" in
+  try
+    let d = db_of ctx name a.(0) in
+    let format = text ctx name a.(1) in
+    let syntax = syntax_named name format in
+    let things = match a.(2) with C.Missing -> None | v -> Some (ints ctx name v) in
+    let derived = bool ctx name a.(3) in
+    let dest = match a.(4) with C.Missing -> None | v -> let p = path_of ctx name v in C.need_write ctx p; Some p in
+    let out =
+      match things, d.src with
+      | Some [], _ -> ""
+      | _, Server s -> (
+        rdf_at name s.conn;
+        match Conn.read (park ctx) s.conn (Wire.RdfDump { db = target d.src; syntax = format; things = Option.value things ~default:[]; derived }) with
+        | Wire.Data x -> x
+        | rep -> server_error rep name)
+      | _, Fork f -> (
+        match Cepheus_rdf_base.Rdf_kinds.vocab_of f.fv with
+        | None -> ""
+        | Some vo -> (
+          let b = Buffer.create 4096 in
+          match Rdf_dump.dump ~derived ?things f.fv vo (Rdf_out.writer syntax (Buffer.add_string b)) with
+          | _ -> Buffer.contents b
+          | exception Rdf_out.Unwritable m -> refuse "invalid" "%s: %s" name m))
+    in
+    match dest with
+    | None -> C.ok ctx (C.Text out)
+    | Some p -> (
+      match Out_channel.with_open_bin p (fun oc -> Out_channel.output_string oc out) with
+      | () -> C.ok ctx C.Missing
+      | exception Sys_error m -> refuse "io" "%s: %s" name m)
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- Predicate, Thing, IriOf: RDF's facts written by a program ---- *)
 
 (* the predicates made, by their property's name: the same handle for the same predicate *)
@@ -2841,4 +2988,5 @@ let () =
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
-      "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore ]
+      "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
+      "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump ]

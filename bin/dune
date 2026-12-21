@@ -1,6 +1,6 @@
 (executable
  (name main)
- (libraries cepheus cepheus_server cepheus_rdf cepheus_plugins unix threads.posix)
+ (libraries cepheus cepheus_server cepheus_server_rdf cepheus_rdf cepheus_plugins unix threads.posix)
  (ocamlopt_flags (:standard -O3))
  (link_deps order.ld)
  (link_flags (:standard (:include order_flags)))

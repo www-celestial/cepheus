@@ -13,9 +13,12 @@
    - A predicate under another (rdfs:subPropertyOf, owl:equivalentProperty, owl:inverseOf, owl:propertyDisjointWith):
      the other's member of each kind the first has is made, so that the rules have a property to give. *)
 
-open Cepheus
+open Rdf_kinds
+
+(* Value's constructors in front of the mapping's kinds: [Link x] a value, [M.Link] a kind of object *)
+type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 module T = Rdf_term
-module M = Rdf_map
+module M = Rdf_kinds
 
 type report = {
   mutable written : int;  (* facts written *)
@@ -262,4 +265,3 @@ let report_lines rep =
   Hashtbl.fold (fun what (n, ex) acc -> (what, n, ex) :: acc) rep.outside [] |> List.sort compare
   |> List.map (fun (what, n, ex) -> Printf.sprintf "%s: %d (%s%s)" what n (String.concat ", " ex) (if n > List.length ex then ", ..." else ""))
 
-let map db vo = map_via (M.backend db) vo

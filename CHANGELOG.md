@@ -43,6 +43,8 @@ For Celestial's knowledge tool:
 - The history: a database as it was at a past group, its groups read by author, reason, time and thing, and the
   operations that revert a group or restore a thing.
 - `Groups`, `History`, `At`, `Revert`, `Restore` and `Suppose` from Cesia, on forks and servers (protocol 16).
+- `Load` and `Dump` from Cesia, at the server too, resumable; `Loads(db)` keeps each document's name, version and
+  `owl:imports`; `replaces` reloads a new version as a diff (protocol 16).
 
 Fixed:
 

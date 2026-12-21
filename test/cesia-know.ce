@@ -12,6 +12,7 @@ use std/io
 use std/list
 use std/result
 use std/sys
+use std/text
 use std/value
 
 url = sys.Env("CEPHEUS_KNOW")
@@ -221,9 +222,32 @@ defn history()
   result.Ok(c)
 end
 
+defn load()
+  (** An RDF document loaded at the server: its record with its import, its dump, and the revert of its groups. *)
+  c = []
+  shop = text.Join("\n", [
+    "@prefix ex: <https://celestial.app/o/server#> .",
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+    "<https://celestial.app/o/server> a owl:Ontology ; owl:imports <http://purl.org/dc/terms/> .",
+    "ex:Laptop a owl:Class ; ex:note \"Écran\" ."])
+  db = cepheus.Connect(url, [Client], token = token)?
+  r = cepheus.Load(shop, "ttl", db, name = "server shop")?
+  c = check(r.Triples == 4 and value.Len(r.Groups) > 0, "load: a Turtle document at the server", c)
+  c = check(cepheus.Load(shop, "ttl", db)?.Triples == 0, "load: the same document not loaded twice", c)
+  rec = list.FindFirst((l) -> l.Load == r.Load, cepheus.Loads(db)?)
+  c = check(rec.Name == "server shop" and value.Equal(rec.Imports, ["http://purl.org/dc/terms/"]), "load: its record and its import", c)
+  laptop = cepheus.Thing("https://celestial.app/o/server#Laptop", db)?
+  nt = cepheus.Dump("nt", db, things = laptop)?
+  c = check(text.Contains("\"\\u00C9cran\"", nt) or text.Contains("\"Écran\"", nt), "load: a thing's dump at the server", c)
+  cepheus.Revert(r.Groups, db, why = "take it away")?
+  c = check(cepheus.Dump("nt", db, things = laptop)? == "", "load: its groups reverted, nothing of it left", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why, locale, formulas, history]
+for step in [declare, rdf, el, why, locale, formulas, history, load]
   r = step()
   if result.IsErr(r)
     failed += 1

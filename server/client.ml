@@ -171,8 +171,14 @@ let fd c = match c.fd with Some fd -> fd | None -> raise (Broken "not connected"
 let io_read c b o n = match c.tls with Some t -> Tls.read t b o n | None -> Unix.read (fd c) b o n
 let io_write c b o n = match c.tls with Some t -> Tls.write t b o n | None -> write_all (fd c) b o n
 
-(* a Put's bytes go in frames of a MiB: the Put with the first, then Pieces *)
+(* a Put's bytes go in frames of a MiB: the Put with the first, then Pieces; an RdfLoad's too *)
 let piece = 1 lsl 20
+
+(* a request whose bytes go in Pieces after it: the request with none of them, and its bytes *)
+let pieced = function
+  | Wire.Put p when String.length p.data > piece -> Some (Wire.Put { p with data = "" }, p.data)
+  | Wire.RdfLoad l when String.length l.data > piece -> Some (Wire.RdfLoad { l with data = "" }, l.data)
+  | _ -> None
 
 (* queue a request: it leaves at the next [flush] *)
 let send c req =
@@ -180,20 +186,21 @@ let send c req =
   (* 1 to 2^31 - 1, then 1 again: 0 is the server's own id, for a frame that says why it closes the connection *)
   c.next_id <- (if c.next_id >= 0x7FFF_FFFF then 1 else c.next_id + 1);
   Buffer.clear c.body;
-  (match req with
-   | Wire.Put p when String.length p.data > piece ->
-     let n = String.length p.data in
-     Wire.put_request c.body (Wire.Put { p with data = String.sub p.data 0 piece });
-     Wire.add_frame c.out ~id ~kind:Wire.k_put ~flags:Wire.f_more c.body;
+  (match pieced req with
+   | Some (head, data) ->
+     let n = String.length data in
+     Wire.put_request c.body head;
+     Buffer.add_substring c.body data 0 piece;
+     Wire.add_frame c.out ~id ~kind:(Wire.request_kind head) ~flags:Wire.f_more c.body;
      let o = ref piece in
      while !o < n do
        let k = min piece (n - !o) in
        Buffer.clear c.body;
-       Buffer.add_substring c.body p.data !o k;
+       Buffer.add_substring c.body data !o k;
        o := !o + k;
        Wire.add_frame c.out ~id ~kind:Wire.k_piece ~flags:(if !o < n then Wire.f_more else 0) c.body
      done
-   | _ ->
+   | None ->
      Wire.put_request c.body req;
      Wire.add_frame c.out ~id ~kind:(Wire.request_kind req) ~flags:0 c.body);
   id
@@ -912,6 +919,54 @@ let revert c db ?(partial = false) ?(by = 0) ?(why = "") groups =
 let restore c db ?(by = 0) ?(why = "") things ~group =
   if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
   else once c "restore" (Wire.Restore { db = db.handle; things; group; by; why }) (function Wire.Receipt r -> Ok r | r -> unexpected "Restore" r)
+
+(* ---- RDF documents at the server (protocol 16) ---- *)
+
+let no_rdf v = Printf.sprintf "RDF loads and dumps need protocol 16: this server speaks %d" v
+
+(* the digest of a document's bytes, as Rdf_load takes it: the scope of its blank nodes, by which a load resumes *)
+let rdf_digest data = String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string data)) 0 16
+
+(** What an RDF load did (Wire.RdfLoaded): its record's thing, the triples written, those not written (by an earlier
+    run, or held already), the groups that wrote the document's facts, what no rule reasons on (what, how many, the
+    first examples) *)
+type loaded = { load : int; triples : int; skipped : int; groups : int list; outside : (string * int * string list) list }
+
+(* An RDF document ([data], in [syntax]: Rdf.syntax_of_name's names) loaded into [db] at the server, in groups, its
+   record kept. Sent again on a new connection when the first broke: it goes on from the groups written (a new
+   version's difference is found again). [graphs]: "keep", "merge" or a graph's IRI; [replaces]: the record of the
+   load it is a new version of; [group]: the triples of a group (0: the server's) *)
+let rdf_load c db ?(base = "") ?(graphs = "keep") ?(why = "rdf load") ?name ?replaces ?(group = 0) ~syntax data =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_rdf c.spoken }
+  else
+    let req =
+      Wire.RdfLoad { db = db.handle; syntax; base; graphs; why; name; digest = rdf_digest data; size = String.length data; replaces; group; data }
+    in
+    match read_call c req with
+    | Wire.RdfLoaded l -> Ok { load = l.load; triples = l.triples; skipped = l.skipped; groups = l.groups; outside = l.outside }
+    | r -> unexpected "RdfLoad" r
+    | exception Moved (Some a) -> Error { code = "not_leader"; message = "this server takes no writes: the leader is at " ^ a }
+    | exception Moved None -> Error { code = "no_leader"; message = "the Raft cluster has no leader now: try again" }
+    | exception Broken m -> Error { code = "unreachable"; message = m ^ ": the load goes on from its groups written when sent again" }
+
+(* the RDF of [db] in [syntax]: every subject's, or [things]' and the blank nodes they reach; the derived facts too
+   with [derived] *)
+let rdf_dump c db ?(things = []) ?(derived = false) ~syntax () =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_rdf c.spoken }
+  else
+    match read_call c (Wire.RdfDump { db = db.handle; syntax; things; derived }) with
+    | Wire.Data s -> Ok s
+    | r -> unexpected "RdfDump" r
+    | exception Broken m -> Error { code = "unreachable"; message = m }
+
+(* the records of the RDF documents loaded into [db] *)
+let rdf_loads c db =
+  if c.spoken < 16 then Error { code = "invalid"; message = no_rdf c.spoken }
+  else
+    match read_call c (Wire.RdfLoads db.handle) with
+    | Wire.Records l -> Ok l
+    | r -> unexpected "RdfLoads" r
+    | exception Broken m -> Error { code = "unreachable"; message = m }
 
 let status c =
   match read_call c (Wire.Admin "status") with

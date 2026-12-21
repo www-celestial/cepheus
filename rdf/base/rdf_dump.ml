@@ -2,28 +2,24 @@
    by IRI or as a blank node, through any writer. The asserted facts only (what was loaded or written), or the derived
    ones too ([derived]: the closure the rules computed). What the mapping itself keeps (the members, the loads'
    records, the list members and pairs of the last step) is no triple of the dataset and is left out. A subject's
-   quads come together, its default graph's first: the writers' blocks. *)
+   quads come together, its default graph's first: the writers' blocks.
 
-open Cepheus
+   [things]: these things' triples only, and those of the blank nodes they reach, and so on: their Concise Bounded
+   Descriptions (W3C Member Submission, CBD, 2005), without the reifications. A class with its restrictions, a
+   thing with its anonymous values, comes out whole. *)
+
+open Rdf_kinds
+
+(* Value's constructors in front of the mapping's kinds: [Link x] a value, [M.Link] a kind of object *)
+type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 module T = Rdf_term
-module M = Rdf_map
+module M = Rdf_kinds
 
 type stats = { mutable quads : int; mutable subjects : int }
 
-let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
-  let sch = v.schema in
-  let n = Schema.count sch in
-  (* by property id: what its facts are as RDF (predicate, the object's kind, the graph), or nothing *)
-  let what = Array.make n None in
-  for p = Schema.first_prop to n - 1 do
-    match Schema.find sch p with
-    | Some d -> (
-      match M.parse_name d.name with
-      | Some (pred, suffix) -> let kind, g = M.split_suffix suffix in what.(p) <- Some (pred, kind, g, d.typ)
-      | None -> ())
-    | None -> ()
-  done;
-  List.iter (fun (pred, p) -> if p < n then what.(p) <- Some (pred, M.Link, None, Value.Tlink)) (M.mapped vo.o);
+let dump ?(derived = false) ?things (v : view) (vo : M.vocab) (w : Rdf_out.t) =
+  let what = M.triple_props v vo in
+  let n = Array.length what in
   (* a thing's IRI: the one written (a class of equal things holds its members' IRIs too, derived) *)
   let iri_of e =
     let r = ref None in
@@ -47,7 +43,10 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
   in
   let skip e = values v e vo.predicate <> [] || values v e vo.source <> [] in
   let st = { quads = 0; subjects = 0 } in
-  Store.iter_numbers v (fun e ->
+  (* the blank nodes a CBD reaches, to dump after *)
+  let reach = Queue.create () and seen = Hashtbl.create 64 in
+  let walk = things <> None in
+  let subject e =
     let facts = ref [] in
     Store.iter_facts v e (fun p w -> if p < n && what.(p) <> None then facts := (p, w) :: !facts);
     if !facts <> [] && not (skip e) then begin
@@ -60,7 +59,14 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
           | None -> ()
           | Some (pred, kind, g, typ) ->
             let emit x =
-              let o = match kind, Store.value v typ x with M.Link, Link t -> term_of t | k, value -> M.to_literal k value in
+              let o =
+                match kind, Store.value v typ x with
+                | M.Link, Link t ->
+                  let o = term_of t in
+                  (match o with T.Blank _ when walk && not (Hashtbl.mem seen t) -> Hashtbl.replace seen t (); Queue.push t reach | _ -> ());
+                  o
+                | k, value -> M.to_literal k value
+              in
               let l = Option.value (Hashtbl.find_opt by_graph g) ~default:[] in
               Hashtbl.replace by_graph g ({ T.s; p = pred; o; g = Option.map (fun g -> if String.length g > 2 && g.[0] = '_' && g.[1] = ':' then T.Blank ("g" ^ String.map (fun c -> if c = ':' then '_' else c) (String.sub g 2 (String.length g - 2))) else T.Iri g) g } :: l)
             in
@@ -71,6 +77,12 @@ let dump ?(derived = false) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
       emit_graph None;
       Hashtbl.iter (fun g _ -> if g <> None then emit_graph g) by_graph;
       if Hashtbl.length by_graph > 0 then st.subjects <- st.subjects + 1
-    end);
+    end
+  in
+  (match things with
+   | None -> Store.iter_numbers v subject
+   | Some l ->
+     List.iter (fun e -> if not (Hashtbl.mem seen e) then (Hashtbl.replace seen e (); subject e)) l;
+     while not (Queue.is_empty reach) do subject (Queue.pop reach) done);
   w.finish ();
   st

@@ -40,6 +40,17 @@ type error_ = Cepheus.error = Conflict of string | Invalid of string | Not_uniqu
 
 module Owl = struct type t = Cepheus__Owl.t end
 
+(* an error as Cepheus.message words it (which would link the engine's writer) *)
+let message : error_ -> string = function
+  | Conflict m -> "conflict: " ^ m
+  | Invalid m -> "invalid: " ^ m
+  | Not_unique m -> "not unique: " ^ m
+  | Damaged m -> "damaged: " ^ m
+  | Io m -> "input/output error: " ^ m
+  | Busy m -> "busy: " ^ m
+  | Closed -> "the database is closed"
+  | Timeout m -> "timeout: " ^ m
+
 (* ---- reads of a view, as Cepheus's (src/cepheus.ml), without its writer ---- *)
 
 let prop ?(many = false) ?(unique = false) name typ : prop = { name; typ; many; unique }
@@ -558,6 +569,23 @@ let setup_via (b : backend) : (vocab, error) result =
     let* _ = write db ~why:"rdf: setup" (List.rev !ops) in
     Ok vo
 
+(* the vocabulary of a view that setup_via set up, read only (a dump, a past view): None when it was never set up (the
+   database holds no RDF) *)
+let vocab_of (v : view) : vocab option =
+  let ids = List.map (fun (n, _, _, _) -> property v n) Cepheus__Owl.vocabulary in
+  if List.mem None ids then None
+  else
+    let ids = List.map Option.get ids in
+    let builtin = List.nth ids (List.length ids - 1) in
+    match things v builtin (Text "Thing"), things v builtin (Text "Nothing") with
+    | thing :: _, nothing :: _ -> (
+      let o = Cepheus__Owl.make ids ~thing ~nothing in
+      match List.map (fun (p : prop) -> property v p.name) rdf_vocabulary with
+      | [ Some iri; Some predicate; Some kind; Some source; Some loaded; Some disjoint_pair; Some different_pair; Some pdw_pair ] ->
+        Some { o; iri; predicate; kind; source; loaded; disjoint_pair; different_pair; pdw_pair }
+      | _ -> None)
+    | _ -> None
+
 (* The member description of a program's predicate (cepheus.Predicate): [m rdf/predicate t] [m rdf/kind suffix]
    [m owl/Property p], written once in a group of its own, the predicate's thing made when missing; nothing when the
    property is not declared or has its member already. *)
@@ -574,6 +602,23 @@ let rec describe_via (b : backend) (vo : vocab) ~pred ~suffix : (unit, error) re
     | Error (Conflict _ | Not_unique _) -> describe_via b vo ~pred ~suffix (* another writer described it meanwhile: read again *)
     | Error e -> Error e
 
+
+(* by property id: what its facts are as RDF (predicate, the object's kind, the graph, the value's type), or None for
+   a property that holds no triple (the mapping's own, the program's) *)
+let triple_props (v : view) (vo : vocab) =
+  let sch = v.schema in
+  let n = Schema.count sch in
+  let what = Array.make n None in
+  for p = Schema.first_prop to n - 1 do
+    match Schema.find sch p with
+    | Some d -> (
+      match parse_name d.name with
+      | Some (pred, suffix) -> let kind, g = split_suffix suffix in what.(p) <- Some (pred, kind, g, d.typ)
+      | None -> ())
+    | None -> ()
+  done;
+  List.iter (fun (pred, p) -> if p < n then what.(p) <- Some (pred, Link, None, Value.Tlink)) (mapped vo.o);
+  what
 
 (* a literal as the database gives it back: its value's canonical form (the identity on canonical literals) *)
 let canonical (t : T.t) =

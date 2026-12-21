@@ -125,11 +125,16 @@ and conn = {
   mutable qdom : int;
   mutable follower : bool;  (* Reads true (wire version 14): its reads at any member of a Raft cluster *)
   views : held Views.t;  (* the views it holds (View, version 16) *)
+  feeds : (int, feed) Hashtbl.t;  (* the requests fed by Pieces (RdfLoad), by id (the reading thread only) *)
 }
 
 (* a view a connection holds (Views): the database as it was after a group (At), read only, or a fork of it (Suppose)
    whose writes stay in it; its watches on a hub of its own, made at the first *)
 and held = { hdb : db; past : bool; hm : Mutex.t; mutable hv : Store.view; mutable hhub : Live.hub option }
+
+(* a request whose bytes come in Pieces after its first frame (RdfLoad): [push] a piece (the last without [more]),
+   [stop] at the connection's end before its last (both in the reading thread) *)
+and feed = { push : string -> more:bool -> unit; stop : unit -> unit }
 
 let create ~server_id ~cluster_id ~dbs ~tokens ~now ~new_session ?(max_inflight = 1024) ?(more = fun () -> [])
     ?(read_only = fun () -> None) ?(lead = fun () -> None) ?reads ?(raft = false) ?(members = fun () -> []) ?(primary = fun () -> "") ?(peers = fun () -> []) ?(ops = fun _ _ -> None) ?(memory_gate = fun _ -> None) ?(sweep = fun _ -> ())
@@ -152,7 +157,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
           inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
           closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; t0 = 0;
-          qring = [||]; qdb = -1; qdom = -1; follower = false; views = Views.create () }
+          qring = [||]; qdb = -1; qdom = -1; follower = false; views = Views.create (); feeds = Hashtbl.create 2 }
       in
       Hashtbl.replace srv.conns cid c;
       c)
@@ -264,6 +269,10 @@ let disconnect c =
   List.iter (fun h -> close_view h "the connection that held this view ended") (Views.take_all c.views);
   (* the files not finished are dropped: their chunks stored already are cited by no fact *)
   Hashtbl.reset c.puts;
+  (* the RDF loads not finished stop: their groups written stay, a load sent again goes on from them *)
+  let fs = Hashtbl.fold (fun _ f l -> f :: l) c.feeds [] in
+  Hashtbl.reset c.feeds;
+  List.iter (fun f -> f.stop ()) fs;
   Mutex.protect c.srv.cm (fun () ->
       Hashtbl.remove c.srv.conns c.cid;
       if c.opened <> [] then (let now = c.srv.now () in List.iter (fun i -> Hashtbl.replace c.srv.used i now) c.opened);
@@ -1110,6 +1119,19 @@ let hold c ~id ~kind d ~past v =
     Mutex.protect c.srv.cm (fun () -> if not (List.mem d.index c.opened) then c.opened <- d.index :: c.opened);
     reply c ~id ~kind (Wire.Viewed vid)
 
+(* operations resolved in a Suppose view at once, the database untouched: its new state's receipt; its watches see it.
+   Raises Pages.Unreadable *)
+let view_resolve h ~by ~why ops : (Engine.receipt, Engine.error) result =
+  match Mutex.protect h.hm (fun () ->
+      let v = h.hv in
+      match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
+      | Ok (v', g, temps) -> h.hv <- v'; Ok (v', g, temps, h.hhub)
+      | Error e -> Error e) with
+  | Ok (v', g, temps, hub) ->
+    Option.iter (fun x -> Live.frame x ~tag:v'.group [ g ] v'; Live.durable x v'.group) hub;
+    Ok { Engine.group = v'.group; things = temps }
+  | Error e -> Error (Engine.of_resolve e)
+
 (* a write in a Suppose view: resolved there at once, the database untouched *)
 let view_write c ~id ~kind d h ~by ~why ops =
   if Origin.has_marker why then err c ~id ~kind "invalid" "a why may not start with the server's marker"
@@ -1121,15 +1143,9 @@ let view_write c ~id ~kind d h ~by ~why ops =
       match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) -> unaddable c d.index v r ops | _ -> None with
       | Some m -> err c ~id ~kind "denied" "%s of %s" m d.name
       | None -> (
-        match Mutex.protect h.hm (fun () ->
-            let v = h.hv in
-            match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
-            | Ok (v', g, temps) -> h.hv <- v'; Ok (v', g, temps, h.hhub)
-            | Error e -> Error e) with
-        | Ok (v', g, temps, hub) ->
-          Option.iter (fun x -> Live.frame x ~tag:v'.group [ g ] v'; Live.durable x v'.group) hub;
-          reply c ~id ~kind (Wire.Receipt { group = v'.group; things = temps })
-        | Error e -> let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
+        match view_resolve h ~by ~why ops with
+        | Ok r -> reply c ~id ~kind (Wire.Receipt r)
+        | Error e -> let code, m = Wire.code_of_error e in err c ~id ~kind code "%s" m
         | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m))
 
 (* View: a past view (at), or a fork now with these rules and operations (Suppose) *)
@@ -1257,6 +1273,58 @@ let restore c ~id ~kind d ~things ~group ~by ~why =
           match History.restore src things group with
           | Error e -> history_err c ~id ~kind d e
           | Ok ops -> write c ~id ~kind d ~serial:0 ~floor:0 ~by ~why ops)
+
+(* ---- RDF documents in and out (version 16): RdfLoad and RdfDump, run by the server's RDF library
+   (Server_rdf.install, which the command's main calls); this library is also the client Cesia's engine links, which
+   links no RDF loader: until installed, both are refused ---- *)
+
+(* what an RDF request names: a database, or a view the connection holds (a Suppose view for a load) *)
+type rdf_target = { tdb : db; tview : held option }
+
+type rdf_handlers = {
+  rdf_load : conn -> id:int -> more:bool -> rdf_target -> Wire.request -> unit;
+      (* RdfLoad's first frame: it answers, or registers its feed in [c.feeds] for its Pieces *)
+  rdf_dump : conn -> id:int -> rdf_target -> Wire.request -> unit;  (* RdfDump, and RdfLoads *)
+}
+
+let rdf : rdf_handlers option Atomic.t = Atomic.make None
+
+(* a write the server makes for a request, waited for (an RDF load's groups): to the database's writer, the token's,
+   its origin the connection's session with serial 0 (applied as asked, never answered again); Ok once durable and
+   in the database's view *)
+let write_wait c d ~why ops : (Engine.receipt, Engine.error) result =
+  let tok = Option.get c.token in
+  let o = { Origin.token = tok.name; session = c.session; serial = 0; floor = 0 } in
+  let m = Mutex.create () and cv = Condition.create () and res = ref None in
+  c.submit d ops 0 (Origin.wrap o why) (fun r -> Mutex.protect m (fun () -> res := Some r; Condition.signal cv));
+  let r = Mutex.protect m (fun () -> while !res = None do Condition.wait cv m done; Option.get !res) in
+  (match r with
+   | Ok (x : Engine.receipt) ->
+     let t0 = Unix.gettimeofday () in
+     while (d.view ()).group < x.group && Unix.gettimeofday () -. t0 < 30. do Thread.delay 0.0005 done
+   | Error _ -> ());
+  r
+
+(* an RDF request's target, with the token's rights: a load needs the right to write all of the database (it declares
+   properties), a dump the right to read all of it; a view is read with its database's rights, a past one never
+   written *)
+let rdf_target c ~id ~kind i ~write =
+  let whole d need =
+    match c.rights.(d.index) with
+    | Some Tokens.Write -> true
+    | Some Tokens.Read when not need -> true
+    | _ ->
+      err c ~id ~kind "denied" "%s needs a right to %s all of %s" (if need then "an RDF load" else "reading RDF") (if need then "write" else "read") d.name;
+      false
+  in
+  if Views.is_view i then
+    match view_of c ~id ~kind i ~write with
+    | Some (d, h) when whole d write -> Some { tdb = d; tview = Some h }
+    | _ -> None
+  else
+    match if write then writable c ~id ~kind i else readable c ~id ~kind i with
+    | Some d when whole d write -> Some { tdb = d; tview = None }
+    | _ -> None
 
 (* a file's bytes from [from], [len] of them (-1: to the end), in frames of a MiB with the flag more but the last;
    a failure after some frames ends the reply with an error frame *)
@@ -1693,8 +1761,19 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
              match writable c ~id ~kind:Wire.k_put d.index with
              | Some _ -> put_feed c ~id ~more:(flags land Wire.f_more <> 0) d st data
              | None -> Hashtbl.remove c.puts id)
-           | None -> ());
+           | None -> (match Hashtbl.find_opt c.feeds id with Some f -> f.push data ~more:(flags land Wire.f_more <> 0) | None -> ()));
           Continue
+        | _, (Wire.RdfLoad { db; _ } as req) -> (
+          match Atomic.get rdf with
+          | None -> err c ~id ~kind "invalid" "this server loads no RDF"; Continue
+          | Some h ->
+            if Hashtbl.mem c.feeds id || Hashtbl.mem c.puts id then err c ~id ~kind "invalid" "an RdfLoad on the id of a request not finished"
+            else (match rdf_target c ~id ~kind db ~write:true with Some t -> h.rdf_load c ~id ~more:(flags land Wire.f_more <> 0) t req | None -> ());
+            Continue)
+        | _, ((Wire.RdfDump { db; _ } | Wire.RdfLoads db) as req) -> (
+          match Atomic.get rdf with
+          | None -> err c ~id ~kind "invalid" "this server dumps no RDF"; Continue
+          | Some h -> (match rdf_target c ~id ~kind db ~write:false with Some t -> h.rdf_dump c ~id t req | None -> ()); Continue)
         | _, Wire.Erase e ->
           (* irreversible: a right to write every kind of the database *)
           (match db_of c ~id ~kind e.db with

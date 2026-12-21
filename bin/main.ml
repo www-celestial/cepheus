@@ -651,6 +651,9 @@ let migrate_cmd rest =
         if has v n then Printf.sprintf "%s is altered" n else Printf.sprintf "nothing to do: no property is named %s" n)
   | _ -> prerr_string migrate_help; exit 2
 
+(* a server this command serves loads and dumps RDF (RdfLoad, RdfDump) *)
+let () = Cepheus_server_rdf.Server_rdf.install ()
+
 let () =
   match Array.to_list Sys.argv with
   | _ :: (("erase" | "compact") as cmd) :: rest -> local cmd rest

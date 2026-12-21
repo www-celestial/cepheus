@@ -1,15 +1,26 @@
 (* A load: an RDF file into a database, streaming, in groups of [group] triples cut between statements, each group
    atomic (G2) and holding the offset of the file it reached ([L rdf/loaded N], L the load's thing, named by the scope:
-   the digest of the file's bytes). So a load that stopped (a crash, an error) goes on from its last group when run
-   again, and a file loaded twice changes nothing: the same IRIs are the same things (the table [t rdf/iri "IRI"]), the
-   same blank nodes the same skolem names, and an Add of a fact that holds is nothing.
+   the digest of the file's bytes). So a load that stopped (a crash, an error, a connection cut) goes on from its last
+   group when run again, and a file loaded twice changes nothing: the same IRIs are the same things (the table
+   [t rdf/iri "IRI"]), the same blank nodes the same skolem names, and an Add of a fact that holds is nothing.
 
    Memory is bounded whatever the file: the parser's buffer, one group's operations, and the IRIs the load keeps
-   (two generations of at most [cache] each; an IRI found in neither is looked up in the view). *)
+   (two generations of at most [cache] each; an IRI found in neither is looked up in the view).
 
-open Cepheus
+   A document loaded whole ([load_document_via]) keeps a record on L, what Loads lists: its name, its owl:Ontology IRI
+   and version IRI and its owl:imports (kept, never followed: W3C OWL 2 Structural Specification 3.4 leaves the
+   import closure to the tool), and the groups that wrote its facts (rdf/groups, so that a Revert of them takes the
+   document away). [replaces] loads a new version of a document as the difference from the old: the facts the old
+   version's groups added that hold asserted now, against the new version's triples, their blank nodes matched by
+   their colours (Rdf_iso's refinement, on both versions at once), so that a blank node whose triples stay the same
+   (a restriction) stays the same thing, untouched. *)
+
+open Rdf_kinds
+
+(* Value's constructors in front of the mapping's kinds: [Link x] a value, [M.Link] a kind of object *)
+type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 module T = Rdf_term
-module M = Rdf_map
+module M = Rdf_kinds
 
 type graphs = Keep | Merge | Into of string
 
@@ -56,6 +67,73 @@ let error_message = function
 
 exception Stop of error
 
+(* How a group's write runs while the next group is read: [!start f] runs [f] and gives the function that waits for
+   its end. In place here (a program that links no threads, as Cesia's engine); Cepheus_rdf runs it in a thread of its
+   own, so that the parse goes on meanwhile. *)
+let start : ((unit -> unit) -> unit -> unit) ref = ref (fun f -> f (); fun () -> ())
+
+(* ---- a load's record ---- *)
+
+let record_vocabulary =
+  [ prop "rdf/name" Ttext; prop "rdf/ontology" Ttext; prop "rdf/version" Ttext; prop ~many:true "rdf/imports" Ttext;
+    prop ~many:true "rdf/groups" Tint ]
+
+(* the record's properties, by name *)
+type record_props = { rname : int; rontology : int; rversion : int; rimports : int; rgroups : int }
+
+let record_props (b : backend) =
+  match b.declare record_vocabulary with
+  | Ok [ rname; rontology; rversion; rimports; rgroups ] -> { rname; rontology; rversion; rimports; rgroups }
+  | Ok _ -> raise (Stop (Failed "the load record's properties: not declared"))
+  | Error e -> raise (Stop (Refused e))
+
+(* A load's record, as Loads lists it: its thing, its name, its owl:Ontology IRI and version IRI, its owl:imports, the
+   groups that wrote its facts (oldest first) and its digest (the scope of its blank nodes) *)
+type record = {
+  load : int;
+  name : string option;
+  ontology : string option;
+  version : string option;
+  imports : string list;
+  groups : int list;
+  digest : string;
+}
+
+(* every load's record in a view, by digest *)
+let records (v : view) (vo : vocab) =
+  let text p e = match Option.map (fun p -> values v e p) (property v p) with Some (Text s :: _) -> Some s | _ -> None in
+  let all p e = match property v p with Some p -> values v e p | None -> [] in
+  let l = ref [] in
+  Store.iter_prop v vo.source (fun e w ->
+      match Store.value v Ttext w with
+      | Text digest ->
+        l :=
+          { load = e; name = text "rdf/name" e; ontology = text "rdf/ontology" e; version = text "rdf/version" e;
+            imports = List.sort compare (List.filter_map (function Text s -> Some s | _ -> None) (all "rdf/imports" e));
+            groups = List.sort compare (List.filter_map (function Int g -> Some g | _ -> None) (all "rdf/groups" e)); digest }
+          :: !l
+      | _ -> ());
+  List.sort (fun a b -> compare a.digest b.digest) !l
+
+(* what a document says of itself: its owl:Ontology IRI, its version IRI, its imports (default graph) *)
+type header = { mutable ontology : string option; mutable version : string option; mutable imports : string list }
+
+let owl_ontology = T.owl ^ "Ontology" and owl_version = T.owl ^ "versionIRI" and owl_imports = T.owl ^ "imports"
+
+let note_header h (q : T.quad) =
+  if q.g = None then
+    match q.s, q.o with
+    | T.Iri s, T.Iri o when q.p = T.rdf_type && o = owl_ontology -> if h.ontology = None then h.ontology <- Some s
+    | _, T.Iri o when q.p = owl_version -> if h.version = None then h.version <- Some o
+    | _, T.Iri o when q.p = owl_imports -> if not (List.mem o h.imports) then h.imports <- o :: h.imports
+    | _ -> ()
+
+(* the operations that give record [l] these values of [p], and no other (as read in [v]) *)
+let set_values (v : view) l p (xs : value list) =
+  let now = if l < 0 then [] else values v l p in
+  List.filter_map (fun x -> if List.mem x xs then None else Some (Retract (l, p, x))) now
+  @ List.filter_map (fun x -> if List.mem x now then None else Some (Add (l, p, x))) xs
+
 (* the scope of a file's blank nodes: its digest's first 16 hexadecimal digits (BLAKE2b, 128 bits) *)
 let digest_fd fd =
   ignore (Unix.lseek fd 0 Unix.SEEK_SET);
@@ -85,12 +163,28 @@ type flight = { names : (string, int) Hashtbl.t; mutable result : (Cepheus.recei
 
 (* [src] read from [resume] on ([skip]: the bytes before it parsed again but not written, for the syntaxes whose state
    (prefixes, base) a seek would lose) *)
-let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t) ~resume ~skip (rep : report) =
+(* the graph a quad goes to, by [opt.graphs]: None for the default graph *)
+let graph_of (opt : options) ~scope (g : T.t option) =
+  match opt.graphs, g with
+  | Merge, _ -> None
+  | Into g, None -> Some g
+  | Keep, None -> None
+  | (Keep | Into _), Some (T.Iri g) -> Some g
+  | (Keep | Into _), Some (T.Blank l) -> Some ("_:" ^ scope ^ ":" ^ l)
+  | _, Some (T.Literal _) -> raise (Stop (Failed "a literal as a graph's name"))
+
+(* [feed ~quad ~boundary] gives the document's quads, [offset ()] where it is; [resume]: the offset an earlier run
+   reached, the quads before it read again but not written ([skip]; counted in [skipped]). [known]: blank nodes' labels
+   given things already (a new version's, matched to the old one's); [first]: operations of the first group; [load]:
+   the record's thing when not found by the scope; [ops_at l]: the operations a group that records the offset adds
+   ([l], the record's thing or its new number); [close l]: those of the last group *)
+let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~resume ~skip ?(known = Hashtbl.create 1) ?(first = [])
+    ?load ?(ops_at = fun _ -> []) ?(close = fun _ -> []) ?(skipped = ref 0) ?header (rep : report) =
   let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
   let db = () in
   let v0 = view db in
   let o = vo.o in
-  let load_thing = ref (match things v0 vo.source (Text scope) with t :: _ -> Some t | [] -> None) in
+  let load_thing = ref (match load with Some l -> Some l | None -> match things v0 vo.source (Text scope) with t :: _ -> Some t | [] -> None) in
   (* ---- the properties of predicates: key pred ^ suffix -> id (or a provisional id of this group) ---- *)
   let members = Hashtbl.create 1024 in
   let sch = v0.schema in
@@ -120,7 +214,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
     | None -> (match Hashtbl.find_opt !prev name with Some id -> cache_add name id; Some id | None -> None)
   in
   (* ---- the group being built ---- *)
-  let ops = ref [] and count = ref 0 and next = ref 0 in
+  let ops = ref (List.rev first) and count = ref 0 and next = ref 0 in
   (* two groups at once: this one built while the one before it is written by a thread of its own (the writer is
      another domain: parsing and the merge run in parallel); their new things' numbers in two ranges, the one
      before's patched to its real ids once its receipt is in *)
@@ -158,6 +252,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
   let skolem l = "_:" ^ scope ^ ":" ^ l in
   let node = function
     | T.Iri s -> name_thing s
+    | T.Blank l when Hashtbl.mem known l -> Hashtbl.find known l
     | T.Blank l when String.length l > 0 && l.[0] = '#' -> (
       match Hashtbl.find_opt anon l with
       | Some k -> k
@@ -300,15 +395,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
            [] !ops)
     end
   in
-  let graph_suffix (q : T.quad) =
-    match opt.graphs, q.g with
-    | Merge, _ -> None
-    | Into g, None -> Some g
-    | Keep, None -> None
-    | (Keep | Into _), Some (T.Iri g) -> Some g
-    | (Keep | Into _), Some (T.Blank l) -> Some (skolem l)
-    | _, Some (T.Literal _) -> raise (Stop (Failed "a literal as a graph's name"))
-  in
+  let graph_suffix (q : T.quad) = graph_of opt ~scope q.g in
   (* the properties of links an ontology names (an object property's axioms, a restriction's property): made as soon
      as named, so that the facts that use them later reason in their own groups, unfolded, never in a late group of
      the ontology that every restriction would then answer (each such group is reasoned with the generic rules) *)
@@ -332,7 +419,8 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
       | _ -> ()
   in
   let quad (q : T.quad) =
-    if (not skip) || Rdf_src.offset src > resume then begin
+    Option.iter (fun h -> note_header h q) header;
+    if (not skip) || offset () > resume then begin
       let g = graph_suffix q in
       eager q;
       let s = node q.s in
@@ -350,13 +438,14 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
          add (Add (s, p, Link x)));
       incr count
     end
+    else incr skipped
   in
   (* the group before, written: its receipt's ids given to its names; a function patching its ids in this group's *)
   let settle () =
     match !inflight with
     | None -> Fun.id
-    | Some (th, f) ->
-      Thread.join th;
+    | Some (join, f) ->
+      join ();
       inflight := None;
       let r = match f.result with Some (Ok r) -> r | Some (Error e) -> raise (Stop (Refused e)) | None -> raise (Stop (Failed "the group's write stopped")) in
       rep.writing <- rep.writing +. f.took;
@@ -374,7 +463,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
       let hi = if f.parity = 1 then -(1 lsl 40) - 1 else -1 in
       (fun e -> if e >= lo && e <= hi then real e else e)
   in
-  let flush ~at =
+  let flush ~at ~last =
     if !ops <> [] || at <> None then begin
       let prev_id = settle () in
       last_name := "";
@@ -383,36 +472,35 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
         match at with
         | None -> ops_now
         | Some off -> (
+          let mine l = ops_at l @ (if last then close l else []) in
           match !load_thing with
-          | Some l -> Add (l, vo.loaded, Int off) :: ops_now
-          | None -> let k = fresh () in Add (k, vo.source, Text scope) :: Add (k, vo.loaded, Int off) :: ops_now)
+          | Some l -> (Add (l, vo.loaded, Int off) :: mine l) @ ops_now
+          | None -> let k = fresh () in (Add (k, vo.source, Text scope) :: Add (k, vo.loaded, Int off) :: mine k) @ ops_now)
       in
       (* a group cut inside a statement: its anonymous blank nodes named, for the statement's next triples *)
       let named_anon = if at = None then Hashtbl.fold (fun l k acc -> (skolem l, k) :: acc) anon [] else [] in
       List.iter (fun (name, k) -> Hashtbl.replace !gnew name k; cache_add name k) named_anon;
       let ops_now = List.map (fun (name, k) -> Add (k, vo.iri, Text name)) named_anon @ ops_now in
       let f = { names = !gnew; result = None; took = 0.; count = !count; at; parity = !parity } in
-      let th =
-        Thread.create
-          (fun ops ->
+      let join =
+        !start (fun () ->
             let tw = Unix.gettimeofday () in
-            f.result <- Some (try write db ~why:opt.why ops with e -> Error (Invalid ("the write failed: " ^ Printexc.to_string e)));
+            f.result <- Some (try write db ~why:opt.why ops_now with e -> Error (Invalid ("the write failed: " ^ Printexc.to_string e)));
             f.took <- Unix.gettimeofday () -. tw)
-          ops_now
       in
-      inflight := Some (th, f);
+      inflight := Some (join, f);
       gnew := Hashtbl.create 65536; Hashtbl.reset anon;
       ops := []; count := 0; next := 0; parity := 1 - !parity
     end
   in
   let boundary () =
-    if (not skip) || Rdf_src.offset src > resume then
-      if !count >= opt.group then flush ~at:(Some (Rdf_src.offset src))
+    if (not skip) || offset () > resume then
+      if !count >= opt.group then flush ~at:(Some (offset ())) ~last:false
   in
-  let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None in
+  let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None ~last:false in
   match
-    Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary;
-    flush ~at:(Some (Rdf_src.offset src))
+    feed ~quad ~boundary;
+    flush ~at:(Some (offset ())) ~last:true
   with
   | () -> let (_patch : int -> int) = settle () in ()
   | exception e ->
@@ -420,12 +508,23 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~(src : Rdf_src.t)
     (try let (_patch : int -> int) = settle () in () with Stop _ -> ());
     raise e
 
+(* a document's quads, from its source *)
+let parse (opt : options) src ~quad ~boundary = Rdf.parse ~base:opt.base ~max_depth:opt.max_depth ~jsonld:opt.jsonld opt.syntax src ~quad ~boundary
+
+let new_report () = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. }
+
+(* the offset a load of [scope] reached, by its record (0: none) *)
+let done_to (v : view) (vo : vocab) scope =
+  match things v vo.source (Text scope) with
+  | l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded)
+  | [] -> 0
+
 (* load a file (a path) into db, whose vocabulary [vo] Rdf_map.setup made *)
 let load_file_via (b : M.backend) (vo : M.vocab) (opt : options) path : (report, error * report) result =
   let view _ = b.view () in
   let db = b in
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
+  let rep = new_report () in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
   match Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
   | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (path ^ ": " ^ Unix.error_message e)))
@@ -437,7 +536,7 @@ let load_file_via (b : M.backend) (vo : M.vocab) (opt : options) path : (report,
             raise (Stop (Failed (Printf.sprintf "a JSON-LD document of %d bytes, past the %d it may hold (JSON-LD is read whole): N-Quads or Turtle load in bounded memory" size opt.max_json)));
           let scope = match opt.scope with Some s -> s | None -> digest_fd fd in
           let v = view db in
-          let done_to = match things v vo.source (Text scope) with l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded) | [] -> 0 in
+          let done_to = done_to v vo scope in
           if done_to >= size && done_to > 0 && not opt.again then (rep.already <- true; rep.offset <- done_to; finish (Ok ()))
           else begin
             let resume = if opt.again then 0 else done_to in
@@ -453,7 +552,7 @@ let load_file_via (b : M.backend) (vo : M.vocab) (opt : options) path : (report,
               end
               else (ignore (Unix.lseek fd 0 Unix.SEEK_SET); Rdf_src.of_fd fd)
             in
-            run db vo opt ~scope ~src ~resume ~skip:(resume > 0 && not seekable) rep;
+            run db vo opt ~scope ~feed:(parse opt src) ~offset:(fun () -> Rdf_src.offset src) ~resume ~skip:(resume > 0 && not seekable) rep;
             finish (Ok ())
           end
         with
@@ -467,14 +566,14 @@ let load_command_via (b : M.backend) (vo : M.vocab) (opt : options) ~file argv :
   let view _ = b.view () in
   let db = b in
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
+  let rep = new_report () in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; match r with Ok () -> Ok rep | Error e -> Error (e, rep) in
   match Unix.openfile file [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
   | exception Unix.Unix_error (e, _, _) -> finish (Error (Failed (file ^ ": " ^ Unix.error_message e)))
   | fd ->
     let scope = Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> match opt.scope with Some s -> s | None -> digest_fd fd) in
     let v = view db in
-    let done_to = match things v vo.source (Text scope) with l :: _ -> List.fold_left (fun m x -> match x with Value.Int n -> max m n | _ -> m) 0 (values v l vo.loaded) | [] -> 0 in
+    let done_to = done_to v vo scope in
     let ic = Unix.open_process_args_in argv.(0) argv in
     let r =
       try
@@ -482,7 +581,7 @@ let load_command_via (b : M.backend) (vo : M.vocab) (opt : options) ~file argv :
         let src = Rdf_src.of_channel ic in
         let resume = if opt.again then 0 else done_to in
         rep.resumed <- resume;
-        run db vo opt ~scope ~src ~resume ~skip:(resume > 0) rep;
+        run db vo opt ~scope ~feed:(parse opt src) ~offset:(fun () -> Rdf_src.offset src) ~resume ~skip:(resume > 0) rep;
         if rep.triples = 0 && resume > 0 && rep.offset <= resume then rep.already <- true;
         Ok ()
       with
@@ -499,16 +598,212 @@ let load_command_via (b : M.backend) (vo : M.vocab) (opt : options) ~file argv :
 let load_string_via (b : M.backend) (vo : M.vocab) (opt : options) s : (report, error * report) result =
   let db = b in
   let t0 = Unix.gettimeofday () in
-  let rep = { triples = 0; things = 0; properties = 0; groups = []; offset = 0; resumed = 0; already = false; seconds = 0.; writing = 0. } in
+  let rep = new_report () in
   let scope = match opt.scope with Some sc -> sc | None -> String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string s)) 0 16 in
   let r =
-    try run db vo opt ~scope ~src:(Rdf_src.of_string s) ~resume:0 ~skip:false rep; Ok rep with
+    try let src = Rdf_src.of_string s in run db vo opt ~scope ~feed:(parse opt src) ~offset:(fun () -> Rdf_src.offset src) ~resume:0 ~skip:false rep; Ok rep with
     | Stop e -> Error (e, rep)
     | Rdf_src.Error { line; col; msg } -> Error (Syntax { line; col; msg }, rep)
   in
   rep.seconds <- Unix.gettimeofday () -. t0;
   r
 
-let load_file db = load_file_via (M.backend db)
-let load_command db = load_command_via (M.backend db)
-let load_string db = load_string_via (M.backend db)
+
+(* ---- a document whole, with its record ---- *)
+
+(* what a load of a document did *)
+type outcome = {
+  report : report;
+  thing : int;  (* the record's *)
+  written : int;  (* the triples written: added, and for a new version (replaces) retracted *)
+  skipped : int;  (* the document's triples not written: before the offset an earlier run reached, or held already *)
+  doc_groups : int list;  (* the groups that wrote the document's facts in this load, oldest first *)
+  outside : (string * int * string list) list;  (* what no rule reasons on (Rdf_owl): what, how many, the first examples *)
+}
+
+(* a new version is read whole, as the old one's facts are: at most so many triples *)
+let max_replace = 1_000_000
+
+let resolve_message : Cepheus.Resolve.error -> string = function Conflict m | Invalid m | Not_unique m -> m
+
+(* the facts the groups [gs] added (of triples' properties) that hold asserted in [v]: (quad, fact), the quad's blank
+   nodes "b" and the thing's number *)
+let old_triples (v : view) (vo : vocab) (gs : Cepheus.Group.t list) =
+  let what = triple_props v vo in
+  let n = Array.length what in
+  let added = Hashtbl.create 1024 in
+  List.iter
+    (fun (g : Cepheus.Group.t) ->
+      Array.iter
+        (fun (c : Cepheus.Group.change) ->
+          match c.kind with
+          | Added | Now_asserted when c.p < n && what.(c.p) <> None -> Hashtbl.replace added (c.e, c.p, c.v) ()
+          | _ -> ())
+        g.changes)
+    gs;
+  let asserted e p x typ =
+    let r = ref false in
+    Store.iter_values_st v e p (fun w st -> if st = 1 && Store.value v typ w = x then r := true);
+    !r
+  in
+  Hashtbl.fold
+    (fun (e, p, x) () acc ->
+      match what.(p) with
+      | Some (pred, kind, g, typ) when asserted e p x typ ->
+        let o = match kind, x with M.Link, Link t -> term_of_thing v vo t | k, x -> to_literal k x in
+        ({ T.s = term_of_thing v vo e; p = pred; o; g = Option.map (fun g -> T.Iri g) g }, (e, p, x)) :: acc
+      | _ -> acc)
+    added []
+
+(* A new version's difference from the old one's facts: the operations that retract the old facts it lacks, the quads
+   it adds (as read), the things its blank nodes' labels take (those matched to the old version's), and how many of
+   its triples the old version holds already. Blank nodes are matched by their colours, refined on both versions at
+   once (Rdf_iso.colours): a blank node whose triples, and those of the blank nodes it reaches, stay the same keeps
+   its thing. *)
+let difference (opt : options) ~scope old (news : T.quad list) =
+  let canon (t : T.t) =
+    match t with
+    | T.Blank l -> T.Blank ("n" ^ l)
+    | T.Literal _ -> (try canonical t with Bad_tag l -> raise (Stop (Failed (Printf.sprintf "the language tag %S is not BCP 47's letters, digits and '-'" l))))
+    | t -> t
+  in
+  let norm (q : T.quad) = { T.s = canon q.s; p = q.p; o = canon q.o; g = Option.map (fun g -> T.Iri g) (graph_of opt ~scope q.g) } in
+  let news = List.map (fun q -> norm q, q) news in
+  let blank = function T.Blank _ -> true | _ -> false in
+  let has_blank (q : T.quad) = blank q.s || blank q.o in
+  let col = Rdf_iso.colours (List.filter has_blank (List.map fst old) @ List.filter has_blank (List.map fst news)) in
+  (* the old blank nodes by colour, taken by the new ones in the order of their labels *)
+  let pool = Hashtbl.create 64 and fresh = ref [] in
+  Hashtbl.iter (fun l c -> if l.[0] = 'b' then Hashtbl.replace pool c (l :: Option.value (Hashtbl.find_opt pool c) ~default:[]) else fresh := l :: !fresh) col;
+  Hashtbl.filter_map_inplace (fun _ l -> Some (List.sort compare l)) pool;
+  let map = Hashtbl.create 64 in
+  List.iter
+    (fun l -> match Hashtbl.find_opt pool (Hashtbl.find col l) with Some (o :: rest) -> Hashtbl.replace pool (Hashtbl.find col l) rest; Hashtbl.replace map l o | _ -> ())
+    (List.sort compare !fresh);
+  let tr = function T.Blank l -> (match Hashtbl.find_opt map l with Some o -> T.Blank o | None -> T.Blank l) | t -> t in
+  let olds = Hashtbl.create 1024 in
+  List.iter (fun (q, f) -> Hashtbl.replace olds q f) old;
+  let kept = Hashtbl.create 1024 and same = ref 0 in
+  let adds =
+    List.filter_map
+      (fun ((q : T.quad), orig) ->
+        let q = { q with s = tr q.s; o = tr q.o } in
+        if Hashtbl.mem olds q then (Hashtbl.replace kept q (); incr same; None) else Some orig)
+      news
+  in
+  let retracts = Hashtbl.fold (fun q (e, p, x) acc -> if Hashtbl.mem kept q then acc else Retract (e, p, x) :: acc) olds [] in
+  let known = Hashtbl.create 64 in
+  Hashtbl.iter (fun nl ol -> Hashtbl.replace known (String.sub nl 1 (String.length nl - 1)) (int_of_string (String.sub ol 1 (String.length ol - 1)))) map;
+  List.sort compare retracts, adds, known, !same
+
+(* Load a document whole ([src] from its first byte; [digest], the scope of its blank nodes: Rdf_load's digest of its
+   bytes; [size] its bytes), its record kept: Ok of what it did. A document loaded whole already is not read again
+   ([opt.again] reads it again); one an earlier run stopped in goes on from its last group. [replaces] (l, history):
+   the document is a new version of load [l]'s, loaded as the difference from what that load's groups (read in
+   [history]) added and holds asserted, its record then this document's. The OWL constructs the rules cannot map are
+   mapped after (Rdf_owl), and the groups that wrote the document's facts are kept in the record (rdf/groups) *)
+let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replaces ~digest ~size (src : Rdf_src.t) :
+    (outcome, error * report) result =
+  let t0 = Unix.gettimeofday () in
+  let rep = new_report () in
+  (* the groups written through [b] (the declarations' are the schema's, no document's), newest first *)
+  let wm = Mutex.create () and written = ref [] in
+  let b =
+    { b0 with
+      write =
+        (fun ~why ops ->
+          let r = b0.write ~why ops in
+          (match r with Ok (r : receipt) -> Mutex.protect wm (fun () -> written := r.group :: !written) | Error _ -> ());
+          r) }
+  in
+  let groups () = List.rev (Mutex.protect wm (fun () -> !written)) in
+  let rp = ref None in
+  (* the groups written and not yet in record [l]'s, as its operations *)
+  let record_groups (v : view) l =
+    match !rp with
+    | None -> []
+    | Some rp ->
+      let have = if l < 0 then [] else values v l rp.rgroups in
+      List.filter_map (fun g -> if List.mem (Value.Int g) have then None else Some (Add (l, rp.rgroups, Int g))) (groups ())
+  in
+  (* the record's last write: the groups not in it yet (not counted: no fact of the document) *)
+  let close_record () =
+    let v = b0.view () in
+    match things v vo.source (Text digest) with
+    | l :: _ -> (match record_groups v l with [] -> () | ops -> ignore (b0.write ~why:(opt.why ^ ": record") ops))
+    | [] -> ()
+  in
+  let text = function Some s -> [ Text s ] | None -> [] in
+  (* what the record says of the document, read when its last group is made *)
+  let record_ops rp (h : header) l =
+    let v = b0.view () in
+    (match name with Some n -> set_values v l rp.rname [ Text n ] | None -> [])
+    @ set_values v l rp.rontology (text h.ontology)
+    @ set_values v l rp.rversion (text h.version)
+    @ set_values v l rp.rimports (List.map (fun s -> Text s) (List.sort compare h.imports))
+  in
+  let ops_at l = record_groups (b0.view ()) l in
+  let h = { ontology = None; version = None; imports = [] } in
+  let body () =
+    let r = record_props b in
+    rp := Some r;
+    let v = b.view () in
+    match replaces with
+    | None ->
+      let reached = done_to v vo digest in
+      if reached >= size && reached > 0 && not opt.again then (rep.already <- true; rep.offset <- reached; 0, 0)
+      else begin
+        let resume = if opt.again then 0 else reached in
+        rep.resumed <- resume;
+        let skipped = ref 0 in
+        run b vo opt ~scope:digest ~feed:(parse opt src) ~offset:(fun () -> Rdf_src.offset src) ~resume ~skip:(resume > 0) ~ops_at
+          ~close:(record_ops r h) ~skipped ~header:h rep;
+        rep.triples, !skipped
+      end
+    | Some (l, history) ->
+      if values v l vo.source = [] then raise (Stop (Failed (Printf.sprintf "%d is no load's record (Loads lists them)" l)));
+      let olds = List.filter_map (function Value.Int g -> Some g | _ -> None) (values v l r.rgroups) in
+      if olds = [] then
+        raise (Stop (Failed (Printf.sprintf "load %d keeps no groups (loaded before loads kept them, or reverted): load the new version without replaces" l)));
+      let gs =
+        match Cepheus.History.by_numbers history olds with
+        | Ok gs -> gs
+        | Error (Too_old first) ->
+          raise (Stop (Failed (Printf.sprintf "the history no longer reaches the groups of load %d (it reaches back to group %d)" l first)))
+        | Error (Failed e) -> raise (Stop (Failed (resolve_message e)))
+      in
+      let old = old_triples v vo gs in
+      let news = ref [] and count = ref 0 in
+      parse opt src
+        ~quad:(fun q ->
+          incr count;
+          if !count > max_replace then raise (Stop (Failed (Printf.sprintf "a new version of more than %d triples: replaces reads it whole; load it without replaces" max_replace)));
+          note_header h q;
+          news := q :: !news)
+        ~boundary:ignore;
+      let retracts, adds, known, same = difference opt ~scope:digest old (List.rev !news) in
+      (* the record now this document's: its digest, its offset, what it says *)
+      let close l =
+        let v = b0.view () in
+        set_values v l vo.source [ Text digest ]
+        @ List.filter_map (fun x -> if x = Value.Int size then None else Some (Retract (l, vo.loaded, x))) (values v l vo.loaded)
+        @ record_ops r h l
+      in
+      run b vo opt ~scope:digest ~feed:(fun ~quad ~boundary:_ -> List.iter quad adds) ~offset:(fun () -> size) ~resume:0 ~skip:false ~known
+        ~first:retracts ~load:l ~ops_at ~close rep;
+      rep.triples + List.length retracts, same
+  in
+  let finish r = rep.seconds <- Unix.gettimeofday () -. t0; r in
+  let closing () = try close_record () with _ -> () in
+  match body () with
+  | written, skipped -> (
+    match Rdf_owl.map_via b vo with
+    | Error e -> closing (); finish (Error (Refused e, rep))
+    | Ok o ->
+      close_record ();
+      let thing = match things (b0.view ()) vo.source (Text digest) with l :: _ -> l | [] -> 0 in
+      let outside = Hashtbl.fold (fun what (n, ex) acc -> (what, n, ex) :: acc) o.outside [] |> List.sort compare in
+      finish (Ok { report = rep; thing; written; skipped; doc_groups = groups (); outside }))
+  | exception Stop e -> closing (); finish (Error (e, rep))
+  | exception Rdf_src.Error { line; col; msg } -> closing (); finish (Error (Syntax { line; col; msg }, rep))
+  | exception e -> closing (); raise e

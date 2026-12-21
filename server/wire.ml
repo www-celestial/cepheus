@@ -16,8 +16,9 @@
    of a question (Bind and Test, tags 11 and 12 of put_item: a formula as its canonical text, Expr), the views a
    connection holds (View, kind 20, and Unview, 21: a past group's view, read only, or a fork of the database where
    writes stay; its id, from 2^30 up, is named in place of a database in Get, Find, Watch, Why and Write), the history
-   (Groups, kind 22, Revert, 23, Restore, 24), and nothing else (kinds 25 to 27 are kept for the next requests of
-   version 16): a server speaks all sixteen, a program says in
+   (Groups, kind 22, Revert, 23, Restore, 24), RDF documents in and out (RdfLoad, kind 25, its bytes in Pieces as a
+   Put's, RdfDump, 26, and the loads' records, RdfLoads, 28), and nothing else (kind 27 is kept for the next request
+   of version 16): a server speaks all sixteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
 
@@ -88,6 +89,24 @@ let k_unview = 21
 let k_groups = 22
 let k_revert = 23
 let k_restore = 24
+
+(* version 16: an RDF document loaded at the server (its bytes in Pieces after it, as a Put's; the reply RdfLoaded),
+   and a database's RDF (the reply's bytes in Data frames of the flag more but the last) *)
+let k_rdf_load = 25
+let k_rdf_dump = 26
+let k_rdf_loads = 28
+
+(** A load's record (RdfLoads' reply, Rdf_load.record): its thing, its name, its owl:Ontology IRI and version IRI, its
+    owl:imports, the groups that wrote its facts, its digest *)
+type rdf_record = {
+  load : int;
+  name : string option;
+  ontology : string option;
+  version : string option;
+  imports : string list;
+  groups : int list;
+  digest : string;
+}
 
 (* the first id of a connection's views: no database's index reaches it *)
 let view_base = 1 lsl 30
@@ -178,6 +197,28 @@ type request =
       (** a write that undoes the groups' asserted changes (History.revert_ops) *)
   | Restore of { db : int; things : int list; group : int; by : int; why : string }
       (** a write that gives the things the facts they had after the group *)
+  | RdfLoad of {
+      db : int;
+      syntax : string;
+      base : string;
+      graphs : string;
+      why : string;
+      name : string option;
+      digest : string;
+      size : int;
+      replaces : int option;
+      group : int;
+      data : string;
+    }
+      (** version 16: an RDF document into the database, in groups, resumable (Rdf_load.load_document_via): its
+          syntax's name (Rdf.syntax_of_name), the base IRI of its relative IRIs ("" none), its graphs ("keep", "merge",
+          or the IRI of the graph its default graph goes to), its record's name, its digest (Rdf_load's: the scope of
+          its blank nodes) and size, the record of the load it is a new version of, the triples of a group (0: the
+          server's 250,000); its first bytes ([data]), the rest in Pieces on the same id *)
+  | RdfDump of { db : int; syntax : string; things : int list; derived : bool }
+      (** version 16: the database's RDF (Rdf_dump): every subject's, or these things' and the blank nodes they reach;
+          the derived facts too with [derived] *)
+  | RdfLoads of int  (** version 16: the records of the RDF documents loaded into this database (or view) *)
 
 (* a node of a proof as the wire carries it (version 16): an asserted fact, a fact a rule derived from its premises, a
    node the token may not read (nothing of it said), and a fact past the answer's limit (its proof not given) *)
@@ -209,6 +250,11 @@ type reply =
       (** Groups' reply: each group with its number of changes (its changes given at most [max_changes], none when
           not asked); [before], the next ones' *)
   | Reverted of { receipt : Engine.receipt; reverted : int; skipped : (int * int * Value.t * int) list; kept : int }
+  | RdfLoaded of { load : int; triples : int; skipped : int; groups : int list; outside : (string * int * string list) list }
+      (** RdfLoad's reply: the record's thing, the triples written, those not written (written by an earlier run, or
+          held already), the groups that wrote the document's facts, what no rule reasons on (what, how many, the
+          first examples) *)
+  | Records of rdf_record list  (** RdfLoads' reply *)
 
 exception Malformed of string
 
@@ -568,6 +614,9 @@ let request_kind = function
   | Groups _ -> k_groups
   | Revert _ -> k_revert
   | Restore _ -> k_restore
+  | RdfLoad _ -> k_rdf_load
+  | RdfDump _ -> k_rdf_dump
+  | RdfLoads _ -> k_rdf_loads
 
 let put_request b = function
   | Hello h ->
@@ -638,6 +687,14 @@ let put_request b = function
   | Restore v ->
     Codec.put_varint b v.db; Codec.put_varint b (List.length v.things); List.iter (Codec.put_varint b) v.things;
     Codec.put_varint b v.group; Codec.put_int b v.by; Codec.put_string b v.why
+  | RdfLoad l ->
+    Codec.put_varint b l.db; Codec.put_string b l.syntax; Codec.put_string b l.base; Codec.put_string b l.graphs;
+    Codec.put_string b l.why; put_opt_string b l.name; Codec.put_string b l.digest; Codec.put_varint b l.size;
+    put_opt b l.replaces; Codec.put_varint b l.group; Buffer.add_string b l.data
+  | RdfDump d ->
+    Codec.put_varint b d.db; Codec.put_string b d.syntax; Codec.put_varint b (List.length d.things);
+    List.iter (Codec.put_varint b) d.things; Buffer.add_char b (if d.derived then '\001' else '\000')
+  | RdfLoads db -> Codec.put_varint b db
 
 (* the at most [max_views] views of a connection, and the groups a request asks at most *)
 let max_views = 16
@@ -764,6 +821,24 @@ let get_request kind (r : Codec.reader) =
       let by = Codec.get_int r in
       let why = Codec.get_string r in
       Restore { db; things; group; by; why }
+    else if kind = k_rdf_load then
+      let db = Codec.get_varint r in
+      let syntax = Codec.get_string r in
+      let base = Codec.get_string r in
+      let graphs = Codec.get_string r in
+      let why = Codec.get_string r in
+      let name = get_opt_string r in
+      let digest = Codec.get_string r in
+      let size = Codec.get_varint r in
+      let replaces = get_opt r in
+      let group = Codec.get_varint r in
+      RdfLoad { db; syntax; base; graphs; why; name; digest; size; replaces; group; data = rest r }
+    else if kind = k_rdf_dump then
+      let db = Codec.get_varint r in
+      let syntax = Codec.get_string r in
+      let things = List.init (count r) (fun _ -> Codec.get_varint r) in
+      RdfDump { db; syntax; things; derived = get_bool r }
+    else if kind = k_rdf_loads then RdfLoads (Codec.get_varint r)
     else raise (Malformed (Printf.sprintf "unknown request kind %d" kind))
   in
   if not (Codec.at_end r) then raise (Malformed "bytes after the request");
@@ -831,6 +906,21 @@ let rec put_reply b = function
     Codec.put_varint b v.kept;
     Codec.put_varint b (List.length v.skipped);
     List.iter (fun (e, p, x, h) -> Codec.put_varint b e; Codec.put_varint b p; Value.encode b x; Codec.put_varint b h) v.skipped
+  | RdfLoaded l ->
+    Codec.put_varint b l.load; Codec.put_varint b l.triples; Codec.put_varint b l.skipped;
+    Codec.put_varint b (List.length l.groups); List.iter (Codec.put_varint b) l.groups;
+    Codec.put_varint b (List.length l.outside);
+    List.iter
+      (fun (what, n, ex) -> Codec.put_string b what; Codec.put_varint b n; Codec.put_varint b (List.length ex); List.iter (Codec.put_string b) ex)
+      l.outside
+  | Records l ->
+    Codec.put_varint b (List.length l);
+    List.iter
+      (fun (x : rdf_record) ->
+        Codec.put_varint b x.load; put_opt_string b x.name; put_opt_string b x.ontology; put_opt_string b x.version;
+        Codec.put_varint b (List.length x.imports); List.iter (Codec.put_string b) x.imports;
+        Codec.put_varint b (List.length x.groups); List.iter (Codec.put_varint b) x.groups; Codec.put_string b x.digest)
+      l
 
 (* a group of Grouped: its number, time, author and reason, its number of changes, then those given *)
 and put_group b (g : Group.t) n =
@@ -1056,6 +1146,29 @@ let get_reply kind flags (r : Codec.reader) =
     let group = Codec.get_varint r in
     let things = List.init (count r) (fun _ -> let t = Codec.get_int r in let e = Codec.get_varint r in t, e) in
     Receipt { group; things }
+  else if kind = k_rdf_load then
+    let load = Codec.get_varint r in
+    let triples = Codec.get_varint r in
+    let skipped = Codec.get_varint r in
+    let groups = List.init (count r) (fun _ -> Codec.get_varint r) in
+    let outside =
+      List.init (count r) (fun _ ->
+          let what = Codec.get_string r in
+          let n = Codec.get_varint r in
+          what, n, List.init (count r) (fun _ -> Codec.get_string r))
+    in
+    RdfLoaded { load; triples; skipped; groups; outside }
+  else if kind = k_rdf_dump then Data (rest r)
+  else if kind = k_rdf_loads then
+    Records
+      (List.init (count r) (fun _ ->
+           let load = Codec.get_varint r in
+           let name = get_opt_string r in
+           let ontology = get_opt_string r in
+           let version = get_opt_string r in
+           let imports = List.init (count r) (fun _ -> Codec.get_string r) in
+           let groups = List.init (count r) (fun _ -> Codec.get_varint r) in
+           { load; name; ontology; version; imports; groups; digest = Codec.get_string r }))
   else raise (Malformed (Printf.sprintf "unknown reply kind %d" kind))
 
 (* ---- the follow stream's pushes (request id 0) ----

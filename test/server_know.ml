@@ -4,12 +4,15 @@
    protocol 15 unchanged, a rule that computes (the formula language's plugin, which the server carries), the clock
    TODAY reads, moved by the server at each local midnight (its time driven by CEPHEUS_CLOCK_FILE), and the views a
    connection holds (a past group's, read only; a Suppose fork, its writes inside; 16 at most, closed unused 600 s by
-   that clock) and the history read from the journal (Groups, Revert, Restore), with a token's rights per kind.
+   that clock) and the history read from the journal (Groups, Revert, Restore), with a token's rights per kind, and
+   RDF documents loaded at the server in Pieces (resumed after a cut, their imports kept in their record, a new
+   version as its difference) and dumped there.
 
      server_know.exe DIR *)
 
 open Cepheus
 open Cepheus_server
+open Cepheus_rdf
 module C = Check
 
 let bin = Filename.concat (Filename.dirname (Filename.dirname Sys.executable_name)) "bin/main.exe"
@@ -56,7 +59,7 @@ let () =
   let text =
     let lines = String.split_on_char '\n' text in
     let rec upto = function [] -> [] | l :: _ when String.trim l = "[[database]]" -> [] | l :: r -> l :: upto r in
-    String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n"
+    String.concat "\n" (upto lines) ^ "\n[[database]]\nname = \"know\"\n\n[[database]]\nname = \"rdf\"\n\n[[database]]\nname = \"rdf2\"\n"
   in
   (* SPARQL's endpoint: its plugin loaded by this server, beside the core's regex engine *)
   let hport = if port + 1 < 40000 then port + 1 else port - 1 in
@@ -72,7 +75,7 @@ let () =
   let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
   Tokens.save (Filename.concat s "tokens.toml")
     (Tokens.with_tokens Tokens.empty
-       [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write ]; admin = false };
+       [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write; "rdf", Tokens.Write; "rdf2", Tokens.Write ]; admin = false };
          { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false } ]);
   let _pid = Serve.start bin cfg in
   let sock = Filename.concat s (Printf.sprintf "r/.s.cepheus.%d" port) in
@@ -292,6 +295,130 @@ let () =
   C.check (List.mem (label, Value.Text "Écran pouces") (facts_in at e1)) "restored as it was after the relabel";
   C.check (match Client.revert k kat [ relabelled ] with Error { code = "denied"; _ } -> true | _ -> false) "a token that may not write: denied";
   C.check (match Client.view w at ~at:(1 lsl 29) () with Error { code = "invalid"; _ } -> true | _ -> false) "a view past the newest group: invalid";
+  (* ---- RDF at the server ---- *)
+  let quads syntax s = let l = ref [] in Cepheus_rdf.read_string syntax s (fun q -> l := q :: !l); !l in
+  (* a document loaded here, in a fork, and dumped as N-Triples *)
+  let local doc =
+    let ldb = Cepheus.fork Cepheus.empty in
+    let b = Rdf_map.backend ldb in
+    let vo = Result.get_ok (Rdf_map.setup ldb) in
+    (match Rdf_load.load_document_via b vo (Rdf_load.default Rdf.Turtle) ~digest:(Client.rdf_digest doc) ~size:(String.length doc) (Rdf_src.of_string doc) with
+     | Ok _ -> ()
+     | Error (e, _) -> C.fail "the local load: %s" (Rdf_load.error_message e));
+    let dump syntax = let buf = Buffer.create 4096 in ignore (Rdf_dump.dump (Cepheus.view ldb) vo (Rdf_out.writer syntax (Buffer.add_string buf))); Buffer.contents buf in
+    dump Rdf.Ntriples, dump Rdf.Turtle
+  in
+  (* its bytes in [n] pieces cut anywhere (in a statement, in a character), as frames of a request of id [id] *)
+  let send_pieces (c : Client.t) ~id (req : Wire.request) data ~n ~upto =
+    let len = String.length data in
+    let cut i = i * len / n in
+    let frame kind flags f = let b = Buffer.create 256 in f b; Wire.add_frame c.out ~id ~kind ~flags b in
+    for i = 0 to upto - 1 do
+      let piece = String.sub data (cut i) (cut (i + 1) - cut i) in
+      let flags = if i < n - 1 then Wire.f_more else 0 in
+      if i = 0 then frame Wire.k_rdf_load flags (fun b -> Wire.put_request b (match req with Wire.RdfLoad l -> Wire.RdfLoad { l with data = piece } | r -> r))
+      else frame Wire.k_piece flags (fun b -> Buffer.add_string b piece)
+    done;
+    Client.flush c
+  in
+  let fresh_id (c : Client.t) = let id = c.next_id in c.next_id <- id + 1; id in
+  let shop =
+    String.concat "\n"
+      ([ "@prefix ex: <https://celestial.app/o/shop#> .";
+         "@prefix owl: <http://www.w3.org/2002/07/owl#> .";
+         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .";
+         "ex:Laptop a owl:Class ; rdfs:subClassOf ex:Computer , [ a owl:Restriction ; owl:onProperty ex:hasPart ; owl:someValuesFrom ex:Screen ] ." ]
+       @ List.init 40 (fun i -> Printf.sprintf "ex:p%d a ex:Laptop ; rdfs:label \"Écran %d pouces\"@fr ; ex:price %d ; ex:part [ ex:inches %d ] ." i i (100 * i) i))
+  in
+  Printf.printf "- load: a Turtle document in pieces, the same facts as a local load\n%!";
+  let rdf = ok "open rdf" (Client.open_db ~local:false w "rdf") in
+  let id1 = fresh_id w in
+  let req doc ?(group = 0) ?replaces ?name syntax =
+    Wire.RdfLoad { db = rdf.handle; syntax; base = ""; graphs = "keep"; why = "rdf load"; name; digest = Client.rdf_digest doc; size = String.length doc; replaces; group; data = "" }
+  in
+  send_pieces w ~id:id1 (req shop "ttl") shop ~n:6 ~upto:6;
+  (match Client.recv w id1 with
+   | Wire.RdfLoaded l -> C.check (l.triples = 6 + (40 * 5) && l.skipped = 0 && l.groups <> []) "the document's %d triples, in %d groups" l.triples (List.length l.groups)
+   | r -> C.fail "a load in pieces: %s" (match Client.result r with Error e -> e.code ^ " " ^ e.message | Ok _ -> "another reply"));
+  let local_nt, local_ttl = local shop in
+  let server_nt = ok "dump" (Client.rdf_dump w rdf ~syntax:"nt" ()) in
+  C.check (Rdf_iso.iso (quads Rdf.Ntriples server_nt) (quads Rdf.Ntriples local_nt)) "the server's facts are a local load's (isomorphic, %d triples)"
+    (List.length (quads Rdf.Ntriples server_nt));
+  Printf.printf "- dump: a server's Turtle equals the local dump\n%!";
+  let server_ttl = ok "dump ttl" (Client.rdf_dump w rdf ~syntax:"ttl" ()) in
+  C.check (Rdf_iso.iso (quads Rdf.Turtle server_ttl) (quads Rdf.Turtle local_ttl)) "the Turtle dumps hold the same graph";
+  let iri_p = Option.get (Client.prop (ok "open again" (Client.open_db ~local:false w "rdf")) "rdf/iri") in
+  let laptop =
+    match Client.find w rdf { Query.vars = 1; where = [ { Query.e = Var 0; p = iri_p; v = Val (Text "https://celestial.app/o/shop#Laptop") } ]; ranges = [] } with
+    | Ok (_, [ [| Value.Link e |] ]) | Ok (_, [ [| Value.Int e |] ]) -> e
+    | _ -> C.fail "the thing of ex:Laptop"; 0
+  in
+  C.check (match Client.rdf_dump w rdf ~syntax:"nt" ~things:[ laptop ] () with Ok s -> List.length (quads Rdf.Ntriples s) = 6 | Error _ -> false)
+    "a thing's dump: its triples and its restriction's";
+  C.check (match Client.rdf_load k at ~syntax:"ttl" shop with Error { code = "denied"; _ } -> true | _ -> false) "a token with rights per kind may not load";
+  Printf.printf "- load: cut at a piece and sent again, each triple once\n%!";
+  let rdf2 = ok "open rdf2" (Client.open_db ~local:false w "rdf2") in
+  let nt = String.concat "" (List.init 60 (fun i -> Printf.sprintf "<https://e.org/s%d> <https://e.org/p> _:b%d .\n_:b%d <https://e.org/n> \"%d\" .\n" i i i i)) in
+  let c2 = connect wtext in
+  let id2 = fresh_id c2 in
+  send_pieces c2 ~id:id2 (Wire.RdfLoad { db = rdf2.handle; syntax = "nt"; base = ""; graphs = "keep"; why = "cut"; name = Some "cut"; digest = Client.rdf_digest nt; size = String.length nt; replaces = None; group = 5; data = "" }) nt ~n:6 ~upto:3;
+  let digest = Client.rdf_digest nt in
+  let reached () = match Client.rdf_loads w rdf2 with Ok l -> List.exists (fun (r : Wire.rdf_record) -> r.digest = digest) l | Error _ -> false in
+  ignore (wait_for "the first groups of the cut load" reached);
+  Client.close c2;
+  (match Client.rdf_load w rdf2 ~syntax:"nt" ~group:5 ~name:"cut" nt with
+   | Ok l -> C.check (l.skipped > 0 && l.triples + l.skipped = 120) "sent again: %d triples written, %d before the cut not written again" l.triples l.skipped
+   | Error e -> C.fail "the load sent again: %s %s" e.code e.message);
+  let lines = List.filter (fun l -> l <> "") (String.split_on_char '\n' (ok "dump rdf2" (Client.rdf_dump w rdf2 ~syntax:"nt" ()))) in
+  C.check (List.length lines = 120 && List.length (List.sort_uniq compare lines) = 120) "each triple once (%d)" (List.length lines);
+  C.check (match Client.rdf_loads w rdf2 with Ok [ r ] -> r.digest = digest && r.name = Some "cut" | _ -> false) "one load in the record";
+  Printf.printf "- load: owl:imports kept in the record, not followed\n%!";
+  let onto v extra =
+    String.concat "\n"
+      ([ "@prefix ex: <https://e.org/v#> .";
+         "@prefix owl: <http://www.w3.org/2002/07/owl#> .";
+         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .";
+         Printf.sprintf "<https://e.org/v> a owl:Ontology ; owl:versionIRI <https://e.org/v/%d> ; owl:imports <https://example.invalid/never> ." v;
+         "ex:A rdfs:subClassOf ex:B .";
+         "ex:E rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:p ; owl:someValuesFrom ex:F ] ." ]
+       @ extra)
+  in
+  let v1 = onto 1 [ "ex:C rdfs:subClassOf ex:D ." ] and v2 = onto 2 [ "ex:G rdfs:subClassOf ex:H ." ] in
+  let r1 = ok "load v1" (Client.rdf_load w rdf2 ~syntax:"ttl" ~name:"v" v1) in
+  (match List.find_opt (fun (r : Wire.rdf_record) -> r.load = r1.load) (ok "loads" (Client.rdf_loads w rdf2)) with
+   | Some r ->
+     C.check (r.imports = [ "https://example.invalid/never" ] && r.ontology = Some "https://e.org/v" && r.version = Some "https://e.org/v/1" && r.name = Some "v")
+       "its record: its owl:Ontology IRI, its version, its import";
+     C.check (r.groups = r1.groups) "its groups, as the load said"
+   | None -> C.fail "no record of the load");
+  let dump2 = ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ()) in
+  C.check (List.length (quads Rdf.Ntriples dump2) = 120 + 9) "nothing of the import read: the document's 9 triples (%d in all)"
+    (List.length (quads Rdf.Ntriples dump2));
+  Printf.printf "- load: replaces a version by its diff\n%!";
+  let before = List.sort_uniq compare (String.split_on_char '\n' dump2) in
+  (match Client.rdf_load w rdf2 ~syntax:"ttl" ~replaces:r1.load v2 with
+   | Ok l ->
+     C.check (l.load = r1.load && l.triples = 4 && l.skipped = 7) "a new version: 4 triples written (an axiom and the version, out and in), 7 left (%d, %d)"
+       l.triples l.skipped
+   | Error e -> C.fail "replaces: %s %s" e.code e.message);
+  let after = List.sort_uniq compare (String.split_on_char '\n' (ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ()))) in
+  let gone = List.filter (fun l -> not (List.mem l after)) before and come = List.filter (fun l -> not (List.mem l before)) after in
+  C.check
+    (gone = [ "<https://e.org/v#C> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://e.org/v#D> ." ;
+              "<https://e.org/v> <http://www.w3.org/2002/07/owl#versionIRI> <https://e.org/v/1> ." ]
+     && come = [ "<https://e.org/v#G> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://e.org/v#H> ." ;
+                 "<https://e.org/v> <http://www.w3.org/2002/07/owl#versionIRI> <https://e.org/v/2> ." ])
+    "only the axiom and the version changed, the restriction's blank node the same thing (%d gone, %d come)" (List.length gone) (List.length come);
+  C.check
+    (match Client.rdf_loads w rdf2 with
+     | Ok l -> (match List.filter (fun (r : Wire.rdf_record) -> r.name = Some "v") l with [ r ] -> r.digest = Client.rdf_digest v2 && r.version = Some "https://e.org/v/2" | _ -> false)
+     | Error _ -> false)
+    "one record, now the new version's";
+  Printf.printf "- load: into a Suppose view, the database untouched\n%!";
+  let sv = ok "suppose" (Client.view w rdf2 ()) in
+  ignore (ok "load into the view" (Client.rdf_load w sv ~syntax:"nt" "<https://e.org/x> <https://e.org/p> \"only here\" .\n"));
+  C.check (C.contains (ok "dump view" (Client.rdf_dump w sv ~syntax:"nt" ())) "only here" && not (C.contains (ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ())) "only here"))
+    "in the view, not in its database";
   w.spoken <- 15;
   C.check (match Client.view w at () with Error { code = "invalid"; message } -> message = Client.no_history 15 | _ -> false) "a program of 15: View refused before it is sent";
   Client.close k;

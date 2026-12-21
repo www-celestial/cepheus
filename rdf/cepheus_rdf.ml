@@ -28,8 +28,24 @@ module Rdf_util = Rdf_util
 module Rdf = Rdf
 module Rdf_out = Rdf_out
 module Rdf_map = Rdf_map
-module Rdf_load = Rdf_load
-module Rdf_owl = Rdf_owl
+
+(* the loader, its groups written by a thread of their own while the next group is read *)
+let () = Rdf_load.start := fun f -> let th = Thread.create f () in fun () -> Thread.join th
+
+module Rdf_load = struct
+  include Rdf_load
+
+  let load_file db = load_file_via (Rdf_map.backend db)
+  let load_command db = load_command_via (Rdf_map.backend db)
+  let load_string db = load_string_via (Rdf_map.backend db)
+end
+
+module Rdf_owl = struct
+  include Rdf_owl
+
+  let map db vo = map_via (Rdf_map.backend db) vo
+end
+
 module Rdf_dump = Rdf_dump
 
 type term = Rdf_term.t = Iri of string | Blank of string | Literal of { lex : string; dt : string; lang : string }

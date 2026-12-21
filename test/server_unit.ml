@@ -193,7 +193,7 @@ let rand_request r =
     (* the views and the history (version 16) *)
     let opt f = if Rng.bool r then None else Some (f ()) in
     let ints k = List.init (Rng.int r k) (fun _ -> Rng.int r 100_000) in
-    match Rng.int r 5 with
+    match Rng.int r 7 with
     | 0 ->
       Wire.View { db = Rng.int r 4; at = opt (fun () -> Rng.int r 1000);
                   ops = List.init (Rng.int r 3) (fun _ -> Resolve.Add (Rng.int r 100 - 50, Rng.int r 40, rand_value r));
@@ -207,6 +207,12 @@ let rand_request r =
       in
       Wire.Groups { db = Rng.int r 4; filter; changes = (match Rng.int r 3 with 0 -> Wire.Without | 1 -> Whole | _ -> Of_things) }
     | 3 -> Wire.Revert { db = Rng.int r 4; groups = ints 4; partial = Rng.bool r; by = Rng.int r 10 - 5; why = "undo" }
+    | 5 ->
+      Wire.RdfLoad
+        { db = Rng.int r 4; syntax = "ttl"; base = String.make (Rng.int r 3) 'b'; graphs = (if Rng.bool r then "keep" else "http://g/1");
+          why = "load"; name = opt (fun () -> "schema"); digest = "0123456789abcdef"; size = Rng.int r 5000; replaces = opt (fun () -> 65536 + Rng.int r 9);
+          group = Rng.int r 1000; data = String.make (Rng.int r 40) 'x' }
+    | 6 -> if Rng.bool r then Wire.RdfDump { db = Rng.int r 4; syntax = "nt"; things = ints 4; derived = Rng.bool r } else Wire.RdfLoads (Rng.int r 4)
     | _ -> Wire.Restore { db = Rng.int r 4; things = ints 4; group = Rng.int r 1000; by = Rng.int r 10 - 5; why = "back" })
   | _ -> Wire.Admin "status"
 
@@ -233,6 +239,14 @@ let wire () =
       | Wire.Find f' when (match q with Wire.Find f -> (f.order <> Top.none || f.extra <> []) && f'.order = Top.none && f'.extra = [] && f'.query = f.query && f'.select = f.select | _ -> false) -> ()
       (* a Watch likewise: without its Sort and Limit, it is the watch an older program sends *)
       | Wire.Watch w' when (match q with Wire.Watch w -> w.worder <> Top.none && w'.worder = Top.none && w'.query = w.query && w'.from = w.from | _ -> false) -> ()
+      (* an RdfLoad's bytes run to the body's end, as a Ping's: cut in them, it is the same load with fewer bytes,
+         which the server refuses at the last piece by its size *)
+      | Wire.RdfLoad l' when (match q with
+                              | Wire.RdfLoad l ->
+                                (l.db, l.syntax, l.base, l.graphs, l.why, l.name, l.digest, l.size, l.replaces, l.group)
+                                = (l'.db, l'.syntax, l'.base, l'.graphs, l'.why, l'.name, l'.digest, l'.size, l'.replaces, l'.group)
+                                && String.length l'.data < String.length l.data
+                              | _ -> false) -> ()
       | _ -> ok := false
       | exception (Codec.Short | Wire.Malformed _) -> ()
     end
@@ -346,7 +360,10 @@ let wire () =
                 changes = [| { Group.kind = Added; e = 65536; p = 16; v = Value.Text "Lyon" }; { kind = Underived; e = 65537; p = 17; v = Value.Int 3 } |] }, 2;
               { Group.n = 4; time = 0; by = 0; why = ""; first_new = 0; count_new = 0; changes = [||] }, 1200 ];
           before = Some 4 };
-      Wire.Reverted { receipt = { group = 12; things = [] }; reverted = 3; skipped = [ 65536, 16, Value.Text "Paris", 11 ]; kept = 1 } ]
+      Wire.Reverted { receipt = { group = 12; things = [] }; reverted = 3; skipped = [ 65536, 16, Value.Text "Paris", 11 ]; kept = 1 };
+      Wire.RdfLoaded { load = 65540; triples = 12; skipped = 3; groups = [ 7; 8 ]; outside = [ "owl:hasKey", 2, [ "a"; "b" ] ] };
+      Wire.Records
+        [ { load = 65541; name = Some "schema"; ontology = Some "http://e/o"; version = None; imports = [ "http://e/i" ]; groups = [ 3; 4 ]; digest = "00ff" } ] ]
   in
   List.iter
     (fun rep ->
@@ -355,7 +372,7 @@ let wire () =
         | Receipt _ -> Wire.k_write | Pong _ -> Wire.k_ping | Status _ -> Wire.k_admin | Start _ -> Wire.k_follow
         | Unwatched -> Wire.k_unwatch | Data _ -> Wire.k_load | Erased -> Wire.k_erase | Err _ -> Wire.k_get
         | Proofs _ -> Wire.k_why | Viewed _ -> Wire.k_view | Unviewed -> Wire.k_unview | Grouped _ -> Wire.k_groups
-        | Reverted _ -> Wire.k_revert in
+        | Reverted _ -> Wire.k_revert | RdfLoaded _ -> Wire.k_rdf_load | Records _ -> Wire.k_rdf_loads in
       let flags = match rep with Wire.Err _ -> Wire.f_error | _ -> 0 in
       let b = Buffer.create 64 in
       Wire.put_reply b rep;

@@ -16,25 +16,22 @@ let blanks qs =
   List.iter (fun q -> List.iter (function Blank l -> Hashtbl.replace h l () | _ -> ()) (q.s :: q.o :: Option.to_list q.g)) qs;
   Hashtbl.fold (fun k () acc -> k :: acc) h []
 
-(* colours: a blank node's colour from its quads, the other blank nodes by their colours *)
+(* colours: a blank node's colour from its quads, the other blank nodes by their colours; each blank node's quads
+   indexed once, so that a round reads each quad once per blank node in it *)
 let colours qs =
-  let bs = blanks qs in
-  let col = Hashtbl.create 16 in
-  List.iter (fun b -> Hashtbl.replace col b 0) bs;
+  let col = Hashtbl.create 64 and by = Hashtbl.create 64 in
+  List.iter
+    (fun q ->
+      let ls = List.sort_uniq compare (List.filter_map (function Blank l -> Some l | _ -> None) (q.s :: q.o :: Option.to_list q.g)) in
+      List.iter (fun l -> Hashtbl.replace col l 0; Hashtbl.replace by l (q :: Option.value (Hashtbl.find_opt by l) ~default:[])) ls)
+    qs;
+  let bs = Hashtbl.fold (fun k _ acc -> k :: acc) col [] in
   let term self = function Blank l -> if l = self then "@self" else "@" ^ string_of_int (Hashtbl.find col l) | t -> to_string t in
   let rec refine n =
     let next =
       List.map
         (fun b ->
-          let sig_ =
-            List.filter_map
-              (fun q ->
-                let has t = match t with Blank l -> l = b | _ -> false in
-                if has q.s || has q.o || (match q.g with Some g -> has g | None -> false) then
-                  Some (term b q.s ^ " " ^ q.p ^ " " ^ term b q.o ^ " " ^ (match q.g with Some g -> term b g | None -> ""))
-                else None)
-              qs
-          in
+          let sig_ = List.map (fun q -> term b q.s ^ " " ^ q.p ^ " " ^ term b q.o ^ " " ^ (match q.g with Some g -> term b g | None -> "")) (Hashtbl.find by b) in
           b, Hashtbl.hash (String.concat "\n" (List.sort compare sig_)))
         bs
     in

@@ -630,6 +630,47 @@ Revert(groups, db, partial = false, by = 0, why = "") = revert(db, groups, parti
       cepheus.Restore(page, 40, db, why = "back to Monday's text")? *)
 Restore(things, group, db, by = 0, why = "") = restore(db, things, group, by, why)
 
+(** An RDF document into db, in groups, resumable: an Ok of {Load, Triples, Groups, Skipped, Outside}, or an Err (Code
+    "syntax" with the line and column, "invalid", "conflict"...). source is the document's Text, or {Path} for a file
+    the program may read; format is its syntax: "nt", "nq", "ttl", "trig", "xml" or "jsonld" (and their full names:
+    "turtle", "rdfxml"...). At a server the document goes there and loads there; in a fork, here.
+
+      Load     the load's record, a thing (Loads lists them)
+      Triples  the triples written (with replaces: added and retracted)
+      Groups   the groups that wrote the document's facts: a Revert of them takes it away
+      Skipped  the triples not written: written by an earlier load of the same document, or held already
+      Outside  what no rule reasons on (lists, keys and chains OWL 2 RL leaves out...), {What, Count, Examples} each
+
+    Each group is atomic and records how far in the document it reached: a load cut (a lost connection, an error)
+    goes on from its last group when the same document is loaded again, and a document loaded whole is not loaded
+    again (its digest names it). base is the IRI its relative IRIs start from; graphs "keep" (missing: its named
+    graphs kept apart), "merge" (all in the default graph) or a graph's IRI (its default graph goes there); name is
+    the record's name; replaces is the record of a load this document is a new version of: only the difference is
+    written, a blank node whose triples stay the same (a restriction) left as it is, and the record becomes this
+    document's. Its owl:Ontology IRI, version IRI and owl:imports are kept in the record; an import is not followed.
+
+      r = cepheus.Load(turtle, "ttl", db, name = "products")?
+      r.Triples --> 42
+      cepheus.Revert(r.Groups, db)?   the document taken away *)
+Load(source, format, db, base = missing, graphs = missing, why = missing, name = missing, replaces = missing) =
+  rdfLoad(db, source, format, base, graphs, why, name, replaces)
+
+(** The records of the RDF documents loaded into db (Load): an Ok of a list of {Load, Name, Ontology, Version,
+    Imports, Groups, Digest}, Load the record's thing, Ontology and Version the document's owl:Ontology IRI and
+    version IRI (missing when the document names none), Imports its owl:imports, Groups the groups that wrote its
+    facts, Digest the digest of its bytes.
+
+      cepheus.Loads(db)?[1].Imports --> ["http://purl.org/dc/terms/"] *)
+Loads(db) = rdfLoads(db)
+
+(** db's RDF in format ("nt", "nq", "ttl", "trig", "xml" or "jsonld"): an Ok of its Text, or with to = {Path}, the
+    file written and an Ok of missing. Every subject's triples asserted, or with things (a thing or a list of them)
+    theirs and those of the blank nodes they reach (a class with its restrictions); derived, the triples the rules
+    derived too. At a server it is made there.
+
+      cepheus.Dump("ttl", db, things = [laptop])? *)
+Dump(format, db, things = missing, derived = false, to = missing) = rdfDump(db, format, things, derived, to)
+
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
     Free counts those neither holds. A declaration past the last one is an Err whose message starts with
     "schema full".

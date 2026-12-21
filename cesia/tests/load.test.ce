@@ -1,0 +1,76 @@
+(* RDF documents from Cesia, on forks of Empty: a Turtle document loaded (and not loaded twice), its record with the
+   owl:Ontology IRI, version and imports, a dump loaded again into another fork that gives the same triples, and the
+   revert of an import's groups, which takes every triple of it away. test/cesia-know.ce runs the same at a server. *)
+use cesia/cepheus
+use std/bug
+use std/list
+use std/result
+use std/text
+use std/value
+
+shop = text.Join("\n", [
+  "@prefix ex: <https://celestial.app/o/shop#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  "<https://celestial.app/o/shop> a owl:Ontology ; owl:versionIRI <https://celestial.app/o/shop/2> ;",
+  "  owl:imports <http://purl.org/dc/terms/> .",
+  "ex:Computer a owl:Class .",
+  "ex:Laptop a owl:Class ; rdfs:subClassOf ex:Computer ,",
+  "  [ a owl:Restriction ; owl:onProperty ex:hasPart ; owl:someValuesFrom ex:Screen ] .",
+  "ex:lea a ex:Laptop ; rdfs:label \"Écran 27 pouces\"@fr ."])
+
+defn triples(db)
+  (** The number of triples SPARQL reads in db. *)
+  r = cepheus.Sparql("SELECT ?s ?p ?o WHERE { ?s ?p ?o }", db)?
+  result.Ok(value.Len(r.Rows))
+end
+
+defn isLoadTurtleOnAFork()
+  db = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Load(shop, "ttl", db, name = "shop")?
+  bug.Assert(r.Triples == 12 and r.Skipped == 0 and value.Len(r.Groups) > 0, "twelve triples, in groups")
+  bug.Assert(triples(db)? == 12, "SPARQL reads them")
+  label = cepheus.Sparql("SELECT ?l WHERE { <https://celestial.app/o/shop#lea> <http://www.w3.org/2000/01/rdf-schema#label> ?l }", db)?
+  bug.Assert(label.Rows[1].l.Literal == "Écran 27 pouces", "accents as written")
+  again = cepheus.Load(shop, "ttl", db)?
+  again.Triples == 0 and again.Load == r.Load and triples(db)? == 12
+end
+
+defn isLoadsRecord()
+  db = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Load(shop, "ttl", db, name = "shop")?
+  loads = cepheus.Loads(db)?
+  bug.Assert(value.Len(loads) == 1, "one record")
+  l = loads[1]
+  bug.Assert(l.Load == r.Load and l.Name == "shop", "the record, named")
+  bug.Assert(l.Ontology == "https://celestial.app/o/shop" and l.Version == "https://celestial.app/o/shop/2", "its owl:Ontology IRI and version")
+  bug.Assert(value.Equal(l.Imports, ["http://purl.org/dc/terms/"]), "its import kept, not followed")
+  value.Equal(l.Groups, r.Groups) and value.Len(l.Digest) == 16
+end
+
+defn ground(dump)
+  (** A dump's lines that name no blank node, sorted, and how many name one. *)
+  lines = list.Filter((l) -> l != "", text.Lines(dump))
+  {Ground: list.Sort(list.Filter((l) -> not text.Contains("_:", l), lines)), Blank: value.Len(list.Filter((l) -> text.Contains("_:", l), lines))}
+end
+
+defn isDumpRoundTrip()
+  a = cepheus.Fork(cepheus.Empty)?
+  cepheus.Load(shop, "ttl", a)?
+  nt = cepheus.Dump("nt", a)?
+  b = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Load(nt, "nt", b)?
+  bug.Assert(r.Triples == 12, "every triple loaded again")
+  bug.Assert(value.Equal(ground(nt), ground(cepheus.Dump("nt", b)?)), "the same triples, blank nodes aside")
+  laptop = cepheus.Thing("https://celestial.app/o/shop#Laptop", a)?
+  one = cepheus.Dump("nt", a, things = laptop)?
+  value.Len(list.Filter((l) -> l != "", text.Lines(one))) == 6
+end
+
+defn isRevertAnImport()
+  db = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Load(shop, "ttl", db)?
+  cepheus.Revert(r.Groups, db, why = "take the import away")?
+  bug.Assert(triples(db)? == 0, "no triple of it stays")
+  value.Len(cepheus.Loads(db)?) == 0
+end
