@@ -1557,7 +1557,7 @@ let serve (cfg : Config.t) =
           let stamp = ref (file_stamp tokens_file) in
           let failed = Atomic.make None in
           let ticking = Atomic.make true in
-          let ticks = ref 0 and expire_every = 3600 and sweeping = Atomic.make false in
+          let ticks = ref 0 and expire_every = 3600 and sweeping = Atomic.make false and clocking = Atomic.make false in
           let ticker () =
             while Atomic.get ticking do
               Thread.delay 1.0;
@@ -1619,6 +1619,32 @@ let serve (cfg : Config.t) =
                              | Error e -> log "database %s: the sweep: %s" d.core.name (Engine.message e))
                            todo;
                          Atomic.set sweeping false)
+                       ())
+                end
+              end;
+              (* every second, the clock of each database whose rules call TODAY, at its local midnight
+                 (Core.clock_tick), in a thread of its own, one at a time: its write waits for the writer as any *)
+              if not (Atomic.get clocking) then begin
+                let todo =
+                  List.filter_map
+                    (fun d ->
+                      if Atomic.get d.core.gone || (!(d.replica) && not d.live.raft) then None
+                      else match Core.clock_tick d.core with [] -> None | ops -> Some (d, ops) | exception _ -> None)
+                    dbs
+                in
+                if todo <> [] then begin
+                  Atomic.set clocking true;
+                  ignore
+                    (Thread.create
+                       (fun () ->
+                         List.iter
+                           (fun (d, ops) ->
+                             match Engine.write d.live ops 0 Core.clock_why with
+                             | Ok _ -> ()
+                             | Error e when Engine.is_not_leader e -> ()
+                             | Error e -> log "database %s: its clock: %s" d.core.name (Engine.message e))
+                           todo;
+                         Atomic.set clocking false)
                        ())
                 end
               end;

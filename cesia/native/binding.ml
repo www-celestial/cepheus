@@ -2286,6 +2286,56 @@ let define ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* ---- Locale: the zone and language of a database's formulas, and its clock's day (Formula_clock) ---- *)
+
+(* the clock of a database read at its server: the things that hold the clock's properties (ids given) *)
+let server_clock ctx (s : Conn.t) (cdb : Client.db) ~today_p ~locale_p =
+  let rows p =
+    let q = { Query.vars = 2; where = [ { Query.e = Var 0; p; v = Var 1 } ]; ranges = [] } in
+    match Conn.read (park ctx) s (Wire.Find { db = cdb.handle; query = q; select = Wire.Give [| 0; 1 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
+    | Wire.Rows rw -> List.sort compare (List.filter_map (function [| Value.Link e; x |] | [| Value.Int e; x |] -> Some (e, x) | _ -> None) rw.rows)
+    | rep -> server_error rep "cepheus.Locale"
+  in
+  let locs = rows locale_p and days = rows today_p in
+  let thing = match locs, days with (e, _) :: _, _ -> e | [], (e, _) :: _ -> e | [], [] -> -1 in
+  if thing < 0 then Formula_clock.none, false
+  else
+    let zone, language = match List.assoc_opt thing locs with Some (Value.Text t) -> Formula_clock.parse_locale t | _ -> "UTC", "en" in
+    let today = match List.assoc_opt thing days with Some (Value.Date ms) -> Some ms | _ -> None in
+    { Formula_clock.thing; zone; language; today }, List.mem_assoc thing locs
+
+(* the locale and today's clock fact, in one group (Resolve.clock_ops; at a server read here or there); a race for
+   a new property is read again *)
+let locale ctx a =
+  let name = "cepheus.Locale" in
+  try
+    let d = db_of ctx name a.(0) in
+    let l = text ctx name a.(1), text ctx name a.(2) in
+    (match Formula_clock.check_locale l with Error m -> refuse "invalid" "%s" m | Ok () -> ());
+    let now = Formula_hook.now_ms () in
+    let rec go tries =
+      let ops =
+        match local_state d, d.src with
+        | Some v, _ -> (match Resolve.clock_ops ~locale:l v ~now with Ok ops -> ops | Error m -> refuse "invalid" "%s" m)
+        | None, Server s -> (
+          match Client.declare_via (conn_via ctx s.conn s.cdb) s.dbname [ Schema.today_prop; Schema.locale_prop ] with
+          | Error e -> refuse e.code "%s" e.message
+          | Ok (cdb, ids) ->
+            s.cdb <- cdb;
+            let today_p, locale_p = match ids with [ a; b ] -> a, b | _ -> refuse "protocol" "an unexpected reply to a declaration" in
+            let c, has_locale = server_clock ctx s.conn cdb ~today_p ~locale_p in
+            List.map (fun (e, p, x) -> Resolve.Add (e, p, x)) (Formula_clock.facts ~locale:l c ~has_locale ~today_p ~locale_p ~now))
+        | None, Fork _ -> []
+      in
+      if ops <> [] then
+        match commit ctx d ~by:0 ~why:"cepheus: locale" ops with
+        | _ -> ()
+        | exception Refused ("conflict", _) when tries > 0 -> go (tries - 1)
+    in
+    go 8;
+    C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- Schema: the room of a database's schema ---- *)
 
 let schema_keys = C.keys [| "Properties"; "Rules"; "Free" |]
@@ -2479,5 +2529,5 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema;
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why ]

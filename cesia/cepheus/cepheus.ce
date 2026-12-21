@@ -546,6 +546,19 @@ Why(fact, db, limit = 1000) = why(db, fact, limit)
       cepheus.Schema(cepheus.Fork(cepheus.Empty)?)?.Free --> 65520 *)
 Schema(db) = schema(db)
 
+(** The zone and language of db's formulas: zone a name of the IANA zone database ("Europe/Paris", "UTC"), language
+    "en" or "fr". TEXT, VALUE and the dates then read and print as there: in "fr", "lundi 29 mars" and 1 234,50 (a
+    narrow no-break space between the thousands). TODAY() in a rule is the day in that zone: a server moves it at each
+    of its local midnights, a day of 23 or 25 hours across a change of the clocks included; a fork moves it at each
+    Locale. A rule that calls TODAY without a Locale gives no fact (#N/A in its Errors).
+
+    Ok(nothing), or an Err of Code "invalid" for another zone or language. Both are facts of an ordinary thing, the
+    clock: [clock, "cepheus/locale", "Europe/Paris|fr"] and [clock, "cepheus/today", the local midnight].
+
+      db = cepheus.Fork(cepheus.Empty)?
+      cepheus.Locale(db, "Europe/Paris", "fr")? *)
+Locale(db, zone, language) = locale(db, zone, language)
+
 (** A change of the schema: the field to (as Client.FullName) is the field that was named from (its former name in
     the kind, "Name", or a property's whole name, "person/Name"): its id and its values are kept, the old name stays
     its own (no field ever takes it again), and a program that declares the old name gets an Err that says what

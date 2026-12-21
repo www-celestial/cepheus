@@ -1459,6 +1459,48 @@ let declare (v : Store.view) (props : Schema.prop list) =
     props;
   match !bad with Some m -> Error m | None -> Ok (List.rev !ids, List.rev !ops)
 
+(* ---- the clock of a database's formulas (Formula_clock) ---- *)
+
+(* The operations that set a database's clock: its locale when given (a zone of the IANA database, a language of
+   Formula_clock.languages), and its day at [now] (ms) in its zone, on its clock thing (a new one when it has none), the
+   clock's two properties declared in the same group on their first use; [] when the clock holds them already.
+   Error: a zone the system's zone database does not hold, or another language. *)
+let clock_ops ?locale (v : Store.view) ~now =
+  match match locale with None -> Ok () | Some l -> Formula_clock.check_locale l with
+  | Error m -> Error m
+  | Ok () -> (
+    match declare v [ Schema.today_prop; Schema.locale_prop ] with
+    | Error m -> Error m
+    | Ok (ids, decl) ->
+      let today_p, locale_p = match ids with [ a; b ] -> a, b | _ -> invalid_arg "Resolve.clock_ops" in
+      let c = Formula_clock.read v in
+      let has_locale = c.thing >= 0 && (let l = ref false in Store.iter_values v c.thing locale_p (fun _ -> l := true); !l) in
+      match Formula_clock.facts ?locale c ~has_locale ~today_p ~locale_p ~now with
+      | [] -> Ok []
+      | facts -> Ok (decl @ List.map (fun (e, p, x) -> Add (e, p, x)) facts))
+
+(* does a rule of the view call TODAY: by rule set (Schema.rules_key, a number no other rule set of the process has),
+   read again when the rules change; the table emptied past 256 rule sets *)
+let today_rules : (int, bool) Hashtbl.t = Hashtbl.create 8
+let today_m = Mutex.create ()
+
+let calls_today (v : Store.view) =
+  let key = Schema.rules_key v.schema in
+  if key = 0 then false
+  else
+    match Mutex.protect today_m (fun () -> Hashtbl.find_opt today_rules key) with
+    | Some b -> b
+    | None ->
+      let b = List.exists (fun (_, (name, text)) -> match Rules.of_text name text with Ok r -> Rules.uses_today r | Error _ -> false) (Schema.rules v.schema) in
+      Mutex.protect today_m (fun () -> if Hashtbl.length today_rules >= 256 then Hashtbl.reset today_rules; Hashtbl.replace today_rules key b);
+      b
+
+(* The server's tick of a database's clock: once a rule calls TODAY, the operations that set its day when the
+   local day of [now] in its zone is another (at each local midnight, a day of 23 or 25 hours across a change of the
+   clocks included); [] otherwise *)
+let clock_tick (v : Store.view) ~now =
+  if not (calls_today v) then [] else match clock_ops v ~now with Ok ops -> ops | Error _ -> []
+
 (* The operations that make link properties name kinds: (id, name, link), [current] the link each names now (None for
    one declared in the same group). One that names none gets its two facts, with an Expect that it still names none
    (a declaration that lost a race is refused, and read again); one that names another kind, or the same with

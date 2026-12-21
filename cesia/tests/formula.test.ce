@@ -1,0 +1,53 @@
+(* Formulas in rules from Cesia, on forks of Empty: the locale of a database's formulas (cepheus.Locale) and the
+   clock TODAY reads. *)
+use cesia/cepheus
+use std/result
+use std/value
+
+Task = cepheus.Kind("task", {Due: cepheus.Date(), Left: cepheus.Int(), Shown: cepheus.Text(), Amount: cepheus.Money(2), Said: cepheus.Text(), Errs: cepheus.Text(many = true)})
+
+defn tasks()
+  (** days left = due - TODAY(); shown = TEXT(due, "dddd d mmmm"); said = TEXT(amount, "#,##0.00") *)
+  t = cepheus.Fork(cepheus.Empty, [Task])?
+  left = cepheus.Rule("left", 3, (x, d, n) -> {Where: [[x, Task.Due, d], {Bind: n, Expr: {Call: "DAYS", Args: [d, {Call: "TODAY"}]}}], Then: [x, Task.Left, n], Errors: Task.Errs})
+  shown = cepheus.Rule("shown", 3, (x, d, s) -> {Where: [[x, Task.Due, d], {Bind: s, Expr: {Call: "TEXT", Args: [d, "dddd d mmmm"]}}], Then: [x, Task.Shown, s]})
+  said = cepheus.Rule("said", 3, (x, a, s) -> {Where: [[x, Task.Amount, a], {Bind: s, Expr: {Call: "TEXT", Args: [a, "#,##0.00"]}}], Then: [x, Task.Said, s]})
+  cepheus.Define([left, shown, said], t)?
+  (* 2999-03-29 10:00 UTC (seconds since 1970): noon in Paris, a Friday *)
+  a = cepheus.Write([cepheus.Add(cepheus.New(1), Task.Due, 32479696800), cepheus.Add(cepheus.New(1), Task.Amount, 1234.5)], t)?.Things[1]
+  result.Ok({Db: t, A: a})
+end
+
+defn isTodayWithoutLocaleNA()
+  u = tasks()?
+  f = cepheus.Get(Task, u.A, u.Db)?
+  f.Left == missing and value.Equal(f.Errs, ["#N/A"])
+end
+
+defn isLocaleMovesToday()
+  u = tasks()?
+  cepheus.Locale(u.Db, "Europe/Paris", "en")?
+  f = cepheus.Get(Task, u.A, u.Db)?
+  f.Left > 0 and value.Len(f.Errs) == 0
+end
+
+defn isLocaleFr()
+  (** in fr, a narrow no-break space (U+202F) groups the thousands *)
+  u = tasks()?
+  g = cepheus.Get(Task, u.A, u.Db)?
+  en = g.Shown == "Friday 29 March" and g.Said == "1,234.50"
+  cepheus.Locale(u.Db, "Europe/Paris", "fr")?
+  f = cepheus.Get(Task, u.A, u.Db)?
+  en and f.Shown == "vendredi 29 mars" and f.Said == "1 234,50"
+end
+
+defn isLocaleRefusesAnotherLanguage()
+  u = tasks()?
+  e = cepheus.Locale(u.Db, "Europe/Paris", "de")
+  result.IsErr(e) and e.Error.Code == "invalid"
+end
+
+defn isLocaleRefusesAnUnknownZone()
+  u = tasks()?
+  result.IsErr(cepheus.Locale(u.Db, "Mars/Olympus", "en"))
+end

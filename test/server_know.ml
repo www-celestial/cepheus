@@ -1,7 +1,8 @@
 (* What Celestial's knowledge tool asks of a server, on a real one (`cepheus serve`, which carries the EL reasoner's
    plugin): Why on the wire (protocol 16), a proof two rules deep, the reasoner's proof from its axioms, a premise a
    token of other kinds may not read Hidden, a fact that does not hold, the limit's Cut nodes, a client of
-   protocol 15 unchanged, and a rule that computes (the formula language's plugin, which the server carries).
+   protocol 15 unchanged, a rule that computes (the formula language's plugin, which the server carries), and the
+   clock TODAY reads, moved by the server at each local midnight (its time driven by CEPHEUS_CLOCK_FILE).
 
      server_know.exe DIR *)
 
@@ -60,6 +61,12 @@ let () =
   let text = text ^ Printf.sprintf "\n[sparql]\nlisten = \"127.0.0.1:%d\"\n" hport in
   write_file cfg text;
   Unix.mkdir (Filename.concat s "r") 0o700;
+  (* the server's clock of formulas: the milliseconds this file holds, 2027-03-27T22:00Z to start *)
+  let utc y m d h mi = (Zone.days_from_civil y m d * 86_400_000) + (h * 3_600_000) + (mi * 60_000) in
+  let clock_file = Filename.concat dir "clock" in
+  let set_clock ms = write_file (clock_file ^ ".new") (string_of_int ms); Unix.rename (clock_file ^ ".new") clock_file in
+  set_clock (utc 2027 3 27 22 0);
+  Unix.putenv "CEPHEUS_CLOCK_FILE" clock_file;
   let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
   Tokens.save (Filename.concat s "tokens.toml")
     (Tokens.with_tokens Tokens.empty
@@ -82,7 +89,7 @@ let () =
   let vocab = List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) (Owl.vocabulary @ Dl.vocabulary) in
   let own =
     [ prop "t/price" Tint; prop ~many:true "t/cheap" Tbool; prop ~many:true "t/deal" Tbool; prop "t/name" Ttext;
-      prop "t/label" Ttext; prop ~many:true "t/inches" Tint; prop ~many:true "t/errors" Ttext ]
+      prop "t/label" Ttext; prop ~many:true "t/inches" Tint; prop ~many:true "t/errors" Ttext; prop "t/due" Tdate; prop "t/left" Tint ]
   in
   let db, ids = ok "declare" (Client.declare w "know" (vocab @ own)) in
   let id n = List.nth ids (let rec find i = function [] -> failwith n | (d : Schema.prop) :: r -> if d.name = n then i else find (i + 1) r in find 0 (vocab @ own)) in
@@ -189,6 +196,33 @@ let () =
   C.check (not (List.exists (fun (p, _) -> p = inches || p = errors) (facts e2))) "Clavier 2 touches: no inches, no error";
   ignore (ok "relabel" (Client.write w db [ Resolve.Add (e1, label, Text "Écran pouces") ]));
   C.check (not (List.exists (fun (p, _) -> p = inches) (facts e1))) "relabelled without a number: no inches";
+  Printf.printf "- clock: one TODAY a local day across the DST change\n%!";
+  let due = id "t/due" and left = id "t/left" in
+  (* the locale, Paris: the clock thing; the server writes its day once a rule calls TODAY *)
+  let cdb, cids = ok "declare the clock" (Client.declare w "know" [ Schema.today_prop; Schema.locale_prop ]) in
+  let today_p = List.nth cids 0 and locale_p = List.nth cids 1 in
+  let clock = List.assoc (-1) (ok "locale" (Client.write w cdb [ Resolve.Add (-1, locale_p, Text "Europe/Paris|en") ])).things in
+  let x = List.assoc (-1) (ok "due" (Client.write w db [ Resolve.Add (-1, due, Date (utc 2027 3 31 22 0)) ])).things in
+  define w db ~from:1200 [ rule "t/left-of" 3 [ pat (Var 0) due (Var 1); Rules.bind 2 (parse "(DAYS ?1 (TODAY))") ] (pat (Var 0) left (Var 2)) ];
+  let read e = match Client.get w at e with Ok (g, f) -> g, f | Error _ -> -1, [] in
+  let left_is n = List.mem (left, Value.Int n) (snd (read x)) in
+  ignore (wait_for "5 days left on 2027-03-27 in Paris" (fun () -> left_is 5));
+  C.check (List.mem (today_p, Value.Date (utc 2027 3 26 23 0)) (snd (read clock))) "the clock's day: 2027-03-27 00:00 in Paris";
+  Thread.delay 2.5;
+  let g0 = fst (read x) in
+  let still n what = Thread.delay 2.5; C.check (left_is n) "%s: still %d days left" what n in
+  set_clock (utc 2027 3 27 22 59);
+  still 5 "23:59 in Paris";
+  set_clock (utc 2027 3 27 23 0);
+  C.check (wait_for "4 days left at midnight" (fun () -> left_is 4)) "2027-03-28 00:00 in Paris (23:00Z): 4 days left";
+  C.check (List.mem (today_p, Value.Date (utc 2027 3 27 23 0)) (snd (read clock))) "the clock's day: 2027-03-28";
+  set_clock (utc 2027 3 28 21 59);
+  still 4 "2027-03-28 23:59 in Paris, a day of 23 hours";
+  set_clock (utc 2027 3 28 22 0);
+  C.check (wait_for "3 days left at midnight" (fun () -> left_is 3)) "2027-03-29 00:00 in Paris (22:00Z): 3 days left";
+  set_clock (utc 2027 3 29 0 0);
+  still 3 "2027-03-29 02:00 in Paris";
+  C.check (fst (read x) - g0 = 2) "exactly two clock groups (%d)" (fst (read x) - g0);
   Client.close k;
   Client.close w;
   C.finish "server know"

@@ -154,6 +154,25 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
 (* the databases now, by index (None: dropped) *)
 let databases srv = (Atomic.get srv.reg).arr
 
+(* ---- the clock of each database's formulas (Formula_clock) ----
+   TODAY in a rule reads its database's clock fact, which the server sets at each local midnight of the database's zone
+   once one of its rules calls TODAY (the transport's ticker asks every second, Net). The time is the server's; a test
+   drives it with CEPHEUS_CLOCK_FILE, a file that holds the milliseconds since 1970 to read instead (read at each
+   tick: an operator's, as the server's environment is). *)
+let clock_file = Sys.getenv_opt "CEPHEUS_CLOCK_FILE"
+
+let clock_now () =
+  let real () = int_of_float (Unix.gettimeofday () *. 1000.) in
+  match clock_file with
+  | Some f -> (try int_of_string (String.trim (In_channel.with_open_bin f In_channel.input_all)) with _ -> real ())
+  | None -> real ()
+
+(* the operations that set database [d]'s clock now, [] when it holds today's (or no rule calls TODAY): the group
+   the server writes, why "clock" *)
+let clock_tick (d : db) = Resolve.clock_tick (d.view ()) ~now:(clock_now ())
+
+let clock_why = "clock"
+
 (* database [d] added while the server runs: its index must be the next one (Net gives it) *)
 let add srv (d : db) =
   let r = Atomic.get srv.reg in

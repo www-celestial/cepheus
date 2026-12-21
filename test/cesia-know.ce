@@ -100,9 +100,30 @@ defn why()
   result.Ok(c)
 end
 
+Chore = cepheus.Kind("chore", {Due: cepheus.Date(), Shown: cepheus.Text(), Left: cepheus.Int()})
+
+defn formula()
+  (** Locale at a server: TEXT in fr, and TODAY from the clock it writes there. *)
+  c = []
+  db = cepheus.Connect(url, [Chore], token = token)?
+  shown = cepheus.Rule("chore-shown", 3, (x, d, s) -> {Where: [[x, Chore.Due, d], {Bind: s, Expr: {Call: "TEXT", Args: [d, "dddd d mmmm"]}}], Then: [x, Chore.Shown, s]})
+  left = cepheus.Rule("chore-left", 3, (x, d, n) -> {Where: [[x, Chore.Due, d], {Bind: n, Expr: {Call: "DAYS", Args: [d, {Call: "TODAY"}]}}], Then: [x, Chore.Left, n]})
+  cepheus.Define([shown, left], db)?
+  cepheus.Locale(db, "Europe/Paris", "fr")?
+  (* 2999-03-29 10:00 UTC, a Friday *)
+  a = cepheus.Insert(Chore, {Due: 32479696800}, db)?
+  g = cepheus.Get(Chore, a, db)?
+  c = check(g.Shown == "vendredi 29 mars", "locale: TEXT in fr at a server", c)
+  c = check(g.Left > 0, "locale: TODAY from the clock Locale wrote", c)
+  cepheus.Locale(db, "Europe/Paris", "fr")?
+  c = check(result.IsErr(cepheus.Locale(db, "Mars/Olympus", "fr")), "locale: an unknown zone refused", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why]
+for step in [declare, rdf, el, why, formula]
   r = step()
   if result.IsErr(r)
     failed += 1

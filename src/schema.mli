@@ -63,6 +63,21 @@ val first_prop : int
 val first_thing : int
 (** 65536: the first id of an ordinary thing. *)
 
+val today_name : string
+(** ["cepheus/today"]: the day of a database's clock, the instant its local day started (a date, one value). An
+    ordinary property, declared on its first use (cepheus.Locale, a rule that calls TODAY at a server): TODAY in a rule
+    reads it. *)
+
+val locale_name : string
+(** ["cepheus/locale"]: the zone and language of a database's formulas, ["Europe/Paris|fr"] (a text, one value), on
+    the same thing as {!today_name}: the clock. An ordinary property, declared on its first use. *)
+
+val today_prop : prop
+(** {!today_name}'s declaration. *)
+
+val locale_prop : prop
+(** {!locale_name}'s declaration. *)
+
 val last_thing : int
 (** 2,147,483,647 (2{^31} - 1): the largest thing id of a narrow database, whose runs (format 11) a binary from
     before the wide numbers reads. A group that makes a larger number makes the database wide first (Engine: its meta

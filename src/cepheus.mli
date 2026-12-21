@@ -652,3 +652,7 @@ module Store = Store
 module Value = Value
 module Wal = Wal
 module Zone = Zone
+
+(** A database's clock of formulas: the day TODAY reads in its rules, and the zone and language its formulas print in
+    (cepheus.Locale). *)
+module Formula_clock = Formula_clock

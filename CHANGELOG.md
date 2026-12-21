@@ -37,6 +37,7 @@ For Celestial's knowledge tool:
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never
   refuse a write; recursion through a function is refused with its path.
 - `Over(x, lambda)` in a rule's Then: any formula of a group's values (median, rollups).
+- `Locale(db, zone, language)`; `TODAY()` in rules moves at the database's local midnight.
 
 Fixed:
 

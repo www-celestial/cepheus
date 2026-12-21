@@ -22,6 +22,16 @@ let p_migration = 14
 let p_outside = 15
 let first_prop = 16
 let first_thing = 65536
+
+(* The clock and the locale of a database's formulas (cepheus.Locale, Formula_clock): two ordinary properties, declared on
+   their first use, so that the system's numbers stay 1 to 15 and every file keeps its own. The clock is a thing of
+   its own: [clock cepheus/locale "Europe/Paris|fr"], its zone (an IANA name) and its language, and [clock
+   cepheus/today day], the instant its local day started (TODAY in a rule reads it). *)
+let today_name = "cepheus/today"
+let locale_name = "cepheus/locale"
+let today_prop = { name = today_name; typ = Value.Tdate; many = false; unique = false }
+let locale_prop = { name = locale_name; typ = Value.Ttext; many = false; unique = false }
+
 let last_thing = (1 lsl 31) - 1
 
 (* a wide database's (Store.view.wide): 2^46 - 1, the widest the reasoner holds (Reason keys a fact by its thing and

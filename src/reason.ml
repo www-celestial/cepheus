@@ -620,6 +620,7 @@ type program = {
   lists : (int * int array) array;  (* the templates' lists (property, its facts as (thing, value) words, sorted) the
                                        rules as written were unfolded on: a write of one is a change of the rules *)
   islist : Bytes.t;  (* by property: 1 a template's list *)
+  computes : bool;  (* some rule computes: the clock's properties, once declared, are among the lists (list_facts) *)
   eq : bool;  (* a rule makes things the same (its head gives cepheus/same): the classes of equal things are kept *)
   cthings : (int, unit) Hashtbl.t;  (* the things the rules name: they never become the same as another *)
   mutable lruns : Store.run array;  (* the runs and stamps the lists were last seen with (Store.stamp) *)
@@ -776,7 +777,7 @@ let[@inline never] inline_word (x : Value.t) =
   | Bool b -> if b then 1 else 0
   | Text _ | Float _ -> invalid_arg "Reason.inline_word"
 
-(* A computed value given to a head of type [ty] (D6): of that type, as it is; an Int to a Float; an Int or a Float to
+(* A computed value given to a head of type [ty]: of that type, as it is; an Int to a Float; an Int or a Float to
    Money, rounded half away from zero at its scale (Money of another scale too); an integral Float to an Int; anything
    to a Text, as TEXT(v, "General") in "en" ([text] evaluates it); anything else None, the row's #VALUE!. *)
 let[@inline never] convert_value (text : Value.t -> Value.typ -> Formula_hook.outcome) (ty : Value.typ) ((x, t) : Value.t * Value.typ) =
@@ -1142,9 +1143,9 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
   in
   (* A rule's computations (Rules.steps), after its patterns and Nots: each Bind and Test in order, on the row's
      values (each pattern's variable with its type; an absent Optional's and a Not's own variable Blank), a Bind's
-     array binding each element in turn (D7). The main variant gives its head, a computed value converted to the head's
+     array binding each element in turn. The main variant gives its head, a computed value converted to the head's
      type; its error twin gives the code of each row whose computation fails, a Bind's array of 2 or more into a
-     one-valued head or a value that does not convert being #VALUE! (D6). The head matched (backward: B/F, Why), the
+     one-valued head or a value that does not convert being #VALUE!. The head matched (backward: B/F, Why), the
      computed value is looked up, never interned, and compared with the head's. *)
   let final =
     let src = match extra with Some r -> r | None -> prog.src.(ri) in
@@ -1158,6 +1159,7 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
       done;
       List.iter (function Rules.Bind (x, ke, _) -> comp.(x) <- true; if ke >= 0 then comp.(ke) <- true | Test _ -> ()) xsteps;
       let vals : (Value.t * Value.typ) option array = Array.make nv None in
+      let fe = Rules.env_of src in
       let fenv =
         { Formula_hook.var =
             (fun i ->
@@ -1165,7 +1167,7 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
               else if comp.(i) then vals.(i)
               else if posv.(i) then (match sty.(i) with Some ty -> Some (S.value ctx.v ty env.(i), ty) | None -> None)
               else None);
-          today = None; zone = Zone.utc; language = "en" }
+          today = fe.today; zone = Formula_clock.zone_of fe.zone; language = fe.language }
       in
       let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused m -> refuse "rule %s: %s" name m in
       (* the head the rule gives: its own, a twin's mark *)
@@ -1745,7 +1747,7 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
     consts = Array.of_list (List.rev !consts); orders = Hashtbl.create 64; size = S.facts v; modules; in_module;
     ix_ins; ix_lost; ix_lost_walk; ix_pf = ix_lost;
     ix_bw = build_index np rules ~backward:true (fun ri -> give ri && not (same_head ri)); ix_cons = build_index np rules ~backward:false (fun ri -> never.(ri));
-    spec; lists; islist; eq; cthings; lruns = v.runs; lstamps = Array.map (fun (p, _) -> Store.stamp v p (-1)) lists; pool = ref [];
+    spec; lists; islist; computes = Array.exists Rules.has_exprs src; eq; cthings; lruns = v.runs; lstamps = Array.map (fun (p, _) -> Store.stamp v p (-1)) lists; pool = ref [];
     pm = Mutex.create () }
 
 (* the stratum of a fact: the stratum of the rules whose heads give it, -1 when none does *)
@@ -1862,9 +1864,12 @@ let [@inline never] written (v : Store.view) =
         | Error _ -> None)
       (Schema.rules v.schema)
   in
-  (* a rule with expressions runs as its variants (Rules.variants), under the rule set's error links *)
-  let links = if List.exists (fun (_, r) -> Rules.has_exprs r) parsed then Rules.error_links (List.map snd parsed) else fun _ -> [] in
-  List.concat_map (fun (id, r) -> List.concat_map (fun r -> List.map (fun r -> id, r) (Rules.variants ~links r)) (unfold_template v r)) parsed
+  (* a rule with expressions runs as its variants (Rules.variants), under the rule set's error links and the
+     database's clock *)
+  let computes = List.exists (fun (_, r) -> Rules.has_exprs r) parsed in
+  let links = if computes then Rules.error_links (List.map snd parsed) else fun _ -> [] in
+  let env = if computes then (let c = Formula_clock.read v in { Rules.zone = c.zone; language = c.language; today = c.today }) else Rules.default_env in
+  List.concat_map (fun (id, r) -> List.concat_map (fun r -> List.map (fun r -> id, r) (Rules.variants ~links ~env r)) (unfold_template v r)) parsed
 
 (* a list's facts: (thing, value) words, sorted *)
 let [@inline never] list_of (v : Store.view) p =
@@ -1874,16 +1879,24 @@ let [@inline never] list_of (v : Store.view) p =
   Array.sort compare a;
   Array.concat (Array.to_list (Array.map (fun (e, w) -> [| e; w |]) a))
 
-(* the lists the templates of a view's rules read, and their facts *)
+(* the lists the templates of a view's rules read, and their facts; with rules that compute, the clock's two
+   properties too (their variants read the clock: a write of it is a change of them) *)
 let [@inline never] list_facts (v : Store.view) =
+  let computes = ref false in
   let ps =
     List.sort_uniq compare
       (List.concat_map
          (fun (_, (name, text)) ->
            match Rules.of_text name text with
-           | Ok r -> List.filter_map (fun (a : Query.pattern) -> if Rules.is_every a.p then Some (Rules.every_of a.p) else None) r.where
+           | Ok r ->
+             if Rules.has_exprs r then computes := true;
+             List.filter_map (fun (a : Query.pattern) -> if Rules.is_every a.p then Some (Rules.every_of a.p) else None) r.where
            | Error _ -> [])
          (Schema.rules v.schema))
+  in
+  let ps =
+    if not !computes then ps
+    else List.sort_uniq compare (ps @ List.filter_map (Schema.by_name v.schema) [ Schema.today_name; Schema.locale_name ])
   in
   Array.of_list (List.map (fun p -> p, list_of v p) ps)
 
@@ -2357,8 +2370,16 @@ let cache_m = Mutex.create ()
 let [@inline never] programs (v : Store.view) =
   let key = Schema.rules_key v.schema in
   let size = S.facts v in
+  (* with rules that compute, the clock's properties declared since the program was made are lists it lacks *)
+  let clock_known (g : program) =
+    (not g.computes)
+    || List.for_all
+         (fun n -> match Schema.by_name v.schema n with Some p -> p < Bytes.length g.islist && Bytes.get g.islist p <> '\000' | None -> true)
+         [ Schema.today_name; Schema.locale_name ]
+  in
   let holds (en : entry) =
     size <= (2 * en.gen.size) + 1024 && (2 * size) + 1024 >= en.gen.size && Schema.count v.schema = en.gen.np && lists_hold en.gen v
+    && clock_known en.gen
   in
   (* found under the lock, made outside it: a change's new rules take 15 to 22 ms to compile and unfold (LUBM's 95),
      which the writer, whose groups need the old rules' program meanwhile, waited for. Two domains that miss together
@@ -4338,7 +4359,8 @@ let[@inline never] over_eval c m k =
   in
   let steps = Array.of_list (Rules.steps r) in
   let env : (Value.t * Value.typ) option array = Array.make nv None in
-  let fenv = { Formula_hook.var = (fun i -> if i < 0 || i >= nv then None else env.(i)); today = None; zone = Zone.utc; language = "en" } in
+  let fe = Rules.env_of r in
+  let fenv = { Formula_hook.var = (fun i -> if i < 0 || i >= nv then None else env.(i)); today = fe.today; zone = Formula_clock.zone_of fe.zone; language = fe.language } in
   let name = rule_name c m in
   let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused msg -> refuse "rule %s: %s" name msg in
   let cells = ref [] and codes = ref [] and n = ref 0 in

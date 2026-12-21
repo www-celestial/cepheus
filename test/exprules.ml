@@ -331,6 +331,80 @@ let () =
   ignore (ok (write db [ Add (l, qty, Int 4) ]));
   C.check (values (view db) o avg_unit = [ Money 250 ] && values (view db) o alarm = []) "qty 4: 2.50, the alarm off"
 
+(* ---- the clock and the locale (Formula_clock, Resolve.clock_ops: cepheus.Locale's operations) ---- *)
+
+let utc y m d h = (Zone.days_from_civil y m d * 86_400_000) + (h * 3_600_000)
+
+let locale db ?zl now =
+  match Resolve.clock_ops ?locale:zl (view db) ~now with
+  | Ok [] -> ()
+  | Ok ops -> ignore (ok (write db ops))
+  | Error m -> failwith m
+
+let () =
+  section "exprules: clock: a fork's TODAY moves by a write";
+  let db = fork empty in
+  let ps = declare_all db [ prop "due" Tdate; prop "left" Tint; prop ~many:true "left errs" Ttext ] in
+  let due = ps.(0) and left = ps.(1) and errs = ps.(2) in
+  ignore (ok (define db [ rule "left of" 3 [ pat (Var 0) due (Var 1); bind 2 (parse "(DAYS ?1 (TODAY))"); errors_into errs ] (Give (pat (Var 0) left (Var 2))) ]));
+  let x = thing (ok (write db [ Add (-1, due, Date (utc 2027 4 1 0)) ])) (-1) in
+  C.check (values (view db) x left = [] && values (view db) x errs = [ Text "#N/A" ]) "no clock: TODAY is #N/A, in Errors";
+  locale db ~zl:("UTC", "en") (utc 2027 3 27 15);
+  let c = Formula_clock.read (view db) in
+  C.check (c.today = Some (utc 2027 3 27 0) && c.zone = "UTC" && c.language = "en") "Locale: the clock's day, its zone and language";
+  C.check (values (view db) x left = [ Int 5 ] && values (view db) x errs = []) "2027-03-27: 5 days left";
+  let pt = Option.get (property (view db) Schema.today_name) in
+  ignore (ok (write db [ Add (c.thing, pt, Date (utc 2027 3 30 0)) ]));
+  C.check (values (view db) x left = [ Int 2 ]) "the clock's day written 2027-03-30: 2 days left";
+  C.check (why (view db) x left (Int 2) <> None) "and Why proves it";
+  locale db (utc 2027 3 31 9);
+  C.check (values (view db) x left = [ Int 1 ]) "the clock set again on 2027-03-31: 1 day left";
+  (* a rule without TODAY is no change of a new day: its variants carry no day *)
+  let r = rule "w" 3 [ pat (Var 0) due (Var 1); bind 2 (parse "(+ ?1 i1)") ] (Give (pat (Var 0) left (Var 2))) in
+  C.check (not (Rules.uses_today r)) "a rule without TODAY does not read the day";
+  refused_with "UTC"
+    (match Resolve.clock_ops ~locale:("Mars/Olympus", "en") (view db) ~now:0 with Ok _ -> Ok () | Error m -> Error (Invalid m));
+  refused_with "\"en\" or \"fr\""
+    (match Resolve.clock_ops ~locale:("UTC", "de") (view db) ~now:0 with Ok _ -> Ok () | Error m -> Error (Invalid m))
+
+let () =
+  section "exprules: clock: one TODAY a local day across the DST change (the tick, hour by hour)";
+  let db = fork empty in
+  let ps = declare_all db [ prop "due" Tdate; prop "left" Tint ] in
+  ignore (ok (define db [ rule "left of" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse "(DAYS ?1 (TODAY))") ] (Give (pat (Var 0) ps.(1) (Var 2))) ]));
+  (* April 1st, Paris: 2027-03-31T22:00Z *)
+  let x = thing (ok (write db [ Add (-1, ps.(0), Date (utc 2027 3 31 22)) ])) (-1) in
+  locale db ~zl:("Europe/Paris", "en") (utc 2027 3 27 22);
+  C.check (values (view db) x ps.(1) = [ Int 5 ]) "Paris, 2027-03-27 23:00: 5 days left";
+  let groups = ref [] in
+  for h = 1 to 26 do
+    let now = utc 2027 3 27 22 + (h * 3_600_000) in
+    match Resolve.clock_tick (view db) ~now with
+    | [] -> ()
+    | ops -> ignore (ok (write db ops)); groups := (now, values (view db) x ps.(1)) :: !groups
+  done;
+  C.check (List.rev !groups = [ utc 2027 3 27 23, [ Int 4 ]; utc 2027 3 28 22, [ Int 3 ] ])
+    "two clock groups, at the local midnights 2027-03-27T23:00Z and 2027-03-28T22:00Z (a day of 23 hours), 4 then 3 days left";
+  C.check ((Formula_clock.read (view db)).today = Some (utc 2027 3 28 22)) "the clock's day: 2027-03-29 in Paris"
+
+let () =
+  section "exprules: locale: TEXT in fr after Locale(db, \"Europe/Paris\", \"fr\")";
+  let db = fork empty in
+  let ps = declare_all db [ prop "on" Tdate; prop "shown" Ttext; prop "amount" (Tmoney 2); prop "said" Ttext ] in
+  ignore
+    (ok
+       (define db
+          [ rule "shown of" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse {|(TEXT ?1 "dddd d mmmm")|}) ] (Give (pat (Var 0) ps.(1) (Var 2)));
+            rule "said of" 3 [ pat (Var 0) ps.(2) (Var 1); bind 2 (parse {|(TEXT ?1 "#,##0.00")|}) ] (Give (pat (Var 0) ps.(3) (Var 2))) ]));
+  (* noon in Paris, 2027-03-29 *)
+  let x = thing (ok (write db [ Add (-1, ps.(0), Date (utc 2027 3 29 10)); Add (-1, ps.(2), Money 123450) ])) (-1) in
+  C.check (values (view db) x ps.(1) = [ Text "Monday 29 March" ] && values (view db) x ps.(3) = [ Text "1,234.50" ]) "no locale: en";
+  locale db ~zl:("Europe/Paris", "fr") (utc 2027 3 29 10);
+  C.check (values (view db) x ps.(1) = [ Text "lundi 29 mars" ]) "fr: lundi 29 mars";
+  C.check (values (view db) x ps.(3) = [ Text "1\xE2\x80\xAF234,50" ]) "fr: 1 234,50 (a narrow no-break space)";
+  locale db ~zl:("Europe/Paris", "en") (utc 2027 3 29 10);
+  C.check (values (view db) x ps.(1) = [ Text "Monday 29 March" ]) "back to en"
+
 (* ---- G17 with binds ---- *)
 
 (* the properties of a seed: inputs (asserted), outputs by level (a rule of level L reads the inputs and the outputs

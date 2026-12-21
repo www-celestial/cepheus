@@ -79,16 +79,24 @@ let twin_base = 0x0080_0000
    pattern read on an error link, the code in ?c (Reason's [over]) *)
 let over_mark = 0x0040_0000
 
+(* the environment of a variant's formulas (internal, never in a rule's text), its value "zone|language", and
+   "|day" (the clock's day in ms, empty for none) for a rule that calls TODAY: a variant is a function of the rule and
+   of the database's clock (Formula_clock), so that a change of the clock is a change of the variants that read it *)
+let env_mark = 0x0020_0000
+
 let[@inline] is_bind p = p >= bind_p && p < bind_p + 0x1_0000
 let[@inline] is_test p = p = test_p
 let[@inline] is_optional p = p >= optional_base && p < optional_base + 0x1_0000
 let[@inline] is_errors p = p >= errors_p && p < errors_p + 0x1_0000
 let[@inline] is_twin p = p >= twin_base && p < twin_base + 0x1_0000
 let[@inline] is_over_mark p = p = over_mark
+let[@inline] is_env_mark p = p = env_mark
 
-(* a pattern that is no fact's: a Bind, a Test, an Optional (read apart), Errors, a twin's or an Over's mark *)
+(* a pattern that is no fact's: a Bind, a Test, an Optional (read apart), Errors, a twin's, an Over's or an
+   environment's mark *)
 let[@inline] is_expr p =
-  p >= over_mark && p < bind_p + 0x1_0000 && (is_bind p || is_test p || is_optional p || is_errors p || is_twin p || is_over_mark p)
+  p >= env_mark && p < bind_p + 0x1_0000
+  && (is_bind p || is_test p || is_optional p || is_errors p || is_twin p || is_over_mark p || is_env_mark p)
 
 let bind_error p = p - bind_p - 1
 let optional_of p = p - optional_base
@@ -204,6 +212,35 @@ let steps r =
 (* the head an error twin stands beside (its mark), None for any other rule *)
 let twin_head r =
   List.find_map (fun (q : Query.pattern) -> if is_twin q.p then Some { q with p = twin_of q.p } else None) r.where
+
+(* does a rule's formula (a Bind's, a Test's, its Over's) call TODAY *)
+let uses_today r =
+  let rec calls (e : Expr.t) =
+    match e with
+    | Call (f, args) -> String.uppercase_ascii f = "TODAY" || List.exists calls args
+    | Lambda (_, b) -> calls b
+    | Lit _ | Blank | Var _ | Name _ -> false
+  in
+  List.exists (function Bind (_, _, e) | Test e -> calls e) (steps r)
+  || match r.head with Give h when is_over h.p -> calls (over_fn h) | _ -> false
+
+(* the environment a variant's formulas read: the clock's zone and language, and its day for a rule that calls TODAY
+   (Formula_clock); a variant with no mark: "UTC", "en", no day *)
+type env = { zone : string; language : string; today : int option }
+
+let default_env = { zone = "UTC"; language = "en"; today = None }
+
+let env_mark_of r (env : env) =
+  let text = env.zone ^ "|" ^ env.language ^ if uses_today r then "|" ^ (match env.today with Some d -> string_of_int d | None -> "") else "" in
+  { Query.e = Thing 0; p = env_mark; v = Val (Text text) }
+
+let env_of r =
+  match List.find_opt (fun (q : Query.pattern) -> is_env_mark q.p) r.where with
+  | Some { v = Query.Val (Value.Text t); _ } -> (
+    match String.split_on_char '|' t with
+    | z :: l :: rest -> { zone = z; language = l; today = (match rest with [ d ] -> int_of_string_opt d | _ -> None) }
+    | _ -> default_env)
+  | _ -> default_env
 
 (* ---- the canonical text ---- *)
 
@@ -531,7 +568,7 @@ let[@inline never] check (v : Store.view) r =
       (match sh.agg with Some (#agg) -> bad "an aggregate (sum, count, min, max) takes no Bind, Test, Optional or Errors: Over does" | _ -> ());
       if List.exists (fun (q : Query.pattern) -> is_every q.p) pos.where then bad "a template (every) takes no Bind, Test, Optional or Errors";
       (match pos.head with Give h when h.p = Schema.p_same -> bad "a rule that makes things the same takes no Bind, Test, Optional or Errors" | _ -> ());
-      if List.exists (fun (q : Query.pattern) -> is_twin q.p || is_over_mark q.p) r.where then bad "a pattern of the engine's own (a variant's mark)";
+      if List.exists (fun (q : Query.pattern) -> is_twin q.p || is_over_mark q.p || is_env_mark q.p) r.where then bad "a pattern of the engine's own (a variant's mark)";
       let opts = List.filter (fun (q : Query.pattern) -> is_optional q.p) r.where in
       if List.length opts > max_optionals then bad "at most %d Optionals" max_optionals;
       let own x what = if x < 0 || x >= r.vars then bad "variable ?%d out of range" x else if posv.(x) || nots_v.(x) || optv.(x) || comp.(x) then bad "?%d of %s is its own: in no other pattern, Bind or Not" x what in
@@ -850,7 +887,7 @@ let chain (opts : Query.pattern list) (o : Query.pattern) =
    property has an error link, that pattern read on the link, the code a row error; with Errors, one giving them
    that reads all the others read (so that the strata see who gives them, at the stratum of the highest of the
    others). All at the stratum of the highest of them (Reason). *)
-let over_variants ~(links : int -> int list) r =
+let over_variants ~(links : int -> int list) ~env r =
   match r.head with
   | Never -> [ r ]
   | Give h ->
@@ -864,7 +901,7 @@ let over_variants ~(links : int -> int list) r =
     let bound_in where y = List.exists (fun (q : Query.pattern) -> q.e = Query.Var y || q.v = Query.Var y) where in
     let in_nots y = List.exists (fun (q : Query.pattern) -> List.mem y (pattern_vars q)) nots in
     let ranges where = List.filter (fun (y, _, _) -> bound_in where y || in_nots y) r.ranges in
-    let main = { r with where = r.where @ [ mark (-1) ] } in
+    let main = { r with where = r.where @ [ env_mark_of r env; mark (-1) ] } in
     let err =
       match errs with
       | None -> []
@@ -907,17 +944,22 @@ let over_variants ~(links : int -> int list) r =
      read on the link, the code into the rule's Errors; the other Optionals, the Binds and the Tests left out (a row
      of an error computes nothing). Skipped where the pattern's value variable is the only one to bind the head's
      thing or a Not's outer variable.
-   An Over rule runs as [over_variants]. The variants are a function of the rule and the links: the same rules give
-   the same variants (Reason compares the rules of two views by them). A rule without expressions is itself. *)
-let variants ~(links : int -> int list) r =
+   Each variant that computes carries the environment of its formulas ([env_mark_of]: the clock's zone and language,
+   and its day where the rule calls TODAY). An Over rule runs as [over_variants]. The variants are a function of the
+   rule, the links and the clock: the same give the same variants (Reason compares the rules of two views by them, so
+   that a new day is a change of the rules that call TODAY, a new locale of every rule that computes). A rule without
+   expressions is itself. *)
+let variants ~(links : int -> int list) ?(env = default_env) r =
   if not (has_exprs r) then [ r ]
-  else if is_over_rule r then over_variants ~links r
+  else if is_over_rule r then over_variants ~links ~env r
   else begin
     let plain (q : Query.pattern) = not (is_absent q.p || is_expr q.p) in
     let pos = List.filter plain r.where in
     let nots = List.filter (fun (q : Query.pattern) -> is_absent q.p) r.where in
     let opts = List.filter_map (fun (q : Query.pattern) -> if is_optional q.p then Some { q with p = optional_of q.p } else None) r.where in
     let comp = List.filter (fun (q : Query.pattern) -> is_bind q.p || is_test q.p) r.where in
+    (* the formulas' environment beside them *)
+    let comp = if comp = [] then [] else comp @ [ env_mark_of r env ] in
     let errs = List.find_map (fun (q : Query.pattern) -> if is_errors q.p then Some (errors_of q.p) else None) r.where in
     let k0 = 1 + List.fold_left (fun m (q : Query.pattern) -> if is_absent q.p then max m (fst (absent_of q.p)) else m) (-1) r.where in
     let hv = match r.head with Give h -> Some h.v | Never -> None in
@@ -981,7 +1023,7 @@ let variants ~(links : int -> int list) r =
 (* the rules as the engine runs them: each one's variants under the rule set's error links *)
 let expand (rules : t list) =
   let links = error_links rules in
-  List.concat_map (variants ~links) rules
+  List.concat_map (fun r -> variants ~links r) rules
 
 (* the checks of a rule set's variants at Define: Nots enough for each, and no recursion through a Bind (a cycle of
    rules, one of which computes a value: its values could grow without end, as n + 1 does; a spreadsheet refuses a
