@@ -363,8 +363,18 @@ Find(n, question, db, timeout = missing) = find(db, ask(n, question), n, timeout
 
       Rule("total-of", 3, (i, l, x) -> {Where: [[l, Line.Invoice, i], [l, Line.Price, x]], Then: [i, Invoice.Total, Sum(x)]})
 
+    Where may hold formula.Bind and formula.Test, and Then's value formula.Over (cesia/cepheus/formula); Errors, a
+    property of text, takes the code of a formula's error, one fact a row (the row gives no Then):
+
+      Rule("ttc", 3, (i, ht, t) -> {Where: [[i, Invoice.Ht, ht], formula.Bind(t, formula.Call("*", [ht, 1.2]))],
+        Then: [i, Invoice.Ttc, t], Errors: Invoice.TtcError})
+
     A rule set where a property depends on its own absence (Not) or its own aggregate is refused, naming the cycle. *)
 Rule(name, n, rule) = {Rule: name, Vars: n, Body: ask(n, rule)}
+
+(** The engine of the package cesia/cepheus/formula, whose files can't see the natives of this one: use
+    formula.Functions and formula.Evaluate, documented there. *)
+FormulaEngine = {Functions: () -> functions(), Evaluate: (expr, vars, db) -> evaluate(expr, vars, db)}
 
 (** The Then of a rule that is a constraint: a group that would give its Where an answer is refused whole, with
     Code "invalid" and the rule's name. *)

@@ -610,6 +610,16 @@ let take_rows (v : Store.view) (s : sub) sign (b : int array) =
     if sign > 0 then agg_add v t k b else if agg_remove v t k b then Hashtbl.replace s.dirty kv ()
   end
 
+(* a row of a question with formulas (every variable a column), with its sign, given to the watch: its Give's
+   columns into the frame's change *)
+let take_row (s : sub) sign (r : Value.t array) =
+  let t = s.t in
+  s.touched <- true;
+  let r = Array.map (fun x -> r.(x)) t.give in
+  if t.projecting then Hashtbl.replace s.net r (sign + Option.value (Hashtbl.find_opt s.net r) ~default:0)
+  else if sign > 0 then s.plus <- r :: s.plus
+  else s.minus <- r :: s.minus
+
 (* the same, and a binding the watch's question cannot give (a Trunc of a date whose unit starts before the least
    date) fails this watch alone: it ends invalid at the frame's end, the other watches go on *)
 let take (v : Store.view) (s : sub) sign (b : int array) =
@@ -742,9 +752,15 @@ let group_keys (vs : Store.view list) (t : template) items asg outer_asg gout =
 let keyed = Atomic.make 0
 let whole = Atomic.make 0
 
-(* the bindings a frame adds to and removes from a question with operators, as words of v1 and v0 *)
-let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int * int * Value.t) list) =
+(* the clock's properties in a view (Formula_clock), once declared: the formulas of a question read them *)
+let clock_props (v : Store.view) = List.filter_map (Schema.by_name v.schema) [ Schema.today_name; Schema.locale_name ]
+
+(* the keys whose bindings a frame may change in a question with operators (each the values of some of its
+   variables, which an In fixes), or all of them: a fact of a pattern with no variable of the question, or of the clock
+   when the question has formulas (Bind, Test) *)
+let delta_keys (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int * int * Value.t) list) =
   let keys = Hashtbl.create 16 and all = ref false in
+  if Ask.has_forms t.extra then (let clock = clock_props v1 in if List.exists (fun (_, p, _) -> List.mem p clock) facts then all := true);
   let enc k = let b = Buffer.create 32 in List.iter (fun (x, y) -> Codec.put_varint b x; Value.encode b y) (List.sort compare k); Buffer.contents b in
   let add k = Hashtbl.replace keys (enc k) k in
   List.iter
@@ -769,8 +785,16 @@ let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int
                 else match group_keys [ v0; v1 ] t items asg outer_asg gout with Some ks -> List.iter add ks | None -> all := true)))
         t.occ)
     facts;
-  (* a binding's key: its variables' words, and the mask of its missing ones (Optional) after them *)
-  let bkey b = let buf = Buffer.create 32 in Array.iteri (fun x w -> if x >= Array.length t.outer || t.outer.(x) then Codec.put_int buf w) b; Buffer.contents buf in
+  keys, !all
+
+(* a binding's key: its variables' words, and the mask of its missing ones (Optional) after them *)
+let bkey (t : template) b = let buf = Buffer.create 32 in Array.iteri (fun x w -> if x >= Array.length t.outer || t.outer.(x) then Codec.put_int buf w) b; Buffer.contents buf
+
+(* the bindings a frame adds to and removes from a question with operators, as words of v1 and v0 *)
+let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int * int * Value.t) list) =
+  let keys, all = delta_keys v0 v1 t facts in
+  let all = ref all in
+  let bkey = bkey t in
   let set (v : Store.view) =
     let h = Hashtbl.create 64 in
     let put b = Hashtbl.replace h (bkey b) b in
@@ -783,6 +807,40 @@ let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int
     Atomic.incr (if !all then whole else keyed);
     let r0 = set v0 and r1 = set v1 in
     let minus a b = Hashtbl.fold (fun k x acc -> if Hashtbl.mem b k then acc else x :: acc) a [] in
+    minus r1 r0, minus r0 r1
+  end
+
+(* the rows of the bindings of a question with formulas that hold these values (an In of one value a variable): each
+   binding's key and its rows of values (Ask.formula_rows), every variable of the question a column *)
+let fixed_rows (v : Store.view) (t : template) (fixes : (int * Value.t) list) =
+  let a = Ask.compile v t.tq (t.extra @ List.map (fun (x, y) -> Ask.In (x, [ y ])) fixes) in
+  let rows_of = Ask.formula_rows v a in
+  Ask.fold ~seq:true ~budget:!Answer.question_budget v a ~init:(fun () -> []) ~merge:List.rev_append ~step:(fun acc b -> (bkey t b, rows_of b) :: acc)
+
+(* The rows a frame adds to and removes from a question with formulas, every variable a column: the rows of the
+   bindings its keys fix (all of them at a clock's change) before and after the frame, as multisets (a Bind's array may
+   give one row twice), compared by their values' bytes. A binding the frame leaves alone has the same rows after it
+   (its formulas read its values and the clock only) *)
+let formula_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int * int * Value.t) list) =
+  let keys, all = delta_keys v0 v1 t facts in
+  if Hashtbl.length keys = 0 && not all then [], []
+  else begin
+    Atomic.incr (if all then whole else keyed);
+    let rows (v : Store.view) =
+      let by_binding = Hashtbl.create 64 in
+      let put (k, rs) = Hashtbl.replace by_binding k rs in
+      if all then List.iter put (fixed_rows v t []) else Hashtbl.iter (fun _ k -> List.iter put (fixed_rows v t k)) keys;
+      let counts = Hashtbl.create 64 in
+      let enc (r : Value.t array) = let b = Buffer.create 32 in Array.iter (Value.encode b) r; Buffer.contents b in
+      Hashtbl.iter
+        (fun _ rs -> List.iter (fun r -> let k = enc r in match Hashtbl.find_opt counts k with Some (_, n) -> Hashtbl.replace counts k (r, n + 1) | None -> Hashtbl.replace counts k (r, 1)) rs)
+        by_binding;
+      counts
+    in
+    let r0 = rows v0 and r1 = rows v1 in
+    let minus a b =
+      Hashtbl.fold (fun k (r, n) acc -> let d = n - (match Hashtbl.find_opt b k with Some (_, m) -> m | None -> 0) in if d > 0 then List.init d (fun _ -> r) @ acc else acc) a []
+    in
     minus r1 r0, minus r0 r1
   end
 
@@ -900,6 +958,8 @@ let frame h ~tag (groups : Group.t list) (v1 : Store.view) =
         List.iter (fun (_, p, _) -> Hashtbl.replace props p ()) (List.map fst changes);
         let ts = Hashtbl.create 8 in
         Hashtbl.iter (fun p () -> List.iter (fun (t, _) -> Hashtbl.replace ts t.tkey t) (Option.value (Hashtbl.find_opt h.by_prop p) ~default:[])) props;
+        (* a change of the clock: every question with formulas, which read it *)
+        if List.exists (Hashtbl.mem props) (clock_props v1) then Hashtbl.iter (fun _ t -> if Ask.has_forms t.extra then Hashtbl.replace ts t.tkey t) h.templates;
         let dplus = lazy (words v1 plus) and dminus = lazy (words v0 minus) in
         let wholes = ref [] and broken = ref [] and over = ref [] and invalid = ref [] in
         (* what a question did not expect, in its changes or its rows, ends its own watches (failed); a damaged page
@@ -915,7 +975,19 @@ let frame h ~tag (groups : Group.t list) (v1 : Store.view) =
            Hashtbl.iter
              (fun _ t ->
                guard t @@ fun () ->
-                 if t.extra <> [] then begin
+                 if Ask.has_forms t.extra then begin
+                   let each f = Hashtbl.iter (fun _ ss -> List.iter (fun s -> if not s.gone then f s) ss) t.subs in
+                   match formula_delta v0 v1 t (List.map fst changes) with
+                   | added, removed ->
+                     if added <> [] || removed <> [] then
+                       each (fun s ->
+                           if not s.touched then touched := s :: !touched;
+                           List.iter (take_row s 1) added;
+                           List.iter (take_row s (-1)) removed)
+                   | exception Query.Over_budget n ->
+                     each (fun s -> wholes := (s, Ended { code = "too_large"; message = Printf.sprintf "the question passed the server's budget of %d candidates" n }) :: !wholes)
+                 end
+                 else if t.extra <> [] then begin
                    let each f = Hashtbl.iter (fun _ ss -> List.iter (fun s -> if not s.gone then f s) ss) t.subs in
                    match whole_delta v0 v1 t (List.map fst changes) with
                    | added, removed ->
@@ -1049,6 +1121,22 @@ let subscribe ?(extra = []) ?(order = Top.none) ?ticket ?budget ?stop ?(admit = 
          a watch would ask the whole question again at each frame; ask it again instead *)
       if List.exists (function Ask.Match _ -> true | _ -> false) extra then
         Query.bad "a watch has no Match: a search's scores move with every write of its fields; ask the question again";
+      (* its formulas: a function of the database, as a rule's (no NOW, no RAND: Find takes them); its rows, not groups *)
+      let forms = Ask.has_forms extra in
+      if forms then begin
+        (match sel with
+         | Wire.Group _ -> Query.bad "a watch of aggregates takes no Bind or Test: a rule with an aggregate (Sum, Count...) totals a formula's values, which a watch reads"
+         | Give _ | Over _ -> ());
+        List.iter
+          (function
+            | Ask.Bind (_, _, f) | Ask.Test f -> (
+              match Ask.volatile_in f with
+              | Some g -> Query.bad "a watch takes no %s: its value moves with time, not with the database (Find takes it)" g
+              | None -> ()
+              | exception Formula_hook.Refused m -> Query.bad "%s" m)
+            | _ -> ())
+          extra
+      end;
       (* its Truncs are columns of its rows, not conditions: the template's own *)
       let truncs, extra = Ask.truncs extra in
       let tq, key, params =
@@ -1075,7 +1163,9 @@ let subscribe ?(extra = []) ?(order = Top.none) ?ticket ?budget ?stop ?(admit = 
           net = Hashtbl.create 8; before = Hashtbl.create 8; dirty = Hashtbl.create 8; win }
       in
       let first =
-        if from > 0 && from >= h.ring_from && from <= v.group && not (touched_since h { q with where = all_patterns q extra } from) then begin
+        (* a question with formulas reads the clock too, which the ring does not follow by its patterns: its whole
+           answer again *)
+        if from > 0 && from >= h.ring_from && from <= v.group && (not forms) && not (touched_since h { q with where = all_patterns q extra } from) then begin
           (* the keys of an aggregate, and a window, are needed for the changes to come *)
           if Array.length t.aggs > 0 || win <> None then ignore (answer ?ticket ?budget ?stop v s);
           Same { group = v.group }

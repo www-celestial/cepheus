@@ -409,6 +409,13 @@ let ask ?timeout v (q : Question.t) =
     let where = List.filter_map (function Ask.Pattern p -> Some p | _ -> None) q.items in
     let ranges = List.filter_map (function Ask.Range (x, lo, hi) -> Some (x, lo, hi) | _ -> None) q.items in
     let extra = List.filter (function Ask.Pattern _ | Ask.Range _ -> false | _ -> true) q.items in
+    if Ask.has_forms extra then begin
+      (* its formulas (Bind, Test): rows of values *)
+      let order = { Top.keys = q.sort; limit = q.limit; after = q.after } in
+      let _, _, rows = Ask.formula_answer ?stop v { Query.vars = q.vars; where; ranges } extra ~give:q.give ~order in
+      Ok (Array.to_list rows)
+    end
+    else
     (* its Truncs: columns computed from a date as a row is given *)
     let computed = Ask.computed extra in
     let _, extra = Ask.truncs extra in

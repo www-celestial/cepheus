@@ -889,7 +889,22 @@ type prefix = {
   mutable cells : int;  (* the places' cells not charged yet *)
 }
 
+(* a question with formulas (Bind, Test): its rows are values (Ask.formula_answer), its cells charged to the ticket as
+   they are made; its rows, not groups or windows *)
+let formula_answer ~(order : Top.order) ~extra ~budget ?stop ?ticket ~weight (v : Store.view) (q : Query.t) (sel : Wire.select) =
+  let give =
+    match sel with
+    | Wire.Give g -> g
+    | Group _ -> Query.bad "a question with Bind or Test gives its rows, not groups: a rule with an aggregate (Sum, Count...) totals a formula's values"
+    | Over _ -> Query.bad "a question with Bind or Test takes no window"
+  in
+  let charge = match ticket with Some tk -> fun n -> charge tk (weight * max 1 n) | None -> ignore in
+  let give, typs, rows = Ask.formula_answer ~budget ?stop ~charge v q extra ~give ~order in
+  of_values (Array.length give) typs rows
+
 let rec answer ?(order = Top.none) ?(extra = []) ?(budget = max_int) ?stop ?ticket ?(weight = 1) (v : Store.view) (q : Query.t) (sel : Wire.select) =
+  if Ask.has_forms extra then formula_answer ~order ~extra ~budget ?stop ?ticket ~weight v q sel
+  else
   let ({ ask; ty; masked; var; fold; _ } as p) = prepare ~extra ~budget ?stop v q in
   (* a variable named for a message (a Sum past 63 bits): its property *)
   let name x = Ask.var_name v (Ask.patterns q extra) x in

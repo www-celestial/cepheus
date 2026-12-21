@@ -1,7 +1,12 @@
-(* Formulas in rules from Cesia, on forks of Empty: the locale of a database's formulas (cepheus.Locale) and the
-   clock TODAY reads. *)
+(* Formulas from Cesia, on forks of Empty: in rules (Bind, Errors, Over), in Find and Watch, the catalog and
+   Evaluate, the locale of a database's formulas (cepheus.Locale) and the clock TODAY reads. *)
 use cesia/cepheus
+use cesia/cepheus/formula
+use std/bug
+use std/fiber
+use std/list
 use std/result
+use std/text
 use std/value
 
 Task = cepheus.Kind("task", {Due: cepheus.Date(), Left: cepheus.Int(), Shown: cepheus.Text(), Amount: cepheus.Money(2), Said: cepheus.Text(), Errs: cepheus.Text(many = true)})
@@ -50,4 +55,126 @@ end
 defn isLocaleRefusesAnUnknownZone()
   u = tasks()?
   result.IsErr(cepheus.Locale(u.Db, "Mars/Olympus", "en"))
+end
+
+Bill = cepheus.Kind("bill", {Ht: cepheus.Money(2), Ttc: cepheus.Money(2), Total: cepheus.Int(), Median: cepheus.Float(), When: cepheus.Date()})
+Line = cepheus.Kind("line", {Bill: cepheus.Link(), Amount: cepheus.Int(), Qty: cepheus.Int(), Ratio: cepheus.Float(), Errs: cepheus.Text(many = true)})
+
+defn bills()
+  (** three bills of totals 50, 90 and 200; lines of the first: amounts 1, 2, 3 and 10, quantities 0, 4, 5 and 2 *)
+  db = cepheus.Fork(cepheus.Empty, [Bill, Line])?
+  w = cepheus.Write([cepheus.Add(cepheus.New(1), Bill.Total, 50), cepheus.Add(cepheus.New(2), Bill.Total, 90), cepheus.Add(cepheus.New(3), Bill.Total, 200)], db)?
+  a = w.Things[1]
+  for p in [[1, 0], [2, 4], [3, 5], [10, 2]]
+    cepheus.Insert(Line, {Bill: a, Amount: p[1], Qty: p[2]}, db)?
+  end
+  result.Ok({Db: db, A: a})
+end
+
+defn isRuleWithBind()
+  (** TTC = HT × 1.2, written and then retracted: the rule's fact comes and goes with HT *)
+  db = cepheus.Fork(cepheus.Empty, [Bill])?
+  ttc = cepheus.Rule("ttc", 3, (b, ht, t) -> {Where: [[b, Bill.Ht, ht], formula.Bind(t, formula.Call("*", [ht, 1.2]))], Then: [b, Bill.Ttc, t]})
+  cepheus.Define([ttc], db)?
+  b = cepheus.Insert(Bill, {Ht: 100.5, Total: 1}, db)?
+  given = cepheus.Get(Bill, b, db)?
+  cepheus.Write([cepheus.Retract(b, Bill.Ht, 100.5)], db)?
+  gone = cepheus.Get(Bill, b, db)?
+  bug.Assert(given.Ttc == 120.6, "TTC: $(given)")
+  gone.Ttc == missing
+end
+
+defn isErrorsProperty()
+  (** 100 / qty: the line of quantity 0 gives no ratio, and #DIV/0! in its Errors *)
+  u = bills()?
+  ratio = cepheus.Rule("ratio", 3, (l, q, r) -> {Where: [[l, Line.Qty, q], formula.Bind(r, formula.Call("/", [100, q]))], Then: [l, Line.Ratio, r], Errors: Line.Errs})
+  cepheus.Define([ratio], u.Db)?
+  rows = cepheus.Find(4, (l, q, r, e) -> {Where: [[l, Line.Qty, q], cepheus.Optional([l, Line.Ratio, r]), cepheus.Optional([l, Line.Errs, e])], Give: {Q: q, R: r, E: e}, Sort: [q]}, u.Db)?
+  value.Equal(rows, [{Q: 0, R: missing, E: "#DIV/0!"}, {Q: 2, R: 50.0, E: missing}, {Q: 4, R: 25.0, E: missing}, {Q: 5, R: 20.0, E: missing}])
+end
+
+defn isOverMedian()
+  (** the median of a bill's lines' amounts, kept up to date as a line comes *)
+  u = bills()?
+  median = cepheus.Rule("median", 3, (b, l, x) -> {Where: [[l, Line.Bill, b], [l, Line.Amount, x]],
+    Then: [b, Bill.Median, formula.Over(x, formula.Lambda(["xs"], formula.Call("MEDIAN", [formula.Name("xs")])))]})
+  cepheus.Define([median], u.Db)?
+  first = cepheus.Get(Bill, u.A, u.Db)?
+  cepheus.Insert(Line, {Bill: u.A, Amount: 20, Qty: 1}, u.Db)?
+  later = cepheus.Get(Bill, u.A, u.Db)?
+  first.Median == 2.5 and later.Median == 3.0
+end
+
+defn isFindWithBindAndTest()
+  (** the bills whose total × 1.2 is above 100 *)
+  u = bills()?
+  rows = cepheus.Find(3, (b, t, x) -> {Where: [[b, Bill.Total, t], formula.Bind(x, formula.Call("*", [t, 1.2])), formula.Test(formula.Call(">", [x, 100]))],
+    Give: {T: t, X: x}, Sort: [cepheus.Desc(x)]}, u.Db)?
+  value.Equal(rows, [{T: 200, X: 240.0}, {T: 90, X: 108.0}])
+end
+
+defn isFindBindErrorVariable()
+  (** an error leaves the variable missing and gives the error variable its code; the row stays *)
+  u = bills()?
+  rows = cepheus.Find(4, (l, q, r, e) -> {Where: [[l, Line.Qty, q], formula.Bind(r, formula.Call("/", [100, q]), error = e)], Give: {Q: q, R: r, E: e}, Sort: [q], Limit: 2}, u.Db)?
+  value.Equal(rows, [{Q: 0, R: missing, E: "#DIV/0!"}, {Q: 2, R: 50.0, E: missing}])
+end
+
+defn isEvaluatePreview()
+  (** a formula on given names, here; its error as {Error: code}; a wrong formula refused *)
+  ttc = formula.Evaluate(formula.Call("*", [formula.Name("ht"), 1.2]), vars = {ht: 50})?
+  arr = formula.Evaluate(formula.Call("SEQUENCE", [3]))?
+  err = formula.Evaluate(formula.Call("/", [1, 0]))?
+  day = formula.Evaluate(formula.Call("TODAY"))?
+  bad = formula.Evaluate(formula.Call("NOSUCH", [1]))
+  bug.Assert(ttc == 60.0 and value.Equal(arr, [1, 2, 3]), "values: $(ttc) $(arr)")
+  bug.Assert(value.Equal(err, {Error: "#DIV/0!"}) and value.Equal(day, {Error: "#N/A"}), "errors: $(err) $(day)")
+  result.IsErr(bad) and bad.Error.Code == "invalid"
+end
+
+defn isEvaluateReadsTheLocale()
+  u = tasks()?
+  cepheus.Locale(u.Db, "Europe/Paris", "fr")?
+  said = formula.Evaluate(formula.Call("TEXT", [1234.5, "#,##0.00"]), db = u.Db)?
+  day = formula.Evaluate(formula.Call("TODAY"), db = u.Db)?
+  said == "1 234,50" and value.IsFloat(day)
+end
+
+has(xs, x) = value.Len([y for y in xs if y == x]) > 0
+
+defn isFunctionsListsCategories()
+  fs = formula.Functions()?
+  names = [f.Name for f in fs]
+  cats = list.Sort(list.Unique([f.Category for f in fs]))
+  now = [f for f in fs if f.Name == "NOW"]
+  bug.Assert(list.All([has(names, n) for n in ["SUM", "IF", "XLOOKUP", "REGEXTEST", "MAP"]]), "names")
+  bug.Assert(value.Len(now) == 1 and now[1].Volatile and now[1].Min == 0, "NOW: $(now)")
+  list.All([has(cats, c) for c in ["date", "finance", "info", "logic", "lookup", "math", "stat", "text"]])
+end
+
+defn isWatchWithBind()
+  (** a watch of a Bind: a total written moves its row *)
+  u = bills()?
+  w = cepheus.Watch(3, (b, t, x) -> {Where: [[b, Bill.Total, t], formula.Bind(x, formula.Call("*", [t, 2]))], Give: {X: x}}, u.Db)?
+  first = fiber.Receive(w.Changes)?
+  cepheus.Update(Bill, u.A, {Total: 60}, u.Db)?
+  moved = fiber.Receive(w.Changes)?
+  cepheus.Close(w)
+  bug.Assert(value.Len(first.Rows) == 3, "$(first)")
+  value.Equal(moved.Added, [{X: 120}]) and value.Equal(moved.Removed, [{X: 100}])
+end
+
+defn isWatchRefusesNow()
+  u = bills()?
+  w = cepheus.Watch(3, (b, t, x) -> {Where: [[b, Bill.Total, t], formula.Bind(x, formula.Call("NOW"))], Give: {X: x}}, u.Db)
+  r = cepheus.Rule("now", 2, (b, x) -> {Where: [[b, Bill.Total, 1], formula.Bind(x, formula.Call("NOW"))], Then: [b, Bill.When, x]})
+  d = cepheus.Define([r], u.Db)
+  bug.Assert(result.IsErr(d) and d.Error.Code == "invalid" and text.Contains("NOW", d.Error.Message), "Define: $(d)")
+  result.IsErr(w) and w.Error.Code == "invalid" and text.Contains("NOW", w.Error.Message)
+end
+
+defn isBindRefusedInsideNot()
+  u = bills()?
+  r = cepheus.Find(2, (b, t) -> {Where: [[b, Bill.Total, t], cepheus.Not([b, Bill.Median, 1.0], formula.Test(formula.Call(">", [t, 1])))], Give: {B: b}}, u.Db)
+  result.IsErr(r) and r.Error.Code == "invalid" and text.Contains("Bind and Test are at the top", r.Error.Message)
 end

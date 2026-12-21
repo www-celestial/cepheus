@@ -966,6 +966,59 @@ let variables ctx a =
   let n = int ctx "cepheus.Find" a.(0) in
   C.list ctx (Array.init n (fun k -> C.Handle ("cepheus.variable", k)))
 
+(* a formula as the package formula makes it: a value, a variable, or a call, a name or a lambda *)
+let bind_keys = C.keys [| "Bind"; "Expr"; "Error" |]
+let test_keys = C.keys [| "Test" |]
+let call_keys = C.keys [| "Call"; "Args" |]
+let name_keys = C.keys [| "Name" |]
+let lambda_keys = C.keys [| "Lambda"; "Body" |]
+let over_keys = C.keys [| "Over"; "Fn" |]
+
+(* the expression of a formula, its variables numbered by [var] *)
+let rec expr_of ctx name (var : C.value -> int option) v : Expr.t =
+  match var v with
+  | Some j -> Expr.Var j
+  | None -> (
+    let what = "a formula: a value, a variable, or formula.Call, formula.Name or formula.Lambda" in
+    match v with
+    | C.Missing -> Expr.Blank
+    | C.Int n -> Lit (Value.Int n, Value.Tint)
+    | C.Float f -> Lit (Float f, Tfloat)
+    | C.Text t -> Lit (Text t, Ttext)
+    | C.Bool b -> Lit (Bool b, Tbool)
+    | C.Map m | C.Struct m -> (
+      match C.fields call_keys m, C.fields name_keys m, C.fields lambda_keys m with
+      | [| C.Text f; args |], _, _ ->
+        let args = match args with C.List l -> List.init (C.length l) (C.item ctx l) | C.Missing -> [] | v -> C.need ctx name "a list of arguments for formula.Call" v in
+        Call (String.uppercase_ascii f, List.map (expr_of ctx name var) args)
+      | _, [| C.Text n |], _ -> Name n
+      | _, _, [| C.List ps; body |] ->
+        let ps = List.init (C.length ps) (fun i -> match C.item ctx ps i with C.Text n -> n | v -> C.need ctx name "a parameter's name for formula.Lambda" v) in
+        Lambda (ps, expr_of ctx name var body)
+      | _ -> C.need ctx name what v)
+    | v -> C.need ctx name what v)
+
+(* a Bind or a Test of a Where: a rule's, a question's *)
+let is_step = function
+  | C.Map m | C.Struct m -> (match C.fields bind_keys m, C.fields test_keys m with [| C.Missing; _; _ |], [| C.Missing |] -> false | _ -> true)
+  | _ -> false
+
+(* a formula's variables numbered again *)
+let rec renumber r (e : Expr.t) : Expr.t =
+  match e with
+  | Var j -> Var (r j)
+  | Call (f, args) -> Call (f, List.map (renumber r) args)
+  | Lambda (ps, b) -> Lambda (ps, renumber r b)
+  | Lit _ | Blank | Name _ -> e
+
+(* a program's value as a formula's: a number, a text or a bool (a cell of a Bind's column, a variable of Evaluate) *)
+let any_value ctx name : C.value -> Value.t = function
+  | C.Int n -> Int n
+  | C.Float f -> Float f
+  | C.Text t -> Text t
+  | C.Bool b -> Bool b
+  | v -> C.need ctx name "a number, a text or a bool" v
+
 let question_keys = C.keys [| "Where"; "Give"; "Sort"; "Limit"; "After"; "Each" |]
 let desc_keys = C.keys [| "Desc" |]
 let op_keys = C.keys [| "Not"; "Or"; "And"; "In"; "Values"; "Prefix"; "Text" |]
@@ -1049,8 +1102,15 @@ let question ?(uses = []) ctx name d qv nvars =
       match v with C.List l -> List.init (C.length l) (fun i -> one (C.item ctx l i)) | x -> [ one x ]
     in
     let is_match m = match C.fields match_keys m with [| C.Missing; _; _; _ |] -> false | _ -> true in
+    (* a Bind's variables, its value's and its error's: columns of values (Ask.formula_rows), whatever their type *)
+    let computed = Array.make nvars false in
     let rec walk item =
       match item with
+      | (C.Map m | C.Struct m) when is_step item -> (
+        match C.fields bind_keys m with
+        | [| x; _; err |] ->
+          List.iter (fun v -> match var v with Some j -> vtyp.(j) <- Some Value.Ttext; computed.(j) <- true | None -> ()) [ x; err ]
+        | _ -> ())
       | (C.Map m | C.Struct m) when is_match m -> (
         match C.fields match_keys m with
         | [| x; _; _; sc |] ->
@@ -1096,6 +1156,16 @@ let question ?(uses = []) ctx name d qv nvars =
     (* an item: [top] at the top of Where; [alt] an alternative of Or, which And may write *)
     let rec item_of ~top ~alt it : Question.Ask.item list =
       match it with
+      | (C.Map m | C.Struct m) when is_step it -> (
+        if not top then refuse "invalid" "%s" Question.Ask.formula_top;
+        match C.fields bind_keys m, C.fields test_keys m with
+        | [| x; e; err |], [| C.Missing |] -> (
+          let error = match err with C.Missing -> None | v -> (match var v with Some k -> Some k | None -> C.need ctx name "a variable for formula.Bind's error" v) in
+          match var x with
+          | Some j -> [ Question.Ask.Bind (j, error, expr_of ctx name var e) ]
+          | None -> C.need ctx name "a variable first in formula.Bind" x)
+        | _, [| e |] -> [ Question.Ask.Test (expr_of ctx name var e) ]
+        | _ -> C.need ctx name "formula.Bind or formula.Test" it)
       | (C.Map m | C.Struct m) when is_match m -> (
         if not top then refuse "invalid" "Match is at the top of Where: no Match inside Not or Or";
         match C.fields match_keys m with
@@ -1256,6 +1326,8 @@ let question ?(uses = []) ctx name d qv nvars =
       | Or alts -> List.iter (List.iter use_item) alts
       | Trunc (_, j, _, _) -> use j (* made below, from Give: not in Where *)
       | Match (_, j, _, _) -> use j (* its score is computed, not a variable of the question *)
+      | Bind (y, e, f) -> use y; Option.iter use e; List.iter use (Expr.vars f)
+      | Test f -> List.iter use (Expr.vars f)
     in
     List.iter (fun (q : Query.pattern) -> use_t q.e; use_t q.v) !patterns;
     List.iter (fun (j, _, _) -> use j) !ranges;
@@ -1289,6 +1361,8 @@ let question ?(uses = []) ctx name d qv nvars =
           | Or alts -> Or (List.map (List.map ri) alts)
           | Trunc (y, j, u, z) -> Trunc (y, r j, u, z)
           | Match (sc, j, fs, q) -> Match ((if sc >= 0 then score_var sc else -1), r j, fs, q)
+          | Bind (y, e, f) -> Bind (r y, Option.map r e, renumber r f)
+          | Test f -> Test (renumber r f)
         in
         !nv, List.rev_map rp !patterns, List.map (fun (j, lo, hi) -> r j, lo, hi) !ranges, List.rev_map ri !extra, Array.map (col_map r) cols
       end
@@ -1365,13 +1439,16 @@ let question ?(uses = []) ctx name d qv nvars =
             let a = Array.make (nk + na) (Value.Int 0) in
             (* an Optional's field may be missing: the row's cell is then missing too *)
             let optional i = match wcols.(i) with Var j | Trunc (j, _, _) -> List.exists (function Question.Ask.Optional { v = Query.Var y; _ } -> y = j | _ -> false) extra | Agg _ | Win _ -> false in
+            (* a Bind's column: any value of a formula, or missing (a blank, an error) *)
+            let formula_col i = match cols.(i) with Var j -> computed.(j) | _ -> false in
             (* a cell a report may leave missing: a sample's variance of one value *)
             let may_miss i = match wcols.(i) with Agg (Wire.Variance (_, false) | Stddev (_, false)) -> true | _ -> false in
             Array.iteri
               (fun i x ->
                 if (match cols.(i) with Win _ -> true | _ -> false) then () (* a window: no part of the order *)
                 else if lists.(i) then a.(at.(i)) <- Value.Int 0 (* a list: no part of the order *)
-                else if x = C.Missing && (optional i || may_miss i) then a.(at.(i)) <- Value.missing
+                else if x = C.Missing && (optional i || may_miss i || formula_col i) then a.(at.(i)) <- Value.missing
+                else if formula_col i then a.(at.(i)) <- any_value ctx name x
                 else begin
                   if x = C.Missing then refuse "invalid" "After needs every field of Give: %s is missing" names.(i);
                   a.(at.(i)) <- of_cesia names.(i) typs.(i) x
@@ -1487,6 +1564,7 @@ let find ctx a =
         | Server s when (qn.extra <> [] || qn.order <> Question.Top.none) && s.conn.cl.spoken < 2 -> refuse "invalid" "%s" Client.older
         | Server s when timeout <> None && s.conn.cl.spoken < 6 -> refuse "invalid" "%s" (Client.no_timeout s.conn.cl.spoken)
         | Server s when s.conn.cl.spoken < 7 && Wire.needs_7 qn.extra -> refuse "invalid" "%s" (Client.no_less s.conn.cl.spoken)
+        | Server s when s.conn.cl.spoken < 16 && Wire.needs_16 qn.extra -> refuse "invalid" "%s" (Client.no_formula s.conn.cl.spoken)
         | Server s when s.conn.cl.spoken < 9 && Wire.needs_9 qn.extra qn.select -> refuse "invalid" "%s" (Client.no_report s.conn.cl.spoken)
         | Server s when s.conn.cl.spoken < 10 && Wire.needs_10 qn.select -> refuse "invalid" "%s" (Client.no_window s.conn.cl.spoken)
         | Server _ when List.length query.where > Wire.max_patterns -> refuse "invalid" "%s" (Client.too_many_patterns query)
@@ -1533,6 +1611,7 @@ let find_source d (sh : Conn.shared) =
     | _ when sh.timeout <> None && s.conn.cl.spoken < 6 -> Conn.finish sh "invalid" (Client.no_timeout s.conn.cl.spoken); true
     | _ when s.conn.cl.spoken < 7 && Wire.needs_7 sh.extra -> Conn.finish sh "invalid" (Client.no_less s.conn.cl.spoken); true
     | _ when s.conn.cl.spoken < 9 && Wire.needs_9 sh.extra sh.select -> Conn.finish sh "invalid" (Client.no_report s.conn.cl.spoken); true
+    | _ when s.conn.cl.spoken < 16 && Wire.needs_16 sh.extra -> Conn.finish sh "invalid" (Client.no_formula s.conn.cl.spoken); true
     | _ when List.length sh.query.where > Wire.max_patterns -> Conn.finish sh "invalid" (Client.too_many_patterns sh.query); true
     | _ ->
       Mutex.protect sh.sm (fun () -> sh.src <- Remote);
@@ -1978,43 +2057,6 @@ let rule_keys = C.keys [| "Rule"; "Vars"; "Body" |]
 let body_keys = C.keys [| "Where"; "Then"; "Errors" |]
 let where_give = C.keys [| "Where"; "Give" |]
 
-(* a formula as the package formula makes it: a value, a variable, or a call, a name or a lambda *)
-let bind_keys = C.keys [| "Bind"; "Expr"; "Error" |]
-let test_keys = C.keys [| "Test" |]
-let call_keys = C.keys [| "Call"; "Args" |]
-let name_keys = C.keys [| "Name" |]
-let lambda_keys = C.keys [| "Lambda"; "Body" |]
-let over_keys = C.keys [| "Over"; "Fn" |]
-
-(* the expression of a formula, its variables numbered by [var] *)
-let rec expr_of ctx name (var : C.value -> int option) v : Expr.t =
-  match var v with
-  | Some j -> Expr.Var j
-  | None -> (
-    let what = "a formula: a value, a variable, or formula.Call, formula.Name or formula.Lambda" in
-    match v with
-    | C.Missing -> Expr.Blank
-    | C.Int n -> Lit (Value.Int n, Value.Tint)
-    | C.Float f -> Lit (Float f, Tfloat)
-    | C.Text t -> Lit (Text t, Ttext)
-    | C.Bool b -> Lit (Bool b, Tbool)
-    | C.Map m | C.Struct m -> (
-      match C.fields call_keys m, C.fields name_keys m, C.fields lambda_keys m with
-      | [| C.Text f; args |], _, _ ->
-        let args = match args with C.List l -> List.init (C.length l) (C.item ctx l) | C.Missing -> [] | v -> C.need ctx name "a list of arguments for formula.Call" v in
-        Call (String.uppercase_ascii f, List.map (expr_of ctx name var) args)
-      | _, [| C.Text n |], _ -> Name n
-      | _, _, [| C.List ps; body |] ->
-        let ps = List.init (C.length ps) (fun i -> match C.item ctx ps i with C.Text n -> n | v -> C.need ctx name "a parameter's name for formula.Lambda" v) in
-        Lambda (ps, expr_of ctx name var body)
-      | _ -> C.need ctx name what v)
-    | v -> C.need ctx name what v)
-
-(* a Bind or a Test of a rule's Where *)
-let is_step = function
-  | C.Map m | C.Struct m -> (match C.fields bind_keys m, C.fields test_keys m with [| C.Missing; _; _ |], [| C.Missing |] -> false | _ -> true)
-  | _ -> false
-
 (* the schema's named things of a database: (id, name), and the rules' texts: (id, text); read where Find reads *)
 let named ctx d =
   let rows p =
@@ -2096,7 +2138,7 @@ let rule_of ctx name d v =
           (* Sum, Min, Max of a variable, or Count: the head gives the property that aggregate of its answers; Over
              of a variable and a function: the function of their values *)
           let agg f = Some f in
-          match x with
+          (match x with
           | (C.Map m | C.Struct m) when (match C.fields over_keys m with [| C.Missing; _ |] -> false | _ -> true) -> (
             match C.fields over_keys m with
             | [| s; fn |] when var s <> None -> Rules.Give (Rules.over_head e pid ~var:(Option.get (var s)) (expr_of ctx name (fun _ -> None) fn))
@@ -2113,7 +2155,7 @@ let rule_of ctx name d v =
               | _ -> C.need ctx name "a value of Then: a variable, a value, or Sum, Min, Max of a variable, or Count()" x)
             | _ -> None, (match var x with Some j -> Query.Var j | None -> Query.Val (value_in d f.pname f.typ x))
           in
-          Rules.Give { Query.e; p = (match a with Some g -> Rules.aggregate g pid | None -> pid); v }
+          Rules.Give { Query.e; p = (match a with Some g -> Rules.aggregate g pid | None -> pid); v })
         | v -> C.need ctx name "Then: a pattern [thing, property, value], or cepheus.Never" v
       in
       (* Errors: the property the rule's errors go to *)
@@ -2336,6 +2378,69 @@ let locale ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* ---- the formula language: its functions, and a formula evaluated for a preview ---- *)
+
+let function_keys = C.keys [| "Name"; "Category"; "Min"; "Max"; "Volatile" |]
+let error_keys = C.keys [| "Error" |]
+
+(* a value as a formula's literal *)
+let lit (x : Value.t) : Expr.t =
+  Lit (x, match x with Int _ -> Tint | Float _ -> Tfloat | Bool _ -> Tbool | Date _ -> Tdate | Link _ -> Tlink | Money _ -> Tmoney 2 | Text _ -> Ttext)
+
+(* every function of the library (Formula_hook.catalog), by name: [{Name, Category, Min, Max, Volatile}] *)
+let functions ctx _ =
+  match Formula_hook.catalog () with
+  | l ->
+    let l = List.sort (fun (a : Formula_hook.entry) b -> compare a.name b.name) l in
+    C.ok ctx
+      (C.list ctx
+         (Array.of_list
+            (List.map
+               (fun (e : Formula_hook.entry) -> C.record ctx function_keys [| Text e.name; Text e.category; Int e.min_args; Int e.max_args; Bool e.volatile |])
+               l)))
+  | exception Formula_hook.Refused m -> failure ctx "invalid" m
+
+(* the clock of a database (its day, its zone, its language), where its formulas read it: none without one *)
+let clock_of ctx (d : db) =
+  match local_state d, d.src with
+  | Some v, _ -> Formula_clock.read v
+  | None, Server s -> (
+    match Client.prop s.cdb Schema.today_name, Client.prop s.cdb Schema.locale_name with
+    | Some today_p, Some locale_p -> fst (server_clock ctx s.conn s.cdb ~today_p ~locale_p)
+    | _ -> Formula_clock.none)
+  | None, Fork _ -> Formula_clock.none
+
+(* A formula evaluated here, a preview of a rule's column: [vars] the values of its names (formula.Name), as LET
+   gives them; [db] the clock and the locale it reads (TODAY: its day; without a database, or a clock, TODAY is
+   #N/A, the zone UTC, the language "en"). Ok of its value (a list for an array, missing for a blank), or of
+   {Error: code}. NOW and RAND are as in Find: the time and the chance of the call. *)
+let evaluate ctx a =
+  let name = "cepheus.Evaluate" in
+  try
+    let f = expr_of ctx name (fun _ -> None) a.(0) in
+    let lets =
+      match a.(1) with
+      | C.Missing -> []
+      | v ->
+        let m = map_of ctx name v in
+        let ks = C.names m and vs = C.values m in
+        List.concat (List.init (Array.length ks) (fun i -> [ Expr.Name ks.(i); (match vs.(i) with C.Missing -> Expr.Blank | x -> lit (any_value ctx name x)) ]))
+    in
+    let f = if lets = [] then f else Expr.Call ("LET", lets @ [ f ]) in
+    (match Formula_hook.check f with Ok () -> () | Error m -> refuse "invalid" "%s" m | exception Formula_hook.Refused m -> refuse "invalid" "%s" m);
+    let c = match a.(2) with C.Missing -> Formula_clock.none | v -> clock_of ctx (db_of ctx name v) in
+    let env = { Formula_hook.var = (fun _ -> None); today = c.today; zone = Formula_clock.zone_of c.zone; language = c.language } in
+    let out (x, ty) = to_cesia ty (Question.Ask.cell_of (x, ty)) in
+    let r =
+      match Formula_hook.eval env f with
+      | Value (x, ty) -> out (x, ty)
+      | Values l -> C.list ctx (Array.of_list (List.map out l))
+      | Blank -> C.Missing
+      | Error code -> C.record ctx error_keys [| Text code |]
+    in
+    C.ok ctx r
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- Schema: the room of a database's schema ---- *)
 
 let schema_keys = C.keys [| "Properties"; "Rules"; "Free" |]
@@ -2529,5 +2634,5 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale;
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why ]

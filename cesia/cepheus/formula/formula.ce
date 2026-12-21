@@ -1,0 +1,63 @@
+(** Formulas from Cesia: the language of a spreadsheet's cells (Excel's functions, LAMBDA and LET) inside the
+    database. A formula is data made by the functions below: a value, a variable of a question or a rule, Call of a
+    function and its arguments, Name of a LET's or a LAMBDA's name, Lambda of a function of its own. It works on a
+    row: Bind gives a variable its value, Test keeps the rows where it is true; in a Rule, the database keeps what it
+    gives up to date at every write, as any derived fact; in Find and Watch, it is computed for each answer.
+
+      ttc = formula.Call("*", [ht, 1.2])
+      cepheus.Define([cepheus.Rule("ttc", 3, (i, ht, t) -> {
+        Where: [[i, Invoice.Ht, ht], formula.Bind(t, formula.Call("*", [ht, 1.2]))],
+        Then: [i, Invoice.Ttc, t]})], db)?
+      cepheus.Find(3, (i, t, x) -> {Where: [[i, Invoice.Total, t], formula.Bind(x, formula.Call("*", [t, 1.2])),
+        formula.Test(formula.Call(">", [x, 100]))], Give: {I: i, X: x}}, db)?
+
+    A formula's error (#DIV/0!, #VALUE!, #N/A...) never refuses a write: a rule gives no fact for that row, and its
+    code goes to the rule's Errors property; in a question, the variable is missing and the code goes to Bind's error
+    variable. An array (SEQUENCE, FILTER...) gives a row for each of its values. Money is exact in a formula and comes
+    back as a Float, as Find gives it. TODAY() is the database's day in its zone (cepheus.Locale); NOW() and RAND()
+    move without a write, so a Watch and a Rule refuse them. The functions run in a plugin beside the engine, loaded
+    by the first formula: a program that has none maps none of it. *)
+use cesia/cepheus
+
+(** The call of a function, its name in capitals or as Excel writes an operator ("+", "-", "*", "/", "^", "&", "=",
+    "<>", "<", "<=", ">", ">="), on a list of arguments, each a formula (none by default): formula.Call("ROUND", [x, 2]),
+    formula.Call("TODAY"). *)
+Call(name, args = []) = {Call: name, Args: args}
+
+(** A name that a LET or a LAMBDA of the formula gives: formula.Call("LET", [formula.Name("t"), x, formula.Call("*",
+    [formula.Name("t"), 2])]). *)
+Name(n) = {Name: n}
+
+(** A function of its own, LAMBDA's: its parameters' names, a list of texts, and its body, a formula that reads them
+    with Name; for Over, MAP, REDUCE and the others that take one. *)
+Lambda(params, body) = {Lambda: params, Body: body}
+
+(** In a Where, the variable v takes the value of the formula expr on the row: a fact's value, a number, a text, a
+    date or a bool. An array gives a row for each of its values. With error, a variable of the question or the rule:
+    a row where expr is an error keeps v missing and gives error its code ("#DIV/0!"). The variables expr reads are
+    bound by patterns (or an earlier Bind) before it; v and error are in no pattern. *)
+Bind(v, expr, error = missing) = {Bind: v, Expr: expr, Error: error}
+
+(** In a Where, keeps the rows where the formula expr is true (a bool, or a number not 0); an error or a blank drops
+    the row. *)
+Test(expr) = {Test: expr}
+
+(** In a Rule's Then, the value of a function of all the values of a variable for a thing: [x, P, formula.Over(v,
+    formula.Lambda(["vs"], formula.Call("MEDIAN", [formula.Name("vs")])))] gives each x the median of its v. The
+    lambda takes one parameter, the array of the values (an empty array when there are none). *)
+Over(x, lambda) = {Over: x, Fn: lambda}
+
+(** Every function of the language, sorted by name: an Ok of a list of {Name, Category, Min, Max, Volatile}. Category
+    is one of "math", "stat", "logic", "text", "date", "lookup", "finance" and "info", or "operator" for +, &, = and
+    the others, "array" for an array written in the formula; Min and Max its numbers of arguments; Volatile true for
+    one whose value moves without a write (NOW, RAND...). *)
+Functions() = cepheus.FormulaEngine.Functions()
+
+(** The value of a formula, here in the program, for a preview of a rule's column: vars a map of names to values
+    (numbers, texts, bools) that the formula reads with Name, as a LET gives them; db the database whose day and
+    locale TODAY() and TEXT read (without one, TODAY() is #N/A, the zone UTC, the language "en"). An Ok of the value
+    (a list for an array, missing for a blank) or of {Error: code}; an Err of Code "invalid" for a formula that names
+    no function of the language or gives one the wrong number of arguments.
+
+      formula.Evaluate(formula.Call("*", [formula.Name("ht"), 1.2]), vars = {ht: 50})? --> 60.0 *)
+Evaluate(expr, vars = {}, db = missing) = cepheus.FormulaEngine.Evaluate(expr, vars, db)

@@ -204,6 +204,18 @@ let shape (v : Store.view) (q : Query.t) (sel : Wire.select) extra (order : Top.
     | Trunc (y, x, u, _) -> add (Printf.sprintf " %s = Trunc(%s, %s, ?)" (var y) (var x) (Fault.escape u))
     | Match (s, x, fields, _) ->
       add (Printf.sprintf " Match(%s, [%s], ?%s)" (var x) (String.concat ", " (List.map (fun (p, _) -> name v p) fields)) (if s >= 0 then ", " ^ var s else ""))
+    (* a formula's shape: its functions, not its constants *)
+    | Bind (y, _, f) -> add (Printf.sprintf " %s = Bind(%s)" (var y) (formula f))
+    | Test f -> add (Printf.sprintf " Test(%s)" (formula f))
+  and formula (f : Expr.t) =
+    let rec go (e : Expr.t) = match e with
+      | Call (g, args) -> Fault.escape g ^ "(" ^ String.concat ", " (List.map go args) ^ ")"
+      | Var x -> var x
+      | Lambda (ps, b) -> "LAMBDA(" ^ String.concat ", " (List.map Fault.escape ps) ^ ", " ^ go b ^ ")"
+      | Name n -> Fault.escape n
+      | Lit _ | Blank -> "?"
+    in
+    go f
   in
   let rec select = function
    | Wire.Give [||] -> add "give all"

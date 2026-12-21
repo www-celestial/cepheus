@@ -75,6 +75,8 @@ let no_report spoken =
 (* windows (Running, Rank, Prev) and Each on a connection to a server of protocol 9 or older: refused here, never
    sent (such a server cannot read the select) *)
 let no_match spoken = Printf.sprintf "this server speaks protocol %d: Match and searchable properties need a server of protocol 11" spoken
+
+let no_formula spoken = Printf.sprintf "this server speaks protocol %d: Bind and Test need a server of protocol 16" spoken
 let no_window spoken = Printf.sprintf "this server speaks protocol %d: Running, Rank, Prev and Each need a server of protocol 10" spoken
 
 let has_incr ops = List.exists (function Resolve.Incr _ -> true | _ -> false) ops
@@ -735,6 +737,7 @@ let find c db ?(select = Wire.Give [||]) ?(extra = []) ?(order = Top.none) ?time
   | None when c.spoken < 9 && Wire.needs_9 extra select -> Error { code = "invalid"; message = no_report c.spoken }
   | None when c.spoken < 10 && Wire.needs_10 select -> Error { code = "invalid"; message = no_window c.spoken }
   | None when c.spoken < 11 && Wire.needs_11 extra -> Error { code = "invalid"; message = no_match c.spoken }
+  | None when c.spoken < 16 && Wire.needs_16 extra -> Error { code = "invalid"; message = no_formula c.spoken }
   | None when List.length query.where > Wire.max_patterns -> Error { code = "invalid"; message = too_many_patterns query }
   | None -> (
     match read_call c (Wire.Find { db = db.handle; query; select; extra; order; timeout = ms }) with
@@ -1199,6 +1202,7 @@ let watch c db ?(select = Wire.Give [||]) ?(from = 0) ?(extra = []) ?(order = To
   if c.spoken < 7 && Wire.needs_7 extra then invalid_arg (no_less c.spoken);
   if c.spoken < 9 && Wire.needs_9 extra select then invalid_arg (no_report c.spoken);
   if c.spoken < 10 && Wire.needs_10 select then invalid_arg (no_window c.spoken);
+  if c.spoken < 16 && Wire.needs_16 extra then invalid_arg (no_formula c.spoken);
   if List.length query.where > Wire.max_patterns then invalid_arg (too_many_patterns query);
   let id = send c (Wire.Watch { db = db.handle; query; select; from; wextra = extra; worder = order; wtimeout = ms }) in
   flush c;

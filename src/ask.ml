@@ -36,7 +36,15 @@
      (Zone.trunc): a variable computed from x, as SPARQL's BIND, numbered after the question's variables (vars, vars
      + 1, ... in the order of the Truncs), for Give, Group and Sort only; at the top only. The join never sees it: a
      question's answer and a watch compute y from x's word as they give a row (Answer, Live), so a report of months
-     is the question of its dates. *)
+     is the question of its dates.
+   - Bind (y, e, f) and Test f: formulas of a row (the formula language, Formula_hook), at the top only, after the
+     join, its Nots and its Optionals, in their order: Bind gives y the value of f on the row (a variable in no
+     pattern, numbered with the question's; an array gives a row for each of its values, as a rule's Bind), and e,
+     when there is one, the code of its error ("#DIV/0!"; y is then missing, as a blank's); Test keeps the rows where
+     f is true (a number not 0 is; an error, a blank or a text is not). A formula reads the variables of the
+     question's patterns and of the Binds before it, an Optional's missing value as a blank, TODAY the database's
+     clock and its locale (Formula_clock). The rows are then values (formula_rows): the answer's Give, Sort, Limit and
+     After take them (Answer); no Group, window, Trunc or Match goes with them. *)
 
 type item =
   | Pattern of Query.pattern
@@ -50,6 +58,8 @@ type item =
   | Optional of Query.pattern  (** the pattern's value, or missing *)
   | Trunc of int * int * string * string  (** y = the start of x's unit in the zone *)
   | Match of int * int * (int * float) list * string  (** s, x, the fields and their weights, the query *)
+  | Bind of int * int option * Expr.t  (** y = the formula's value on the row, e its error's code *)
+  | Test of Expr.t  (** the row kept where the formula is true *)
 
 let bad = Query.bad
 
@@ -62,13 +72,13 @@ let vars_of_item = function
   | Pattern pt | Optional pt -> pattern_terms pt
   | Range (x, _, _) | In (x, _) | Prefix (x, _) | Match (_, x, _, _) -> [ x ]
   | Less (x, y) | Less_or_equal (x, y) -> [ x; y ]
-  | Not _ | Or _ | Trunc _ -> []
+  | Not _ | Or _ | Trunc _ | Bind _ | Test _ -> []
 
 (* every pattern of a question, those inside Not and Or too *)
 let patterns (q : Query.t) extra =
   let rec of_item = function
     | Pattern p | Optional p -> [ p ]
-    | Range _ | In _ | Prefix _ | Less _ | Less_or_equal _ | Trunc _ | Match _ -> []
+    | Range _ | In _ | Prefix _ | Less _ | Less_or_equal _ | Trunc _ | Match _ | Bind _ | Test _ -> []
     | Not l -> List.concat_map of_item l
     | Or alts -> List.concat_map (List.concat_map of_item) alts
   in
@@ -84,7 +94,9 @@ let flat_vars items = List.sort_uniq compare (List.concat_map vars_of_item items
 
 let pattern_vars items = List.sort_uniq compare (List.concat_map (function Pattern _ as i -> vars_of_item i | _ -> []) items)
 
-let simple = function Pattern _ | Range _ | In _ | Prefix _ | Less _ | Less_or_equal _ -> true | Not _ | Or _ | Optional _ | Trunc _ | Match _ -> false
+let simple = function
+  | Pattern _ | Range _ | In _ | Prefix _ | Less _ | Less_or_equal _ -> true
+  | Not _ | Or _ | Optional _ | Trunc _ | Match _ | Bind _ | Test _ -> false
 
 (* ---- what the question is: its variables, its types, and its conjunctions ---- *)
 
@@ -119,6 +131,8 @@ type t = {
       (* the words of its Ins' values in the view last asked, found once for all its conjunctions, Nots and windows *)
   matches : mspec array;  (* its Matches, at the top: every conjunction's *)
   found : (Store.view * Fulltext.scored array) option Atomic.t;  (* their things and scores in the view last asked *)
+  forms : item list;  (* its Binds and Tests, in their order: its rows are then values (formula_rows) *)
+  computed_vars : bool array;  (* a Bind's variables (its value's, its error's): in no pattern *)
 }
 
 let max_prefix = 1024
@@ -152,7 +166,7 @@ let types (v : Store.view) nvars items =
     | Less (x, y) | Less_or_equal (x, y) -> List.iter (fun x -> if x < 0 || x >= nvars then bad "variable %d out of range" x) [ x; y ]
     | Not l -> List.iter go l
     | Or alts -> List.iter (List.iter go) alts
-    | Trunc _ -> ()
+    | Trunc _ | Bind _ | Test _ -> ()
     | Match (_, x, fields, _) ->
       set x Value.Tlink;
       List.iter (fun (p, _) -> let d = typ_of v p in if d.typ <> Value.Ttext then bad "Match searches text fields: %s is a %s" d.name (Value.typ_name d.typ)) fields
@@ -172,7 +186,7 @@ let types (v : Store.view) nvars items =
       | _ -> ())
     | Not l -> List.iter ranges l
     | Or alts -> List.iter (List.iter ranges) alts
-    | Pattern _ | In _ | Optional _ | Trunc _ | Match _ -> ()
+    | Pattern _ | In _ | Optional _ | Trunc _ | Match _ | Bind _ | Test _ -> ()
   in
   List.iter ranges items;
   ty
@@ -182,6 +196,9 @@ let types (v : Store.view) nvars items =
 let max_in = 100_000
 let max_operators = 64
 let max_conjunctions = 64
+
+(* a Bind or a Test inside a Not or an alternative *)
+let formula_top = "Bind and Test are at the top of a question, after its patterns: none inside Not or Or"
 
 let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
   let n = q.vars in
@@ -200,12 +217,14 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
     (function
       | Not l ->
         if l = [] || List.length l > 4 then bad "Not takes 1 to 4 patterns or conditions, not %d" (List.length l);
+        if List.exists (function Bind _ | Test _ -> true | _ -> false) l then bad "%s" formula_top;
         if not (List.for_all simple l) then bad "Not takes patterns and conditions: no Not, Or or Optional inside it"
       | Or alts ->
         if List.length alts < 2 || List.length alts > 4 then bad "Or takes 2 to 4 alternatives, not %d" (List.length alts);
         List.iter
           (fun a ->
             if a = [] || List.length a > 4 then bad "And takes 1 to 4 patterns or conditions, not %d" (List.length a);
+            if List.exists (function Bind _ | Test _ -> true | _ -> false) a then bad "%s" formula_top;
             if not (List.for_all simple a) then bad "an alternative of Or takes patterns and conditions: no Not, Or or Optional inside it")
           alts;
         (* an Or of single patterns that differ only in their constant value is In's case *)
@@ -249,6 +268,36 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
       extra
   in
   List.iter (fun o -> outer.(o.ov) <- true) opts;
+  (* the Binds and Tests: a formula the library has, reading variables bound before it; a Bind's variables in no
+     other item, each bound once; then variables of the question (typs: a text's, which no word of theirs is read as) *)
+  let forms = List.filter (function Bind _ | Test _ -> true | _ -> false) extra in
+  let computed_vars = Array.make n false in
+  if forms <> [] then begin
+    if List.exists (function Match _ -> true | _ -> false) extra then bad "a question with Bind or Test takes no Match: its rows are values, a search's are ranked things";
+    let bound = Array.copy outer in
+    let checked f =
+      (match Formula_hook.check f with Ok () -> () | Error m -> bad "%s" m | exception Formula_hook.Refused m -> bad "%s" m);
+      List.iter (fun x -> if x < 0 || x >= n then bad "a formula reads variable %d, out of range" x else if not bound.(x) then bad "a formula reads variable %d, which no pattern and no Bind before it binds" x) (Expr.vars f)
+    in
+    let fresh what x =
+      if x < 0 || x >= n then bad "%s: variable %d out of range" what x;
+      if bound.(x) then bad "%s gives variable %d, which a pattern or another Bind binds already" what x;
+      if List.exists (fun it -> List.mem x (vars_of_item it)) top || List.exists (function Not l -> List.mem x (flat_vars l) | Or alts -> List.exists (fun a -> List.mem x (flat_vars a)) alts | _ -> false) extra
+      then bad "%s gives variable %d, which another item reads: a Bind's variables are its own" what x;
+      bound.(x) <- true;
+      computed_vars.(x) <- true
+    in
+    List.iter
+      (function
+        | Bind (y, e, f) ->
+          checked f;
+          fresh "Bind" y;
+          Option.iter (fun e -> if e = y then bad "Bind gives its value and its error to two variables, not both to %d" y; fresh "Bind's error" e) e
+        | Test f -> checked f
+        | _ -> ())
+      forms;
+    Array.iteri (fun x c -> if c then (outer.(x) <- true; typs.(x) <- Some Value.Ttext)) computed_vars
+  end;
   (* every other variable is the own of one Not, or of one Or's alternatives *)
   let owner = Array.make n `None in
   let claim x who =
@@ -265,7 +314,7 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
       | Or alts -> List.iter (fun a -> List.iter (fun x -> claim x (`Or k)) (flat_vars a)) alts
       | Range (x, _, _) | In (x, _) | Prefix (x, _) -> if not outer.(x) then bad "variable %d of a condition appears in no pattern" x
       | Less (x, y) | Less_or_equal (x, y) -> List.iter (fun x -> if not outer.(x) then bad "variable %d of a condition appears in no pattern" x) [ x; y ]
-      | Pattern _ | Optional _ | Trunc _ | Match _ -> ())
+      | Pattern _ | Optional _ | Trunc _ | Match _ | Bind _ | Test _ -> ())
     extra;
   List.iter (fun (x, _, _) -> if not outer.(x) then bad "variable %d of a condition appears in no pattern" x) q.ranges;
   Array.iteri (fun x t -> if t = None then bad "variable %d appears in no pattern" x) typs;
@@ -296,7 +345,7 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
         | In (x, l) -> { c with ins = c.ins @ [ (x, l) ] }
         | Prefix (x, p) -> { c with prefixes = c.prefixes @ [ (x, p) ] }
         | (Less _ | Less_or_equal _) as it -> { c with less = c.less @ Option.to_list (less_of it) }
-        | Not _ | Or _ | Optional _ | Trunc _ | Match _ -> c)
+        | Not _ | Or _ | Optional _ | Trunc _ | Match _ | Bind _ | Test _ -> c)
       c a
   in
   let conjs =
@@ -316,7 +365,7 @@ let compile (v : Store.view) (q : Query.t) (extra : item list) : t =
         | _ -> cs)
       [ base ] extra
   in
-  { vars = n; outer; typs; conjs; opts = Array.of_list opts; words = Atomic.make None; matches; found = Atomic.make None }
+  { vars = n; outer; typs; conjs; opts = Array.of_list opts; words = Atomic.make None; matches; found = Atomic.make None; forms; computed_vars }
 
 let typs_of (t : t) = Array.map (function Some ty -> ty | None -> Value.Tint) t.typs
 
@@ -435,7 +484,7 @@ let not_check ~budget ?stop ~(spent : int Atomic.t) (v : Store.view) (t : t) at 
           | Prefix (x, pre) ->
             if local x >= 0 then sets := (local x, ws) :: !sets
             else (let t = Store.text v env.(at x) in if not (String.length t >= String.length pre && String.sub t 0 (String.length pre) = pre) then ok := false)
-          | Not _ | Or _ | Optional _ | Trunc _ | Match _ -> ())
+          | Not _ | Or _ | Optional _ | Trunc _ | Match _ | Bind _ | Test _ -> ())
         items (sets_of ());
       !ok
       &&
@@ -675,3 +724,102 @@ let derived_projector ~vars ~mask (d : (int * (int -> int)) array) (give : int a
       if (m lsr srcs.(c)) land 1 = 1 then r.(k) <- r.(k) lor (1 lsl c) else r.(c) <- words.(c) env
     done;
     r
+
+(* ---- Bind and Test: the rows of a question with formulas ---- *)
+
+(* does a question hold a Bind or a Test *)
+let has_forms extra = List.exists (function Bind _ | Test _ -> true | _ -> false) extra
+
+(* the first volatile function a formula calls (NOW, RAND...: Formula_hook's catalog), for a watch's refusal *)
+let volatile_in (f : Expr.t) =
+  let volatile = List.filter_map (fun (e : Formula_hook.entry) -> if e.volatile then Some e.name else None) (Formula_hook.catalog ()) in
+  let rec calls (e : Expr.t) = match e with Call (g, args) -> (if List.mem g volatile then Some g else List.find_map calls args) | Lambda (_, b) -> calls b | Lit _ | Blank | Var _ | Name _ -> None in
+  calls f
+
+(* a formula's value as a cell of a row: Money as the number it is (a row's money has no column type to scale it) *)
+let cell_of ((x, ty) : Value.t * Value.typ) =
+  match x, ty with Value.Money u, Value.Tmoney s -> Value.Float (float_of_int u /. (10. ** float_of_int s)) | x, _ -> x
+
+(* is a Test's outcome true: a bool, or a number not 0 *)
+let truthy = function
+  | Formula_hook.Value (Value.Bool b, _) -> b
+  | Value ((Value.Int n | Money n), _) -> n <> 0
+  | Value (Value.Float f, _) -> f <> 0. && not (Float.is_nan f)
+  | Value _ | Values _ | Blank | Error _ -> false
+
+(* The rows of a binding of question t (its words, an Optional's mask after them) with its formulas: each a value a
+   variable of the question (Value.missing for a missing one, a Bind's after its formula), none when a Test drops it,
+   several when a Bind gives an array. The formulas read the database's clock and its locale (Formula_clock), once a
+   view. *)
+let formula_rows (v : Store.view) (t : t) =
+  let typs = typs_of t and m = t.vars in
+  let c = Formula_clock.read v in
+  let zone = Formula_clock.zone_of c.zone in
+  let forms = Array.of_list t.forms in
+  fun (b : int array) ->
+    let cells : (Value.t * Value.typ) option array =
+      Array.init m (fun x -> if (not t.outer.(x)) || t.computed_vars.(x) || missing t b x then None else Some (Store.value v typs.(x) b.(x), typs.(x)))
+    in
+    let rec go k (cells : (Value.t * Value.typ) option array) acc =
+      if k = Array.length forms then Array.map (function Some c -> cell_of c | None -> Value.missing) cells :: acc
+      else begin
+        let env = { Formula_hook.var = (fun i -> if i < 0 || i >= m then None else cells.(i)); today = c.today; zone; language = c.language } in
+        match forms.(k) with
+        | Test f -> if truthy (Formula_hook.eval env f) then go (k + 1) cells acc else acc
+        | Bind (y, e, f) -> (
+          let with_ y' e' = let a = Array.copy cells in a.(y) <- y'; (match e with Some e -> a.(e) <- e' | None -> ()); a in
+          match Formula_hook.eval env f with
+          | Value (x, ty) -> go (k + 1) (with_ (Some (x, ty)) None) acc
+          | Values l -> List.fold_left (fun acc c -> go (k + 1) (with_ (Some c) None) acc) acc (List.rev l)
+          | Blank -> go (k + 1) (with_ None None) acc
+          | Error code -> go (k + 1) (with_ None (Some (Value.Text code, Value.Ttext))) acc)
+        | _ -> go (k + 1) cells acc
+      end
+    in
+    go 0 cells []
+
+(* The answer of a question with formulas (Bind, Test), the same in the server's Answer and in Cepheus.ask: the join's
+   bindings, with their Nots and Optionals as any question's, each then its rows of values (formula_rows: a Test may
+   drop it, a Bind's array make several), as [give] gives them (every variable of the question when it names none, a
+   Bind's too), in [order]'s Sort after its After, the first Limit of them and the copies of the last, as Top cuts a
+   page. [charge n]: n cells made (a row's columns). Its columns, their types (a Bind's a text's: its cells are the
+   formulas' values, whatever their type) and its rows. No Group, window or Trunc (Answer refuses them). *)
+let formula_answer ?(budget = max_int) ?stop ?(charge = ignore) (v : Store.view) (q : Query.t) extra ~(give : int array) ~(order : Top.order) =
+  if List.exists (function Trunc _ -> true | _ -> false) extra then
+    bad "a question with Bind or Test takes no Trunc: a formula computes a date's unit (DATE, EOMONTH...)";
+  let t = compile v q extra in
+  let give = if Array.length give = 0 then Array.of_list (List.filter (fun x -> t.outer.(x)) (List.init q.vars Fun.id)) else give in
+  Array.iter
+    (fun x ->
+      if x < 0 || x >= q.vars then bad "variable %d out of range" x
+      else if not t.outer.(x) then bad "Give's variable %d is the own of a Not or an alternative of Or, not the question's" x)
+    give;
+  let cols = Array.length give in
+  let typs = Array.map (fun x -> match t.typs.(x) with Some ty -> ty | None -> Value.Tint) give in
+  let rows_of = formula_rows v t in
+  let rows =
+    fold ~seq:true ~budget ?stop v t ~init:(fun () -> ref [])
+      ~merge:(fun a b -> a := List.rev_append !b !a; a)
+      ~step:(fun acc b ->
+        List.iter (fun (r : Value.t array) -> charge cols; acc := Array.map (fun x -> r.(x)) give :: !acc) (rows_of b);
+        acc)
+  in
+  let rows = Array.of_list (List.rev !rows) in
+  let rows =
+    if order = Top.none then rows
+    else begin
+      Top.check cols typs order;
+      let cmp = Top.compare_value_rows (Top.full cols order.keys) in
+      let rows = match order.after with None -> rows | Some a -> Array.of_list (List.filter (fun r -> cmp r a > 0) (Array.to_list rows)) in
+      Array.stable_sort cmp rows;
+      (* the first k rows and the copies of the k-th *)
+      let k = order.limit in
+      if k <= 0 || Array.length rows <= k then rows
+      else begin
+        let n = ref k in
+        while !n < Array.length rows && cmp rows.(!n) rows.(k - 1) = 0 do incr n done;
+        Array.sub rows 0 !n
+      end
+    end
+  in
+  give, typs, rows

@@ -1591,6 +1591,177 @@ let live seed =
       !watches
   done
 
+(* ---- Bind and Test: formulas of a row ----
+   Random states (names, tags, scores from 0, prices, dates, owners) and questions with formulas: a Bind of a
+   pattern's value, its error into a variable (#DIV/0! at a score of 0), an Optional's missing value as a blank, an
+   array that gives a row each value (SEQUENCE), a Bind read by a later Bind and a Test, a Test of a Not's rows, money
+   given as its number, a date as a text, an owner's score through a chain; with Sort and Limit. The oracle binds by
+   brute force (bindings_ask), then evaluates the formulas row by row (the library's, Formula_hook.eval): Find must
+   give its rows, through the wire too, and Cepheus.ask; a watch of each, after every frame, Find's rows; a locale
+   set in a frame moves the watch of a date's text to French. A watch of NOW is refused. *)
+
+let formula_checks = ref 0
+
+let contains s sub =
+  let n = String.length sub in
+  let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+  at 0
+
+let fparse s = match Expr.of_text s with Ok e -> e | Error m -> failwith m
+
+(* the rows of a binding with formulas, by the oracle: every variable a column *)
+let formula_oracle (v : Store.view) typs (forms : Ask.item list) (computed : bool array) (env : Value.t array) =
+  let c = Formula_clock.read v in
+  let cells = Array.mapi (fun i x -> if computed.(i) || Value.is_missing x then None else Some (x, typs.(i))) env in
+  let out = function
+    | Some (Value.Money u, Value.Tmoney s) -> Value.Float (float_of_int u /. (10. ** float_of_int s))
+    | Some (x, _) -> x
+    | None -> Value.missing
+  in
+  let rec go forms cells =
+    match forms with
+    | [] -> [ Array.map out cells ]
+    | f :: rest -> (
+      let fenv = { Formula_hook.var = (fun i -> if i >= 0 && i < Array.length cells then cells.(i) else None); today = c.today; zone = Formula_clock.zone_of c.zone; language = c.language } in
+      let set y x e e' = let a = Array.copy cells in a.(y) <- x; (match e with Some e -> a.(e) <- e' | None -> ()); a in
+      match f with
+      | Ask.Test x -> (
+        match Formula_hook.eval fenv x with
+        | Value (Bool true, _) -> go rest cells
+        | Value ((Int n | Money n), _) when n <> 0 -> go rest cells
+        | Value (Float f, _) when f <> 0. && not (Float.is_nan f) -> go rest cells
+        | _ -> [])
+      | Bind (y, e, x) -> (
+        match Formula_hook.eval fenv x with
+        | Value (x, ty) -> go rest (set y (Some (x, ty)) e None)
+        | Values l -> List.concat_map (fun c -> go rest (set y (Some c) e None)) l
+        | Blank -> go rest (set y None e None)
+        | Error code -> go rest (set y None e (Some (Value.Text code, Value.Ttext))))
+      | _ -> go rest cells)
+  in
+  go forms cells
+
+let formulas seed =
+  let r = Rng.make (seed + 2_000_000) in
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ name; tag; score; price; when_; _; _; owner; _; _ ]) = declare db props in
+  let v = ref (view db) in
+  let hub = Live.create !v ~tag:!v.group ~durable:!v.group in
+  let things = ref [||] in
+  let pick () = if Array.length !things = 0 then Store.max_thing !v + 1 else !things.(Rng.int r (Array.length !things)) in
+  let pat e p x = { Query.e; p; v = x } in
+  let q n where = { Query.vars = n; where; ranges = [] } in
+  let none = Top.none in
+  let sorted col desc limit = { Top.keys = [ { Top.col; desc } ]; limit; after = None } in
+  let templates =
+    [| (fun () -> q 3 [ pat (Var 0) score (Var 1) ], [ Ask.Bind (2, None, fparse "(* ?1 i2)"); Test (fparse "(> ?1 i20)") ], [| 0; 1; 2 |], none);
+       (fun () -> q 4 [ pat (Var 0) score (Var 1) ], [ Ask.Bind (2, Some 3, fparse "(/ i100 ?1)") ], [| 0; 2; 3 |], none);
+       (fun () -> q 4 [ pat (Var 0) name (Var 1) ], [ Ask.Optional (pat (Var 0) tag (Var 2)); Bind (3, None, fparse {|(& (& ?1 "-") ?2)|}) ], [| 0; 3 |], none);
+       (fun () -> q 3 [ pat (Var 0) score (Var 1) ], [ Ask.Bind (2, None, fparse "(SEQUENCE (+ (MOD ?1 i3) i1))") ], [| 0; 2 |], none);
+       (fun () -> q 4 [ pat (Var 0) score (Var 1) ], [ Ask.Bind (2, None, fparse "(+ ?1 i1)"); Bind (3, None, fparse "(* ?2 ?2)"); Test (fparse "(= (MOD ?2 i2) i0)") ], [| 0; 3 |], none);
+       (fun () -> q 3 [ pat (Var 0) name (Var 1) ], [ Ask.Not [ Pattern (pat (Var 0) tag (Val (Text "hot"))) ]; Bind (2, None, fparse "(LEN ?1)") ], [| 0; 1; 2 |], none);
+       (fun () -> q 3 [ pat (Var 0) score (Var 1) ], [ Ask.Bind (2, None, fparse "(- i100 ?1)") ], [| 0; 2 |], sorted 1 (Rng.bool r) (1 + Rng.int r 4));
+       (fun () -> q 3 [ pat (Var 0) price (Var 1) ], [ Ask.Bind (2, None, fparse "(* ?1 i2)") ], [| 0; 2 |], none);
+       (fun () -> q 3 [ pat (Var 0) when_ (Var 1) ], [ Ask.Bind (2, None, fparse {|(TEXT ?1 "dddd d mmmm")|}) ], [| 0; 2 |], none);
+       (fun () -> q 4 [ pat (Var 0) owner (Var 1); pat (Var 1) score (Var 2) ], [ Ask.Bind (3, None, fparse {|(IF (> ?2 i30) "big" "small")|}) ], [| 0; 3 |], none) |]
+  in
+  let want (v : Store.view) (qq : Query.t) extra give (o : Top.order) =
+    let a = Ask.compile v qq extra in
+    let typs = Ask.typs_of a in
+    let plain = List.filter (function Ask.Bind _ | Test _ -> false | _ -> true) extra in
+    let fl = C.F.elements (C.facts_of_view v) in
+    let envs = bindings_ask fl qq plain a.outer in
+    let rows = List.concat_map (fun env -> formula_oracle v typs a.forms a.computed_vars env) envs in
+    let rows = List.map (fun r -> Array.map (fun x -> r.(x)) give) rows in
+    if o = Top.none then rows else oracle (Array.length give) (List.map (Array.map (fun x -> One x)) rows) o
+  in
+  let key row = let b = Buffer.create 16 in Array.iter (Value.encode b) row; Buffer.contents b in
+  let norm l = List.sort compare (List.map key l) in
+  let check_find (qq, extra, give, o) =
+    incr formula_checks;
+    let exp = want !v qq extra give o in
+    let cmp got = if o = Top.none then norm got = norm exp else List.map key got = List.map key exp in
+    (match engine ~extra !v qq (Wire.Give give) o with
+     | got -> if not (cmp got) then C.fail "seed %d: formulas: Find gave %s, expected %s" seed (show got) (show exp) else C.check true ""
+     | exception Query.Bad m -> C.fail "seed %d: formulas: Find refused: %s" seed m);
+    let q', extra', sel', o' = wired qq extra (Wire.Give give) o in
+    C.check (extra' = extra && q' = qq && sel' = Wire.Give give && o' = o) "seed %d: formulas: the question through the wire" seed;
+    match Cepheus.ask !v { Question.vars = qq.vars; items = List.map (fun p -> Ask.Pattern p) qq.where @ extra; give; sort = o.keys; limit = o.limit; after = o.after } with
+    | Ok got -> C.check (cmp got) "seed %d: formulas: Cepheus.ask %s, expected %s" seed (show got) (show exp)
+    | Error _ -> C.fail "seed %d: formulas: Cepheus.ask refused" seed
+  in
+  let watches = ref [] in
+  let add t =
+    let qq, extra, give, o = t () in
+    let rows = ref None in
+    let emit (m : Live.msg) =
+      (match m with
+       | Answer a -> rows := Some a.rows
+       | Change c ->
+         let cur = Option.value !rows ~default:[] in
+         let rec remove x = function [] -> C.fail "seed %d: formulas: live: a row removed that is not there" seed; [] | y :: rest -> if key x = key y then rest else y :: remove x rest in
+         rows := Some (c.added @ List.fold_left (fun acc x -> remove x acc) cur c.removed)
+       | Same _ | Ended _ -> ());
+      true
+    in
+    match Live.subscribe ~extra ~order:o hub qq (Wire.Give give) ~from:0 ~emit with
+    | _ -> watches := (qq, extra, give, o, rows) :: !watches
+    | exception Query.Bad m -> C.fail "seed %d: formulas: live: refused: %s" seed m
+  in
+  Array.iter add templates;
+  (* NOW in a watch: refused, naming it *)
+  (match Live.subscribe ~extra:[ Ask.Test (fparse "(> (NOW) ?1)") ] hub (q 2 [ pat (Var 0) when_ (Var 1) ]) (Wire.Give [||]) ~from:0 ~emit:(fun _ -> true) with
+   | _ -> C.fail "seed %d: formulas: a watch of NOW taken" seed
+   | exception Query.Bad m -> C.check (contains m "NOW") "seed %d: formulas: a watch of NOW refused: %s" seed m);
+  let frame ops =
+    let n = !v.group + 1 in
+    match Resolve.resolve !v ~n ~time:n ~by:0 ~why:"" ops with
+    | Ok (v', g, temps) ->
+      v := v';
+      List.iter (fun (_, e) -> things := Array.append !things [| e |]) temps;
+      Live.frame hub ~tag:v'.group [ g ] v';
+      Live.durable hub v'.group
+    | Error _ -> ()
+  in
+  let check_live () =
+    List.iter
+      (fun (qq, extra, give, o, rows) ->
+        incr formula_checks;
+        let exp = want !v qq extra give o in
+        match !rows with
+        | Some got -> if norm got <> norm exp then C.fail "seed %d: formulas: live, group %d: %s, expected %s" seed !v.group (show got) (show exp) else C.check true ""
+        | None -> C.fail "seed %d: formulas: live: no answer" seed)
+      !watches
+  in
+  let names4 = [| "Ada"; "Bo"; "Cyd"; "Dee" |] in
+  for step = 1 to 30 do
+    let x = pick () in
+    let ops =
+      match Rng.int r 7 with
+      | 0 ->
+        [ Resolve.Add (-1, name, Text names4.(Rng.int r 4)); Add (-1, score, Int (Rng.int r 60)); Add (-1, owner, Link (pick ()));
+          Add (-1, price, Money (Rng.int r 100_000)); Add (-1, when_, Date dates.(Rng.int r (Array.length dates))) ]
+      | 1 -> [ Add (x, tag, Text (if Rng.bool r then "hot" else "cold")) ]
+      | 2 -> (match Cepheus.values !v x tag with t :: _ -> [ Retract (x, tag, t) ] | [] -> [ Add (x, score, Int 0) ])
+      | 3 -> [ Add (x, owner, Link (pick ())) ]
+      | 4 -> [ Add (x, score, Int (Rng.int r 60)) ]
+      | 5 -> [ Add (x, price, Money (Rng.int r 100_000)) ]
+      | _ -> (match Cepheus.values !v x name with n :: _ -> [ Retract (x, name, n) ] | [] -> [ Add (x, name, Text names4.(Rng.int r 4)) ])
+    in
+    frame ops;
+    if step mod 3 = 0 then Array.iter (fun t -> check_find (t ())) templates;
+    check_live ()
+  done;
+  (* the locale in a frame: the date's text in French, in the watch and in Find *)
+  (match Resolve.clock_ops ~locale:("Europe/Paris", "fr") !v ~now:dates.(0) with Ok ops -> frame ops | Error m -> C.fail "seed %d: formulas: locale: %s" seed m);
+  check_live ();
+  Array.iter (fun t -> check_find (t ())) templates;
+  (* the oracle reads the locale too: a row of the date's text is French (a day's name) *)
+  let french t = List.exists (fun d -> contains t d) [ "lundi"; "mardi"; "mercredi"; "jeudi"; "vendredi"; "samedi"; "dimanche" ] in
+  let fr = List.exists (fun (_, _, _, _, rows) -> match !rows with Some l -> List.exists (Array.exists (function Value.Text t -> french t | _ -> false)) l | None -> false) !watches in
+  let dated = Cepheus.find !v { Query.vars = 2; where = [ pat (Var 0) when_ (Var 1) ]; ranges = [] } |> function Ok l -> l <> [] | Error _ -> false in
+  C.check (fr || not dated) "seed %d: formulas: the date's text in French after Locale" seed
+
 (* ---- Less seeks, Optional, and what they refuse ----
    Less between a bound int and the values of a property reads the range of the sorted index past it, not the whole
    property (Khayyat et al. 2015): the work of the answer. Optional gives every row, the missing ones last in both
@@ -1709,7 +1880,9 @@ let () =
   Unix.putenv "TZ" "UTC";
   let seeds = ref 300 and one = ref None in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Int (fun s -> one := Some s), "S" ] (fun _ -> ()) "questions.exe";
-  (match !one with Some s -> run s; live s | None -> pages (); planners !seeds; windows_big !seeds; ins (); radix (); less_optional (); for s = 1 to !seeds do run s; if s mod 3 = 0 then live s done);
+  (match !one with
+   | Some s -> run s; live s; formulas s
+   | None -> pages (); planners !seeds; windows_big !seeds; ins (); radix (); less_optional (); for s = 1 to !seeds do run s; if s mod 3 = 0 then live s; if s mod 5 = 0 then formulas s done);
   Printf.printf "questions: %d questions (%d with an order, %d with Not, Or or In, %d empty), %d windows of the index path (%d of a sort by a thing), %d given up for the heap path\n"
     !questions !with_order !with_ops !empties (Atomic.get Top.windows) (Atomic.get Top.held) (Atomic.get Top.gave_up);
   Printf.printf "questions: %d ranges of a thing read from their first thing, %d sorts by the bits of their keys\n" (Atomic.get Query.seeks) (Atomic.get Top.radix_sorts);
@@ -1722,4 +1895,5 @@ let () =
     !planners_checks (fst !planners_work) (snd !planners_work);
   Printf.printf "questions: %d checks of live questions with Not, Or, In and Prefix after a frame (%d frames answered by their keys, %d by the whole question)\n"
     !live_checks (Atomic.get Live.keyed) (Atomic.get Live.whole);
+  Printf.printf "questions: %d checks of questions with Bind and Test (Find, the wire, Cepheus.ask, a watch after each frame)\n" !formula_checks;
   C.finish "questions"

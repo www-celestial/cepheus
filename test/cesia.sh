@@ -77,7 +77,7 @@ mkdir -p "$app/src" "$dep/cesia" "$dep/native"
 cp cesia.toml "$dep/"
 cp -R cesia/cepheus "$dep/cesia/"
 cp "native/cepheus-$tag.cmxs" "native/cepheus_search-$tag.cmxs" "native/cepheus_dl-$tag.cmxs" "native/cepheus_formula-$tag.cmxs" "$dep/native/"
-printf '[project]\nname = "app"\nsrc = ["src"]\n\n[deps.cepheus]\nfrom = "github.com/www-celestial/cepheus"\nversion = "v0.1.0"\ntake = ["cesia/cepheus", "cesia/cepheus/owl", "cesia/cepheus/dl"]\n' > "$app/cesia.toml"
+printf '[project]\nname = "app"\nsrc = ["src"]\n\n[deps.cepheus]\nfrom = "github.com/www-celestial/cepheus"\nversion = "v0.1.0"\ntake = ["cesia/cepheus", "cesia/cepheus/owl", "cesia/cepheus/dl", "cesia/cepheus/formula"]\n' > "$app/cesia.toml"
 cd "$app"
 cesia run --allow read,write "$root/tools/lock.ce"
 

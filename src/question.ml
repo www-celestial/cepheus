@@ -26,6 +26,13 @@ type item = Ask.item =
           word*, a prefix; word~, word~1, word~2, fuzzy), ranked by BM25F: s its score, a variable computed from x
           as a Trunc's (numbered with the Truncs, after the question's variables), Money of 6 digits; -1 for no
           score. x need be in no pattern; at the top of [items] only *)
+  | Bind of int * int option * Expr.t
+      (** [Bind (y, e, f)]: y is the value of the formula f on the row (a variable in no pattern; an array gives a
+          row for each of its values), and e (when given) the code of its error, as ["#DIV/0!"], y then missing. f
+          reads the variables of the patterns and of the Binds before it, an Optional's missing value as a blank;
+          at the top of [items] only, after the patterns: the rows are then values (no Group, window, Trunc or
+          Match) *)
+  | Test of Expr.t  (** the rows where the formula is true (a bool, or a number not 0); at the top of [items] only *)
 
 (** A key of [sort]: a column of [give], descending when [desc]. *)
 type key = Top.key = { col : int; desc : bool }

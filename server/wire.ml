@@ -12,7 +12,8 @@
    to live of a memory database's things (a Write's expire list, after its operations: Expire), version 14 Reads (a
    connection's reads served by any member of a Raft cluster, kind 18), version 15 the links that name a thing of
    another database (the facts of cepheus/outside, property 15, in a Write), version 16 Why (kind 19: the proofs of
-   facts, Proofs, each node of a property the token may not read Hidden, past a number of nodes Cut), and nothing
+   facts, Proofs, each node of a property the token may not read Hidden, past a number of nodes Cut) and the formulas
+   of a question (Bind and Test, tags 11 and 12 of put_item: a formula as its canonical text, Expr), and nothing
    else: a server speaks all sixteen, a program says in
    Hello the version it speaks, and against an older server a program speaks that server's version (Client.hello)
    and asks nothing that version lacks. A connection carries frames both ways:
@@ -299,6 +300,21 @@ let rec put_item b = function
     Codec.put_varint b (List.length fields);
     List.iter (fun (p, w) -> Codec.put_varint b p; Codec.put_u64 b (Int64.bits_of_float w)) fields;
     Codec.put_string b q
+  | Bind (y, e, f) ->
+    Buffer.add_char b '\011';
+    Codec.put_varint b y;
+    Codec.put_varint b (match e with Some e -> e + 1 | None -> 0);
+    Codec.put_string b (Expr.text f)
+  | Test f -> Buffer.add_char b '\012'; Codec.put_string b (Expr.text f)
+
+(* the longest text of a formula a question carries: a formula is typed by a person, or made by a program from one *)
+let max_formula = 65_536
+
+(* a formula read: its text, at most max_formula bytes, then read as Expr reads it (a wrong one is a bad message) *)
+let get_formula r =
+  let t = Codec.get_string r in
+  if String.length t > max_formula then raise (Malformed "a formula's text is too long");
+  match Expr.of_text t with Ok f -> f | Error m -> raise (Malformed ("a formula: " ^ m))
 
 let rec get_item depth r =
   if depth > 2 then raise (Malformed "operators nested too deep");
@@ -328,6 +344,12 @@ let rec get_item depth r =
     let q = Codec.get_string r in
     if String.length q > Fulltext.max_query then raise (Malformed "a Match's query is too long");
     Match (s, x, fields, q)
+  | 11 ->
+    let y = Codec.get_varint r in
+    let e = Codec.get_varint r in
+    let f = get_formula r in
+    Bind (y, (if e = 0 then None else Some (e - 1)), f)
+  | 12 -> Test (get_formula r)
   | _ -> raise (Malformed "an operator this server does not know")
 
 (* does a question's extension hold an operator of version 7 (Less, Less_or_equal, Optional), which a server of an
@@ -348,6 +370,9 @@ let rec needs_9 extra (sel : select) =
 
 (* does a question hold what version 11 adds: a Match *)
 let needs_11 extra = List.exists (function Ask.Match _ -> true | _ -> false) extra
+
+(* does a question hold what version 16 adds: a Bind or a Test *)
+let needs_16 extra = Ask.has_forms extra
 
 (* does a question hold what version 10 adds: windows or Each *)
 let needs_10 (sel : select) = match sel with Over _ -> true | Give _ | Group _ -> false

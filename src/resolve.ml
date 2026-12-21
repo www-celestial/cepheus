@@ -588,21 +588,10 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
       then
         invalid "a rule set that makes things the same takes no Not and no aggregate yet%s"
           (if List.exists Rules.has_exprs rules then ", and no Bind, Test, Optional, Errors or Over" else "");
-      (* a rule's expressions: functions the library has, none volatile (a rule is a function of facts, D8: NOW, RAND,
+      (* a rule's expressions: functions the library has, none volatile (a rule is a function of facts: NOW, RAND,
          RANDBETWEEN and RANDARRAY are for questions; TODAY reads the database's clock); its Errors property its own,
          given by no head *)
       if List.exists Rules.has_exprs rules then begin
-        let volatile =
-          match Formula_hook.catalog () with
-          | l -> List.filter_map (fun (e : Formula_hook.entry) -> if e.volatile then Some e.name else None) l
-          | exception Formula_hook.Refused m -> invalid "%s" m
-        in
-        let rec calls acc (e : Expr.t) =
-          match e with
-          | Call (f, args) -> List.fold_left calls (f :: acc) args
-          | Lambda (_, b) -> calls acc b
-          | Lit _ | Blank | Var _ | Name _ -> acc
-        in
         List.iter
           (fun (r : Rules.t) ->
             List.iter
@@ -612,9 +601,10 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
                    | Ok () -> ()
                    | Error m -> invalid "rule %s: %s" r.name m
                    | exception Formula_hook.Refused m -> invalid "rule %s: %s" r.name m);
-                  match List.find_opt (fun f -> List.mem f volatile) (calls [] e) with
+                  match Ask.volatile_in e with
                   | Some f -> invalid "rule %s: %s is volatile: a rule is a function of facts (TODAY, which reads the database's clock, is not)" r.name f
-                  | None -> ()))
+                  | None -> ()
+                  | exception Formula_hook.Refused m -> invalid "rule %s: %s" r.name m))
               (Rules.steps r @ match r.head with Rules.Give h when Rules.is_over h.p -> [ Rules.Test (Rules.over_fn h) ] | _ -> []))
           rules;
         let owner = Hashtbl.create 8 in
@@ -1495,11 +1485,12 @@ let calls_today (v : Store.view) =
       Mutex.protect today_m (fun () -> if Hashtbl.length today_rules >= 256 then Hashtbl.reset today_rules; Hashtbl.replace today_rules key b);
       b
 
-(* The server's tick of a database's clock: once a rule calls TODAY, the operations that set its day when the
-   local day of [now] in its zone is another (at each local midnight, a day of 23 or 25 hours across a change of the
-   clocks included); [] otherwise *)
+(* The server's tick of a database's clock: once a rule calls TODAY, or the database has a day (a question's TODAY
+   reads it, a watch's too), the operations that set its day when the local day of [now] in its zone is another (at
+   each local midnight, a day of 23 or 25 hours across a change of the clocks included); [] otherwise *)
 let clock_tick (v : Store.view) ~now =
-  if not (calls_today v) then [] else match clock_ops v ~now with Ok ops -> ops | Error _ -> []
+  if not (calls_today v || (Formula_clock.read v).today <> None) then []
+  else match clock_ops v ~now with Ok ops -> ops | Error _ -> []
 
 (* The operations that make link properties name kinds: (id, name, link), [current] the link each names now (None for
    one declared in the same group). One that names none gets its two facts, with an Expect that it still names none

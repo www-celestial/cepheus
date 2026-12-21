@@ -6,6 +6,8 @@
 use deps/www-celestial/cepheus/cesia/cepheus
 use deps/www-celestial/cepheus/cesia/cepheus/owl
 use deps/www-celestial/cepheus/cesia/cepheus/dl
+use deps/www-celestial/cepheus/cesia/cepheus/formula
+use std/fiber
 use std/io
 use std/list
 use std/result
@@ -102,7 +104,7 @@ end
 
 Chore = cepheus.Kind("chore", {Due: cepheus.Date(), Shown: cepheus.Text(), Left: cepheus.Int()})
 
-defn formula()
+defn locale()
   (** Locale at a server: TEXT in fr, and TODAY from the clock it writes there. *)
   c = []
   db = cepheus.Connect(url, [Chore], token = token)?
@@ -121,9 +123,53 @@ defn formula()
   result.Ok(c)
 end
 
+Bill = cepheus.Kind("bill", {Ht: cepheus.Money(2), Ttc: cepheus.Money(2), Total: cepheus.Int(), Median: cepheus.Float(), When: cepheus.Date()})
+Line = cepheus.Kind("line", {Bill: cepheus.Link(), Amount: cepheus.Int(), Qty: cepheus.Int(), Ratio: cepheus.Float(), Errs: cepheus.Text(many = true)})
+
+defn formulas()
+  (** formula.Bind, Test and Over at a server: in rules (with Errors), in Find and in a watch; Evaluate with the
+      database's clock; the catalog. *)
+  c = []
+  db = cepheus.Connect(url, [Bill, Line], token = token)?
+  ttc = cepheus.Rule("bill-ttc", 3, (b, ht, t) -> {Where: [[b, Bill.Ht, ht], formula.Bind(t, formula.Call("*", [ht, 1.2]))], Then: [b, Bill.Ttc, t]})
+  ratio = cepheus.Rule("line-ratio", 3, (l, q, r) -> {Where: [[l, Line.Qty, q], formula.Bind(r, formula.Call("/", [100, q]))], Then: [l, Line.Ratio, r], Errors: Line.Errs})
+  median = cepheus.Rule("bill-median", 3, (b, l, x) -> {Where: [[l, Line.Bill, b], [l, Line.Amount, x]],
+    Then: [b, Bill.Median, formula.Over(x, formula.Lambda(["xs"], formula.Call("MEDIAN", [formula.Name("xs")])))]})
+  cepheus.Define([ttc, ratio, median], db)?
+  b = cepheus.Insert(Bill, {Ht: 100.5, Total: 90}, db)?
+  for p in [[1, 0], [2, 4], [3, 5], [10, 2]]
+    cepheus.Insert(Line, {Bill: b, Amount: p[1], Qty: p[2]}, db)?
+  end
+  g = cepheus.Get(Bill, b, db)?
+  c = check(g.Ttc == 120.6, "formulas: a rule's Bind (TTC = HT x 1.2) at a server", c)
+  c = check(g.Median == 2.5, "formulas: Over, the median of a bill's lines", c)
+  errs = cepheus.Find(2, (l, e) -> {Where: [[l, Line.Qty, 0], [l, Line.Errs, e]], Give: {E: e}}, db)?
+  c = check(value.Equal(errs, [{E: "#DIV/0!"}]), "formulas: a rule's error in its Errors property", c)
+  big = cepheus.Find(3, (x, t, y) -> {Where: [[x, Bill.Total, t], formula.Bind(y, formula.Call("*", [t, 1.2])), formula.Test(formula.Call(">", [y, 100]))], Give: {Y: y}}, db)?
+  c = check(value.Equal(big, [{Y: 108.0}]), "formulas: Find with Bind and Test at a server", c)
+  div = cepheus.Find(4, (l, q, r, e) -> {Where: [[l, Line.Qty, q], formula.Bind(r, formula.Call("/", [100, q]), error = e)], Give: {Q: q, R: r, E: e}, Sort: [q], Limit: 2}, db)?
+  c = check(value.Equal(div, [{Q: 0, R: missing, E: "#DIV/0!"}, {Q: 2, R: 50.0, E: missing}]), "formulas: Bind's error variable at a server", c)
+  w = cepheus.Watch(3, (x, t, y) -> {Where: [[x, Bill.Total, t], formula.Bind(y, formula.Call("*", [t, 2]))], Give: {Y: y}}, db)?
+  first = fiber.Receive(w.Changes)?
+  cepheus.Update(Bill, b, {Total: 60}, db)?
+  moved = fiber.Receive(w.Changes)?
+  cepheus.Close(w)
+  c = check(value.Equal(first.Rows, [{Y: 180}]) and value.Equal(moved.Added, [{Y: 120}]), "formulas: a watch of a Bind at a server", c)
+  now = cepheus.Watch(3, (x, t, y) -> {Where: [[x, Bill.Total, t], formula.Bind(y, formula.Call("NOW"))], Give: {Y: y}}, db)
+  c = check(result.IsErr(now) and now.Error.Code == "invalid", "formulas: a watch of NOW refused at a server", c)
+  cepheus.Locale(db, "Europe/Paris", "fr")?
+  said = formula.Evaluate(formula.Call("TEXT", [1234.5, "#,##0.00"]), db = db)?
+  day = formula.Evaluate(formula.Call("TODAY"), db = db)?
+  c = check(said == "1 234,50" and value.IsFloat(day), "formulas: Evaluate with the server's locale and day", c)
+  fs = formula.Functions()?
+  c = check(value.Len(fs) > 300, "formulas: the catalog", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why, formula]
+for step in [declare, rdf, el, why, locale, formulas]
   r = step()
   if result.IsErr(r)
     failed += 1

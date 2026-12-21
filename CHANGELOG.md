@@ -38,6 +38,8 @@ For Celestial's knowledge tool:
   refuse a write; recursion through a function is refused with its path.
 - `Over(x, lambda)` in a rule's Then: any formula of a group's values (median, rollups).
 - `Locale(db, zone, language)`; `TODAY()` in rules moves at the database's local midnight.
+- `use cesia/cepheus/formula`: Bind, Test and Over in rules and questions, the function catalog, and Evaluate for a
+  preview (protocol 16).
 
 Fixed:
 
