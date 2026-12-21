@@ -417,6 +417,38 @@ let to_literal kind (x : Value.t) : T.t =
   | Typed (dt, zone), Date ms -> Literal { lex = date_text ~time:(dt = xsd_datetime) ms zone; dt; lang = "" }
   | _, x -> Literal { lex = Value.to_string x; dt = T.xsd_string; lang = "" }
 
+(* The name of the property a loaded literal of this shape lands on (W3C RDF 1.1 Concepts 3.3, and the mapping above),
+   for a program that writes such facts itself (cepheus.Predicate): a text with no language is an xsd:string, with one
+   " @lang"; an Int an xsd:integer, a Float an xsd:double, a Bool an xsd:boolean; a Date an xsd:dateTime in UTC ("Z"),
+   or an xsd:date (its day, "local") when [datatype] names it; Money an xsd:decimal, at scale 6 only; a Link "". Another
+   [datatype] of the type's ([xsd:int] for an Int, [xsd:float] for a Float) gives its own property, as a load does; one
+   that does not fit the type is an Error naming both. *)
+let prop_name_of ~pred ~(typ : Value.typ) ?lang ?datatype () : (string, string) result =
+  let ok kind = Ok (name_of ~pred ~suffix:(suffix_of kind None)) in
+  let tname = Value.typ_name typ in
+  let misfit dt = Error (Printf.sprintf "the datatype %s does not fit a %s" dt tname) in
+  match lang, typ, datatype with
+  | Some l, Value.Ttext, (None | Some "") -> if tag_ok l then ok (Lang (String.lowercase_ascii l)) else Error (Printf.sprintf "%S is no language tag (BCP 47)" l)
+  | Some _, _, _ -> Error (Printf.sprintf "a language is a text's, not a %s's (or a datatype's)" tname)
+  | None, Ttext, None -> ok (Typed (T.xsd_string, ""))
+  | None, Ttext, Some dt ->
+    if dt = T.xsd_string then ok (Typed (dt, ""))
+    else if List.mem dt int_types || dt = T.xsd_decimal || dt = T.xsd_double || dt = xsd_float || dt = T.xsd_boolean || dt = xsd_datetime || dt = xsd_date then misfit dt
+    else ok (Typed (dt, ""))
+  | None, Tint, None -> ok (Typed (T.xsd_integer, ""))
+  | None, Tint, Some dt -> if List.mem dt int_types then ok (Typed (dt, "")) else misfit dt
+  | None, Tfloat, None -> ok (Typed (T.xsd_double, ""))
+  | None, Tfloat, Some dt -> if dt = T.xsd_double || dt = xsd_float then ok (Typed (dt, "")) else misfit dt
+  | None, Tbool, None -> ok (Typed (T.xsd_boolean, ""))
+  | None, Tbool, Some dt -> if dt = T.xsd_boolean then ok (Typed (dt, "")) else misfit dt
+  | None, Tdate, None -> ok (Typed (xsd_datetime, "Z"))
+  | None, Tdate, Some dt -> if dt = xsd_datetime then ok (Typed (dt, "Z")) else if dt = xsd_date then ok (Typed (dt, "local")) else misfit dt
+  | None, Tmoney 6, None -> ok (Typed (T.xsd_decimal, ""))
+  | None, Tmoney 6, Some dt -> if dt = T.xsd_decimal then ok (Typed (dt, "")) else misfit dt
+  | None, Tmoney s, _ -> Error (Printf.sprintf "an xsd:decimal is Money(6), as a load makes it, not Money(%d)" s)
+  | None, Tlink, None -> ok Link
+  | None, Tlink, Some dt -> misfit dt
+
 (* ---- the database's side: the vocabulary, the built-in things, the members of the rules' predicates ---- *)
 
 let ( let* ) = Result.bind
@@ -477,6 +509,17 @@ let property_of (v : view) (vo : vocab) ~pred ~suffix =
 (* the member thing of a property (its description with rdf/predicate), if it has one *)
 let member_of (v : view) (vo : vocab) p = List.find_opt (fun m -> values v m vo.predicate <> []) (things v vo.o.property (Link p))
 
+(* the operations that describe the property of (pred, suffix) with its member, when it is declared and has none:
+   [thing] gives a predicate's thing (made in the group when missing), [next] the last new thing's number *)
+let member_ops (v : view) (vo : vocab) ~thing ~next ~add ~pred ~suffix =
+  match property_of v vo ~pred ~suffix with
+  | Some p when member_of v vo p = None ->
+    let t = thing pred in
+    decr next;
+    let m = !next in
+    add (Add (m, vo.predicate, Link t)); add (Add (m, vo.kind, Text suffix)); add (Add (m, vo.o.property, Link p))
+  | _ -> ()
+
 let setup_via (b : backend) : (vocab, error) result =
   let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
   let db = () in
@@ -509,20 +552,27 @@ let setup_via (b : backend) : (vocab, error) result =
   List.iter (fun (c, _) -> ignore (thing (T.owl ^ c))) characteristic_classes;
   List.iter (fun c -> ignore (thing (T.owl ^ c))) el_classes;
   ignore (thing T.rdf_nil);
-  List.iter
-    (fun (pred, suffix) ->
-      match property_of v vo ~pred ~suffix with
-      | Some p when member_of v vo p = None ->
-        let t = thing pred in
-        decr next;
-        let m = !next in
-        add (Add (m, vo.predicate, Link t)); add (Add (m, vo.kind, Text suffix)); add (Add (m, o.property, Link p))
-      | _ -> ())
-    (List.map (fun (p, _) -> p, "") (mapped o) @ rule_members);
+  List.iter (fun (pred, suffix) -> member_ops v vo ~thing ~next ~add ~pred ~suffix) (List.map (fun (p, _) -> p, "") (mapped o) @ rule_members);
   if !ops = [] then Ok vo
   else
     let* _ = write db ~why:"rdf: setup" (List.rev !ops) in
     Ok vo
+
+(* The member description of a program's predicate (cepheus.Predicate): [m rdf/predicate t] [m rdf/kind suffix]
+   [m owl/Property p], written once in a group of its own, the predicate's thing made when missing; nothing when the
+   property is not declared or has its member already. *)
+let rec describe_via (b : backend) (vo : vocab) ~pred ~suffix : (unit, error) result =
+  let v = b.view () in
+  let ops = ref [] and next = ref 0 in
+  let add op = ops := op :: !ops in
+  let thing iri = match thing_of v vo iri with Some t -> t | None -> decr next; let k = !next in add (Add (k, vo.iri, Text iri)); k in
+  member_ops v vo ~thing ~next ~add ~pred ~suffix;
+  if !ops = [] then Ok ()
+  else
+    match b.write ~why:"rdf: describe" (List.rev !ops) with
+    | Ok _ -> Ok ()
+    | Error (Conflict _ | Not_unique _) -> describe_via b vo ~pred ~suffix (* another writer described it meanwhile: read again *)
+    | Error e -> Error e
 
 
 (* a literal as the database gives it back: its value's canonical form (the identity on canonical literals) *)

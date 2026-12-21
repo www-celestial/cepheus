@@ -1,0 +1,69 @@
+(* RDF predicates and things by IRI from Cesia, on forks: a program writes the facts a loaded RDF document would hold
+   (cepheus.Predicate, Thing, IriOf), and an attribute's type changes into another property (Migrate with from). *)
+use cesia/cepheus
+use std/bug
+use std/result
+use std/text
+use std/value
+
+rdfs = "http://www.w3.org/2000/01/rdf-schema#"
+ex = "https://celestial.app/o/demo#"
+
+defn isThingIsOnePerIri()
+  t = cepheus.Fork(cepheus.Empty)?
+  a = cepheus.Thing("$(ex)lea", t)?
+  b = cepheus.Thing("$(ex)lea", t)?
+  bug.Assert(a == b, "one thing an IRI")
+  bug.Assert(cepheus.Thing("$(ex)bo", t)? != a, "another IRI, another thing")
+  cepheus.IriOf(a, t)? == "$(ex)lea"
+end
+
+defn isIriOfAThingWithoutOne()
+  t = cepheus.Fork(cepheus.Empty)?
+  cepheus.Thing("$(ex)x", t)?
+  cepheus.IriOf(70000, t)? == missing
+end
+
+defn isPredicateInPatterns()
+  label = cepheus.Predicate("$(rdfs)label", cepheus.Text(), lang = "fr")?
+  t = cepheus.Fork(cepheus.Empty, [label])?
+  lea = cepheus.Thing("$(ex)lea", t)?
+  cepheus.Write([cepheus.Add(lea, label, "Léa")], t)?
+  rows = cepheus.Find(1, (x) -> {Where: [[x, label, "Léa"]], Give: {X: x}}, t)?
+  value.Equal(rows, [{X: lea}])
+end
+
+defn isPredicateDeclaredLater()
+  t = cepheus.Fork(cepheus.Empty)?
+  name = cepheus.Predicate("$(ex)name", cepheus.Text())?
+  cepheus.Declare([name], t)?
+  x = cepheus.Thing("$(ex)x", t)?
+  cepheus.Write([cepheus.Add(x, name, "X")], t)?
+  value.Equal(cepheus.Find(1, (v) -> {Where: [[x, name, v]], Give: {V: v}}, t)?, [{V: "X"}])
+end
+
+defn isPredicateMoneyIsSix()
+  r = cepheus.Predicate("$(ex)price", cepheus.Money(2))
+  bug.Assert(result.IsErr(r), "Money(2) refused")
+  r.Error.Code == "invalid" and text.Contains("Money(6)", r.Error.Message)
+end
+
+defn isPredicateOneValuedRefused()
+  r = cepheus.Predicate("$(ex)id", cepheus.Text(unique = true))
+  bug.Assert(result.IsErr(r), "a unique field refused")
+  text.Contains("owl:FunctionalProperty", r.Error.Message)
+end
+
+defn isPredicateTypeChangeByMigrate()
+  price = cepheus.Predicate("$(ex)price", cepheus.Int())?
+  priceF = cepheus.Predicate("$(ex)price", cepheus.Float())?
+  t = cepheus.Fork(cepheus.Empty, [price, priceF])?
+  a = cepheus.Thing("$(ex)a", t)?
+  cepheus.Write([cepheus.Add(a, price, 1), cepheus.Add(a, price, 2), cepheus.Add(a, price, 3)], t)?
+  cepheus.Change([cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)], t)?
+  floats = cepheus.Find(1, (v) -> {Where: [[a, priceF, v]], Give: {V: v}, Sort: [v]}, t)?
+  bug.Assert(value.Equal(floats, [{V: 1.0}, {V: 2.0}, {V: 3.0}]), "the three values filled as floats")
+  bug.Assert(value.Len(cepheus.Find(1, (v) -> {Where: [[a, price, v]], Give: {V: v}}, t)?) == 0, "the old one holds none")
+  cepheus.Change([cepheus.Migrate(price, (x) -> 10, from = priceF)], t)?
+  value.Equal(cepheus.Find(1, (v) -> {Where: [[a, price, v]], Give: {V: v}}, t)?, [{V: 10}])
+end

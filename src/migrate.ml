@@ -46,6 +46,9 @@ type change =
   | Retype of Schema.prop  (** the property of this name becomes this declaration, its values converted *)
   | Drop of string
   | Alter of string * alter
+  | Into of string * Schema.prop
+      (** the values of the property of this name converted into another property (declared by the change when
+          missing): its fill as a Retype's, then its facts retracted at the switch; it stays declared *)
 
 type failure = { code : string; message : string }
 
@@ -63,6 +66,7 @@ let describe = function
   | Retype d -> Printf.sprintf "migrate %s" d.name
   | Drop n -> Printf.sprintf "drop %s" n
   | Alter (n, _) -> Printf.sprintf "alter %s" n
+  | Into (n, d) -> Printf.sprintf "migrate %s into %s" n d.name
 
 (* ---- reading the schema's facts ---- *)
 
@@ -287,11 +291,67 @@ let plan_alter (v : Store.view) n (a : alter) =
       | Ok l, Ok w, Ok s -> (
         match unique @ l @ w @ s with [] -> Done | ops -> Ops ("cepheus: " ^ what, Resolve.Expect (p, Schema.p_name, Some (Value.Text n)) :: ops))))
 
+(* Into: the property [n]'s values filled into [d] (by its name), as a Retype fills its new one, the stamp "N~stamp".
+   Its target is the property of d's name when it is declared (of d's type, many and unique flag, empty, in no change),
+   else declared by the first group. Done when no fill from it is under way and it holds no value (Into_empty, read by
+   {!step}: a mirror of a server's schema holds no fact of the data). *)
+let plan_into (v : Store.view) ~holder n (d : Schema.prop) =
+  let what = Printf.sprintf "migrate %s into %s" n d.name in
+  match Schema.by_name v.schema n with
+  | None -> Done
+  | Some p -> (
+    match Schema.fill_of v.schema p with
+    | Some (q, _) -> (
+      match fill_of v q, Schema.find v.schema q with
+      | Some f, Some qd when qd.name = d.name -> Filling f
+      | Some _, Some qd -> refuse "invalid" "%s: a change of %s into %s is under way: it ends before another starts" what n qd.name
+      | _ -> refuse "damaged" "%s: the record of its fill does not read" what)
+    | None -> (
+      match movable v p what with
+      | Some r -> r
+      | None -> (
+        match rules_naming v p, within_it v p with
+        | r :: _, _ -> refuse "invalid" "%s: the rule %s names it; undefine it first, and define it again for the new property" what r
+        | [], p2 :: _ -> refuse "invalid" "%s: %s is ordered within it; alter it first (within none)" what (name_of v p2)
+        | [], [] -> (
+          let sn = n ^ "~stamp" in
+          match Schema.by_name v.schema sn with
+          | Some _ -> refuse "invalid" "%s: %s is taken: it is the change's own" what sn
+          | None -> (
+            let target =
+              match Schema.by_name v.schema d.name with
+              | None -> Ok None
+              | Some q when q = p -> Error (Printf.sprintf "%s: a property is filled into another one" what)
+              | Some q -> (
+                let qd = Option.get (Schema.find v.schema q) in
+                if qd.typ <> d.typ || qd.many <> d.many || qd.unique <> d.unique then
+                  Error (Printf.sprintf "%s: %s is %s, not %s" what d.name (Schema.a_typ qd.many qd.typ) (Schema.a_typ d.many d.typ))
+                else match movable v q what with Some _ -> Error (Printf.sprintf "%s: %s is in a change, or the database's own" what d.name) | None -> Ok (Some q))
+            in
+            match target with
+            | Error m -> Refused { code = "invalid"; message = m }
+            | Ok target ->
+              let q, s, declare_q =
+                match target with
+                | Some q -> let[@warning "-8"] [ s ] = free v 1 in q, s, [ Resolve.Expect (q, Schema.p_name, Some (Value.Text d.name)) ]
+                | None ->
+                  let[@warning "-8"] [ q; s ] = free v 2 in
+                  q, s, Resolve.Expect (q, Schema.p_name, None) :: List.map (fun (e, x, y) -> Resolve.Add (e, x, y)) (Schema.facts q d)
+              in
+              let until = now_ms () + int_of_float (!lease *. 1000.) in
+              Ops
+                ( "cepheus: " ^ what,
+                  [ Resolve.Expect (p, Schema.p_name, Some (Value.Text n)); Expect (s, Schema.p_name, None) ]
+                  @ declare_q
+                  @ List.map (fun (e, x, y) -> Resolve.Add (e, x, y)) (Schema.facts s { Schema.name = sn; typ = Value.Tint; many = false; unique = false })
+                  @ [ Resolve.Add (q, Schema.p_migration, Text (fill_text ~p ~s ~holder ~until ~cursor:0)) ] ))))))
+
 let plan (v : Store.view) ~holder = function
   | Rename (a, b) -> plan_rename v a b
   | Retype d -> plan_retype v ~holder d
   | Drop n -> plan_drop v n
   | Alter (n, a) -> plan_alter v n a
+  | Into (n, d) -> plan_into v ~holder n d
 
 (* ---- where a change reads and writes ---- *)
 
@@ -431,6 +491,19 @@ let switch (v : Store.view) (f : fill) =
     Add (f.p, Schema.p_migration, Text (Printf.sprintf "migrated %d" f.q)); Add (f.q, Schema.p_name, Text n) ]
   @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
 
+(* the switch of an Into: the fill's end, the stamp undeclared and every fact of the property filled from retracted
+   (kept in the history); the property stays declared, and the target keeps its name *)
+let switch_into (src : source) (v : Store.view) (f : fill) =
+  let s = Option.get (Schema.find v.schema f.s) in
+  let rec facts after acc =
+    match src.walk ~p:f.p ~s:f.s ~after ~limit:!batch with
+    | [] -> acc
+    | rows -> facts (List.nth rows (List.length rows - 1)).thing (List.rev_append (List.concat_map (fun r -> List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values) rows) acc)
+  in
+  [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Retract (f.q, Schema.p_migration, Text f.text) ]
+  @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
+  @ List.rev (facts 0 [])
+
 (* What the change does next: its groups, until it needs values converted (Convert: the things and their old
    values, in order; {!give} takes their new ones) or it is finished. A lease another program holds is waited for. *)
 let rec step_ t =
@@ -440,6 +513,9 @@ let rec step_ t =
   match plan v ~holder:t.holder t.change with
   | Refused f -> Error f
   | Done -> Ok Finished
+  | Ops _ when (match t.change with Into (n, _) -> (match Schema.by_name v.schema n with Some p -> t.src.walk ~p ~s:p ~after:0 ~limit:1 = [] | None -> true) | _ -> false) ->
+    (* an Into whose property holds no value: nothing to fill *)
+    Ok Finished
   | Ops (why, ops) -> write why ops
   | Filling f ->
     let now = now_ms () and ms = int_of_float (!lease *. 1000.) in
@@ -462,7 +538,7 @@ let rec step_ t =
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))
     else
       match t.src.stamped ~p:f.p ~s:f.s ~limit:!batch with
-      | [] -> write why (switch v f)
+      | [] -> write why (match t.change with Into _ -> switch_into t.src v f | _ -> switch v f)
       | rows ->
         t.pending <- Some { rows; walking = false; fill = f; typ = old_typ v f };
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))

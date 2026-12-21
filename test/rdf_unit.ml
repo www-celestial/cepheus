@@ -229,5 +229,37 @@ let () =
    | Error (Rdf_load.Failed m, r) -> check (Printf.sprintf "a flood of 70,000 predicates: %s; %d triples written" m r.triples) (Rdf_util.find_sub m "at their limit" <> None && r.triples = 0)
    | _ -> check "a flood of 70,000 predicates is refused" false)
 
+(* ---- a program's predicate is the loader's: Rdf_kinds.prop_name_of gives the property a loaded literal lands on ---- *)
+let () =
+  let x = T.xsd in
+  let p = "http://ex.org/p" in
+  List.iter
+    (fun (obj, typ, lang, datatype) ->
+      let db = fork empty in
+      let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+      ignore (load_err ("load " ^ obj) (Rdf_load.load_string db vo (Rdf_load.default Rdf.Turtle) (Printf.sprintf "<http://ex.org/s> <%s> %s ." p obj)));
+      let v = view db in
+      let loaded =
+        List.filter_map
+          (fun i -> match describe v i with Some d when String.starts_with ~prefix:("rdf/" ^ p) d.name -> Some d.name | _ -> None)
+          (List.init 400 (fun i -> Schema.first_prop + i))
+      in
+      let named = Rdf_map.prop_name_of ~pred:p ~typ ?lang ?datatype () in
+      check (Printf.sprintf "rdf: a program's predicate for %s: %s, loaded %s" obj (match named with Ok n -> n | Error m -> "Error " ^ m) (String.concat ", " loaded))
+        (match named with Ok n -> loaded = [ n ] | Error _ -> false))
+    [ {|"Léa"@fr|}, Value.Ttext, Some "fr", None; {|"x"|}, Ttext, None, None; {|"3"^^<http://www.w3.org/2001/XMLSchema#integer>|}, Tint, None, None;
+      {|"2.5"^^<http://www.w3.org/2001/XMLSchema#double>|}, Tfloat, None, None; {|"true"^^<http://www.w3.org/2001/XMLSchema#boolean>|}, Tbool, None, None;
+      {|"2026-12-21T10:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime>|}, Tdate, None, None;
+      {|"2026-12-21"^^<http://www.w3.org/2001/XMLSchema#date>|}, Tdate, None, Some (x ^ "date");
+      {|"12.50"^^<http://www.w3.org/2001/XMLSchema#decimal>|}, Tmoney 6, None, None; "<http://ex.org/o>", Tlink, None, None ];
+  let bad typ ?lang ?datatype want =
+    match Rdf_map.prop_name_of ~pred:p ~typ ?lang ?datatype () with
+    | Error m -> check (Printf.sprintf "rdf: refused, %S names %s" m want) (Rdf_util.find_sub m want <> None)
+    | Ok n -> check ("rdf: refused, not " ^ n) false
+  in
+  bad (Tmoney 2) "Money(6)";
+  bad Tint ~datatype:(x ^ "boolean") "boolean";
+  bad Tint ~lang:"fr" "language"
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"

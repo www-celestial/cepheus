@@ -501,6 +501,29 @@ end
       cepheus.Insert(Computer, {Name: "X1"}, db)? *)
 Declare(items, db, outside = false) = declare(db, items, outside)
 
+(** An RDF predicate as a property, the one an RDF load gives the predicate iri for values of field's type: a fact
+    written by the program and a triple loaded from a document (Turtle, Protégé's files) land on the same property. It
+    goes where a kind's field goes: in patterns, Add, Retract, Find, Define, and in the lists of kinds of Fork,
+    Connect and Declare (declared with RDF's vocabulary, once). A predicate takes many values and is not unique, as
+    in RDF: say a one-valued attribute in OWL (owl:FunctionalProperty). Text() is an xsd:string, or a text in a
+    language with lang = "fr"; Int() an xsd:integer, Float() an xsd:double, Bool() an xsd:boolean; Date() an
+    xsd:dateTime, or an xsd:date with datatype = "http://www.w3.org/2001/XMLSchema#date"; Money(6) an xsd:decimal;
+    Link() a link to another thing. An Ok of the property, or an Err of Code "invalid" (Money of another scale, a
+    datatype or language that does not fit, unique or many set).
+
+      label = cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr")?
+      db = cepheus.Fork(cepheus.Empty, [label])?
+      lea = cepheus.Thing("https://celestial.app/o/demo#lea", db)?
+      cepheus.Write([cepheus.Add(lea, label, "Léa")], db)? *)
+Predicate(iri, field, lang = missing, datatype = missing) = predicate(iri, field, lang, datatype)
+
+(** The thing of an IRI in db: an Ok of its id, the thing made (in a group of its own) when the database has none.
+    The same IRI gives the same thing, as an RDF load gives it. *)
+Thing(iri, db) = thingOf(iri, db)
+
+(** The IRI of a thing: an Ok of a Text, or of missing for a thing no IRI names. *)
+IriOf(thing, db) = iriOf(thing, db)
+
 (** The room of db's schema: an Ok of {Properties, Rules, Free}. Properties and rules share the numbers 16 to 65,535;
     Free counts those neither holds. A declaration past the last one is an Err whose message starts with
     "schema full".
@@ -526,14 +549,25 @@ Rename(from, to) = {Change: "rename", From: from, To: to, Field: missing, Kind: 
     online schema change (Rae et al., VLDB 2013), gh-ost's copy and cut-over, and pgroll's expand and contract.
 
       Client = cepheus.Kind("client", {Name: cepheus.Text(), Age: cepheus.Int()})
-      cepheus.Migrate(Client.Age, (x) -> text.ToInt(x)) *)
-Migrate(field, fn) = {Change: "migrate", From: missing, To: missing, Field: field, Kind: missing, Fn: fn}
+      cepheus.Migrate(Client.Age, (x) -> text.ToInt(x))
+
+    from, another field or predicate: its values go into field, another property (declared by the change when
+    missing), filled in the same way; at the end from's facts are retracted (kept in the history) and from stays
+    declared, so a change back fills it again. This is how an attribute of RDF changes its type, since a
+    predicate's property is named by its datatype:
+
+      price = cepheus.Predicate("https://shop.example/price", cepheus.Int())?
+      priceF = cepheus.Predicate("https://shop.example/price", cepheus.Float())?
+      cepheus.Change([cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)], db)? *)
+Migrate(field, fn, from = missing) = {Change: "migrate", From: from, To: missing, Field: field, Kind: missing, Fn: fn}
 
 (** A change of the schema: the field named name, which the kind no longer declares, retired at once (no write gives
     it a value, no question names it, Get leaves it out), its facts retracted then (they stay in the history).
 
-      cepheus.Drop(Client, "Fax") *)
-Drop(kind, name) = {Change: "drop", From: missing, To: missing, Field: name, Kind: kind}
+      cepheus.Drop(Client, "Fax")
+
+    A predicate is dropped by its handle alone: cepheus.Drop(fax). *)
+Drop(kind, name = missing) = {Change: "drop", From: missing, To: missing, Field: name, Kind: kind}
 
 (** A change of the schema: the field becomes, in one group, what the kind declares now of the rest: unique or not,
     a Link's to and onDelete, within, search. The database checks every value against it (a link to the things of a

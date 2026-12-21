@@ -70,6 +70,9 @@ type kind = {
   fields : field array;
   has_many : bool;
   keep : int option;  (* Kind(name, fields, keep = 30): its things erased past these days (cepheus/keep) *)
+  iri : (string * string) option;
+      (* a predicate (cepheus.Predicate): the kind of its one field, which the program never sees: its IRI and its
+         name's suffix (" @fr", " ^^xsd:integer", "" for a link) *)
 }
 
 (* the kinds, and every field of every kind as a property (the handles "cepheus.property" of patterns) *)
@@ -163,7 +166,7 @@ let kind ctx a =
   in
   let index = kinds.count in
   let k = { kname; index; keys = C.keys (Array.append [| "kind" |] names); fkeys = C.keys names; fields;
-            has_many = Array.exists (fun f -> f.many) fields; keep } in
+            has_many = Array.exists (fun f -> f.many) fields; keep; iri = None } in
   ignore (add kinds k);
   let base = properties.count in
   Array.iteri (fun i _ -> ignore (add properties (k, i))) fields;
@@ -179,6 +182,12 @@ let kind_of ctx name v =
 let property_of ctx name = function
   | C.Handle ("cepheus.property", p) as v -> (match entry properties p with Some kf -> kf | None -> C.need ctx name "a property" v)
   | v -> C.need ctx name "a property of a kind, as Client.City" v
+
+(* an item of a list of kinds (Connect, Fork, Declare): a kind, or a predicate's property (its kind of one field) *)
+let item_of ctx name = function
+  | C.Handle ("cepheus.property", p) as v -> (
+    match entry properties p with Some (k, _) when k.iri <> None -> k | _ -> C.need ctx name "a kind, or a predicate as cepheus.Predicate gives it" v)
+  | v -> kind_of ctx name v
 
 let props_of (k : kind) = Array.to_list (Array.map (fun f -> { Schema.name = f.pname; typ = f.typ; many = f.many; unique = f.unique }) k.fields)
 
@@ -309,12 +318,16 @@ type source =
   | Server of { conn : Conn.t; mutable cdb : Client.db; dbname : string }
   | Fork of { mutable fv : Store.view; mutable fhub : Live.hub option (* its watches, made at the first *) }
 
-type db = { src : source; mutable resolved : resolved option array (* by kind *) }
+type db = {
+  src : source;
+  mutable resolved : resolved option array;  (* by kind *)
+  mutable vocab : Cepheus_rdf_base.Rdf_kinds.vocab option;  (* RDF's, once set up in this database (Predicate, Thing) *)
+}
 
 (* closed ones are None: their numbers are never given again *)
 let dbs : db table = table ()
 
-let new_handle src = C.Handle ("cepheus.database", add dbs { src; resolved = [||] })
+let new_handle src = C.Handle ("cepheus.database", add dbs { src; resolved = [||]; vocab = None })
 
 (* a fork's watches: each of its writes is a frame, durable at once (a fork has no disk) *)
 let fork_hub = function
@@ -381,6 +394,79 @@ let park ctx f = C.suspend ctx f
 
 let server_error (r : Wire.reply) what =
   match r with Wire.Err e -> refuse e.code "%s" e.message | _ -> refuse "protocol" "an unexpected reply to %s" what
+
+let commit ctx d ~by ~why ?(expire = []) ops =
+  match d.src with
+  | Fork _ when expire <> [] ->
+    refuse "invalid" "a fork is no memory database of a server: Expire is for one (memory = true, or cepheus db add --memory)"
+  | Fork f -> (
+    let v = f.fv in
+    match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
+    | Ok (v', g, temps) ->
+      f.fv <- v';
+      Option.iter (fun h -> Live.frame h ~tag:v'.group [ g ] v'; Live.durable h v'.group) f.fhub;
+      v'.group, temps
+    | Error e -> let code, m = resolve_code e in refuse code "%s" m)
+  | Server s -> (
+    if s.conn.cl.spoken < 4 && Client.has_incr ops then refuse "invalid" "%s" Client.no_incr;
+    if s.conn.cl.spoken < 8 && Client.needs_8 ops then refuse "invalid" "%s" (Client.no_delete s.conn.cl.spoken);
+    if s.conn.cl.spoken < 12 && Client.needs_12 ops then refuse "invalid" "%s" (Client.no_erase s.conn.cl.spoken);
+    if s.conn.cl.spoken < 13 && expire <> [] then refuse "invalid" "%s" (Client.no_expire s.conn.cl.spoken);
+    match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ~expire ops with
+    | Wire.Receipt r -> r.group, r.things
+    | rep -> server_error rep "Write")
+
+(* ---- RDF from Cesia: predicates (Predicate), things by IRI (Thing, IriOf), on the mapping of rdf/base/rdf_kinds.ml.
+   A database's RDF vocabulary is set up once (setup_via: idempotent), where the database is read here: a fork, or a
+   server's database on its machine; elsewhere Code "remote", as Sparql. *)
+
+(* an error of the RDF library as a message (Cepheus.message would link the engine's writer) *)
+let rdf_message : Cepheus_rdf_base.Rdf_kinds.error_ -> string = function
+  | Conflict m | Invalid m | Not_unique m | Damaged m | Io m | Busy m | Timeout m -> m
+  | Closed -> "the database is closed"
+
+let rdf_view name d =
+  match local_state d with
+  | Some v -> v
+  | None -> refuse "remote" "%s reads where the database is read here (a fork, or the server's machine)" name
+
+let rdf_backend ctx name d : Cepheus_rdf_base.Rdf_kinds.backend =
+  let view () = rdf_view name d in
+  let write ~why ops =
+    match commit ctx d ~by:0 ~why ops with
+    | group, things -> Ok { Cepheus_rdf_base.Rdf_kinds.group; things }
+    | exception Refused (code, m) -> Error (match code with "conflict" -> Cepheus_rdf_base.Rdf_kinds.Conflict m | "unique" -> Not_unique m | _ -> Invalid m)
+  in
+  let rec declare props =
+    match Resolve.declare (view ()) props with
+    | Error m -> Error (Cepheus_rdf_base.Rdf_kinds.Invalid m)
+    | Ok (ids, []) -> Ok ids
+    | Ok (ids, ops) -> (match write ~why:"cepheus: declare" ops with Ok _ -> Ok ids | Error (Conflict _) -> declare props | Error e -> Error e)
+  in
+  { view; write; declare; define = (fun _ -> Error (Invalid "no rules here")) }
+
+let rdf_vocab ctx name d =
+  match d.vocab with
+  | Some vo -> vo
+  | None -> (
+    match Cepheus_rdf_base.Rdf_kinds.setup_via (rdf_backend ctx name d) with
+    | Ok vo -> d.vocab <- Some vo; vo
+    | Error e -> refuse "invalid" "%s: RDF's vocabulary: %s" name (rdf_message e))
+
+(* the member descriptions of the predicates among [ks], declared already *)
+let rdf_describe ctx name d (ks : kind array) =
+  if Array.exists (fun k -> k.iri <> None) ks then begin
+    let vo = rdf_vocab ctx name d in
+    Array.iter
+      (fun k ->
+        match k.iri with
+        | Some (pred, suffix) -> (
+          match Cepheus_rdf_base.Rdf_kinds.describe_via (rdf_backend ctx name d) vo ~pred ~suffix with
+          | Ok () -> ()
+          | Error e -> refuse "invalid" "%s: %s" name (rdf_message e))
+        | None -> ())
+      ks
+  end
 
 (* a server's declarations through [via], the database's handle read again *)
 let server_declare via dbname (ks : kind array) ~outside =
@@ -476,7 +562,7 @@ let split_reason m =
 let connect ctx a =
   let name = "cepheus.Connect" in
   let url = text ctx name a.(0) in
-  let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
+  let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
   let token = Option.value (opt_text ctx name a.(2)) ~default:"" in
   let ca = opt_text ctx name a.(3) in
   let hosts, dbname, socket, url_read = parse_url ctx url in
@@ -530,7 +616,11 @@ let connect ctx a =
     cl, cdb
   in
   match off_domain ctx made ~drop:(fun (cl, _) -> Client.close cl) with
-  | cl, cdb -> C.ok ctx (new_handle (Server { conn = Conn.start cl; cdb; dbname }))
+  | cl, cdb -> (
+    let h = new_handle (Server { conn = Conn.start cl; cdb; dbname }) in
+    match rdf_describe ctx name (db_of ctx name h) ks with
+    | () -> C.ok ctx h
+    | exception Refused (code, m) -> failure ctx code m)
   | exception Refused (code, m) -> failure ctx code m
 
 (* ---- Get ---- *)
@@ -596,27 +686,6 @@ let get ctx a =
 (* ---- writing ---- *)
 
 let receipt_keys = C.keys [| "Group"; "Things" |]
-
-let commit ctx d ~by ~why ?(expire = []) ops =
-  match d.src with
-  | Fork _ when expire <> [] ->
-    refuse "invalid" "a fork is no memory database of a server: Expire is for one (memory = true, or cepheus db add --memory)"
-  | Fork f -> (
-    let v = f.fv in
-    match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
-    | Ok (v', g, temps) ->
-      f.fv <- v';
-      Option.iter (fun h -> Live.frame h ~tag:v'.group [ g ] v'; Live.durable h v'.group) f.fhub;
-      v'.group, temps
-    | Error e -> let code, m = resolve_code e in refuse code "%s" m)
-  | Server s -> (
-    if s.conn.cl.spoken < 4 && Client.has_incr ops then refuse "invalid" "%s" Client.no_incr;
-    if s.conn.cl.spoken < 8 && Client.needs_8 ops then refuse "invalid" "%s" (Client.no_delete s.conn.cl.spoken);
-    if s.conn.cl.spoken < 12 && Client.needs_12 ops then refuse "invalid" "%s" (Client.no_erase s.conn.cl.spoken);
-    if s.conn.cl.spoken < 13 && expire <> [] then refuse "invalid" "%s" (Client.no_expire s.conn.cl.spoken);
-    match Conn.write (park ctx) s.conn ~db:s.cdb.handle ~by ~why ~expire ops with
-    | Wire.Receipt r -> r.group, r.things
-    | rep -> server_error rep "Write")
 
 (* a kind's fields, as a map, into operations on [thing] *)
 let field_ops ctx name d (k : kind) thing fields ~update =
@@ -1622,7 +1691,8 @@ let declare_items ctx name d (ks : kind array) ~outside =
      match server_declare (conn_via ctx s.conn s.cdb) s.dbname ks ~outside with
      | Ok (cdb, _) -> s.cdb <- cdb
      | Error e -> refuse e.code "%s" e.message));
-  d.resolved <- [||]
+  d.resolved <- [||];
+  rdf_describe ctx name d ks
 
 (* ---- forks and Close ---- *)
 
@@ -1638,8 +1708,8 @@ let fork ctx a =
         | Some s -> Store.fork s
         | None -> refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is read at the server")
     in
-    let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
-    let d = { src = Fork { fv = from; fhub = None }; resolved = [||] } in
+    let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
+    let d = { src = Fork { fv = from; fhub = None }; resolved = [||]; vocab = None } in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx (C.Handle ("cepheus.database", add dbs d))
   with Refused (code, m) -> failure ctx code m
@@ -1650,9 +1720,91 @@ let declare ctx a =
   let name = "cepheus.Declare" in
   try
     let d = db_of ctx name a.(0) in
-    let ks = Array.map (kind_of ctx name) (list_of ctx name a.(1)) in
+    let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
+(* ---- Predicate, Thing, IriOf: RDF's facts written by a program ---- *)
+
+(* the predicates made, by their property's name: the same handle for the same predicate *)
+let predicates : (string, int) Hashtbl.t = Hashtbl.create 16
+
+let predicate ctx a =
+  let name = "cepheus.Predicate" in
+  try
+    let iri = text ctx name a.(0) in
+    if iri = "" || String.exists (fun c -> c = ' ' || c = '<' || c = '>' || c = '"') iri then refuse "invalid" "%s: %S is no IRI" name iri;
+    let d = map_of ctx name a.(1) in
+    let lang = opt_text ctx name a.(2) and datatype = opt_text ctx name a.(3) in
+    match C.fields type_keys d with
+    | [| Text t; scale; unique; many; to_; od; within; search |] ->
+      if bool ctx name unique || bool ctx name many then
+        refuse "invalid"
+          "%s: a predicate's property takes many values and is not unique, as RDF's: give the field's defaults, and say a one-valued attribute in OWL (owl:FunctionalProperty)"
+          name;
+      if to_ <> C.Missing || od <> C.Missing || within <> C.Missing then refuse "invalid" "%s: to, onDelete and within are a kind's: a predicate takes none" name;
+      let typ = typ_of_text ctx name t scale in
+      let search =
+        match search with
+        | C.Missing -> None
+        | C.Text l when Lang.of_name l <> None && typ = Value.Ttext -> Some l
+        | v -> C.need ctx name "the name of a language for search, on a Text" v
+      in
+      let pname =
+        match Cepheus_rdf_base.Rdf_kinds.prop_name_of ~pred:iri ~typ ?lang ?datatype () with
+        | Ok n -> n
+        | Error m -> refuse "invalid" "%s: %s: %s" name iri m
+      in
+      let h =
+        match Hashtbl.find_opt predicates pname with
+        | Some h -> h
+        | None ->
+          let suffix = String.sub pname (4 + String.length iri) (String.length pname - 4 - String.length iri) in
+          let f = { fname = "Value"; pname; typ; many = true; unique = false; link = None; within = None; search } in
+          let k = { kname = "rdf"; index = kinds.count; keys = C.keys [| "kind"; "Value" |]; fkeys = C.keys [| "Value" |]; fields = [| f |];
+                    has_many = true; keep = None; iri = Some (iri, suffix) } in
+          ignore (add kinds k);
+          let h = add properties (k, 0) in
+          Hashtbl.replace predicates pname h;
+          h
+      in
+      C.ok ctx (C.Handle ("cepheus.property", h))
+    | _ -> C.need ctx name "a type of property, as cepheus.Text()" a.(1)
+  with Refused (code, m) -> failure ctx code m
+
+(* the thing of an IRI, made in a group of its own when missing; two programs that make it at once make two, and
+   both then read the same one: the smaller number (Rdf_kinds.thing_of) *)
+let thing_iri ctx a =
+  let name = "cepheus.Thing" in
+  try
+    let iri = text ctx name a.(0) in
+    let d = db_of ctx name a.(1) in
+    let vo = rdf_vocab ctx name d in
+    match Cepheus_rdf_base.Rdf_kinds.thing_of (rdf_view name d) vo iri with
+    | Some t -> C.ok ctx (Int t)
+    | None -> (
+      ignore (commit ctx d ~by:0 ~why:"cepheus: thing" [ Resolve.Add (-1, vo.iri, Text iri) ]);
+      match Cepheus_rdf_base.Rdf_kinds.thing_of (rdf_view name d) vo iri with
+      | Some t -> C.ok ctx (Int t)
+      | None -> refuse "conflict" "%s: the thing of %s was made and is not read back" name iri)
+  with Refused (code, m) -> failure ctx code m
+
+(* a thing's IRI: missing for a thing that has none (a blank node, or a thing no RDF names) *)
+let iri_of ctx a =
+  let name = "cepheus.IriOf" in
+  try
+    let e = int ctx name a.(0) in
+    let d = db_of ctx name a.(1) in
+    let v = rdf_view name d in
+    match Schema.by_name v.schema "rdf/iri" with
+    | None -> C.ok ctx C.Missing
+    | Some p -> (
+      let r = ref None in
+      Store.iter_values_st v e p (fun x st -> if st = 1 || !r = None then r := Some x);
+      match Option.map (fun x -> Store.value v Value.Ttext x) !r with
+      | Some (Text s) when not (String.length s > 2 && s.[0] = '_' && s.[1] = ':') -> C.ok ctx (Text s)
+      | _ -> C.ok ctx C.Missing)
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Change: the schema's changes (Migrate, src/migrate.ml), a step a call: the program's function converts the
@@ -1691,7 +1843,12 @@ let change_start ctx a =
         | C.Text s when String.contains s '/' -> Migrate.Rename (s, f.pname)
         | C.Text s -> Migrate.Rename (k.kname ^ "/" ^ s, f.pname)
         | v -> C.need ctx name "the field's former name, as Rename(\"Name\", Client.FullName)" v)
-      | [| Text "migrate"; _; _; v; _ |] -> let _, f = field v in Migrate.Retype { name = f.pname; typ = f.typ; many = f.many; unique = f.unique }
+      | [| Text "migrate"; C.Missing; _; v; _ |] -> let _, f = field v in Migrate.Retype { name = f.pname; typ = f.typ; many = f.many; unique = f.unique }
+      | [| Text "migrate"; from; _; v; _ |] ->
+        (* Migrate(field, fn, from = old): the old one's values into this one, another property *)
+        let _, f = field v and _, o = field from in
+        Migrate.Into (o.pname, { name = f.pname; typ = f.typ; many = f.many; unique = f.unique })
+      | [| Text "drop"; _; _; C.Missing; (C.Handle ("cepheus.property", _) as p) |] -> let _, f = field p in Migrate.Drop f.pname
       | [| Text "drop"; _; _; fname; k |] -> let k = kind_of ctx name k in Migrate.Drop (k.kname ^ "/" ^ text ctx name fname)
       | [| Text "alter"; _; _; v; _ |] ->
         let _, f = field v in
@@ -2165,4 +2322,5 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema ]
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema;
+      "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of ]

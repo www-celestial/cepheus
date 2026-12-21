@@ -17,6 +17,8 @@ For Celestial's knowledge tool:
 
 - `Declare(items, db)` declares kinds on a running database; `Schema(db)` tells how many of the 65,535 numbers are
   free.
+- `Predicate(iri, field)`, `Thing(iri, db)` and `IriOf(thing, db)`: a program writes the facts a loaded RDF document
+  would hold; `Migrate(field, fn, from = old)` changes an attribute's type into another property.
 
 ## 0.1.0 (2026-12-10)
 

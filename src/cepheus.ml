@@ -505,6 +505,7 @@ type change =
   | Migrate of prop * (value -> value option)
   | Drop of string
   | Alter of { name : string; unique : bool; link : (string * on_delete) option; within : string option; search : string option }
+  | Migrate_into of { from : string; into : prop; fn : value -> value option }
 
 let source db =
   Migrate.local ~view:(fun () -> view db) ~write:(fun ~why ops -> match write db ~why ops with Ok _ -> Ok () | Error e -> Error (Engine.to_failure e))
@@ -524,6 +525,7 @@ let change_of = function
   | Alter a ->
     ( Migrate.Alter (a.name, { unique = a.unique; link = Option.map (fun (kind, on_delete) -> { Schema.kind; on_delete }) a.link; within = a.within; search = a.search }),
       fun _ -> None )
+  | Migrate_into m -> Migrate.Into (m.from, m.into), m.fn
 
 let migrate db changes =
   match Migrate.run (source db) (List.map change_of changes) with

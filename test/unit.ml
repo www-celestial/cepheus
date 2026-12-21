@@ -2406,7 +2406,7 @@ let () =
       let ok = Result.is_ok (declare db (List.init n (fun i -> prop (Printf.sprintf "f/p%d" (from + i)) Tint))) in
       (* the copies of the schema made meanwhile are garbage: collected before the next group, so that the test stays
          within the memory cap *)
-      Gc.full_major ();
+      Gc.compact ();
       ok && fill (from + n)
   in
   C.check (fill 0) "schema: the last free numbers are declared";
@@ -2422,5 +2422,46 @@ let () =
            | Error (Invalid m) -> String.sub m 0 11 = "schema full" | _ -> false)
     "schema: a rule is refused too";
   C.check ((view db).group = full.group && property (view db) "f/more" = None) "schema: the view is unchanged"
+
+(* ---- Migrate_into: an attribute's type change into another property ---- *)
+
+let () =
+  section "migrate: into another property";
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ price; note ]) = declare db [ prop ~many:true "p/price" Tint; prop "p/note" Ttext ] in
+  let w ops = match write db ops with Ok r -> r | Error e -> failwith ("migrate into: " ^ message e) in
+  let things = List.init 30 (fun i -> thing (w [ Add (-1, price, Int i); Add (-1, note, Text "n") ]) (-1)) in
+  let to_float = function Int n -> Some (Float (float_of_int n)) | _ -> None in
+  let into = prop ~many:true "p/price_f" Tfloat in
+  (* the fill in batches of 10, a write between two of them: the thing written is converted again *)
+  Migrate.batch := 10;
+  Migrate.lease := 0.2;
+  let t = Migrate.start ~holder:"one" (source db) (Migrate.Into ("p/price", into)) in
+  (match Migrate.step t with
+   | Ok (Migrate.Convert rows) -> C.check (Result.is_ok (Migrate.give t (List.map (fun (_, vs) -> List.map to_float vs) rows))) "migrate into: a first batch"
+   | _ -> C.check false "migrate into: a first batch to convert");
+  let first = List.hd things in
+  ignore (w [ Retract (first, price, Int 0); Add (first, price, Int 100) ]);
+  (* a program killed mid-fill: a new run (another holder, once the lease lapsed) goes on from the cursor *)
+  C.check (Result.is_ok (Migrate.run ~holder:"two" (source db) [ Migrate.Into ("p/price", into), to_float ])) "migrate into: taken over and finished";
+  Migrate.lease := 30.;
+  Migrate.batch := 500;
+  let v = view db in
+  let pf = Option.get (property v "p/price_f") in
+  C.check (values v first pf = [ Float 100. ]) "migrate into: a thing written during the fill is converted again";
+  C.check (List.for_all (fun e -> values v e price = []) things) "migrate into: the old property holds no fact after the switch";
+  C.check (values v (List.nth things 7) pf = [ Float 7. ]) "migrate into: the others converted once";
+  C.check (property v "p/price" = Some price && Schema.state v.schema price = Schema.Live) "migrate into: the old property stays declared, not retired";
+  (* and back: the old property filled again from the new one *)
+  C.check (Result.is_ok (migrate db [ Migrate_into { from = "p/price_f"; into = prop ~many:true "p/price" Tint; fn = (function Float f -> Some (Int (int_of_float f)) | _ -> None) } ]))
+    "migrate into: back into the first";
+  C.check (values (view db) (List.nth things 7) price = [ Int 7 ] && values (view db) (List.nth things 7) pf = []) "migrate into: back, filled again";
+  (* refused while a rule names the property filled from *)
+  let[@warning "-8"] (Ok [ tag ]) = declare db [ prop ~many:true "p/tag" Ttext ] in
+  let[@warning "-8"] (Ok _) =
+    define db [ { name = "noted"; vars = 1; where = [ { e = Var 0; p = price; v = Val (Int 7) } ]; ranges = []; head = Give { e = Var 0; p = tag; v = Val (Text "seven") } } ]
+  in
+  C.check (match migrate db [ Migrate_into { from = "p/price"; into; fn = to_float } ] with Error (Invalid m) -> contains m "noted" | _ -> false)
+    "migrate into: refused while a rule names it"
 
 let () = C.finish "unit"

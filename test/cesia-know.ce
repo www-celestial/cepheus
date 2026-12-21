@@ -8,6 +8,7 @@ use std/io
 use std/list
 use std/result
 use std/sys
+use std/value
 
 url = sys.Env("CEPHEUS_KNOW")
 token = sys.Env("CEPHEUS_TOKEN")
@@ -34,9 +35,31 @@ defn declare()
   result.Ok(c)
 end
 
+defn rdf()
+  (** RDF predicates, things by IRI and a type change into another property, at a server. *)
+  c = []
+  ex = "https://celestial.app/o/know#"
+  label = cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr")?
+  price = cepheus.Predicate("$(ex)price", cepheus.Int())?
+  priceF = cepheus.Predicate("$(ex)price", cepheus.Float())?
+  db = cepheus.Connect(url, [Client, label, price], token = token)?
+  lea = cepheus.Thing("$(ex)lea", db)?
+  c = check(cepheus.Thing("$(ex)lea", db)? == lea, "rdf: one thing an IRI", c)
+  c = check(cepheus.IriOf(lea, db)? == "$(ex)lea", "rdf: the IRI back", c)
+  cepheus.Write([cepheus.Add(lea, label, "Léa"), cepheus.Add(lea, price, 2), cepheus.Add(lea, price, 3)], db)?
+  rows = cepheus.Find(1, (x) -> {Where: [[x, label, "Léa"]], Give: {X: x}}, db)?
+  c = check(value.Equal(rows, [{X: lea}]), "rdf: a predicate in a question", c)
+  cepheus.Declare([priceF], db)?
+  cepheus.Change([cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)], db)?
+  floats = cepheus.Find(1, (v) -> {Where: [[lea, priceF, v]], Give: {V: v}, Sort: [v]}, db)?
+  c = check(value.Equal(floats, [{V: 2.0}, {V: 3.0}]), "rdf: an attribute's type changed into another property", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare]
+for step in [declare, rdf]
   r = step()
   if result.IsErr(r)
     failed += 1
