@@ -1,7 +1,7 @@
-(** The EL reasoner from Cesia. OWL 2 EL is the profile of OWL 2 that the large ontologies of medicine and biology
-    use (SNOMED CT, the Gene Ontology): classes, their intersections, and restrictions "has some value of a property
+(** The EL reasoner from Cesia. OWL 2 EL is the profile of OWL 2 that the large knowledge bases of medicine and
+    biology use (SNOMED CT, GO): classes, their intersections, and restrictions "has some value of a property
     in a class" (OWL 2 Profiles, section 2). The reasoner finds every subclass between named classes (classification),
-    the unsatisfiable classes, whether the ontology is consistent, and every class of each thing (realisation), by
+    the unsatisfiable classes, whether the knowledge is consistent, and every class of each thing (realisation), by
     ELK's calculus (Kazakov, Krötzsch, Simančík, "The Incredible ELK", 2014). Here it is a rule of the engine: a
     database turns it on with Define, and what it finds are facts of the properties below, kept up to date at each
     write as any derived fact.
@@ -11,7 +11,7 @@
       cepheus.Define(dl.El(), db)?
       cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db)?
 
-    The ontology is written with owl's vocabulary (cesia/cepheus/owl). The reasoner's code is a plugin beside the
+    The knowledge (its classes and axioms) is written with owl's vocabulary (cesia/cepheus/owl). The reasoner's code is a plugin beside the
     engine, loaded by the first write that needs it: a program that never reasons maps none of it. *)
 use cesia/cepheus
 use cesia/cepheus/owl
@@ -26,7 +26,7 @@ Vocabulary = cepheus.Kind("dl", {
   EquivalentClass: cepheus.Link(many = true), Type: cepheus.Link(many = true), DirectType: cepheus.Link(many = true),
 })
 
-(** [a, SubClassOf, b]: a ⊑ b follows from the ontology, a and b named classes, a satisfiable, b not owl:Thing. *)
+(** [a, SubClassOf, b]: a ⊑ b follows from the axioms, a and b named classes, a satisfiable, b not owl:Thing. *)
 SubClassOf = Vocabulary.SubClassOf
 (** [a, DirectSubClassOf, b]: b is a direct superclass of a, the taxonomy (owl:Thing for the highest classes). *)
 DirectSubClassOf = Vocabulary.DirectSubClassOf
@@ -60,7 +60,7 @@ defn Unsatisfiable(db)
   result.Ok(list.Sort([r.C for r in rows if r.C != nothing]))
 end
 
-(** Whether db's ontology is consistent: false when owl:Thing is equivalent to owl:Nothing (a thing in an
+(** Whether db's knowledge is consistent: false when owl:Thing is equivalent to owl:Nothing (a thing in an
     unsatisfiable class, a thing in two disjoint classes). An Ok of a Bool. *)
 defn Consistent(db)
   thing = builtin("Thing", db)?

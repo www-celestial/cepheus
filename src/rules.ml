@@ -445,6 +445,33 @@ let[@inline never] check (v : Store.view) r =
     Ok ()
   with Parse m -> Error m
 
+(* ---- the rules above the EL reasoner ----
+   The reasoner (dl/el) is a stratum of its own: the rules that read its facts run after it. A rule is above it when a
+   pattern names one of its outputs ([out p]), or a property a rule above it gives (a pattern whose property is a
+   variable counts for neither: it reads every property, as the rules of OWL 2 RL do, and stays below). [upper]
+   gives, for each rule, the output it reads (directly, or the first one reached through other rules), or [None]. *)
+let upper ~(out : int -> bool) (rules : t array) =
+  let n = Array.length rules in
+  let reads = Array.make n None in
+  let props (r : t) = List.filter_map (fun (a : Query.pattern) -> let p = base_prop a.p in if p >= 0 then Some p else None) r.where in
+  Array.iteri (fun i r -> reads.(i) <- List.find_opt out (props r)) rules;
+  let go = ref true in
+  while !go do
+    go := false;
+    Array.iteri
+      (fun i r ->
+        if reads.(i) = None then
+          let ps = props r in
+          Array.iteri
+            (fun j (r' : t) ->
+              match reads.(i), reads.(j), r'.head with
+              | None, Some o, Give h when h.p >= 0 && List.mem h.p ps -> reads.(i) <- Some o; go := true
+              | _ -> ())
+            rules)
+      rules
+  done;
+  reads
+
 (* ---- strata (Apt, Blair, Walker 1988), at the level of a property refined by a constant value ----
    A node is (property, value word), -1 for any: a pattern [x, Type, Invoice] is the node (Type, Invoice), so that a
    Not over one class may depend on another class without a false cycle. Rule j depends on rule i when i's head

@@ -823,6 +823,19 @@ let impl =
     after;
     justification }
 
+(* the properties the reasoner reads: the owl/ vocabulary's, the object properties the axioms name (its roles), an
+   RDF load's own *)
+let inputs (v : Store.view) =
+  match vocab v with
+  | None -> []
+  | Some o ->
+    let r = read ~abox:false v o in
+    let l = ref [] in
+    Hashtbl.iter (fun p () -> l := p :: !l) o.owl_props;
+    Hashtbl.iter (fun p () -> l := p :: !l) r.roles;
+    Hashtbl.iter (fun p _ -> l := p :: !l) o.loader;
+    List.sort_uniq compare !l
+
 (* at the plugin's load, or at the start of a program that links this library: the core calls this code from then *)
-let install () = El_hook.install impl
+let install () = El_hook.install_inputs inputs; El_hook.install impl
 let () = install ()

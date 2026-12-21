@@ -1,4 +1,4 @@
-(* The EL reasoner from Cesia (cesia/cepheus/dl) on forks of Empty: an ontology written with owl's vocabulary, the
+(* The EL reasoner from Cesia (cesia/cepheus/dl) on forks of Empty: classes and axioms written with owl's vocabulary, the
    reasoner turned on with Define(dl.El()), its classification read back as facts of dl's properties, unsatisfiable
    classes and consistency, and a retraction followed. *)
 use cesia/cepheus
@@ -66,4 +66,18 @@ defn isElVocabularyNeeded()
   t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary])?
   r = cepheus.Define(dl.El(), t)
   result.IsErr(r) and r.Error.Code == "invalid"
+end
+
+defn isRuleOnInferredType()
+  u = shop()?
+  Care = cepheus.Kind("care", {Warranty: cepheus.Bool(many = true)})
+  cepheus.Declare([Care], u.Db)?
+  computer = u.Computer
+  r = cepheus.Rule("warranty", 1, (x) -> {Where: [[x, dl.Type, computer]], Then: [x, Care.Warranty, true]})
+  cepheus.Define([r], u.Db)?
+  i = cepheus.Write([cepheus.Add(cepheus.New(1), owl.Type, u.Laptop)], u.Db)?.Things[1]
+  bug.Assert(value.Equal(cepheus.Get(Care, i, u.Db)?.Warranty, [true]), "an inferred Computer has a warranty")
+  cepheus.Write([cepheus.Retract(u.Laptop, owl.SubClassOf, u.Computer)], u.Db)?
+  after = cepheus.Get(Care, i, u.Db)?
+  after == missing or value.Len(after.Warranty) == 0
 end

@@ -9,6 +9,7 @@ module C = Check
 
 let ok = function Ok x -> x | Error e -> failwith (message e)
 let section name = Printf.printf "- %s\n%!" name
+let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0
 
 type env = {
   db : db;
@@ -154,12 +155,76 @@ let inconsistent e =
   C.check (not (has v o.thing e.d.equivalent_class (Link o.nothing))) "consistent again";
   C.check (n_facts v e.d.sub_class_of > 0) "the subsumptions are back"
 
-let upper e =
-  let r = { name = "t/reads-dl"; vars = 2; where = [ { e = Var 0; p = e.d.type_; v = Var 1 } ]; ranges = []; head = Give { e = Var 0; p = e.site; v = Var 1 } } in
-  match define e.db [ r ] with
-  | Error (Invalid m) -> C.check true "a rule that reads a dl/ property is refused: %s" m
-  | Ok _ -> C.fail "a rule that reads dl/Type is accepted"
-  | Error x -> C.fail "a rule that reads dl/Type: %s" (message x)
+(* ---- rules above the reasoner: they read its facts, and run after it ---- *)
+
+type shop = { sdb : db; sd : Dl.t; laptop : int; computer : int; warranty : int; covers : int }
+
+let shop () =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  let[@warning "-8"] [ name; warranty; covers ] =
+    ok (declare db [ prop "t/name" Ttext; prop ~many:true "t/warranty" Tbool; prop ~many:true "t/covers" Tlink ])
+  in
+  let r = ok (write db [ Add (-1, name, Text "Laptop"); Add (-2, name, Text "Computer") ]) in
+  let laptop = thing r (-1) and computer = thing r (-2) in
+  ignore (ok (write db [ Add (laptop, d.owl.sub_class_of, Link computer) ]));
+  ignore (ok (define db [ Dl.el d ]));
+  { sdb = db; sd = d; laptop; computer; warranty; covers }
+
+(* every inferred Computer has a warranty *)
+let warranty_rule s =
+  { name = "t/warranties"; vars = 1; where = [ { e = Var 0; p = s.sd.type_; v = Thing s.computer } ]; ranges = [];
+    head = Give { e = Var 0; p = s.warranty; v = Val (Bool true) } }
+
+let reads_type () =
+  let s = shop () in
+  ignore (ok (define s.sdb [ warranty_rule s ]));
+  let r = ok (write s.sdb [ Add (-1, s.sd.owl.type_, Link s.laptop) ]) in
+  let i = thing r (-1) in
+  C.check (has (view s.sdb) i s.sd.type_ (Link s.computer)) "the reasoner: an inferred Computer";
+  C.check (has (view s.sdb) i s.warranty (Bool true)) "a rule reads dl/Type: the Laptop has a warranty";
+  s, i
+
+let follows_retraction (s, i) =
+  ignore (ok (write s.sdb [ Retract (s.laptop, s.sd.owl.sub_class_of, Link s.computer) ]));
+  C.check (not (has (view s.sdb) i s.sd.type_ (Link s.computer))) "the axiom retracted: no longer a Computer";
+  C.check (values (view s.sdb) i s.warranty = []) "and its warranty is gone";
+  ignore (ok (write s.sdb [ Add (s.laptop, s.sd.owl.sub_class_of, Link s.computer) ]));
+  C.check (has (view s.sdb) i s.warranty (Bool true)) "written again: the warranty again"
+
+let cycle_refused () =
+  let s = shop () in
+  let back = { name = "t/back"; vars = 2; where = [ { e = Var 0; p = s.sd.sub_class_of; v = Var 1 } ]; ranges = [];
+               head = Give { e = Var 0; p = s.sd.owl.sub_class_of; v = Var 1 } } in
+  (match define s.sdb [ back ] with
+   | Error (Invalid m) ->
+     C.check (contains m "cycle: t/back reads dl/SubClassOf and gives owl/SubClassOf, which the reasoner reads") "refused with its cycle: %s" m
+   | Ok _ -> C.fail "a rule that gives owl/SubClassOf from dl/SubClassOf is accepted"
+   | Error e -> C.fail "the cycle: %s" (message e));
+  (* through another rule *)
+  let mid = ok (declare s.sdb [ prop ~many:true "t/mid" Tlink ]) |> List.hd in
+  let r1 = { name = "t/one"; vars = 2; where = [ { e = Var 0; p = s.sd.type_; v = Var 1 } ]; ranges = []; head = Give { e = Var 0; p = mid; v = Var 1 } } in
+  let r2 = { name = "t/two"; vars = 2; where = [ { e = Var 0; p = mid; v = Var 1 } ]; ranges = []; head = Give { e = Var 0; p = s.sd.owl.type_; v = Var 1 } } in
+  (match define s.sdb [ r1; r2 ] with
+   | Error (Invalid m) -> C.check (contains m "cycle: t/two reads dl/Type and gives owl/Type, which the reasoner reads") "through a rule: %s" m
+   | Ok _ -> C.fail "a cycle through a rule is accepted"
+   | Error e -> C.fail "the cycle through a rule: %s" (message e));
+  C.check (Schema.rules (view s.sdb).schema |> List.length = 1) "nothing defined but dl/el"
+
+let axioms_name_upper () =
+  let s = shop () in
+  let covering = { name = "t/covering"; vars = 1; where = [ { e = Var 0; p = s.sd.type_; v = Thing s.computer } ]; ranges = [];
+                   head = Give { e = Var 0; p = s.covers; v = Var 0 } } in
+  ignore (ok (define s.sdb [ covering ]));
+  (match write s.sdb [ Add (-1, s.sd.owl.on_property, Link s.covers); Add (-1, s.sd.owl.some_values_from, Link s.computer);
+                       Add (s.laptop, s.sd.owl.sub_class_of, Link (-1)) ] with
+   | Error (Invalid m) -> C.check (contains m "the axioms now name t/covers, which rule t/covering gives from the reasoner's facts") "refused: %s" m
+   | Ok _ -> C.fail "an axiom naming t/covers, which an upper rule gives, is accepted"
+   | Error e -> C.fail "the axiom naming t/covers: %s" (message e));
+  match write s.sdb [ Add (-1, s.sd.owl.property, Link s.covers); Add (-1, s.sd.owl.transitive, Bool true) ] with
+  | Error (Invalid m) -> C.check (contains m "t/covers") "a description of it refused too: %s" m
+  | Ok _ -> C.fail "a description of t/covers is accepted"
+  | Error e -> C.fail "the description of t/covers: %s" (message e)
 
 let off e =
   ignore (ok (undefine e.db [ "dl/el" ]));
@@ -370,7 +435,7 @@ let taxonomy_domains seeds =
   El_tax.chunk := chunk;
   El_tax.parallel_from := from
 
-let random_sequences ?(first = 1) seeds =
+let random_sequences ?(upper = false) ?(first = 1) seeds =
   for seed = first to seeds do
     let rng = Random.State.make [| seed |] in
     let db = fork empty in
@@ -389,6 +454,13 @@ let random_sequences ?(first = 1) seeds =
                    @ List.concat (List.init 2 (fun i -> [ Add (-(i + 30), o.chain_of, Link (pick roles)); Add (-(i + 30), o.first, Link (pick roles)); Add (-(i + 30), o.second, Link (pick roles)) ])))) in
     let rs = Array.init 6 (fun i -> thing r (-(i + 1))) and is = Array.init 3 (fun i -> thing r (-(i + 10))) and ds = Array.init 3 (fun i -> thing r (-(i + 20))) in
     let exprs = Array.concat [ cls; rs; is ] in
+    (* above the reasoner: [y t/up c] for each [x dl/Type c] and [x r0 y], data and the reasoner's facts joined *)
+    let up = if upper then List.hd (ok (declare db [ prop ~many:true "t/up" Tlink ])) else -1 in
+    let up_rule =
+      { name = "t/ups"; vars = 3; where = [ { e = Var 0; p = d.type_; v = Var 1 }; { e = Var 0; p = roles.(0); v = Var 2 } ]; ranges = [];
+        head = Give { e = Var 2; p = up; v = Var 1 } }
+    in
+    if upper then ignore (ok (define db [ up_rule ]));
     if Random.State.bool rng then ignore (ok (define db [ Dl.el d ]));
     let defined = ref false in
     (* a random fact of the ontology or the data *)
@@ -416,6 +488,18 @@ let random_sequences ?(first = 1) seeds =
       if Sys.getenv_opt "EL_DEBUG" <> None then
         Printf.printf "  step %d: %s\n" step (String.concat "; " (List.map (function Add (e, p, x) -> Printf.sprintf "+%d %d %s" e p (Value.to_string x) | Retract (e, p, x) -> Printf.sprintf "-%d %d %s" e p (Value.to_string x) | _ -> "") ops));
       let v = view db in
+      if upper then begin
+        (* the rule evaluated from scratch on the asserted facts and the reasoner's from scratch *)
+        let dl = List.filter_map (fun (e, p, w) -> if p = d.type_ then Some (e, p, Value.Link w) else None) (if El_view.enabled v then reference v else []) in
+        let base = C.F.union (C.F.of_list dl) (C.F.filter (fun (_, p, _) -> p = roles.(0)) (C.facts_of_view v)) in
+        let want = C.F.filter (fun (_, p, _) -> p = up) (C.least [ up_rule ] base) in
+        let got = C.F.filter (fun (_, p, _) -> p = up) (C.facts_of_view v) in
+        C.check (C.F.equal want got) "el upper rule seed %d step %d: %d facts of t/up, %d expected" seed step (C.F.cardinal got) (C.F.cardinal want);
+        if Sys.getenv_opt "EL_DEBUG" <> None && not (C.F.equal want got) then begin
+          let show s = String.concat " " (List.map (fun (e, _, x) -> Printf.sprintf "[%d up %s]" e (Value.to_string x)) (C.F.elements s)) in
+          Printf.printf "  up missing: %s\n  up extra: %s\n" (show (C.F.diff want got)) (show (C.F.diff got want))
+        end
+      end;
       if El_view.enabled v then begin
         let want = reference v and got = observed v d in
         if want <> got then begin
@@ -562,8 +646,14 @@ let () =
   proofs e;
   section "el: an inconsistent ontology";
   inconsistent e;
-  section "el: a rule may not read the reasoner's facts";
-  upper e;
+  section "el: a rule reads dl/Type";
+  let si = reads_type () in
+  section "el: an upper rule follows an axiom's retraction";
+  follows_retraction si;
+  section "el: an upper rule giving owl/SubClassOf is refused with its cycle";
+  cycle_refused ();
+  section "el: an axiom naming a property an upper rule gives is refused";
+  axioms_name_upper ();
   section "el: the rule undefined and defined again";
   off e;
   section "el: an ontology past the reasoner's caps (conclusions, seconds)";
@@ -582,4 +672,6 @@ let () =
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in
   section (Printf.sprintf "el: random ontologies and data, %d seeds of 25 groups, against a saturation from scratch" seeds);
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~first:(int_of_string k) (int_of_string k) | None -> random_sequences seeds);
+  section (Printf.sprintf "el: random axioms and an upper rule against from-scratch, %d seeds" seeds);
+  (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~upper:true ~first:(int_of_string k) (int_of_string k) | None -> random_sequences ~upper:true seeds);
   C.finish "el"

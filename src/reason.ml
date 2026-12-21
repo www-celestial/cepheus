@@ -3022,6 +3022,12 @@ and check c d x =
     else if Bytes.length c.walked > 0 && (let p = fp ws x in p < Bytes.length c.walked && Bytes.unsafe_get c.walked p <> '\000') then
       (* a fact of a closure its module decided in this group: present, it holds *)
       (if now ws x > 0 then prove c d x)
+    else if (let p = fp ws x in (p >= c.prog.np || Char.code (Bytes.unsafe_get c.prog.reads p) land 2 = 0) && El_hook.is_output c.v p) then begin
+      (* a fact of the EL reasoner's, which no rule gives: it holds when the reasoner's view holds it (its changes are
+         applied before the rules above it run, and an asserted retraction of one is refused) *)
+      let e = fe ws x and p = fp ws x and w = fw ws x in
+      if S.state c.v e p w > 0 then (set_rule ws x (-4); set_by ws x [||]; prove c d x)
+    end
     else if c.eqon && fp ws x = Schema.p_same then
       (* a class's own fact: Why names the class (the equality's own proof is not given yet); B/F never checks it *)
       (if c.why_mode && now ws x > 0 then (set_rule ws x (-3); set_by ws x [||]; prove c d x))
@@ -4138,37 +4144,55 @@ let [@inline never] ontology (gen : program) (v0 : Store.view) (changes : Group.
     Array.iteri (fun i (ch : Group.change) -> if Array.exists (fun (p, w) -> p = ch.p && (w < 0 || w = words.(i))) rels then hit := true) changes;
     !hit
 
+(* the rules above the reasoner in a view, with the output each reads, once a rule set *)
+let upper_cache : (int * (Rules.t * int) list) option Atomic.t = Atomic.make None
+
+let upper_rules (v : Store.view) =
+  let key = Schema.rules_key v.schema in
+  match Atomic.get upper_cache with
+  | Some (k, l) when k = key -> l
+  | _ ->
+    let l = El_hook.upper v (List.map snd (written v)) in
+    Atomic.set upper_cache (Some (key, l));
+    l
+
 (* [background]: a change raises [Background] (above). [limit]: the budget (a change's catch-up of a group gives its
    own); [stop]: a change's cancellation *)
 let rec run ?background ?limit ?stop ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let t0 = Unix.gettimeofday () in
   match run_ ?background ?limit ?stop ?apart ~v0 v changes words with
-  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); el ?background ?limit ~v0 r
+  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); el ?background ?limit ?stop ?apart ~v0 r
   | exception e -> seconds := !seconds +. (Unix.gettimeofday () -. t0); raise e
 
-(* the EL reasoner, the top stratum: its outputs after the rules' (El_view, in its plugin, loaded here at the first group
-   that needs it: El_hook). A change of the ontology's axioms (or of the reasoner's rule) is a change: in the background
-   in the threaded writer, under a change's budget *)
-and el ?(background = false) ?limit ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
+(* the EL reasoner, a stratum of its own: its outputs after the rules' (El_view, in its plugin, loaded here at the first
+   group that needs it: El_hook), then the rules above it (those that read its facts: Rules.upper) on its changes. A
+   change of the axioms (or of the reasoner's rule) is a change: in the background in the threaded writer,
+   under a change's budget *)
+and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
   if not (Schema.has_rules v.schema || Schema.has_rules v0.schema) then v, changes
   else if not (El_hook.enabled v || El_hook.enabled v0) then v, changes
   else begin
     let rules_changed = Schema.rules_key v0.schema <> Schema.rules_key v.schema in
-    (* the reasoner is the top stratum: a rule that reads its facts would read them before the group's (an upper
-       stratum, not built) *)
-    if rules_changed && El_hook.enabled v then
-      List.iter
-        (fun (_, (r : Rules.t)) ->
-          List.iter
-            (fun (a : Query.pattern) ->
-              let p = Rules.base_prop a.p in
-              if El_hook.is_output v p then
-                refuse "rule %s reads %s, which the reasoner dl/el gives: a rule may not read the reasoner's facts yet" r.name
-                  (match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p))
-            r.where)
-        (written v);
     let impl = match El_hook.get () with i -> i | exception El_hook.Refused m -> raise (Refused m) in
-    let tbox = rules_changed || impl.tbox_change v changes in
+    let tbox_changed = impl.tbox_change v changes in
+    (* a rule above the reasoner may give nothing it reads: checked when the rules or the axioms change *)
+    let ups = upper_rules v in
+    if El_hook.enabled v && ups <> [] && (rules_changed || tbox_changed) then begin
+      let inputs = El_hook.inputs v in
+      let name p = match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p in
+      List.iter
+        (fun ((r : Rules.t), o) ->
+          match r.head with
+          | Never -> ()
+          | Give h when h.p < 0 ->
+            refuse "cycle: %s reads %s and gives any property (its property is a variable), which the reasoner reads" r.name (name o)
+          | Give h when List.mem h.p inputs ->
+            if rules_changed then refuse "cycle: %s reads %s and gives %s, which the reasoner reads" r.name (name o) (name h.p)
+            else refuse "the axioms now name %s, which rule %s gives from the reasoner's facts" (name h.p) r.name
+          | Give _ -> ())
+        ups
+    end;
+    let tbox = rules_changed || tbox_changed in
     if background && tbox then raise Background;
     let limit =
       match limit with
@@ -4177,8 +4201,47 @@ and el ?(background = false) ?limit ~(v0 : Store.view) ((v, changes) : Store.vie
     in
     let t0 = Unix.gettimeofday () in
     match impl.after ~v0 ~limit v changes with
-    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); r
+    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); if ups = [] then r else above ~limit ?stop ?apart ~n:(Array.length changes) v r
     | exception El_hook.Refused m -> raise (Refused m)
+  end
+
+(* the rules above the reasoner on its changes: the group read as two in a row (Motik et al. 2015's maintenance of
+   each, so the state after them is the rules' model of the asserted facts and the reasoner's): the asserted ones with
+   the reasoner's facts as they were (the first run), then the reasoner's changes (Derived read as added, Underived as
+   retracted), on the view [v1] the first run left. The rules below it read none of its facts, so only those above
+   derive anything in the second run; a fact the first run derived and the second takes back (or the other way) is in
+   neither's changes. *)
+and above ~limit ?stop ?apart ~n (v1 : Store.view) ((v2, ch2) : Store.view * Group.change array) =
+  let k = Array.length ch2 - n in
+  if k = 0 then v2, ch2
+  else begin
+    let input =
+      Array.init k (fun i ->
+          let ch = ch2.(n + i) in
+          { ch with kind = (match ch.kind with Group.Derived -> Group.Added | Underived -> Retracted | x -> x) })
+    in
+    let words = Array.map (fun (ch : Group.change) -> match Store.word v2 ch.v with Some w -> w | None -> -1) input in
+    let v3, out = run_ ~limit ?stop ?apart ~v0:v1 v2 input words in
+    let derived = Array.sub out k (Array.length out - k) in
+    if Array.length derived = 0 then v3, ch2
+    else begin
+      (* a derived fact of the first run taken back by the second, or the other way: no change *)
+      let key (ch : Group.change) = ch.e, ch.p, ch.v in
+      let at = Hashtbl.create 16 in
+      Array.iteri (fun i (ch : Group.change) -> match ch.kind with Derived | Underived -> Hashtbl.replace at (key ch) i | _ -> ()) ch2;
+      let drop = Hashtbl.create 16 in
+      let kept =
+        List.filter
+          (fun (ch : Group.change) ->
+            match ch.kind, Hashtbl.find_opt at (key ch) with
+            | Derived, Some i when ch2.(i).kind = Underived -> Hashtbl.replace drop i (); false
+            | Underived, Some i when ch2.(i).kind = Derived -> Hashtbl.replace drop i (); false
+            | _ -> true)
+          (Array.to_list derived)
+      in
+      let first = List.filteri (fun i _ -> not (Hashtbl.mem drop i)) (Array.to_list ch2) in
+      v3, Array.of_list (first @ kept)
+    end
   end
 
 and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
@@ -4942,6 +5005,11 @@ let [@inline never] rec why (v : Store.view) e p w =
             | (-2 | -3), ids ->
               (* the rewriting of an equality: the asserted fact of a member, and the facts of the classes *)
               By { rule = "cepheus/same"; e; p; v = value_of v p w; from = Array.to_list (Array.map tree ids) }
+            | -4, _ -> (
+              (* the reasoner's fact: its own proof *)
+              match why v e p w with
+              | Some pr -> pr
+              | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e p w)))
             | _ when v.erased -> By { rule = erased_rule; e; p; v = value_of v p w; from = [] }
             | _ -> failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w))
         in

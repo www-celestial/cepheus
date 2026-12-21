@@ -21,6 +21,8 @@ For Celestial's knowledge tool:
   would hold; `Migrate(field, fn, from = old)` changes an attribute's type into another property.
 - `use cesia/cepheus/dl`: `Define(dl.El(), db)` turns on the EL reasoner from Cesia; its plugin loads at the first
   use.
+- Rules may read the EL reasoner's facts (`dl/Type`, `dl/SubClassOf`…); a rule that would feed the reasoner back is
+  refused with its cycle.
 
 ## 0.1.0 (2026-12-10)
 

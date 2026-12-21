@@ -38,6 +38,12 @@ type impl = {
 let impl : impl option Atomic.t = Atomic.make None
 let install i = Atomic.set impl (Some i)
 
+(* the properties the reasoner reads in a view: the owl/ vocabulary's, the object properties the axioms name, and
+   an RDF load's own (El_view.inputs); a rule above the reasoner may give none of them. Set by the plugin, beside
+   [impl] *)
+let inputs_fn : (Store.view -> int list) Atomic.t = Atomic.make (fun _ -> [])
+let install_inputs f = Atomic.set inputs_fn f
+
 (* the seconds the plugin's load took, once a process (0. when it was linked in or not needed) *)
 let load_seconds = ref 0.
 
@@ -80,3 +86,12 @@ let enabled (v : Store.view) =
 
 let is_output (v : Store.view) p =
   p >= 0 && match Schema.find v.schema p with Some d -> List.mem d.name outputs | None -> false
+
+(* the reasoner's inputs in a view, its plugin loaded *)
+let inputs (v : Store.view) = ignore (get ()); (Atomic.get inputs_fn) v
+
+(* the rules of a view's rule list above the reasoner (Rules.upper), each with the output it reads *)
+let upper (v : Store.view) (rules : Rules.t list) =
+  let a = Array.of_list rules in
+  let reads = Rules.upper ~out:(is_output v) a in
+  List.filter_map (fun (r, o) -> Option.map (fun o -> r, o) o) (List.combine rules (Array.to_list reads))
