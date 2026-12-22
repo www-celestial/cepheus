@@ -846,13 +846,15 @@ let hostile_lists () =
   let zeros = Bytes.extend (list (Pack.most len) ignore) 0 len in
   Bytes.fill zeros 4 (Bytes.length zeros - 4) '\000';
   refused "more entries than the run has things" 1. (fun () -> Postings.decode_list ~things:1000 zeros 0 (Bytes.length zeros));
-  let tf_of tf np b = Pack.put_ints b 5 Fun.id; Pack.put_ints b 5 (fun _ -> tf); Pack.put_ints b 5 (fun _ -> 1); Codec.put_varint b np in
+  let tf_of tf np b = Pack.put_ints b 5 Fun.id; Pack.put_ints b 5 tf; Pack.put_ints b 5 (fun _ -> 1); Codec.put_varint b np; if np = 1 then Pack.put_ints b 1 (fun _ -> 0) in
   List.iter
     (fun (what, tf, np) ->
       let b = list 5 (tf_of tf np) in
       refused what 1. (fun () -> Postings.positions (Postings.decode_list b 0 (Bytes.length b))))
-    [ "terms repeated 2^25 times", 1 lsl 25, 1; "the same, its positions' count with it", 1 lsl 25, 5 lsl 25; "a negative count", -1, 0;
-      "a sum that wraps", max_int, 5 * max_int land max_int ];
+    [ "terms repeated 2^25 times", (fun _ -> 1 lsl 25), 1; "the same, its positions' count with it", (fun _ -> 1 lsl 25), 5 lsl 25;
+      "negative counts", (fun _ -> -1), 0; "a sum that wraps", (fun _ -> max_int), 5 * max_int land max_int;
+      "a negative count, the sum right", Array.get [| -1; 2; 0; 0; 0 |], 1;
+      "counts whose sum wraps to the right one", Array.get [| max_int; max_int; 2; 1; 0 |], 1 ];
   (* the bound a run gives its lists: the things it changed, not the highest thing's number. 50 notes above 100,000
      things of another kind, each with a tag, then a second one: the run retracts 50 entries of things whose facts it
      only adds *)
