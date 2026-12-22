@@ -4,6 +4,7 @@
 module Fx_value = Fx_value
 module Fx_lib = Fx_lib
 module Fx_eval = Fx_eval
+module Fx_collate = Fx_collate
 
 let impl = { Formula_hook.check = Fx_eval.check; eval = Fx_eval.eval_env; eval_over = Fx_eval.eval_over; catalog = Fx_lib.catalog }
 

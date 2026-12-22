@@ -313,7 +313,7 @@ let () =
              (Array.map
                 (function
                   | Val ((Int _ | Float _ | Money _ | Date _), _) as v -> "n" ^ Printf.sprintf "%h" (fnum v)
-                  | Val (Text s, _) -> "t" ^ fold s
+                  | Val (Text s, _) -> "t" ^ text_key s
                   | Val (Bool b, _) -> if b then "b1" else "b0"
                   | Err e -> "e" ^ e
                   | _ -> "_")

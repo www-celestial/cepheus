@@ -154,6 +154,14 @@ value), or another call. The values are OpenFormula's: numbers, texts, logical v
   and a rule writes it into a `Money` property at that property's scale.
 - **Date** is an instant (a `Date` property's value); a date plus a number of days is a date, a date minus a date a
   number of days. `TODAY()` is the database's day in its zone, set by `cepheus.Locale(db, zone, language)`.
+- **A text** compares in the order of the **Unicode Collation Algorithm** (a dictionary's order, written down by
+  Unicode for every script [UTS #10]) on the root collation of CLDR [Unicode CLDR], the same for English and French
+  (CLDR changes it for neither): letters first, then their accents, so `"écran" < "zoo"` and
+  `"cote" < "coté" < "côte" < "côté"`; without case, `"a" = "A"`; an accent counts, `"é" <> "e"`; a letter and its
+  accent written apart (`e` then U+0301) are the letter written whole. Spaces and punctuation count, before the
+  letters. `<`, `=`, `SORT`, `MATCH` and `XLOOKUP` by order, `UNIQUE`, and the criteria of `COUNTIF` and the others
+  follow it. Excel orders letters and accents the same, but leaves out hyphens and apostrophes ("co-op" beside
+  "coop").
 - **A blank** is a value that is not there: an `Optional`'s missing value, an empty argument.
 - **An error** is a value: `#DIV/0!`, `#VALUE!` (a value of the wrong type, a pattern this engine refuses), `#N/A` (no
   value: a lookup that finds nothing, `TODAY()` without a locale), `#NUM!` (a number out of reach: `SQRT(-1)`, a rate
@@ -364,4 +372,4 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 
 Every work cited here is in [references](references.md#formulas-the-history-and-owls-syntaxes), with what Cepheus
 took from it: [OASIS 2021], [W3C F&O 2017], [W3C XSD 2012], [Pike 1987], [Cox 2009], [Jordan 2016], [Press 2007],
-[Abramowitz 1964], [Lanczos 1964], [Unicode CLDR], [IANA tz].
+[Abramowitz 1964], [Lanczos 1964], [Unicode CLDR], [UTS #10], [IANA tz].

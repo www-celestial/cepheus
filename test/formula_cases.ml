@@ -968,6 +968,15 @@ let cases =
     "lookup", "FILTER({1,2,3},{FALSE,FALSE,FALSE},\"none\")", T "none";
     "lookup", "FILTER({1,2,3},{TRUE,FALSE})", E "#VALUE!";
     "lookup", "SORT({3,\"c\";1,\"a\";2,\"b\"})", A [ I 1; T "a"; I 2; T "b"; I 3; T "c" ];
+    "lookup", "SORT({\"zoo\";\"écran\";\"Zèbre\";\"apple\"})", A [ T "apple"; T "écran"; T "Zèbre"; T "zoo" ];
+    "lookup", "SORT({\"côte\";\"cote\";\"côté\";\"coté\"})", A [ T "cote"; T "coté"; T "côte"; T "côté" ];
+    "lookup", "MATCH(\"f\",{\"apple\";\"écran\";\"zoo\"},1)", I 2;
+    "lookup", "ROWS(UNIQUE({\"Écran\";\"écran\";\"ecran\"}))", I 2;
+    "logic", "\"écran\"<\"zoo\"", B true;
+    "logic", "\"a\"=\"A\"", B true;
+    "logic", "\"é\"=\"e\"", B false;
+    "logic", "\"e\"&UNICHAR(769)=\"é\"", B true;
+    "info", "COUNTIF({\"écran\";\"zoo\";\"apple\"},\"<m\")", I 2;
     "lookup", "SORT({3,\"c\";1,\"a\";2,\"b\"},2,-1)", A [ I 3; T "c"; I 2; T "b"; I 1; T "a" ];
     "lookup", "SORT({3,1,2},,,TRUE)", A [ I 1; I 2; I 3 ];
     "lookup", "SORT({2,\"x\";1,\"y\";2,\"a\"})", A [ I 1; T "y"; I 2; T "x"; I 2; T "a" ];

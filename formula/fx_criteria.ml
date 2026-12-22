@@ -78,7 +78,7 @@ let of_text s =
       | "TRUE" -> Logical (op, true)
       | "FALSE" -> Logical (op, false)
       | _ when List.mem u errors -> Code (op, u)
-      | _ -> (match op with Eq -> Wild (false, pattern rest) | Ne -> Wild (true, pattern rest) | _ -> Txt (op, fold rest)))
+      | _ -> (match op with Eq -> Wild (false, pattern rest) | Ne -> Wild (true, pattern rest) | _ -> Txt (op, rest)))
 
 (** The criterion a value gives. *)
 let of_value = function
@@ -107,7 +107,7 @@ let matches cr cell =
   | Code (op, e), Err x -> test op (compare x e)
   | Code (Ne, _), _ -> true
   | Code _, _ -> false
-  | Txt (op, t), Val (Text s, _) -> test op (compare (fold s) t)
+  | Txt (op, t), Val (Text s, _) -> test op (compare_text s t)
   | Txt _, _ -> false
   | Wild (neg, p), Val (Text s, _) -> wild p s <> neg
   | Wild (neg, _), _ -> neg

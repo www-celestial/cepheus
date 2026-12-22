@@ -62,6 +62,8 @@ For Celestial's knowledge tool:
   property no longer passes a server's frame.
 - The rules above the EL reasoner are found in time linear in the rules and kept per rule set: two databases written
   in turn no longer find them again at each write.
+- Texts in formulas compare in the order of the Unicode Collation Algorithm on CLDR's root collation, without case:
+  `"écran"` before `"zoo"` (`<`, `SORT`, `MATCH`, `UNIQUE`, `COUNTIF`'s criteria).
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

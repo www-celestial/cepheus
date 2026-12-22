@@ -157,6 +157,14 @@ logiques, des erreurs et des tableaux ([OASIS 2021], section 4), chaque nombre g
 - **Date** est un instant (la valeur d'une propriété `Date`) ; une date plus un nombre de jours est une date, une date
   moins une date un nombre de jours. `TODAY()` est le jour de la base dans son fuseau, fixé par
   `cepheus.Locale(db, zone, language)`.
+- **Un texte** se compare dans l'ordre de l'**Unicode Collation Algorithm** (l'ordre d'un dictionnaire, écrit par
+  Unicode pour toutes les écritures [UTS #10]) sur la collation racine de CLDR [Unicode CLDR], la même pour l'anglais
+  et le français (CLDR ne la change pour aucun des deux) : les lettres d'abord, puis leurs accents, donc
+  `"écran" < "zoo"` et `"cote" < "coté" < "côte" < "côté"` ; sans casse, `"a" = "A"` ; un accent compte, `"é" <> "e"` ;
+  une lettre et son accent écrits à part (`e` puis U+0301) sont la lettre écrite d'un bloc. Les espaces et la
+  ponctuation comptent, avant les lettres. `<`, `=`, `SORT`, `MATCH` et `XLOOKUP` par ordre, `UNIQUE`, et les critères
+  de `COUNTIF` et des autres le suivent. Excel range les lettres et les accents de même, mais laisse de côté les traits
+  d'union et les apostrophes (« co-op » à côté de « coop »).
 - **Un blanc** est une valeur absente : la valeur manquante d'un `Optional`, un argument vide.
 - **Une erreur** est une valeur : `#DIV/0!`, `#VALUE!` (une valeur du mauvais type, un motif que ce moteur refuse),
   `#N/A` (pas de valeur : une recherche qui ne trouve rien, `TODAY()` sans locale), `#NUM!` (un nombre hors d'atteinte :
@@ -374,4 +382,4 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 
 Chaque travail cité ici est dans les [références](references.md#formules-historique-et-syntaxes-dowl), avec ce que
 Cepheus en a pris : [OASIS 2021], [W3C F&O 2017], [W3C XSD 2012], [Pike 1987], [Cox 2009], [Jordan 2016], [Press 2007],
-[Abramowitz 1964], [Lanczos 1964], [Unicode CLDR], [IANA tz].
+[Abramowitz 1964], [Lanczos 1964], [Unicode CLDR], [UTS #10], [IANA tz].

@@ -996,7 +996,12 @@ français.
   distributions.
 - **[Unicode CLDR]** The Unicode Consortium. Common Locale Data Repository. https://cldr.unicode.org — Les noms des mois
   et des jours, et les séparateurs décimaux et de milliers, de l'anglais et du français (une espace fine insécable,
-  U+202F, entre les milliers en français), que `TEXT` et les dates écrivent dans la langue d'une base.
+  U+202F, entre les milliers en français), que `TEXT` et les dates écrivent dans la langue d'une base ; et sa
+  collation racine (allkeys_CLDR.txt, CLDR 46), l'ordre des textes dans les formules.
+- **[UTS #10]** K. Whistler, M. Scherer (éd.). Unicode Technical Standard #10: Unicode Collation Algorithm,
+  version 16.0.0, 2024. https://www.unicode.org/reports/tr10/ — Comment les textes se comparent dans les formules :
+  NFD, la plus longue séquence de la table, les poids implicites, les niveaux tour à tour ; vérifié sur le fichier de
+  conformité de CLDR.
 - **[IANA tz]** IANA. Time Zone Database. https://www.iana.org/time-zones — Les fuseaux que prend `cepheus.Locale`, et
   le minuit local auquel l'horloge d'une base fait avancer `TODAY()`, un jour de 23 ou 25 heures au passage d'un
   changement d'heure.

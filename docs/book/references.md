@@ -899,7 +899,11 @@ the authors' page), and what Cepheus took from it. Every entry was checked again
   distributions.
 - **[Unicode CLDR]** The Unicode Consortium. Common Locale Data Repository. https://cldr.unicode.org — The names of
   months and days, and the decimal and grouping signs, of English and French (a narrow no-break space, U+202F, between
-  French thousands), which `TEXT` and the dates print in a database's language.
+  French thousands), which `TEXT` and the dates print in a database's language; and its root collation
+  (allkeys_CLDR.txt, CLDR 46), the order of texts in formulas.
+- **[UTS #10]** K. Whistler, M. Scherer (editors). Unicode Technical Standard #10: Unicode Collation Algorithm,
+  version 16.0.0, 2024. https://www.unicode.org/reports/tr10/ — How texts compare in formulas: NFD, the longest
+  sequence of the table, the implicit weights, the levels in turn; checked against CLDR's conformance file.
 - **[IANA tz]** IANA. Time Zone Database. https://www.iana.org/time-zones — The zones `cepheus.Locale` takes, and the
   local midnight at which a database's clock moves `TODAY()`, a day of 23 or 25 hours across a change of the clocks.
 - **[Kulkarni 2012]** K. Kulkarni, J.-E. Michels. Temporal Features in SQL:2011. *SIGMOD Record* 41(3), 34–43, 2012.

@@ -138,6 +138,45 @@ let hostile () =
    | o -> C.check (o = Formula_hook.Error "#VALUE!") "AND(ARRAYROW(a thing, TRUE)) is #VALUE! (got %s)" (show o)
    | exception _ -> ())
 
+(* the text order: CLDR's conformance file (test/data/collation-cldr.txt, every 40th line of
+   CollationTest_CLDR_NON_IGNORABLE_SHORT.txt; COLLATION_TEST names the whole file), each line after the one before it
+   at the three levels, or equal there and after it by its code points in NFD (the identical level) *)
+let collation () =
+  print_endline "- formula: the text order, against CLDR's conformance file";
+  let module X = Cepheus_formula.Fx_collate in
+  let path = match Sys.getenv_opt "COLLATION_TEST" with Some p -> p | None -> "test/data/collation-cldr.txt" in
+  let text line =
+    let cps = List.map (fun h -> int_of_string ("0x" ^ h)) (String.split_on_char ' ' (String.trim line)) in
+    if List.exists (fun c -> c >= 0xD800 && c <= 0xDFFF) cps then None
+    else
+      let b = Buffer.create 16 in
+      List.iter (fun c -> Buffer.add_utf_8_uchar b (Uchar.of_int c)) cps;
+      Some (Buffer.contents b)
+  in
+  let ic = open_in_bin path in
+  let lines = ref [] in
+  (try while true do let l = input_line ic in if l <> "" && l.[0] <> '#' then lines := l :: !lines done with End_of_file -> ());
+  close_in ic;
+  let texts = List.filter_map text (List.rev !lines) in
+  let bad = ref 0 and n = ref 0 in
+  let t = X.tables () in
+  let ident s = Array.to_list (X.nfd t (X.code_points s)) in
+  ignore
+    (List.fold_left
+       (fun prev s ->
+         (match prev with
+          | Some p ->
+            incr n;
+            let c = X.compare p s in
+            if c > 0 || (c = 0 && compare (ident p) (ident s) > 0) then begin
+              incr bad;
+              if !bad <= 5 then Printf.printf "  out of order: %S then %S\n" p s
+            end
+          | None -> ());
+         Some s)
+       None texts);
+  C.check (!n > 5000 && !bad = 0) "collation: %d pairs of CLDR's conformance file in order (%d not)" !n !bad
+
 let () =
   Printf.printf "- expr: text round-trips\n%!";
   let rng = Rng.make 7 in
@@ -403,4 +442,5 @@ let () =
     (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
     "RAND, RANDBETWEEN, RANDARRAY and NOW alone are volatile";
   hostile ();
+  collation ();
   C.finish "formula"

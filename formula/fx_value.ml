@@ -334,7 +334,14 @@ let to_bool = function
   | Err e -> raise (E e)
   | Val (Link _, _) | Arr _ | Fn _ -> raise (E e_value)
 
-(* ---- comparisons (section 6.4): numbers < texts < logicals; texts without case; blank as the other side's zero ---- *)
+(* ---- comparisons (section 6.4): numbers < texts < logicals; blank as the other side's zero ---- *)
+
+(* two texts in the order of the root collation of CLDR (Fx_collate), without case (each in its lower case): "écran"
+   before "zoo", "a" = "A", "é" <> "e" *)
+let compare_text x y = if String.equal x y then 0 else Fx_collate.compare (fold x) (fold y)
+
+(* a text's key for a table of equal texts: equal when compare_text finds them equal *)
+let text_key s = Fx_collate.key (fold s)
 
 let rank = function Val ((Int _ | Float _ | Money _ | Date _), _) -> 0 | Val (Text _, _) -> 1 | Val (Bool _, _) -> 2 | Val (Link _, _) -> 3 | _ -> 4
 
@@ -344,7 +351,7 @@ let compare_v a b =
   match a, b with
   | Err e, _ | _, Err e -> raise (E e)
   | (Arr _ | Fn _), _ | _, (Arr _ | Fn _) -> raise (E e_value)
-  | Val (Text x, _), Val (Text y, _) -> compare (fold x) (fold y)
+  | Val (Text x, _), Val (Text y, _) -> compare_text x y
   | Val (Bool x, _), Val (Bool y, _) -> compare x y
   | Val (Link x, _), Val (Link y, _) -> compare x y
   | _ when rank a <> rank b -> compare (rank a) (rank b)
