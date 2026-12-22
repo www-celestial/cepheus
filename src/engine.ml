@@ -1572,8 +1572,8 @@ let settle l =
 
 (* The erasures recorded are compacted after the first merge that follows them, or once they waited [erase_within]
    seconds (at a tick): with nothing in flight, no change of the rules in the background, nothing waiting for one. A
-   failure leaves them recorded, for the next merge or the next open; a journal that could not start its new segment
-   stops the database. *)
+   failure leaves them recorded, for the next merge or the next open. The writes go on after it, in the journal's old
+   segment when the new one could not be made (a full disk); only a journal whose fsync failed takes no more. *)
 let erase_if_due l =
   let t = l.e in
   if t.erasures <> [] && t.stopped = None && l.change = None && l.waiting = [] && (not l.rollback)

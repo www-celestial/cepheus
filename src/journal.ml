@@ -467,20 +467,19 @@ let shared_max = ref (1 lsl 20)
 
 let share j give own_done = j.shared <- Some (give, own_done)
 
-(* under [j.lock] *)
+(* under [j.lock]. A failure leaves the journal failed, whoever asked: the system may have marked the frames' pages
+   clean without writing them, so that a later fsync would succeed and the commit buffer drop the only copy of
+   confirmed frames *)
 let force_unforced j =
-  if j.unforced then begin
-    j.disk.Disk.fsync j.fd;
-    j.unforced <- false
-  end
+  if j.unforced then
+    match j.disk.Disk.fsync j.fd with
+    | () -> j.unforced <- false
+    | exception (Disk.Io _ as e) -> j.failed <- true; raise e
 
 let checkpoint j =
   Mutex.protect j.lock (fun () ->
       if j.failed then raise (Disk.Io "journal: an earlier write failed; reopen the database");
-      if not j.closed then
-        match force_unforced j with
-        | () -> ()
-        | exception (Disk.Io _ as e) -> j.failed <- true; raise e)
+      if not j.closed then force_unforced j)
 
 let forced j = Mutex.protect j.lock (fun () -> not (j.unforced || j.failed))
 

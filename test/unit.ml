@@ -2640,4 +2640,48 @@ let () =
     [ "io", Disk.Io "a fault of the test"; "other", Failure "a fault of the test" ];
   Pages.set_capacity (64 lsl 20)
 
+(* A shared journal (a server's): its frames are confirmed by the commit buffer, which drops its copy once a checkpoint
+   said that the journal is forced. The fsync at the start of a rotation fails: no later checkpoint may succeed. *)
+let () =
+  section "a failed fsync in a shared journal's rotation: no checkpoint succeeds after it, no confirmed group is lost";
+  List.iter
+    (fun reverts ->
+      let sim = Sim_disk.create ~reverts (Rng.make 4) in
+      let disk = Sim_disk.disk sim in
+      disk.mkdir "j";
+      disk.sync_dir ".";
+      let j = Journal.create disk "j" "0123456789abcdef" in
+      let group n =
+        let b = Buffer.create 64 in
+        Group.encode b { Group.n; time = 0; by = 0; why = String.make 3000 'w'; first_new = 0; count_new = 0; changes = [||] };
+        b
+      in
+      Journal.append j (group 1) 1 1;
+      Journal.share j (fun _ -> true) (fun () -> ());
+      Journal.append j (group 2) 2 1;
+      Sim_disk.fail_next_fsync sim;
+      let io f = match f () with () -> false | exception Disk.Io _ -> true in
+      C.check (io (fun () -> Journal.rotate j)) "rotate: the failed fsync is told (reverts %b)" reverts;
+      C.check (io (fun () -> Journal.checkpoint j)) "rotate: no checkpoint succeeds after it (reverts %b)" reverts;
+      C.check (io (fun () -> Journal.append j (group 3) 3 1)) "rotate: no frame is taken after it (reverts %b)" reverts;
+      C.check (not (Journal.forced j)) "rotate: the journal does not say it is forced (reverts %b)" reverts)
+    [ false; true ];
+  (* the same through the engine: an erasure waits, its compaction rotates *)
+  let sim = Sim_disk.create (Rng.make 4) in
+  let disk = Sim_disk.disk sim in
+  let e = Result.get_ok (Engine.open_ ~buffer:(fun _ -> []) disk "/s") in
+  Journal.share e.journal (fun _ -> true) (fun () -> ());
+  let l = Engine.start e in
+  let n = Schema.first_prop in
+  let write ops = Engine.write l ops 0 (String.make 5000 'w') in
+  ignore (Result.get_ok (write (List.map (fun (e, q, x) -> Add (e, q, x)) (Schema.facts n (prop "a/n" Tint)))));
+  let x = List.assoc (-1) (Result.get_ok (write [ Add (-1, n, Int 1) ])).things in
+  Journal.checkpoint e.journal;
+  ignore (Result.get_ok (write [ Erase (x, "a") ]));
+  ignore (Result.get_ok (write [ Add (-1, n, Int 7) ]));
+  Sim_disk.fail_next_fsync sim;
+  C.check (Result.is_error (Engine.snapshot_live l)) "rotate: the compaction is refused";
+  C.check (Result.is_error (write [ Add (-1, n, Int 8) ])) "rotate: no write is confirmed after it";
+  C.check (match Journal.checkpoint e.journal with () -> false | exception Disk.Io _ -> true) "rotate: the commit buffer keeps its frames"
+
 let () = C.finish "unit"

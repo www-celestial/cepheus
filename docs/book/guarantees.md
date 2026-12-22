@@ -299,7 +299,9 @@ only, and its frame's pieces are taken back off the journal (`Journal.drop`, for
 stops). A failure of the journal's own file while a large group's body is written by pieces stops the database as a
 failed `append` does: the journal is cut back to its last durable frame. A failure to force a large group's run or to
 give it its name, after its frame is durable, stops the database, the group confirmed (the next open replays it from
-the journal).
+the journal). On a server, the same holds for the `fsync` of a journal whose frames the commit buffer confirmed (at a
+checkpoint, at the start of a new segment or of a compaction of erasures): once it failed, no checkpoint of that
+journal succeeds, and the buffer keeps its copy of the frames.
 
 *Residual at this version.* What happened to the writes answered `Io` is certain only when the writer's cut back to
 the last durable frame succeeded (G13): then they are absent from every later state. If the process died before the

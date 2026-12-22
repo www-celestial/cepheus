@@ -349,7 +349,10 @@ sur stderr ou à l'appelant de `snapshot`, et le writer continue avec les runs q
 forcé ; si cela échoue, la base s'arrête). Un échec du fichier du journal lui-même pendant que le corps d'un grand
 groupe est écrit par morceaux arrête la base comme le fait un `append` qui échoue : le journal est coupé jusqu'à sa
 dernière frame durable. Un échec pour forcer le run d'un grand groupe ou pour lui donner son nom, après que sa frame
-est durable, arrête la base, le groupe étant confirmé (la prochaine ouverture le rejoue depuis le journal).
+est durable, arrête la base, le groupe étant confirmé (la prochaine ouverture le rejoue depuis le journal). Sur un
+serveur, il en va de même pour le `fsync` d'un journal dont le commit buffer a confirmé les frames (à un checkpoint,
+au début d'un nouveau segment ou d'un compactage d'effacements) : une fois qu'il a échoué, aucun checkpoint de ce
+journal ne réussit, et le buffer garde sa copie des frames.
 
 *Cas résiduel dans cette version.* Ce que sont devenues les écritures qui ont reçu `Io` n'est certain que quand la
 coupe du writer jusqu'à la dernière frame durable a réussi (G13) : elles sont alors absentes de tout état ultérieur.

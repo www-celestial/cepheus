@@ -122,6 +122,9 @@ Fixed:
 - `cepheus compact`, `Snapshot`, a write or a change of the rules waited for ever when the writer met a fault nobody
   expected: each is answered with the error, and what was confirmed stays. The run a failed merge was writing is closed
   and removed.
+- On a server, a failed fsync at the start of a compaction or of a new journal segment could lose confirmed writes at a
+  later power loss: the next checkpoint succeeded, and the commit buffer dropped its copy of them. The journal takes
+  nothing more after it, until the database is opened again.
 - A database opens on a full disk: a merge or a compaction of erasures that its open cannot write waits, and stderr
   says so, instead of keeping it closed. What a failed write left half made gives its room back.
 - A search index that does not read is made again from the texts at the next merge.
