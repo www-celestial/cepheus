@@ -89,6 +89,24 @@ reprend où il s'est arrêté au démarrage suivant). `Drop(kind, name)` : un ch
 sont pas déclarés de nouveau, donc préférez `migrations`. Les tests font de même sur des forks :
 `cepheus.Fork(old, [Town, Client], migrations = Changes)` (`cesia/tests/migrate.test.ce`).
 
+### De nouveaux kinds pendant que la base sert : `Declare`
+
+Un programme qui ajoute un kind à une base déjà ouverte (un modèle, un plugin, une page qui apporte ses propres champs)
+le déclare avec `cepheus.Declare(kinds, db)`, sans nouveau `Connect` : ce qui manque à la base est ajouté en un groupe,
+ce qu'elle tient déjà tel que déclaré est laissé tel quel, si bien qu'un programme déclare à chaque démarrage. Un champ
+déjà déclaré d'un autre type est refusé, en nommant la propriété : son type change par un `Migrate`, jamais par une
+déclaration. `cepheus.Schema(db)` donne les propriétés et les règles avec leurs numéros, et `Free`, combien il reste de
+numéros sur les 65 520 d'une base ([Declare](cesia.md#declare--des-kinds-sur-une-base-qui-tourne)).
+
+### Un attribut RDF qui change de type : `Migrate(..., from = ...)`
+
+La propriété d'un prédicat est nommée par son datatype (`https://shop.example/price` en Int n'est pas la même propriété
+que le même prédicat en Float : [RDF depuis un programme](cesia.md#rdf-depuis-un-programme--predicate-thing-et-iriof)),
+donc un changement de son type est le passage d'une propriété à une autre :
+`cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)` remplit `priceF` depuis les valeurs de `price`, en groupes
+pendant que les écritures continuent, puis retire les faits de `price` (gardés dans l'historique) ; `price` reste
+déclaré, si bien qu'un changement en retour le remplit à nouveau. Il se déroule comme tout changement de type (plus bas).
+
 ## En ligne de commande
 
 Sur une base qu'aucun serveur ne tient :

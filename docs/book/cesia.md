@@ -1288,6 +1288,11 @@ Ok({Due: missing, Clear: true})
   without answers has no fact (Ada's `Due` went with her last unpaid invoice). A sum past the largest int refuses the
   group; it never wraps.
 
+A rule also computes: `formula.Bind` and `formula.Test` in its `Where`, `formula.Over` in its `Then` (a median, a
+rollup), `cepheus.Optional` for a fact that may be missing, and a property `Errors` for the codes of its formulas'
+errors ([formulas](formulas.md)). And a rule may read what the EL reasoner infers from a database's OWL axioms
+(`dl/Type`, `dl/SubClassOf`), turned on with `cepheus.Define(dl.El(), db)` ([the EL reasoner](reasoner.md#from-cesia)).
+
 ## OWL 2 RL
 
 **OWL 2** is the W3C's language of **ontologies**: an ontology says what the words of a domain mean, its **classes**
@@ -1599,6 +1604,291 @@ cesia test --allow native=cepheus
 
 The package's own tests are such tests, every function on forks of `Empty` (`cesia/tests/cepheus.test.ce`).
 
+## Declare: kinds on a running database
+
+`Connect` declares the kinds it is given; a program that learns a kind later (a user adds a type of page, a template
+brings its own) declares it on the open database with `cepheus.Declare(kinds, db)`. Those the database lacks are added
+in one group; one declared already is left as it is, so a program declares at each start. `cepheus.Schema(db)` says how
+much room is left: properties and rules share the numbers 16 to 65,535, and `Free` counts those neither holds.
+
+```cesia norun
+use std/dict
+use std/text
+Books = cepheus.Kind("books", {Due: cepheus.Money(2), Clear: cepheus.Bool()})
+Remark = cepheus.Kind("remark", {About: cepheus.Link(to = "client"), Body: cepheus.Text()})
+io.Print(cepheus.Declare([Books, Remark], db))
+n = result.Unwrap(cepheus.Insert(Remark, {About: ada, Body: "prefers e-mail"}, db))
+io.Print(cepheus.Get(Remark, n, db))
+io.Print(cepheus.Declare([cepheus.Kind("remark", {Body: cepheus.Int()})], db))
+io.Print(result.Unwrap(cepheus.Schema(db)).Free)
+```
+
+```text
+Ok(missing)
+Ok({About: 65586, Body: "prefers e-mail"})
+Err({Kind: "cepheus", Code: "invalid", Message: "remark/Body is declared already as another kind of property: its type changes by a Migrate"})
+65498
+```
+
+- A field of another type, many values or unique flag than the database's is an `Err` of Code `"invalid"`: its type
+  changes by `Migrate` ([changing your data](#changing-your-data-rename-migrate-drop-alter)).
+- `Books` was declared by the [rules' example](#rules) on this database: here the program only takes it again, to read
+  it. The handle's later calls (`Get`, `Find`, rules) read and write the kinds declared on it.
+- A declaration past the 65,535th number is an `Err` whose message starts with `"schema full"`; a token needs the right
+  to add to a kind to declare it.
+
+## RDF from a program: Predicate, Thing and IriOf
+
+A database that holds RDF (a document loaded, [below](#rdf-documents-load-loads-and-dump)) names its things by IRIs and
+its properties by predicates. A program writes the same facts with three calls:
+
+- `cepheus.Predicate(iri, field)` is the property an RDF load gives the predicate `iri` for values of `field`'s type:
+  it goes where a kind's field goes (patterns, `Add`, `Find`, `Define`, and the lists of `Connect`, `Fork` and
+  `Declare`). Text, Int, Float, Bool, Date, Money and Link are `xsd:string` (or a text in a language, `lang = "fr"`),
+  `xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:dateTime` (or `xsd:date`), `xsd:decimal` and a link.
+- `cepheus.Thing(iri, db)` is the thing of an IRI, made when the database has none: the same IRI, the same thing.
+- `cepheus.IriOf(thing, db)` is its IRI, or missing for a thing no IRI names.
+
+```cesia norun
+label = result.Unwrap(cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr"))
+result.Unwrap(cepheus.Declare([label], db))
+lyon = result.Unwrap(cepheus.Thing("https://example.org/city/lyon", db))
+result.Unwrap(cepheus.Write([cepheus.Add(lyon, label, "Lyon, ville des lumières")], db))
+io.Print(cepheus.IriOf(lyon, db), cepheus.IriOf(ada, db))
+io.Print(result.Unwrap(cepheus.Thing("https://example.org/city/lyon", db)) == lyon)
+io.Print(cepheus.Sparql("SELECT ?l WHERE { <https://example.org/city/lyon> ?p ?l }", db))
+```
+
+```text
+Ok("https://example.org/city/lyon") Ok(missing)
+true
+Ok({Vars: ["l"], Rows: [{l: {Literal: "Lyon, ville des lumières", Lang: "fr", Datatype: missing}}]})
+```
+
+A predicate takes many values and is not unique, as in RDF: a one-valued attribute is said in OWL
+(`owl:FunctionalProperty`). SPARQL ([SPARQL](sparql.md)) reads what the program wrote as it reads a loaded document.
+
+## Why: the proof of a fact
+
+`cepheus.Why(fact, db, limit = 1000)` says why a fact holds: an `Ok` of its **proof**, a tree whose leaves are facts a
+program wrote and whose nodes are rules, each with the facts it read (the engine's proofs are
+[well-founded](rules.md#why): no fact rests on itself). It is computed when asked; nothing is stored at write time.
+
+![The proof of an order's TTC, as Why gives it: the fact order/Ttc by the rule order-ttc, from order/Ht by the rule order-ht, from the four lines' line/Order and line/Amount facts, each given by a program, in the tutorial of the formulas' page.](images/why-proof.svg)
+
+```cesia norun
+defn show(p, indent)
+  (** A proof, one fact a line: what a program wrote, or the rule that gave it with the facts it read below. *)
+  if dict.Has("Given", p)
+    io.Print("$indent$(p.Fact) given")
+  else
+    io.Print("$indent$(p.Fact) by $(p.Rule)")
+    for f in p.From
+      show(f, "$indent  ")
+    end
+  end
+end
+show(result.Unwrap(cepheus.Why([ada, Books.Clear, true], db)), "")
+io.Print(cepheus.Why([ada, Client.Name, "Ada Martin"], db))
+io.Print(cepheus.Why([ada, Client.Name, "Eve"], db))
+```
+
+```text
+[65586, "books/Clear", true] by clear
+  [65587, "invoice/Client", 65586] given
+Ok({Fact: [65586, "client/Name", "Ada Martin"], Given: true})
+Ok(missing)
+```
+
+- `fact` is `[thing, field, value]`, or a list of them for one proof each. A fact that does not hold gives `Ok(missing)`.
+- A node is `{Fact, Given: true}` (written by a program), `{Fact, Rule, From}` (a rule's, from the facts of `From`;
+  `"dl/el"` for the EL reasoner's, from its axioms), `{Fact, More: true}` (past `limit` nodes in all: its own proof
+  is not given; `limit` is 1 to 100,000) or `{Hidden: true}`: a fact the token may not read, of which nothing is
+  said, not even its property.
+- A rule with `Not` proves its fact by the facts it read; what is absent is not a fact, and has no proof.
+- At a server `Why` is asked there (protocol 16); `At` and `Suppose` give the proof that held then, or would hold.
+
+## The history: Groups, History, At, Suppose, Revert and Restore
+
+Every group a database wrote is in its journal, with its author and its reason (`by` and `why` of every write): the
+journal is the history. A program reads it, reads the database as it was, tries a change without making it, and
+undoes one:
+
+| Call | What it gives |
+|---|---|
+| `cepheus.Groups(filter, db)` | the groups that pass a filter (author, reason, time, things, numbers), the newest first |
+| `cepheus.History(things, db)` | the groups that changed these things, each with its changes of them |
+| `cepheus.At(group, db)` | the database as it was after a group: a handle to read, read only |
+| `cepheus.Suppose(db, ops, rules)` | the database now with these operations written (and rules defined): a handle to read |
+| `cepheus.Revert(groups, db)` | a write that undoes what groups asserted |
+| `cepheus.Restore(things, group, db)` | a write that gives these things the facts they had after a group |
+
+A past view is made from the journal: the database now, with the changes of the groups after the one asked undone,
+the newest first. Nothing else is stored for it.
+
+![Above, the journal of page 65536: group 3, by 7, "create", adds page/Title "Lyon"; group 4, by 8, "rename", retracts Lyon and adds Paris; group 5, by 7, "rename again", retracts Paris and adds Rome. Below, from the view now (Rome): group 5 undone (Paris back, Rome gone), then group 4 undone (Lyon back, Paris gone), which gives At(3), the view then, titled Lyon.](images/history-at.svg)
+
+Ada moves to Paris, by author 9; her history, the database before the move, a hypothesis, and the move undone:
+
+```cesia norun
+moved = result.Unwrap(cepheus.Update(Client, ada, {City: "Paris"}, db, by = 9, why = "move"))
+h = result.Unwrap(cepheus.History([ada], db, limit = 1))
+g = h.Groups[1]
+io.Print(g.Group == moved, g.By, g.Why, g.Changes)
+before = result.Unwrap(cepheus.At(moved - 1, db))
+io.Print(result.Unwrap(cepheus.Get(Client, ada, before)).City)
+io.Print(cepheus.Write([cepheus.Add(ada, Client.City, "Nice")], before).Error.Code)
+cepheus.Close(before)
+bill = [cepheus.Add(cepheus.New(1), Invoice.Client, ada), cepheus.Add(cepheus.New(1), Invoice.Status, "unpaid"),
+  cepheus.Add(cepheus.New(1), Invoice.Total, 100)]
+q = result.Unwrap(cepheus.Suppose(db, bill))
+io.Print(cepheus.Get(Books, ada, q), cepheus.Get(Books, ada, db))
+cepheus.Close(q)
+r = result.Unwrap(cepheus.Revert(moved, db, by = 9, why = "undo the move"))
+io.Print(r.Reverted, result.Unwrap(cepheus.Get(Client, ada, db)).City)
+io.Print(value.Len(result.Unwrap(cepheus.Groups({By: 9}, db)).Groups))
+```
+
+```text
+true 9 move [{Kind: "retracted", Fact: [65586, "client/City", "Lyon"]}, {Kind: "added", Fact: [65586, "client/City", "Paris"]}]
+Lyon
+invalid
+Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
+1 Lyon
+2
+```
+
+- **Groups' filter**: `By`, `Why` (a prefix of the reason), `From` and `Until` (times, seconds since 1970), `After` and
+  `Before` (group numbers), `Things`, `Limit` (50 by default, 1000 at most) and `Changes: true` for each group's
+  changes. A change is `{Kind, Fact}`: `"added"`, `"retracted"`, `"derived"` and `"underived"` (a rule's), `"asserted"`
+  (a derived fact now written too), `"unasserted"` (a written fact a rule still gives) or `"erased"` (an `Erase`).
+  `Before`, in the answer when more groups are left: give it again for the next ones.
+- **At** reads the facts and the rules of then, with the schema of now (a field renamed since reads its old values
+  under its new name), and is read only (`"invalid"`, "a past view is read-only"). It undoes the journal's groups from
+  now back to that one, at most 1,000,000 changes: past them, an `Err` of Code `"too_old"` naming the oldest group it
+  reaches. An erased thing's facts read missing before its erasure too. A fork reaches back to its own start.
+- **Suppose** is a fork of the database now, where everything written stays and the rules apply: `Find`, `Get` and
+  `Why` read it as they read the database, which does not change. With `rules`, they are defined first: "what would
+  this rule give?".
+- **At a server**, a view of `At` or `Suppose` is held by the connection: `Close` it when done. It is closed after
+  600 s unused, and a connection holds 16 at most (an `Err` of Code `"too_large"` past them).
+- **Revert** undoes the facts the groups asserted, each guarded by an `Expect` of the value the group left: a fact a
+  later group changed again is an `Err` of Code `"conflict"` naming that group, and nothing is written; with
+  `partial = true` it is left and listed in `Skipped`. The rules' facts follow by the rules; the schema's, the rules'
+  and the clock's changes stay (counted in `Kept`). `Restore(things, group, db)` gives things the facts they had
+  after `group`, as one write.
+- Reading the history needs the right to read the kinds of the changes: a token with [rights per kind](server.md#rights-g16)
+  sees the changes of the kinds it reads, and no group that has none.
+
+## RDF documents: Load, Loads and Dump
+
+`cepheus.Load(source, format, db)` loads an RDF document, a `Text` or `{Path}` of a file, in any of the syntaxes of
+[RDF](rdf.md): N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD, and OWL's own, the functional syntax and OWL/XML
+(the two Protégé saves; `"owl"` reads the one a `.owl` file holds). At a server the document goes there and loads
+there.
+
+```cesia norun
+park = text.Join("\n", [
+  "@prefix : <https://example.org/park#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  "<https://example.org/park> a owl:Ontology ; owl:imports <http://purl.org/dc/terms/> .",
+  ":Laptop rdfs:subClassOf :Computer .",
+  ":Computer rdfs:subClassOf :Equipment .",
+  ":Printer rdfs:subClassOf :Equipment .",
+  ":x1 a :Laptop ; rdfs:label \"X1 Carbon\" ."])
+r = result.Unwrap(cepheus.Load(park, "ttl", db, name = "park"))
+io.Print(r.Triples, r.Skipped, value.Len(r.Groups))
+io.Print(result.Unwrap(cepheus.Load(park, "ttl", db)).Triples)
+l = result.Unwrap(cepheus.Loads(db))[1]
+io.Print(l.Name, l.Ontology, l.Imports)
+laptop = result.Unwrap(cepheus.Thing("https://example.org/park#Laptop", db))
+io.Print(result.Unwrap(cepheus.Dump("ttl", db, things = [laptop])))
+io.Print(result.Unwrap(cepheus.Dump("functional", db, things = [laptop])))
+```
+
+```text
+7 0 2
+0
+park https://example.org/park ["http://purl.org/dc/terms/"]
+@prefix ns1: <https://example.org/park#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ns1:Laptop rdfs:subClassOf ns1:Computer .
+
+Prefix(:=<https://example.org/park#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+
+Ontology(<https://example.org/park>
+Import(<http://purl.org/dc/terms/>)
+
+Declaration(Class(:Computer))
+Declaration(Class(:Laptop))
+SubClassOf(:Laptop :Computer)
+)
+
+```
+
+- **Resumable.** A document loads in groups (250,000 triples each by default at a server), each recording how far in
+  the document it reached: a load cut (a lost connection, an error) goes on from its last group when the same document
+  is loaded again, and a document loaded whole is not loaded again (its digest names it: `Triples` 0, the second line).
+- **Its record.** `Loads(db)` lists each document loaded: its `Name`, its `owl:Ontology` IRI and version, its
+  `owl:imports` (kept, not followed: a program loads what it imports), the `Groups` that wrote it (`Revert(r.Groups,
+  db)` takes the document away) and the digest of its bytes.
+- **A new version.** `Load(v2, "ttl", db, replaces = r.Load)` writes only the difference with the version loaded, as
+  retractions and additions; a blank node whose triples stay the same (a restriction) is left as it is.
+- **Outside.** What the rules of OWL 2 RL do not reason on (lists, keys, property chains...) is counted in `Outside`,
+  `{What, Count, Examples}` each: loaded, and said.
+- **Dump** writes the database's triples in a syntax: N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD, or OWL's
+  functional syntax and OWL/XML, where the triples are read back as OWL's axioms (a class no axiom declares is declared
+  by its use). `things` keeps those things' triples and those of the blank nodes they reach (a class with its
+  restrictions); `derived = true` adds the rules' facts; `to = {Path}` writes a file.
+
+## Module: the piece a template needs
+
+A template of pages (a project, a fleet of computers) carries the classes it uses, and what they need: their
+superclasses, the restrictions on them, their properties' domains and ranges, the rules that read them. Not the whole
+knowledge of the database, and nothing unrelated. `cepheus.Module(signature, db)` gives that piece, a **⊥-module**
+(read "bottom module", Cuenca Grau et al. 2008 [Cuenca Grau 2008]): the axioms that say something of the signature's
+classes and properties, again for each one such an axiom brings in, until none is left.
+
+```cesia norun
+m = result.Unwrap(cepheus.Module(["https://example.org/park#Laptop"], db, format = "ttl"))
+io.Print(m.Signature)
+io.Print(m.Axioms, m.Rules)
+io.Print(m.Text)
+```
+
+```text
+["https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Laptop"]
+["SubClassOf(<https://example.org/park#Laptop> <https://example.org/park#Computer>)", "SubClassOf(<https://example.org/park#Computer> <https://example.org/park#Equipment>)", "Declaration(Class(<https://example.org/park#Computer>))", "Declaration(Class(<https://example.org/park#Equipment>))", "Declaration(Class(<https://example.org/park#Laptop>))"] []
+@prefix ns1: <https://example.org/park#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ns1:Laptop rdfs:subClassOf ns1:Computer .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ns1:Computer rdfs:subClassOf ns1:Equipment ;
+  a owl:Class .
+ns1:Equipment a owl:Class .
+ns1:Laptop a owl:Class .
+
+```
+
+![The module of :Laptop, round by round: round 0, the signature {:Laptop}; round 1 takes SubClassOf(:Laptop :Computer) and adds :Computer; round 2 takes SubClassOf(:Computer :Equipment) and adds :Equipment. Left out as local: SubClassOf(:Printer :Equipment), :Printer being outside the signature, and ClassAssertion(:Laptop :x1), a fact of an individual that data = true would keep.](images/module-growth.svg)
+
+- `signature` lists IRIs, things (by their IRIs) and properties (a kind's field, a predicate). The module keeps
+  `Laptop ⊑ Computer` and `Computer ⊑ Equipment`, and leaves out `Printer`: nothing of it says anything of a laptop.
+- An axiom is left out when it holds whatever the signature's classes are, with every class and property outside the
+  signature empty (it is **local**); the module is then all that a reasoner needs: classified alone, it gives what the
+  database gives between the signature's classes (Theorem 21 of [Cuenca Grau 2008]).
+- A rule of the program joins the module when the properties and classes its patterns read are all in the
+  signature, and brings in what it names; the declarations and labels of every entity in the end are kept, and the
+  facts about individuals (`x1 a Laptop`) only with `data = true`.
+- `Text`, with a `format` (Dump's names), is the module's triples, to load into the template's database; `Axioms` is
+  each axiom in OWL's functional syntax, `Rules` the rules' names. At a server it is made there.
+
 ## Local reads
 
 On the server's machine a program reads its own copy of the database: `Get` and `Find` cost no round trip to the
@@ -1674,10 +1964,10 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
   operation of `Write`, beside others in one group; a default value for a link (SQL's `SET DEFAULT`).
 - `Erase` of a thing deleted before; a retention shorter than a day; taking a kind's retention away (`Connect` with
   the kind without `keep` leaves it kept).
-- Reading the history: a view at a past group, the journal's groups and their changes; the proof of a derived value
-  (a refused retraction names the rule and the facts of one proof).
-- Rules whose property is a variable, other than OWL 2 RL's from `owl.Rl()`; the EL reasoner `dl/el`
-  ([the EL reasoner](reasoner.md)), which `Define` does not take.
+- Rules whose property is a variable, other than OWL 2 RL's from `owl.Rl()`.
+- `Load`, `Dump` and `Module` for a token with [rights per kind](server.md#rights-g16): they read or write every kind,
+  and need the right to read (`Dump`, `Module`) or write (`Load`) the whole database.
+- Following a document's `owl:imports` (they are kept in its record, and a program loads them).
 - Search: languages other than French and English (each is a stop list and a stemmer to add), synonyms, a field
   searchable in two languages, a score that a write of the field updates in a `Watch`.
 - Windows: `RANGE` frames (rows equal in the order counted together, and frames of a span of dates), `Next` (SQL's
@@ -1700,4 +1990,6 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
 - **[Lemire 2006]** D. Lemire. Streaming Maximum-Minimum Filter Using No More than Three Comparisons per Element.
   *Nordic Journal of Computing* 13(4), 328–339, 2006. https://arxiv.org/abs/cs/0610046 — `Min` and `Max` over the last
   n rows.
+- **[Kulkarni 2012]**, **[Cuenca Grau 2008]**, **[Sattler 2009]** and the specifications of OWL's syntaxes: the history,
+  modules and `Load`'s syntaxes, in [references](references.md#formulas-the-history-and-owls-syntaxes).
 - The other works the server rests on: [references](references.md#the-server).

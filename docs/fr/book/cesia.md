@@ -1393,6 +1393,12 @@ Ok({Due: missing, Clear: true})
   refusée. Une chose sans réponse n'a pas de fait (le `Due` d'Ada s'en est allé avec sa dernière facture impayée). Une
   somme au-delà du plus grand int refuse le groupe ; elle ne repart jamais de l'autre bout.
 
+Une règle calcule aussi : `formula.Bind` et `formula.Test` dans son `Where`, `formula.Over` dans son `Then` (une
+médiane, un cumul), `cepheus.Optional` pour un fait qui peut manquer, et une propriété `Errors` pour les codes des
+erreurs de ses formules ([formules](formulas.md)). Et une règle peut lire ce que le reasoner EL déduit des axiomes OWL
+d'une base (`dl/Type`, `dl/SubClassOf`), mis en marche par `cepheus.Define(dl.El(), db)`
+([le reasoner EL](reasoner.md#depuis-cesia)).
+
 ## OWL 2 RL
 
 **OWL 2** est le langage des **ontologies** du W3C : une ontologie dit ce que veulent dire les mots d'un domaine de
@@ -1724,6 +1730,296 @@ cesia test --allow native=cepheus
 Les propres tests du package sont de tels tests, chaque fonction sur des forks de `Empty`
 (`cesia/tests/cepheus.test.ce`).
 
+## Declare : des kinds sur une base qui tourne
+
+`Connect` déclare les kinds qu'on lui donne ; un programme qui apprend un kind plus tard (un utilisateur ajoute un type
+de page, un modèle apporte le sien) le déclare sur la base ouverte avec `cepheus.Declare(kinds, db)`. Ceux qui manquent
+à la base sont ajoutés en un groupe ; un kind déjà déclaré est laissé tel quel, si bien qu'un programme déclare à chaque
+démarrage. `cepheus.Schema(db)` dit combien de place il reste : propriétés et règles se partagent les numéros 16 à
+65 535, et `Free` compte ceux qu'aucune ne tient.
+
+```cesia norun
+use std/dict
+use std/text
+Books = cepheus.Kind("books", {Due: cepheus.Money(2), Clear: cepheus.Bool()})
+Remark = cepheus.Kind("remark", {About: cepheus.Link(to = "client"), Body: cepheus.Text()})
+io.Print(cepheus.Declare([Books, Remark], db))
+n = result.Unwrap(cepheus.Insert(Remark, {About: ada, Body: "prefers e-mail"}, db))
+io.Print(cepheus.Get(Remark, n, db))
+io.Print(cepheus.Declare([cepheus.Kind("remark", {Body: cepheus.Int()})], db))
+io.Print(result.Unwrap(cepheus.Schema(db)).Free)
+```
+```text
+Ok(missing)
+Ok({About: 65586, Body: "prefers e-mail"})
+Err({Kind: "cepheus", Code: "invalid", Message: "remark/Body is declared already as another kind of property: its type changes by a Migrate"})
+65498
+```
+- Un champ d'un autre type, d'un autre nombre de valeurs ou d'un autre drapeau unique que celui de la base est un `Err`
+  de Code `"invalid"` : son type change par `Migrate` ([changer ses données](#changer-ses-données--rename-migrate-drop-alter)).
+- `Books` a été déclaré par [l'exemple des règles](#règles) sur cette base : ici le programme le reprend seulement,
+  pour le lire. Les appels suivants du handle (`Get`, `Find`, les règles) lisent et écrivent les kinds déclarés dessus.
+- Une déclaration au-delà du 65 535e numéro est un `Err` dont le message commence par `"schema full"` ; un token a
+  besoin du droit d'ajouter à un kind pour le déclarer.
+
+## RDF depuis un programme : Predicate, Thing et IriOf
+
+Une base qui tient du RDF (un document chargé, [plus bas](#les-documents-rdf--load-loads-et-dump)) nomme ses choses par
+des IRI et ses propriétés par des prédicats. Un programme écrit les mêmes faits avec trois appels :
+
+- `cepheus.Predicate(iri, field)` est la propriété qu'un chargement RDF donne au prédicat `iri` pour des valeurs du
+  type de `field` : elle va là où va le champ d'un kind (les patterns, `Add`, `Find`, `Define`, et les listes de
+  `Connect`, `Fork` et `Declare`). Text, Int, Float, Bool, Date, Money et Link sont `xsd:string` (ou un texte dans une
+  langue, `lang = "fr"`), `xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:dateTime` (ou `xsd:date`), `xsd:decimal` et
+  un lien.
+- `cepheus.Thing(iri, db)` est la chose d'une IRI, créée quand la base n'en a pas : la même IRI, la même chose.
+- `cepheus.IriOf(thing, db)` est son IRI, ou missing pour une chose qu'aucune IRI ne nomme.
+
+```cesia norun
+label = result.Unwrap(cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr"))
+result.Unwrap(cepheus.Declare([label], db))
+lyon = result.Unwrap(cepheus.Thing("https://example.org/city/lyon", db))
+result.Unwrap(cepheus.Write([cepheus.Add(lyon, label, "Lyon, ville des lumières")], db))
+io.Print(cepheus.IriOf(lyon, db), cepheus.IriOf(ada, db))
+io.Print(result.Unwrap(cepheus.Thing("https://example.org/city/lyon", db)) == lyon)
+io.Print(cepheus.Sparql("SELECT ?l WHERE { <https://example.org/city/lyon> ?p ?l }", db))
+```
+```text
+Ok("https://example.org/city/lyon") Ok(missing)
+true
+Ok({Vars: ["l"], Rows: [{l: {Literal: "Lyon, ville des lumières", Lang: "fr", Datatype: missing}}]})
+```
+Un prédicat prend plusieurs valeurs et n'est pas unique, comme en RDF : un attribut à une seule valeur se dit en OWL
+(`owl:FunctionalProperty`). SPARQL ([SPARQL](sparql.md)) lit ce que le programme a écrit comme il lit un document
+chargé.
+
+## Why : la preuve d'un fait
+
+`cepheus.Why(fact, db, limit = 1000)` dit pourquoi un fait tient : un `Ok` de sa **preuve**, un arbre dont les feuilles
+sont des faits qu'un programme a écrits et dont les nœuds sont des règles, chacune avec les faits qu'elle a lus (les
+preuves du moteur sont [bien fondées](rules.md#why) : aucun fait ne repose sur lui-même). Elle est calculée quand on la
+demande ; rien n'est gardé au moment de l'écriture.
+
+![La preuve du TTC d'une commande, telle que Why la donne : le fait order/Ttc par la règle order-ttc, depuis order/Ht par la règle order-ht, depuis les faits line/Order et line/Amount des quatre lignes, chacun donné par un programme, dans le tutoriel de la page des formules.](images/why-proof.svg)
+
+```cesia norun
+defn show(p, indent)
+  (** A proof, one fact a line: what a program wrote, or the rule that gave it with the facts it read below. *)
+  if dict.Has("Given", p)
+    io.Print("$indent$(p.Fact) given")
+  else
+    io.Print("$indent$(p.Fact) by $(p.Rule)")
+    for f in p.From
+      show(f, "$indent  ")
+    end
+  end
+end
+show(result.Unwrap(cepheus.Why([ada, Books.Clear, true], db)), "")
+io.Print(cepheus.Why([ada, Client.Name, "Ada Martin"], db))
+io.Print(cepheus.Why([ada, Client.Name, "Eve"], db))
+```
+```text
+[65586, "books/Clear", true] by clear
+  [65587, "invoice/Client", 65586] given
+Ok({Fact: [65586, "client/Name", "Ada Martin"], Given: true})
+Ok(missing)
+```
+- `fact` est `[thing, field, value]`, ou une liste de ceux-ci pour une preuve chacun. Un fait qui ne tient pas donne
+  `Ok(missing)`.
+- Un nœud est `{Fact, Given: true}` (écrit par un programme), `{Fact, Rule, From}` (celui d'une règle, depuis les faits
+  de `From` ; `"dl/el"` pour ceux du reasoner EL, depuis ses axiomes), `{Fact, More: true}` (au-delà de `limit` nœuds
+  en tout : sa propre preuve n'est pas donnée ; `limit` va de 1 à 100 000) ou `{Hidden: true}` : un fait que le token
+  ne peut pas lire, dont rien n'est dit, pas même sa propriété.
+- Une règle avec `Not` prouve son fait par les faits qu'elle a lus ; ce qui est absent n'est pas un fait, et n'a pas de
+  preuve.
+- Sur un serveur, `Why` y est demandé (protocole 16) ; `At` et `Suppose` donnent la preuve qui tenait alors, ou qui
+  tiendrait.
+
+## L'historique : Groups, History, At, Suppose, Revert et Restore
+
+Chaque groupe qu'une base a écrit est dans son journal, avec son auteur et sa raison (le `by` et le `why` de chaque
+écriture) : le journal est l'historique. Un programme le lit, lit la base telle qu'elle était, essaie un changement sans
+le faire, et en défait un :
+
+| Appel | Ce qu'il donne |
+|---|---|
+| `cepheus.Groups(filter, db)` | les groupes qui passent un filtre (auteur, raison, temps, choses, numéros), les plus récents d'abord |
+| `cepheus.History(things, db)` | les groupes qui ont changé ces choses, chacun avec ses changements de celles-ci |
+| `cepheus.At(group, db)` | la base telle qu'elle était après un groupe : un handle pour lire, en lecture seule |
+| `cepheus.Suppose(db, ops, rules)` | la base maintenant avec ces opérations écrites (et ces règles définies) : un handle pour lire |
+| `cepheus.Revert(groups, db)` | une écriture qui défait ce que des groupes ont affirmé |
+| `cepheus.Restore(things, group, db)` | une écriture qui donne à ces choses les faits qu'elles avaient après un groupe |
+
+Une vue passée est faite depuis le journal : la base maintenant, avec les changements des groupes d'après celui
+demandé défaits, les plus récents d'abord. Rien d'autre n'est gardé pour elle.
+
+![En haut, le journal de la page 65536 : le groupe 3, par 7, « create », ajoute page/Title « Lyon » ; le groupe 4, par 8, « rename », retire Lyon et ajoute Paris ; le groupe 5, par 7, « rename again », retire Paris et ajoute Rome. En bas, depuis la vue maintenant (Rome) : le groupe 5 défait (Paris revient, Rome part), puis le groupe 4 défait (Lyon revient, Paris part), ce qui donne At(3), la vue d'alors, titrée Lyon.](images/history-at.svg)
+
+Ada déménage à Paris, par l'auteur 9 ; son historique, la base avant le déménagement, une hypothèse, et le
+déménagement défait :
+
+```cesia norun
+moved = result.Unwrap(cepheus.Update(Client, ada, {City: "Paris"}, db, by = 9, why = "move"))
+h = result.Unwrap(cepheus.History([ada], db, limit = 1))
+g = h.Groups[1]
+io.Print(g.Group == moved, g.By, g.Why, g.Changes)
+before = result.Unwrap(cepheus.At(moved - 1, db))
+io.Print(result.Unwrap(cepheus.Get(Client, ada, before)).City)
+io.Print(cepheus.Write([cepheus.Add(ada, Client.City, "Nice")], before).Error.Code)
+cepheus.Close(before)
+bill = [cepheus.Add(cepheus.New(1), Invoice.Client, ada), cepheus.Add(cepheus.New(1), Invoice.Status, "unpaid"),
+  cepheus.Add(cepheus.New(1), Invoice.Total, 100)]
+q = result.Unwrap(cepheus.Suppose(db, bill))
+io.Print(cepheus.Get(Books, ada, q), cepheus.Get(Books, ada, db))
+cepheus.Close(q)
+r = result.Unwrap(cepheus.Revert(moved, db, by = 9, why = "undo the move"))
+io.Print(r.Reverted, result.Unwrap(cepheus.Get(Client, ada, db)).City)
+io.Print(value.Len(result.Unwrap(cepheus.Groups({By: 9}, db)).Groups))
+```
+```text
+true 9 move [{Kind: "retracted", Fact: [65586, "client/City", "Lyon"]}, {Kind: "added", Fact: [65586, "client/City", "Paris"]}]
+Lyon
+invalid
+Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
+1 Lyon
+2
+```
+- **Le filtre de Groups** : `By`, `Why` (un préfixe de la raison), `From` et `Until` (des temps, en secondes depuis
+  1970), `After` et `Before` (des numéros de groupe), `Things`, `Limit` (50 par défaut, 1000 au plus) et
+  `Changes: true` pour les changements de chaque groupe. Un changement est `{Kind, Fact}` : `"added"`, `"retracted"`,
+  `"derived"` et `"underived"` (ceux d'une règle), `"asserted"` (un fait dérivé maintenant écrit aussi),
+  `"unasserted"` (un fait écrit qu'une règle donne encore) ou `"erased"` (un `Erase`). `Before`, dans la réponse quand
+  il reste des groupes : redonnez-le pour les suivants.
+- **At** lit les faits et les règles d'alors, avec le schéma d'aujourd'hui (un champ renommé depuis lit ses anciennes
+  valeurs sous son nouveau nom), et est en lecture seule (`"invalid"`, « a past view is read-only »). Il défait les
+  groupes du journal depuis maintenant jusqu'à celui-là, 1 000 000 de changements au plus : au-delà, un `Err` de Code
+  `"too_old"` qui nomme le plus ancien groupe qu'il atteint. Les faits d'une chose effacée se lisent missing avant son
+  effacement aussi. Un fork remonte jusqu'à son propre début.
+- **Suppose** est un fork de la base maintenant, où tout ce qui est écrit reste et où les règles s'appliquent : `Find`,
+  `Get` et `Why` le lisent comme ils lisent la base, qui ne change pas. Avec `rules`, elles sont définies d'abord :
+  « que donnerait cette règle ? ».
+- **Sur un serveur**, une vue de `At` ou de `Suppose` est tenue par la connexion : fermez-la avec `Close` une fois
+  finie. Elle est fermée après 600 s sans usage, et une connexion en tient 16 au plus (un `Err` de Code `"too_large"`
+  au-delà).
+- **Revert** défait les faits que les groupes ont affirmés, chacun gardé par un `Expect` de la valeur que le groupe a
+  laissée : un fait qu'un groupe plus récent a changé encore est un `Err` de Code `"conflict"` qui nomme ce groupe, et
+  rien n'est écrit ; avec `partial = true` il est laissé et listé dans `Skipped`. Les faits des règles suivent par les
+  règles ; les changements du schéma, des règles et de l'horloge restent (comptés dans `Kept`).
+  `Restore(things, group, db)` donne aux choses les faits qu'elles avaient après `group`, en une écriture.
+- Lire l'historique demande le droit de lire les kinds des changements : un token avec des
+  [droits par kind](server.md#les-droits-g16) voit les changements des kinds qu'il lit, et aucun groupe qui n'en a pas.
+
+## Les documents RDF : Load, Loads et Dump
+
+`cepheus.Load(source, format, db)` charge un document RDF, un `Text` ou le `{Path}` d'un fichier, dans n'importe
+laquelle des syntaxes de [RDF](rdf.md) : N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD, et celles d'OWL, la
+syntaxe fonctionnelle et OWL/XML (les deux qu'enregistre Protégé ; `"owl"` lit celle que tient un fichier `.owl`). Sur
+un serveur, le document y va et s'y charge.
+
+```cesia norun
+park = text.Join("\n", [
+  "@prefix : <https://example.org/park#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  "<https://example.org/park> a owl:Ontology ; owl:imports <http://purl.org/dc/terms/> .",
+  ":Laptop rdfs:subClassOf :Computer .",
+  ":Computer rdfs:subClassOf :Equipment .",
+  ":Printer rdfs:subClassOf :Equipment .",
+  ":x1 a :Laptop ; rdfs:label \"X1 Carbon\" ."])
+r = result.Unwrap(cepheus.Load(park, "ttl", db, name = "park"))
+io.Print(r.Triples, r.Skipped, value.Len(r.Groups))
+io.Print(result.Unwrap(cepheus.Load(park, "ttl", db)).Triples)
+l = result.Unwrap(cepheus.Loads(db))[1]
+io.Print(l.Name, l.Ontology, l.Imports)
+laptop = result.Unwrap(cepheus.Thing("https://example.org/park#Laptop", db))
+io.Print(result.Unwrap(cepheus.Dump("ttl", db, things = [laptop])))
+io.Print(result.Unwrap(cepheus.Dump("functional", db, things = [laptop])))
+```
+```text
+7 0 2
+0
+park https://example.org/park ["http://purl.org/dc/terms/"]
+@prefix ns1: <https://example.org/park#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ns1:Laptop rdfs:subClassOf ns1:Computer .
+
+Prefix(:=<https://example.org/park#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+
+Ontology(<https://example.org/park>
+Import(<http://purl.org/dc/terms/>)
+
+Declaration(Class(:Computer))
+Declaration(Class(:Laptop))
+SubClassOf(:Laptop :Computer)
+)
+
+```
+- **Reprenable.** Un document se charge en groupes (250 000 triples chacun par défaut sur un serveur), chacun notant
+  jusqu'où il est allé dans le document : un chargement coupé (une connexion perdue, une erreur) reprend depuis son
+  dernier groupe quand le même document est chargé à nouveau, et un document chargé en entier ne l'est pas une
+  deuxième fois (son digest, l'empreinte de ses octets, le nomme : `Triples` 0, la deuxième ligne).
+- **Son registre.** `Loads(db)` liste chaque document chargé : son `Name`, son IRI `owl:Ontology` et sa version, ses
+  `owl:imports` (gardés, pas suivis : un programme charge ce qu'il importe), les `Groups` qui l'ont écrit
+  (`Revert(r.Groups, db)` retire le document) et le digest de ses octets.
+- **Une nouvelle version.** `Load(v2, "ttl", db, replaces = r.Load)` n'écrit que la différence avec la version chargée,
+  en retraits et en ajouts ; un blank node (un nœud sans IRI) dont les triples restent les mêmes (une restriction) est
+  laissé tel quel.
+- **Outside.** Ce sur quoi les règles d'OWL 2 RL ne raisonnent pas (les listes, les clés, les chaînes de propriétés...)
+  est compté dans `Outside`, `{What, Count, Examples}` chacun : chargé, et dit.
+- **Dump** écrit les triples de la base dans une syntaxe : N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD, ou la
+  syntaxe fonctionnelle d'OWL et OWL/XML, où les triples sont relus comme les axiomes d'OWL (une classe qu'aucun axiome
+  ne déclare est déclarée par son usage). `things` garde les triples de ces choses et ceux des blank nodes qu'elles
+  atteignent (une classe avec ses restrictions) ; `derived = true` ajoute les faits des règles ; `to = {Path}` écrit un
+  fichier.
+
+## Module : le morceau dont un modèle a besoin
+
+Un modèle de pages (un projet, un parc d'ordinateurs) emporte les classes qu'il utilise, et ce dont elles ont besoin :
+leurs superclasses, les restrictions sur elles, les domaines et les ranges de leurs propriétés, les règles qui les
+lisent. Pas toute la connaissance de la base, et rien qui n'y touche pas. `cepheus.Module(signature, db)` donne ce
+morceau, un **⊥-module** (lire « module bottom », Cuenca Grau et al. 2008 [Cuenca Grau 2008]) : les axiomes qui disent
+quelque chose des classes et des propriétés de la signature, à nouveau pour chacune qu'un tel axiome fait entrer,
+jusqu'à ce qu'il n'en reste aucun.
+
+```cesia norun
+m = result.Unwrap(cepheus.Module(["https://example.org/park#Laptop"], db, format = "ttl"))
+io.Print(m.Signature)
+io.Print(m.Axioms, m.Rules)
+io.Print(m.Text)
+```
+```text
+["https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Laptop"]
+["SubClassOf(<https://example.org/park#Laptop> <https://example.org/park#Computer>)", "SubClassOf(<https://example.org/park#Computer> <https://example.org/park#Equipment>)", "Declaration(Class(<https://example.org/park#Computer>))", "Declaration(Class(<https://example.org/park#Equipment>))", "Declaration(Class(<https://example.org/park#Laptop>))"] []
+@prefix ns1: <https://example.org/park#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ns1:Laptop rdfs:subClassOf ns1:Computer .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ns1:Computer rdfs:subClassOf ns1:Equipment ;
+  a owl:Class .
+ns1:Equipment a owl:Class .
+ns1:Laptop a owl:Class .
+
+```
+![Le module de :Laptop, tour par tour : au tour 0, la signature {:Laptop} ; le tour 1 prend SubClassOf(:Laptop :Computer) et ajoute :Computer ; le tour 2 prend SubClassOf(:Computer :Equipment) et ajoute :Equipment. Laissés de côté comme locaux : SubClassOf(:Printer :Equipment), :Printer étant hors de la signature, et ClassAssertion(:Laptop :x1), un fait d'un individu que data = true garderait.](images/module-growth.svg)
+
+- `signature` liste des IRI, des choses (par leurs IRI) et des propriétés (le champ d'un kind, un prédicat). Le module
+  garde `Laptop ⊑ Computer` et `Computer ⊑ Equipment`, et laisse `Printer` : rien de lui ne dit quoi que ce soit d'un
+  portable.
+- Un axiome est laissé de côté quand il tient quelles que soient les classes de la signature, toute classe et toute
+  propriété hors de la signature étant vides (il est **local**) ; le module est alors tout ce dont un reasoner a
+  besoin : classifié seul, il donne ce que la base donne entre les classes de la signature (le théorème 21 de
+  [Cuenca Grau 2008]).
+- Une règle du programme rejoint le module quand les propriétés et les classes que lisent ses patterns sont toutes dans
+  la signature, et fait entrer ce qu'elle nomme ; les déclarations et les labels de chaque entité à la fin sont gardés,
+  et les faits sur les individus (`x1 a Laptop`) seulement avec `data = true`.
+- `Text`, avec un `format` (les noms de Dump), sont les triples du module, à charger dans la base du modèle ; `Axioms`
+  est chaque axiome dans la syntaxe fonctionnelle d'OWL, `Rules` les noms des règles. Sur un serveur, il y est fait.
+
 ## Lectures locales
 
 Sur la machine du serveur, un programme lit sa propre copie de la base : `Get` et `Find` ne coûtent aucun round trip
@@ -1805,10 +2101,10 @@ attendu.
   SQL).
 - `Erase` d'une chose supprimée avant ; une rétention de moins d'un jour ; enlever la rétention d'un kind (`Connect`
   avec le kind sans `keep` le laisse gardé).
-- Lire l'historique : une vue à un groupe passé, les groupes du journal et leurs changements ; la preuve d'une valeur
-  dérivée (un retrait refusé nomme la règle et les faits d'une preuve).
-- Les règles dont la propriété est une variable, autres que celles d'OWL 2 RL de `owl.Rl()` ; le raisonneur EL `dl/el`
-  ([le raisonneur EL](reasoner.md)), que `Define` ne prend pas.
+- Les règles dont la propriété est une variable, autres que celles d'OWL 2 RL de `owl.Rl()`.
+- `Load`, `Dump` et `Module` pour un token avec des [droits par kind](server.md#les-droits-g16) : ils lisent ou
+  écrivent chaque kind, et demandent le droit de lire (`Dump`, `Module`) ou d'écrire (`Load`) toute la base.
+- Suivre les `owl:imports` d'un document (ils sont gardés dans son registre, et un programme les charge).
 - La recherche : d'autres langues que le français et l'anglais (chacune est une liste de stop words et un stemmer à
   ajouter), les synonymes, un champ cherchable dans deux langues, un score qu'une écriture du champ met à jour dans un
   `Watch`.
@@ -1832,4 +2128,6 @@ attendu.
 - **[Lemire 2006]** D. Lemire. Streaming Maximum-Minimum Filter Using No More than Three Comparisons per Element.
   *Nordic Journal of Computing* 13(4), 328–339, 2006. https://arxiv.org/abs/cs/0610046 — `Min` et `Max` sur les n
   dernières lignes.
+- **[Kulkarni 2012]**, **[Cuenca Grau 2008]**, **[Sattler 2009]** et les spécifications des syntaxes d'OWL :
+  l'historique, les modules et les syntaxes de `Load`, dans les [références](references.md#formules-historique-et-syntaxes-dowl).
 - Les autres travaux sur lesquels repose le serveur : [références](references.md#le-serveur).

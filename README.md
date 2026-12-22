@@ -54,6 +54,32 @@ Ok([{Title: "Read the guide"}])
 with their title. On a server, the same program connects with `cepheus.Connect` instead of `cepheus.Fork`, and every
 group is on the disk before it is confirmed.
 
+## Knowledge, formulas and history
+
+The same database holds what a knowledge tool needs: pages of typed fields, the axioms they follow, computed columns,
+and their past.
+
+- `cepheus.Declare([Remark], db)` adds a kind to a database already open, in one group; `cepheus.Schema(db)` lists
+  what it holds and how many property numbers are free.
+- `cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr")` is an RDF predicate
+  a program writes as a field, `cepheus.Thing(iri, db)` the thing of an IRI, `cepheus.IriOf(thing, db)` its IRI back.
+- `cepheus.Define(dl.El(), db)` classifies the database's OWL 2 EL axioms at every group, and a rule may read what it
+  finds (`dl.Type`) to give facts of its own.
+- `cepheus.Why([ada, Books.Clear, true], db)` gives the proof of a fact: the rule, the facts it read, down to what a
+  program wrote.
+- `formula.Bind(u, formula.Call("/", [a, q]))` in a rule makes a computed column, and `formula.Over(a, f)` in its
+  head a rollup (`f` a `LAMBDA` of all the rows' values: a `SUM`, a `MEDIAN`), in the spreadsheet's language
+  (OpenFormula's and Excel's 387 functions); a `#DIV/0!` is kept beside its line, never a refused write.
+- `cepheus.At(group, db)` reads the database as it was after a group, `cepheus.Suppose(db, ops)` as it would be,
+  `cepheus.Revert(groups, db)` and `cepheus.Restore(things, group, db)` undo, the history kept.
+- `cepheus.Load({Path: "park.owl"}, "owl", db)` loads Turtle, RDF/XML, JSON-LD and Protégé's functional syntax and
+  OWL/XML, resumable; `cepheus.Dump("functional", db)` writes them back.
+- `cepheus.Module(["https://example.org/park#Laptop"], db)` gives the piece of the axioms and rules a set of classes
+  needs, for a template.
+
+[Formulas](docs/book/formulas.md) and [Cepheus from Cesia](docs/book/cesia.md#declare-kinds-on-a-running-database)
+show each one at work.
+
 ## How it fits
 
 Cepheus is one piece of a small family that works together. [Cesia](https://www-celestial.github.io/cesia-lang/) is the
@@ -72,8 +98,8 @@ change live. [Cemacs](https://www-celestial.github.io/cemacs/) edits the code, a
   and clients, from `cesia new` to production.
 - [The server](docs/book/server.md) and [production](docs/book/production.md): tokens and rights, backups, a replica,
   a cluster of three.
-- [Rules](docs/book/rules.md), [the file vault](docs/book/vault.md), [RDF](docs/book/rdf.md) and
-  [SPARQL](docs/book/sparql.md).
+- [Rules](docs/book/rules.md), [formulas](docs/book/formulas.md), [the EL reasoner](docs/book/reasoner.md),
+  [the file vault](docs/book/vault.md), [RDF](docs/book/rdf.md) and [SPARQL](docs/book/sparql.md).
 - [Guarantees](docs/book/guarantees.md): what it promises, exactly, and under which faults.
 
 ## Licence

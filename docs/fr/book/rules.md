@@ -331,6 +331,54 @@ counting 3,1 µs mais faux. Dans le moteur.
 (semi-naive) : un fait que B/F supprime et que les additions dérivent à nouveau revient, et la frame du groupe ne tient
 aucun changement pour lui.
 
+## Les expressions : Bind, Test, Optional, Errors et Over
+
+Une règle calcule : une variable peut prendre la valeur d'une formule des valeurs de la ligne, et une chose une valeur
+calculée depuis toutes les valeurs de ses lignes. La langue est celle des tableurs, OpenFormula avec les fonctions plus
+récentes d'Excel ([les formules](formulas.md) la disent en entier) ; ici, comment le moteur l'exécute.
+
+- **`Bind` et `Test` sont des functors** (des fonctions appelées dans le corps d'une règle Datalog) dans le corps,
+  comme ceux de Soufflé (Jordan, Scholz, Subotić 2016 [Jordan 2016]) : après les patterns et les `Not`, chaque `Bind` et
+  chaque `Test` dans l'ordre, sur les valeurs de la ligne ; le tableau d'un `Bind` lie sa variable à chaque élément tour
+  à tour, une ligne chacun. Une règle reste sûre (safe) : chaque variable que lit une formule est liée avant elle par un
+  pattern ou par un `Bind` précédent, et la variable d'un `Bind` n'est dans aucun pattern. La valeur va dans la tête à
+  son type : un Int vers un Float ou vers Money (arrondi au plus loin de zéro à son échelle), un Float entier vers un
+  Int, n'importe quoi vers un Text ; ce qui ne se convertit pas est le `#VALUE!` de la ligne.
+- **`Optional`** donne la valeur d'un pattern quand sa chose en a une, sinon un blanc (le `LEFT JOIN` de SQL). Le moteur
+  fait tourner une telle règle comme des **variantes** sous sa seule chose de règle : une pour chaque sous-ensemble de
+  ses Optional présents, les autres avec leur variable blanche et un `Not` de leur pattern ; d'où 4 Optional au plus
+  par règle (16 variantes).
+- **Les erreurs** sont des valeurs, jamais des refus. Une ligne dont la formule échoue ne donne pas de tête ; le
+  **jumeau d'erreur** (error twin) de la règle, une variante à côté d'elle, donne `[subject, Errors, "#DIV/0!"]` pour
+  cette ligne quand la règle nomme une propriété `Errors` (un texte à plusieurs valeurs). Ainsi une écriture n'est
+  jamais refusée pour une formule, et l'erreur est un fait qu'une question lit, et une règle aussi.
+- **`Over`** dans une tête donne à la chose une valeur, une fonction du tableau de toutes les valeurs de ses lignes : un
+  agrégat, comme l'est `Sum`, au stratum de sa partie la plus haute, calculé en entier pour chaque groupe touché. Sa
+  propriété prend une valeur, donnée par aucune écriture et aucune autre règle.
+- **Pas de récursion à travers une fonction.** Un ensemble de règles où une propriété dépend d'elle-même à travers un
+  `Bind` est refusé par `Define`, qui nomme son chemin (`cycle through a function: a → b → a`) : avec de
+  l'arithmétique, une telle récursion pourrait ne jamais atteindre son point fixe (x + 1 depuis x, sans fin).
+- **B/F et `Why` avec des têtes calculées.** La vérification d'un fait dérivé (le pas en arrière de B/F) refait tourner
+  le corps de la règle et ses formules sur la vue, et compare la valeur calculée avec celle de la tête : une valeur
+  calculée est cherchée, jamais ajoutée au dictionnaire des valeurs. `Why` donne la règle d'un fait calculé et les
+  faits que sa ligne a lus.
+- **L'horloge.** Une règle est une fonction de faits, et `TODAY()` doit bouger : elle lit un fait, l'**horloge** de la
+  base (`[clock, cepheus/today, son minuit local]`, à côté de `[clock, cepheus/locale, "Europe/Paris|fr"]`
+  qu'écrit `cepheus.Locale`). Un serveur écrit le jour à chaque minuit local du fuseau de la base dès qu'une règle
+  emploie `TODAY` (un jour de 23 ou 25 heures au passage d'un changement d'heure compris), un fork à chaque `Locale`.
+  Les variantes d'une règle qui appelle `TODAY` portent le jour, et celles de chaque règle qui calcule avec le fuseau
+  et la langue : le groupe qui fait avancer l'horloge est un changement de ces règles, calculé comme tout changement
+  des règles ([en arrière-plan](#les-changements-des-règles-en-arrière-plan) sur une base sur le disque). Une fonction
+  dont la valeur bouge sans écriture (`NOW`, `RAND`) est refusée dans une règle.
+- **Les règles sont des données, toujours.** Le texte d'une règle tient ses formules sous une forme canonique
+  (`bind ?2 "(* ?1 f1.2)"`, `test`, `optional [..]`, `errors P`), si bien que le journal les garde avec la règle ; une
+  règle sans elles garde le texte qu'elle avait.
+
+**Testé** (`test/exprules.ml`) : des cas nommés (une garantie trois ans après un achat, `#DIV/0!` dans `Errors`, une
+médiane tenue pendant que des lignes vont et viennent, le minuit de l'horloge), puis G17 avec des binds : 300 suites
+aléatoires de groupes de règles aléatoires avec des Bind, des Test et des Optional, la base après chaque groupe
+comparée à un modèle calculé depuis zéro ; et 200 de plus avec des têtes `Over`.
+
 ## Les contraintes : `Never`
 
 Une règle dont la tête est `Never` est une **contrainte** : une réponse de son corps refuse le groupe, en entier (G18).
@@ -464,8 +512,11 @@ la demande, par la vérification en arrière de B/F sur la vue (rien de supprim�
 chaque fait ; rien n'est rangé au moment de l'écriture. La preuve est **bien fondée** : chaque fait du corps a été
 prouvé avant sa tête, donc aucun nœud ne repose sur lui-même. C'est une preuve, pas la plus courte, et c'est la même
 pour une vue donnée. Une vue passée (`AsOf`, une vue gardée) donne la preuve qui tenait alors : le passé tient déjà ses
-faits dérivés. Un programme Cesia n'a pas encore d'appel pour l'arbre entier ; le refus du retrait d'un fait dérivé
-nomme la règle et les faits d'une preuve ([plus haut](#une-règle-est-une-question-avec-une-conclusion)).
+faits dérivés. Un programme la demande avec `cepheus.Why(fact, db)`, sur un fork ou sur un serveur (protocole 16,
+[Why depuis Cesia](cesia.md#why--la-preuve-dun-fait)) : l'arbre en maps, `limit` nœuds au plus (1 000 par défaut,
+100 000 au plus) au-delà desquels un nœud dit `More`, et `{Hidden: true}` pour un fait que le token ne peut pas lire
+(rien n'en est dit, pas même sa propriété). Le refus du retrait d'un fait dérivé nomme la règle et les faits d'une
+preuve ([plus haut](#une-règle-est-une-question-avec-une-conclusion)).
 
 La provenance de Soufflé (Zhao, Subotić, Scholz 2020 [Zhao 2020]) range, pour chaque fait dérivé, sa règle et la hauteur
 d'une preuve minimale, pour des preuves de hauteur minimale à un temps d'exécution publié de 1,31× en moyenne ; Cepheus

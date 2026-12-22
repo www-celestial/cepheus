@@ -55,6 +55,34 @@ Ok([{Title: "Read the guide"}])
 tâches pas faites, avec leur titre. Sur un serveur, le même programme se connecte avec `cepheus.Connect` au lieu de
 `cepheus.Fork`, et chaque groupe est sur le disque avant d'être confirmé.
 
+## Connaissances, formules et historique
+
+La même base tient ce dont un outil de connaissances a besoin : des pages aux champs typés, les axiomes qu'elles
+suivent, des colonnes calculées, et leur passé.
+
+- `cepheus.Declare([Remark], db)` ajoute un kind à une base déjà ouverte, en un groupe ; `cepheus.Schema(db)` dit ce
+  qu'elle tient et combien de numéros de propriétés restent libres.
+- `cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr")` est un prédicat RDF
+  qu'un programme écrit comme un champ, `cepheus.Thing(iri, db)` la chose d'une IRI, `cepheus.IriOf(thing, db)` son
+  IRI en retour.
+- `cepheus.Define(dl.El(), db)` classe les axiomes OWL 2 EL de la base à chaque groupe, et une règle peut lire ce qu'il
+  trouve (`dl.Type`) pour donner ses propres faits.
+- `cepheus.Why([ada, Books.Clear, true], db)` donne la preuve d'un fait : la règle, les faits qu'elle a lus, jusqu'à ce
+  qu'un programme a écrit.
+- `formula.Bind(u, formula.Call("/", [a, q]))` dans une règle fait une colonne calculée, et `formula.Over(a, f)` dans
+  sa tête un cumul (`f` un `LAMBDA` de toutes les valeurs des lignes : un `SUM`, un `MEDIAN`), dans la langue des
+  tableurs (les 387 fonctions d'OpenFormula et d'Excel) ; un `#DIV/0!` est gardé à côté de sa ligne, jamais une
+  écriture refusée.
+- `cepheus.At(group, db)` lit la base telle qu'elle était après un groupe, `cepheus.Suppose(db, ops)` telle qu'elle
+  serait, `cepheus.Revert(groups, db)` et `cepheus.Restore(things, group, db)` défont, l'historique gardé.
+- `cepheus.Load({Path: "park.owl"}, "owl", db)` charge Turtle, RDF/XML, JSON-LD et la syntaxe fonctionnelle et OWL/XML
+  de Protégé, en reprenant où il s'est arrêté ; `cepheus.Dump("functional", db)` les réécrit.
+- `cepheus.Module(["https://example.org/park#Laptop"], db)` donne le morceau des axiomes et des règles dont un ensemble
+  de classes a besoin, pour un modèle de page.
+
+[Les formules](docs/fr/book/formulas.md) et [Cepheus depuis Cesia](docs/fr/book/cesia.md#declare--des-kinds-sur-une-base-qui-tourne)
+montrent chacun à l'œuvre.
+
 ## Comment elle s'insère
 
 Cepheus est une pièce d'une petite famille qui travaille ensemble. [Cesia](https://www-celestial.github.io/cesia-lang/)
@@ -74,8 +102,8 @@ le code, et [Ceti](https://www-celestial.github.io/ceti/) teste les apps web dan
   de factures et de clients, de `cesia new` jusqu'à la production.
 - [Le serveur](docs/fr/book/server.md) et [la production](docs/fr/book/production.md) : les tokens et les droits, les
   sauvegardes, une replica, un cluster de trois.
-- [Les règles](docs/fr/book/rules.md), [le vault de fichiers](docs/fr/book/vault.md), [RDF](docs/fr/book/rdf.md) et
-  [SPARQL](docs/fr/book/sparql.md).
+- [Les règles](docs/fr/book/rules.md), [les formules](docs/fr/book/formulas.md), [le reasoner EL](docs/fr/book/reasoner.md),
+  [le vault de fichiers](docs/fr/book/vault.md), [RDF](docs/fr/book/rdf.md) et [SPARQL](docs/fr/book/sparql.md).
 - [Les garanties](docs/fr/book/guarantees.md) : ce qu'elle promet, exactement, et sous quelles pannes.
 
 ## Licence

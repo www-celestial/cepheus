@@ -51,6 +51,9 @@ the usual one, both are given.
   [architecture](architecture.md#large-groups)
 - **binary join** — a join of two inputs at a time; a plan of them can build more intermediate rows than the answer on
   cyclic questions. [architecture](architecture.md#questions)
+- **Bind**, **Test** — a formula in a question's or a rule's body: `Bind` gives a variable the formula's value over
+  the variables bound before it, `Test` keeps a row when its formula is true; functors of Datalog, as Soufflé's.
+  [rules](rules.md#expressions-bind-test-optional-errors-and-over)
 - **binding** — a value for each variable of a question; an answer is a binding that makes every pattern a fact.
   [concepts](concepts.md#questions)
 - **birthday problem** — the chance that among m people two share a birthday, far higher than intuition says; here,
@@ -109,6 +112,9 @@ the usual one, both are given.
 - **client** — a program connected to the server: it proves who it is with a token and sends requests.
   [server](server.md#what-it-is-and-why)
 - **CLOCK** — an eviction policy that approximates LRU with one bit a page and a moving hand (Corbató 1968).
+- **clock of a database** — the facts `cepheus/today`, the database's local midnight, and `cepheus/locale`, its
+  zone and language, which `TODAY()` and `TEXT` read; when the day turns, the rules that read them are computed again,
+  as after a change of a rule. [rules](rules.md#expressions-bind-test-optional-errors-and-over)
 - **closed loop**, **open loop** — a load where each client waits for its last write before the next, against one where
   writes are due at a fixed rate whatever happens; only the open loop measures latency under stalls.
   benchmarks
@@ -236,6 +242,8 @@ the usual one, both are given.
 - **epoch** — a numbered part of a database's history between two promotions: `DIR/epochs` lists each epoch and its
   first group (PostgreSQL calls it a timeline). A copy may follow a primary only if its history is a prefix of the
   primary's. [server](server.md#promotion-by-hand)
+- **error twin** — the variant of a rule that names a property `Errors`: for a row whose formula gives an error
+  (`#DIV/0!`), it writes the error's code there instead of the head. [rules](rules.md#expressions-bind-test-optional-errors-and-over)
 - **eviction policy** — the rule that picks which page leaves a full cache; Cepheus' is S3-FIFO.
 - **exact sum** — a sum kept as an integer of as many 30-bit parts as it needs (a float at its binary place), so that it
   rounds nothing until the end: the same result whatever the order of the terms, which is what makes a report's mean
@@ -275,6 +283,8 @@ the usual one, both are given.
   write. [Cesia](cesia.md#kinds-and-the-values-they-hold)
 - **fork** — a temporary database started from a view: the same writes and checks, nothing on disk, free to make.
   [concepts](concepts.md#forks)
+- **formula** — an expression of the spreadsheet's language, OpenFormula's with Excel's later functions
+  (`"Qty * Unit"`, `"XLOOKUP(...)"`), computed in questions, rules and `formula.Evaluate`. [formulas](formulas.md)
 - **frame** — the unit of one write and one fsync in the journal: a header, the groups, a trailer.
   formats
 - **frame** — the rows a window's aggregate reads for a row: from the group's first row to the row (`Running(f)`, SQL's
@@ -290,6 +300,9 @@ the usual one, both are given.
 - **frozen relation** — a small relation the rules were unfolded on: while its facts stay those, the unfolded rules
   run; a group that changes one of them runs the rules as written. [rules](rules.md#specialisation-by-small-relations)
 - **fsync** — the system call that returns once a file's bytes are on the disk.
+- **functional syntax** (OWL 2 Functional-Style Syntax, `.ofn`) — OWL's own notation of axioms,
+  `SubClassOf(:Laptop :Computer)`; ELK's tests are written in it; Cepheus reads and writes it.
+  [RDF](rdf.md#owls-own-syntaxes-the-functional-syntax-and-owlxml)
 - **fuzzing**, **libFuzzer**, **sanitizer** — fuzzing runs a function on millions of inputs that a program mutates
   to reach new paths in the code, and stops at the first that fails; libFuzzer is LLVM's fuzzer. A sanitizer is a
   check the compiler adds to every memory access (AddressSanitizer: a read or write outside its block) or to every
@@ -400,6 +413,9 @@ the usual one, both are given.
   [G21](guarantees.md#g21-live-questions)
 - **local read** — a read a program makes in its own memory, on the server's machine, from the database it follows:
   no round trip, linearizable (G15). [server](server.md#local-reads-g15)
+- **locality** (syntactic, ⊥-) — an axiom is ⊥-local for a signature when, every class and property outside the
+  signature read as empty, it says nothing; a module leaves out what is local (Cuenca Grau et al. 2008).
+  [Cesia](cesia.md#module-the-piece-a-template-needs)
 - **loopback** — the network address of the machine itself (127.0.0.1, ::1): TCP that never leaves the machine.
   [server](server.md#what-it-is-and-why)
 - **lost update** — two read-then-writes read the same value and both write, so one change is lost; Cepheus stops it
@@ -422,6 +438,9 @@ the usual one, both are given.
   for TLA+. testing
 - **missing** (cell) — the cell of a row where an `Optional` found no value: `missing` in Cesia, sorted after every
   value in both directions. [Cesia](cesia.md#less-lessorequal-and-optional)
+- **⊥-module** (read "bottom module") — the axioms that are not ⊥-local for a signature, the signature growing with the
+  names of each axiom kept until nothing changes: what the database says of those classes (their superclasses, not
+  their subclasses), and all it entails over them. `Module` gives it. [Cesia](cesia.md#module-the-piece-a-template-needs)
 - **monotone sequence** — numbers that never decrease (offsets), stored in blocks of 128 as a frame of reference with
   each block's header apart, so that entry q is one header and one field.
   formats
@@ -445,10 +464,14 @@ the usual one, both are given.
   [server](server.md#elections)
 - **nominal** — the class {a} of one individual a (OWL's ObjectOneOf of one, or the filler of ObjectHasValue);
   reasoned with as ELK does. [reasoner](reasoner.md#the-vocabulary)
+- **OpenFormula** — the formula language of OpenDocument (OASIS, ODF 1.3 Part 4): its types, conversions and
+  functions, those of LibreOffice and, mostly, of Excel; Cepheus's formulas follow it. [formulas](formulas.md)
 - **optimistic concurrency control** — read without locks, and check at the end that what was read still holds
   (Kung and Robinson 1981): `Expect`.
 - **Optional** — a pattern of a question that may have no fact: SPARQL's `OPTIONAL` and SQL's `LEFT JOIN` of one
   property. [Cesia](cesia.md#less-lessorequal-and-optional)
+- **Over** — a rule's head whose value is a function of all its rows' values (a `SUM`, a `MEDIAN` of a formula): an
+  aggregate, at the stratum of its highest part. [rules](rules.md#expressions-bind-test-optional-errors-and-over)
 - **OWL 2 EL** — the profile of OWL made for the large ontologies of medicine and biology: conjunctions, existential
   restrictions, property chains, ranges, nominals; polynomial reasoning; what the EL reasoner reasons with.
   [reasoner](reasoner.md)
@@ -457,6 +480,8 @@ the usual one, both are given.
 - **origin** — the token's name, session, serial and floor that a group written through the server carries in its
   `why`: which program wrote it, and how a resent write is recognized.
   [server](server.md#writes-applied-once-sessions-g14)
+- **OWL/XML** (`.owx`) — OWL's axioms as XML elements, one of the three forms Protégé saves `.owl` files in; Cepheus
+  reads and writes it. [RDF](rdf.md#owls-own-syntaxes-the-functional-syntax-and-owlxml)
 - **page** — 16 KiB of a run file, the unit of the cache, checked by its CRC each time it is read from the disk.
 - **page cache** (the kernel's) — the operating system's memory copy of files; what a process crash keeps and a power
   loss loses.
@@ -465,6 +490,8 @@ the usual one, both are given.
   formats
 - **part** (of a run) — a run has two: the facts it adds (part a) and the facts of the runs below it that it retracts
   (part t). [architecture](architecture.md#indexes-the-runs-and-the-delta)
+- **past view** — the database as it was after a past group, read only: `At(group, db)`, made from the database now by
+  undoing the later groups' changes, newest first. [Cesia](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)
 - **PAX** (Partition Attributes Across) — a page layout that keeps, inside each page, the values of each attribute
   together (Ailamaki et al. 2001): columns inside a page. Measured for the thing blocks and set aside: a lookup of a
   thing touched one cache line a property; a block keeps a record a thing for its one-valued properties.
@@ -474,6 +501,9 @@ the usual one, both are given.
 - **phantom** — a new member of a set read earlier (the facts that match a pattern), unseen by a check of single facts.
 - **piece** (of a frame) — in a Raft cluster, an entry that carries a MiB of a frame longer than that; the frame is
   applied whole at its last piece, on every server, or never. [server](server.md#one-log-for-the-cluster)
+- **Pike VM** — a matcher of regular expressions that follows every way a pattern may match at once, one character of
+  the text at a time (Pike 1987; Cox 2009): at most (the text's length) × (the pattern's) steps, whatever the pattern;
+  back-references are left out. SPARQL's `REGEX` and the formulas' run on it. [formulas](formulas.md#regular-expressions)
 - **pipelining** — sending requests without waiting for the replies of the earlier ones: the round trips overlap, and
   many replies come back in one system call. [server](server.md#order-pipelining-and-back-pressure)
 - **plan** (of a rule) — the rule compiled to closures with one atom matched to a given fact, the others joined in an
@@ -529,6 +559,8 @@ the usual one, both are given.
 - **recursive rule** — a rule whose head's property is read by its own body, directly or through other rules:
   "every ancestor", at any depth. [rules](rules.md#a-rule-is-a-question-with-a-conclusion)
 - **redo log** — a log of changes to apply again after a crash, never to undo; the journal is one.
+- **ReDoS** (regular expression denial of service) — a pattern that makes a backtracking matcher take exponential time
+  on a crafted text, so a server stalls; a Pike VM cannot. [formulas](formulas.md#regular-expressions)
 - **removable cumulative aggregation** — keeping a sliding frame's aggregate by adding the row that comes and taking
   out the one that goes (Leis et al. 2015): $O(1)$ a row for a sum, a count or a mean; exact with exact sums, where
   sums of floats drift. [references](references.md#windows)
@@ -547,6 +579,9 @@ the usual one, both are given.
   thing as its representative. [rules](rules.md#equality-classes-of-equal-things)
 - **retry** — running a transaction again after the database refused it (a `Conflict` in Cepheus, a serialization
   failure in PostgreSQL), from a new read.
+- **Revert**, **Restore** — `Revert`: a new group that undoes given groups' changes, the history kept (Git's
+  revert); `Restore`: a new group that gives things the facts they had after a group.
+  [Cesia](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)
 - **rewriting** (of equality) — keeping the facts of a class of equal things on its representative, instead of copying
   every fact onto every member as the rules of OWL's equality would (Motik et al., AAAI 2015).
   [rules](rules.md#equality-classes-of-equal-things)
@@ -609,6 +644,7 @@ the usual one, both are given.
 - **shared mapping** (`mmap`, `MAP_SHARED`) — a file's pages placed in a process's memory so that every process that
   maps them sees one physical copy: a store by one is seen at once by the others. The visibility page is mapped so,
   read-write by the server and read-only by the readers. [server](server.md#local-reads-g15)
+- **signature** — the classes and properties (their IRIs) a module is asked for. [Cesia](cesia.md#module-the-piece-a-template-needs)
 - **single writer** — one writer thread applies every group of a database, in order. [architecture](architecture.md#one-writer-threads-and-domains)
 - **sink** — a rule whose facts no rule reads: no pattern of any rule can match its head. Its facts start nothing, so a
   change makes them facts by one sort at the end of its reasoning rather than one by one in its working set.
@@ -657,6 +693,8 @@ the usual one, both are given.
   client checks the host it connected to against it. [server](server.md#tls)
 - **subsumption** — A ⊑ B: every A is a B, in every model of the ontology; `[A dl/SubClassOf B]`.
   [reasoner](reasoner.md#the-vocabulary)
+- **Suppose** — a fork of the database now, held by the connection at a server, with rules defined and writes made in
+  it: what the database would derive if. [Cesia](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)
 - **syncer** — the thread that writes and forces the frames, beside the writer.
 - **system property** — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (1 to 4).
 - **taxonomy** — the direct subsumptions between an ontology's classes, over their equivalence classes (the Hasse
@@ -712,6 +750,10 @@ the usual one, both are given.
   (`/dev/shm/cepheus-ID.visible`), under which the newest durable state is visible: the server stores it after each
   fsync, before it answers the writers; a local read loads it and serves the state held under it. One store makes a
   group visible to every reader at one instant. [server](server.md#local-reads-g15)
+- **volatile function** — `NOW`, `RAND`, `RANDARRAY`, `RANDBETWEEN`: a new value at each evaluation without a write;
+  refused in a rule and a watch. [formulas](formulas.md)
+- **Why** — Cesia's call that gives the proof of a fact: its rule and the facts it read, down to the facts given,
+  a fact of a property the token may not read hidden. [Cesia](cesia.md#why-the-proof-of-a-fact)
 - **window** (of a watch) — the rows a watch with `Sort` and `Limit` holds: `Find`'s first k rows in its order and
   the copies of the k-th, kept by each frame's rows compared with its last row, and refilled by one page `Find` after
   that row when a row leaves it ([Sort and Limit in a watch](cesia.md#sort-and-limit-in-a-watch)).

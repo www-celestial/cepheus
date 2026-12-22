@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="712" height="390" viewBox="0 0 712 390">
+<title>Rules below the EL reasoner, the reasoner, rules above it</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.c{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.h{font-weight:600}
+.sm{font-size:11.5px}
+.s{fill:#57606a}
+.del{fill:#cf222e}
+.bg{fill:#ffffff}
+.row{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+.box{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1}
+.cur{fill:#eef1fc;stroke:#3a5ad9;stroke-width:1.6}
+.br{stroke:#3a5ad9;stroke-width:1.4;fill:none}
+.fa{fill:#3a5ad9}
+.fdel{fill:#cf222e}
+.ldel{stroke:#cf222e;stroke-width:1.4;fill:none}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.s{fill:#9198a1}
+.del{fill:#f85149}
+.bg{fill:#0d1117}
+.row{fill:#161b22;stroke:#3d444d}
+.box{fill:#1c2128;stroke:#3d444d}
+.cur{fill:#1f2a4d;stroke:#8fa8ff}
+.br{stroke:#8fa8ff}
+.fa{fill:#8fa8ff}
+.fdel{fill:#f85149}
+.ldel{stroke:#f85149}
+}
+</style>
+<rect class="bg" width="712" height="390"/>
+<text class="h" x="16" y="24">One group, in strata: each computed whole before the next reads it</text>
+<rect class="box" x="16" y="40" width="160" height="200" rx="6"/>
+<text class="h" x="26" y="62">written</text>
+<text class="c s sm" xml:space="preserve" x="26" y="80">the group's facts</text>
+<rect class="row" x="24" y="92" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="30" y="108">t/model "X1 Carbon"</text>
+<line class="br" x1="177" y1="128" x2="182" y2="128"/>
+<polygon class="fa" points="188.0,128.0 180.0,124.0 180.0,132.0"/>
+<rect class="box" x="189" y="40" width="160" height="200" rx="6"/>
+<text class="h" x="199" y="62">rules below</text>
+<text class="c s sm" xml:space="preserve" x="199" y="80">x1-model</text>
+<rect class="cur" x="197" y="92" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="203" y="108">owl/Type Laptop</text>
+<line class="br" x1="350" y1="128" x2="355" y2="128"/>
+<polygon class="fa" points="361.0,128.0 353.0,124.0 353.0,132.0"/>
+<rect class="box" x="362" y="40" width="160" height="200" rx="6"/>
+<text class="h" x="372" y="62">the reasoner</text>
+<text class="c s sm" xml:space="preserve" x="372" y="80">dl/el</text>
+<rect class="cur" x="370" y="92" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="376" y="108">dl/Type Laptop</text>
+<rect class="cur" x="370" y="122" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="376" y="138">dl/Type Computer</text>
+<rect class="cur" x="370" y="152" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="376" y="168">dl/Type Equipment</text>
+<line class="br" x1="523" y1="128" x2="528" y2="128"/>
+<polygon class="fa" points="534.0,128.0 526.0,124.0 526.0,132.0"/>
+<rect class="box" x="535" y="40" width="160" height="200" rx="6"/>
+<text class="h" x="545" y="62">rules above</text>
+<text class="c s sm" xml:space="preserve" x="545" y="80">warranty</text>
+<rect class="cur" x="543" y="92" width="144" height="24" rx="4"/>
+<text class="c sm" xml:space="preserve" x="549" y="108">care/Warranty true</text>
+<text class="s sm" x="372" y="186">from the axioms</text>
+<text class="s sm" x="372" y="202">Laptop ⊑ Computer</text>
+<text class="s sm" x="372" y="217">Computer ⊑ Equipment</text>
+<path class="ldel" d="M 615 242 C 615 286, 382 286, 382 248"/>
+<polygon class="fdel" points="382.0,242.0 378.0,250.0 386.0,250.0"/>
+<text class="c del sm" xml:space="preserve" x="16" y="308">back: [x, care/Warranty, true] =&gt; [x, owl/Type, Computer]</text>
+<text class="c s sm" xml:space="preserve" x="16" y="326">invalid: cycle: back reads dl/Type and gives owl/Type, which the reasoner reads</text>
+<text class="s sm" x="16" y="352">Refused at Define: the reasoner would read its own consequences through a rule above it. So is an axiom that would</text>
+<text class="s sm" x="16" y="369">make it read a property a rule above gives.</text>
+</svg>

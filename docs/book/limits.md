@@ -240,6 +240,30 @@ defaults, and the cache's size (`set_cache`).
 | remote contexts in a chain | 32 | `Rdf_json.max_remote` |
 | a list (the last step) | 100,000 members | `Rdf_owl` |
 | predicates times kinds | the 65,520 property ids, shared with rules | `Schema` |
+| a load at a server | groups of 1 to 1,000,000 triples (0: the server's 250,000); one load a database at a time | `Server_rdf.max_group` |
+| a new version (`replaces`) | 1,000,000 triples, read whole to find the difference | `Rdf_load.max_replace` |
+| nesting of the functional syntax's and OWL/XML's expressions | 256 | `Rdf_ofn.read ~max_depth` |
+| a dump in the functional syntax or OWL/XML, a module | the whole graph's triples in memory | `Rdf_axioms.axioms` |
+
+## Formulas, the history and the knowledge tool
+
+| what | limit or default | where |
+|---|---|---|
+| the steps of one formula's evaluation (each call, each cell, each step of a regex match) | 1,000,000, then `#CALC!` | `Fx_value.max_steps` |
+| the cells of one array | 1,000,000, then `#CALC!` | `Fx_value.max_cells` |
+| calls nested while evaluating | 256, then `#CALC!` | `Fx_value.max_depth` |
+| a formula nested when read from its text | 10,000 | `Expr.max_depth` |
+| a text a formula makes | 32,767 characters (Excel's), then `#VALUE!` | `Fx_value.max_text` |
+| a formula's text in a question over the wire | 65,536 bytes | `Wire.max_formula` |
+| a rate found by iteration (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 Newton steps to 1e-10, then bisection; else `#NUM!` | `Fx_fin.max_iter` |
+| the series and continued fractions of the distributions | 100,000 terms | `Fx_stat.max_iter` |
+| `Optional`s in a rule | 4 (16 variants) | `Rules.max_optionals` |
+| a formula's zone and language without `Locale` | UTC, `en`; `TODAY()` is `#N/A` | `Rules.default_env` |
+| the nodes of a `Why` | 1 to 100,000 (1,000 by default) | `Wire.why_limit` |
+| changes undone for one past view (`At`) | 1,000,000, past which `too_old` names the oldest group reached | `History.cap` |
+| the groups of one `Groups` or `History` call | 1 to 1,000 (50 by default); at most 1,000 changes a group at a server | `Wire.max_groups`, `max_changes` |
+| the views a connection holds (`At`, `Suppose`) | 16; one unused for 600 s is closed | `Wire.max_views`, `Views.idle` |
+| properties and rules of a database | the numbers 16 to 65,535, shared; `Schema(db).Free` counts those left | `Schema` |
 
 ## SPARQL
 
@@ -254,5 +278,5 @@ defaults, and the cache's size (`set_cache`).
 | a request's body, its head | 16 MiB (`[sparql] max_body`); 64 KiB and 30 s | `sparql/plugin/sparql_http.ml` |
 | connections, requests | 256 at once (`[sparql] max_connections`); `[sparql] rate` a second a token (none by default) | `sparql/plugin/sparql_http.ml` |
 | SERVICE, LOAD | off; SERVICE to the endpoints of `[sparql] service` only (curl: no redirect, 64 MiB, the query's time) | `sparql/plugin/sparql_http.ml` |
-| a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference | `Sparql_regex` |
+| a regular expression | 65,536 bytes, 20,000 steps of its program; no back-reference (the core's one engine, the formulas' too) | `Regex.max_program` |
 | SPARQL's engine | a plugin, `cepheus_sparql.cmxs`, carried inside the `cepheus` command as the reasoner's (above), loaded only by `cepheus sparql` and by a server with `[sparql]` (before its databases open: one that cannot load it does not start, saying why) | `Sparql_hook.load`, `Plugin.ensure` |

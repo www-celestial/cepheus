@@ -2,7 +2,8 @@
 # The Cesia client against a real server, as a program uses it: a project of its own that holds the package in
 # deps/www-celestial/cepheus (its cesia.toml, its Cesia files and its engine), under the label cepheus, with the
 # cesia.lock that cesia pkg would write. Then: the Cesia examples of the book, docs/book/PAGE.md for each PAGE of
-# $pages below (test/cesia-docs.ce: each block with the blocks before it, on a database of its own); the client
+# $pages below (test/cesia-docs.ce: each block with the blocks before it, on a database of its own), and the
+# formulas' catalog in English and in French against formula.Functions(); the client
 # over TLS (OWL 2 RL there too, and a token of one kind) and through the Unix socket with local reads
 # (test/cesia-live.ce); the server killed with kill -9 and started again while the program writes: every write
 # answered Ok is in the database once; and failover (test/cesia-failover.ce): a program given every server's address
@@ -18,12 +19,21 @@ mkdir -p "$tmp"
 B=$root/_build/default/bin/main.exe
 tag=$(cesia run tools/tag.ce)
 # each page of the book with Cesia examples, and the prefix of its databases' names: one database an example
-pages="basics:basics cesia:doc rules:rules tutorials:tut sparql:sparql concepts:concepts changes:changes errors:errors testing:testing vault:vault"
+pages="basics:basics cesia:doc rules:rules tutorials:tut sparql:sparql concepts:concepts changes:changes errors:errors testing:testing vault:vault formulas:formulas reasoner:reasoner"
 examples=""
 for p in $pages; do
   examples="$examples $(seq "$(grep -c '^```cesia norun$' "docs/book/${p%%:*}.md")" | sed "s/^/${p#*:}/")"
 done
 port=$((20000 + $$ % 20000))
+# the catalog of the formulas' page, in English and in French: the lines tools/formulas.ce prints from
+# formula.Functions(), between the page's "## Catalog" (or "## Catalogue") and its next title
+for l in en fr; do
+  page=docs/book/formulas.md
+  [ $l = fr ] && page=docs/fr/book/formulas.md
+  cesia run --allow native=cepheus tools/formulas.ce $l | grep -v '^$' > "$tmp/catalog-$l.txt"
+  awk '/^## Catalog/ { f = 1; next } f && /^## / { exit } f && NF' "$page" | diff "$tmp/catalog-$l.txt" - > /dev/null ||
+    { echo "$page: its catalog is not what tools/formulas.ce $l prints"; exit 1; }
+done
 
 # the server: one database an example, one for TLS, one for the local reads, one for the restart
 $B cluster init docs --dir "$tmp/s" > /dev/null

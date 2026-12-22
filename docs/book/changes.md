@@ -85,6 +85,23 @@ the kind declares (unique, `to`, `onDelete`, `within`, `search`). `cepheus.Chang
 database already connected; the kinds it connected with are not declared again, so prefer `migrations`. Tests do the
 same on forks: `cepheus.Fork(old, [Town, Client], migrations = Changes)` (`cesia/tests/migrate.test.ce`).
 
+### New kinds while the database serves: `Declare`
+
+A program that adds a kind to a database already open (a template, a plugin, a page that brings its own fields)
+declares it with `cepheus.Declare(kinds, db)`, without a new `Connect`: what the database lacks is added in one group,
+what it holds already as declared is left as it is, so a program declares at each start. A field declared already as
+another type is refused, naming the property: its type changes by a `Migrate`, never by a declaration.
+`cepheus.Schema(db)` gives the properties and rules with their numbers, and `Free`, how many numbers are left of the
+65,520 a database has ([Declare](cesia.md#declare-kinds-on-a-running-database)).
+
+### An RDF attribute that changes its type: `Migrate(..., from = ...)`
+
+A predicate's property is named by its datatype (`https://shop.example/price` as an Int is not the same property as
+the same predicate as a Float: [RDF from a program](cesia.md#rdf-from-a-program-predicate-thing-and-iriof)), so a
+change of its type is a change from one property to another: `cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)`
+fills `priceF` from `price`'s values, in groups while the writes go on, then retracts `price`'s facts (kept in the
+history); `price` stays declared, so a change back fills it again. It runs as every change of type does (below).
+
 ## From the command line
 
 On a database no server holds:

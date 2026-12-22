@@ -296,6 +296,49 @@ but wrong. In the engine.
 Within a group, the retractions are decided first (B/F over the state without them), then the additions (semi-naive):
 a fact B/F deletes that the additions derive again comes back, and the group's frame holds no change for it.
 
+## Expressions: Bind, Test, Optional, Errors and Over
+
+A rule computes: a variable may take the value of a formula of the row's values, and a thing one value computed from
+all its rows' values. The language is the one of spreadsheets, OpenFormula with Excel's later functions
+([formulas](formulas.md) tells it whole); here, how the engine runs it.
+
+- **`Bind` and `Test` are functors** in the body, as Soufflé's are (Jordan, Scholz, Subotić 2016 [Jordan 2016]): after
+  the patterns and the `Not`s, each `Bind` and `Test` in order, on the row's values; a `Bind`'s array binds its variable
+  to each element in turn, a row each. A rule stays safe: every variable a formula reads is bound before it by a
+  pattern or an earlier `Bind`, and a `Bind`'s variable is in no pattern. The value goes into the head at its type: an
+  Int to a Float or to Money (rounded half away from zero at its scale), an integral Float to an Int, anything to a
+  Text; what does not convert is the row's `#VALUE!`.
+- **`Optional`** gives a pattern's value when its thing has one, else a blank (SQL's `LEFT JOIN`). The engine runs such
+  a rule as **variants** under its one rule thing: one for each subset of its Optionals present, the others with their
+  variable blank and a `Not` of their pattern; hence at most 4 Optionals a rule (16 variants).
+- **Errors** are values, never refusals. A row whose formula fails gives no head; the rule's **error twin**, a variant
+  beside it, gives `[subject, Errors, "#DIV/0!"]` for that row when the rule names a property `Errors` (a text of many
+  values). So a write is never refused for a formula, and the error is a fact a question reads, and a rule too.
+- **`Over`** in a head gives the thing one value, a function of the array of all its rows' values: an aggregate, as
+  `Sum` is, at the stratum of its highest part, computed whole for each group touched. Its property takes one value,
+  given by no write and no other rule.
+- **No recursion through a function.** A set of rules where a property depends on itself through a `Bind` is refused
+  by `Define`, naming its path (`cycle through a function: a → b → a`): with arithmetic, such a recursion may never
+  reach its fixpoint (x + 1 from x, forever).
+- **B/F and `Why` with computed heads.** A derived fact's check (B/F's backward step) runs the rule's body and its
+  formulas again on the view, and compares the computed value with the head's: a computed value is looked up, never
+  added to the dictionary of values. `Why` gives a computed fact's rule and the facts its row read.
+- **The clock.** A rule is a function of facts, and `TODAY()` must move: it reads a fact, the database's **clock**
+  (`[clock, cepheus/today, its local midnight]`, beside `[clock, cepheus/locale, "Europe/Paris|fr"]` that
+  `cepheus.Locale` writes). A server writes the day at each local midnight of the database's zone once a rule uses
+  `TODAY` (a day of 23 or 25 hours across a change of the clocks included), a fork at each `Locale`. The variants of a
+  rule that calls `TODAY` carry the day, and those of every rule that computes the zone and the language: the group
+  that moves the clock is a change of those rules, computed as any change of the rules
+  ([in the background](#changes-of-the-rules-in-the-background) on a database on the disk). A function whose value
+  moves without a write (`NOW`, `RAND`) is refused in a rule.
+- **Rules are data, still.** A rule's text holds its formulas in a canonical form (`bind ?2 "(* ?1 f1.2)"`, `test`,
+  `optional [..]`, `errors P`), so the journal keeps them with the rule; a rule without them keeps the text it had.
+
+**Tested** (`test/exprules.ml`): named cases (a warranty three years after a purchase, `#DIV/0!` into `Errors`, a
+median kept as lines come and go, the clock's midnight), then G17 with binds: 300 random sequences of groups of
+random rules with Binds, Tests and Optionals, the database after each group against a model computed from scratch;
+and 200 more with `Over` heads.
+
 ## Constraints: `Never`
 
 A rule whose head is `Never` is a **constraint**: an answer of its body refuses the group, whole (G18).
@@ -415,8 +458,11 @@ rule instances, each node's children the facts of its body (G20). It is computed
 view (nothing deleted), keeping the instance that proved each fact; nothing is stored at write time. The proof is
 **well-founded**: every body fact was proved before its head, so no node rests on itself. It is a proof, not the
 shortest one, and it is the same for a given view. A past view (`AsOf`, a kept view) gives the proof that held then:
-the past holds its derived facts already. A Cesia program has no call for the whole tree yet; the refusal of a derived
-fact's retraction names the rule and the facts of one proof ([above](#a-rule-is-a-question-with-a-conclusion)).
+the past holds its derived facts already. A program asks for it with `cepheus.Why(fact, db)`, on a fork or at a server
+(protocol 16, [Why from Cesia](cesia.md#why-the-proof-of-a-fact)): the tree as maps, at most `limit` nodes (1,000 by
+default, 100,000 at most) past which a node says `More`, and `{Hidden: true}` for a fact the token may not read (nothing
+of it is said, not even its property). The refusal of a derived fact's retraction names the rule and the facts of one
+proof ([above](#a-rule-is-a-question-with-a-conclusion)).
 
 Soufflé's provenance (Zhao, Subotić, Scholz 2020 [Zhao 2020]) stores, for each derived fact, its rule and the height
 of a minimal proof, for minimal-height proofs at a published 1.31× run time on average; Cepheus stores nothing, and

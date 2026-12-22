@@ -29,22 +29,27 @@ Read in this order to learn Cepheus; jump to the reference pages when you need a
    of three with Raft.
 3. [Cepheus from Cesia](cesia.md): the API, a Cesia native package: `Connect`, kinds and their values, `Insert`,
    `Get`, `Update`, `Write` with `Expect` and `Incr`, questions with `Find`, rules, files, deleting and erasing,
-   changes of the schema, forks for tests, local reads, many fibers on one connection, its errors.
+   changes of the schema, forks for tests, local reads, many fibers on one connection, kinds declared on a running
+   database, a fact's proof (`Why`), the history (past views, `Revert`, `Restore`), RDF documents and modules, its
+   errors.
 4. [Testing](testing.md): forks for an application's tests.
 5. [Rules](rules.md): Datalog rules kept by the writer — derived facts, semi-naive evaluation, Backward/Forward for
-   retractions, constraints, the budget, OWL 2 RL.
+   retractions, constraints, the budget, OWL 2 RL, rules with formulas (`Bind`, `Test`, `Over`).
 6. [The EL reasoner](reasoner.md): OWL 2 EL, the profile of the medical ontologies, by ELK's consequence-based
    calculus on several domains — classification, consistency, realisation, a justification for every answer,
-   kept up to date at every group as derived facts.
+   kept up to date at every group as derived facts; from Cesia, and rules that read its facts.
 7. [The file vault](vault.md): files kept in the database: chunks cut by their content (FastCDC), named by a keyed
    BLAKE2b and stored once, compressed (LZ4 warm, Zstandard cold), sealed (AEGIS-256) under their owner's key, read by
    ranges and checked at every read; erasing an owner; what a copy lacks, by Merkle trees.
 8. [RDF and ontologies](rdf.md): the files the world publishes (N-Triples, N-Quads, Turtle, TriG, RDF/XML, JSON-LD)
    loaded streaming and resumable, an ontology reasoned on by OWL 2 RL, a database written back as RDF; the exact
-   mapping and the W3C's test suites.
+   mapping and the W3C's test suites; Protégé's functional syntax and OWL/XML, read and written; modules.
 9. [SPARQL](sparql.md): SPARQL 1.1 Query and Update over a database's RDF, one engine and one store (a basic graph
    pattern is Cepheus questions, an update one group), from Cesia, the command line and HTTP; the W3C's suites
    feature by feature, rights and limits.
+10. [Formulas](formulas.md): the spreadsheet's language in questions and rules, OpenFormula's and Excel's 387
+   functions: a total that follows its lines, an error kept beside its line, a regular expression that never
+   backtracks; the catalog.
 
 **Reference**
 - [Errors](errors.md): every message, where it comes from, what it means, what to do.

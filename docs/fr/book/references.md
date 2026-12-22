@@ -960,3 +960,74 @@ français.
   côté de Cepheus (tdb2.tdbloader).
 - **[GO 2023]** The Gene Ontology Consortium. The Gene Ontology knowledgebase in 2023. *Genetics* 224(1), 2023.
   https://doi.org/10.1093/genetics/iyad031 — go.owl (CC BY 4.0), chargé et raisonné.
+
+## Formules, historique et syntaxes d'OWL
+
+- **[OASIS 2021]** OASIS. Open Document Format for Office Applications (OpenDocument) Version 1.3, Part 4: Recalculated
+  Formula (OpenFormula) Format. OASIS Standard, 27 avril 2021.
+  https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part4-formula/OpenDocument-v1.3-os-part4-formula.html
+  — La langue des formules : ses types (section 4), ses conversions implicites (6.3), l'ordre des comparaisons (6.4), et
+  la définition de chaque fonction ([formules](formulas.md)).
+- **[W3C F&O 2017]** M. Kay (ed.). XPath and XQuery Functions and Operators 3.1. Recommandation du W3C, 21 mars 2017.
+  https://www.w3.org/TR/xpath-functions-31/ — La section 5.6, les expressions régulières du `REGEX` de SPARQL et des
+  `REGEXTEST`, `REGEXEXTRACT` et `REGEXREPLACE` des formules, et leurs flags.
+- **[W3C XSD 2012]** D. Peterson, S. Gao, A. Malhotra, C. M. Sperberg-McQueen, H. S. Thompson (eds.). W3C XML Schema
+  Definition Language (XSD) 1.1 Part 2: Datatypes. Recommandation du W3C, 5 avril 2012.
+  https://www.w3.org/TR/xmlschema11-2/ — L'annexe G, la grammaire des expressions régulières que F&O étend.
+- **[Pike 1987]** R. Pike. The Text Editor sam. *Software: Practice and Experience* 17(11), 813–845, 1987.
+  https://doi.org/10.1002/spe.4380171105 — La reconnaissance d'une expression régulière par des threads qui avancent
+  ensemble sur le texte, chacun avec les positions de ses groupes : la Pike VM.
+- **[Cox 2009]** R. Cox. Regular Expression Matching: the Virtual Machine Approach. 2009.
+  https://swtch.com/~rsc/regexp/regexp2.html — La Pike VM telle que la fait tourner le seul moteur de regex de Cepheus :
+  une correspondance en au plus (la longueur du texte) × (la longueur du programme) pas, quel que soit le motif ;
+  pourquoi les back-references sont laissées de côté.
+- **[Jordan 2016]** H. Jordan, B. Scholz, P. Subotić. Soufflé: On Synthesis of Program Analyzers. *CAV* 2016, LNCS
+  9780, 422–430. https://doi.org/10.1007/978-3-319-41540-6_23 — Les functors dans le corps d'une règle Datalog, le
+  modèle de `Bind` et de `Test` ([règles](rules.md#les-expressions--bind-test-optional-errors-et-over)).
+- **[Press 2007]** W. H. Press, S. A. Teukolsky, W. T. Vetterling, B. P. Flannery. *Numerical Recipes: The Art of
+  Scientific Computing*, 3e édition. Cambridge University Press, 2007. — Les fonctions gamma et bêta incomplètes par
+  leurs séries et leurs fractions continues (la méthode de Lentz), sous les distributions statistiques ; les méthodes
+  seulement, le code est celui de Cepheus.
+- **[Abramowitz 1964]** M. Abramowitz, I. A. Stegun (eds.). *Handbook of Mathematical Functions with Formulas,
+  Graphs, and Mathematical Tables*. National Bureau of Standards, Applied Mathematics Series 55, 1964. — Les
+  représentations intégrales des fonctions de Bessel (`BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`).
+- **[Lanczos 1964]** C. Lanczos. A Precision Approximation of the Gamma Function. *SIAM Journal on Numerical Analysis,
+  Series B* 1(1), 86–96, 1964. https://doi.org/10.1137/0701008 — `GAMMALN` et la fonction gamma sous les
+  distributions.
+- **[Unicode CLDR]** The Unicode Consortium. Common Locale Data Repository. https://cldr.unicode.org — Les noms des mois
+  et des jours, et les séparateurs décimaux et de milliers, de l'anglais et du français (une espace fine insécable,
+  U+202F, entre les milliers en français), que `TEXT` et les dates écrivent dans la langue d'une base.
+- **[IANA tz]** IANA. Time Zone Database. https://www.iana.org/time-zones — Les fuseaux que prend `cepheus.Locale`, et
+  le minuit local auquel l'horloge d'une base fait avancer `TODAY()`, un jour de 23 ou 25 heures au passage d'un
+  changement d'heure.
+- **[Kulkarni 2012]** K. Kulkarni, J.-E. Michels. Temporal Features in SQL:2011. *SIGMOD Record* 41(3), 34–43, 2012.
+  https://doi.org/10.1145/2380776.2380786 — Les tables system-versioned de SQL et `FOR SYSTEM_TIME AS OF`, qui gardent
+  l'historique de chaque ligne à côté d'elle (ISO/IEC 9075-2:2011) ; le journal de Cepheus tient déjà chaque groupe, et
+  une vue passée (`At`) défait les plus récents.
+- **[W3C OWL 2 FS 2012]** B. Motik, P. F. Patel-Schneider, B. Parsia (eds.). OWL 2 Web Ontology Language Structural
+  Specification and Functional-Style Syntax (Second Edition). Recommandation du W3C, 11 décembre 2012.
+  https://www.w3.org/TR/owl2-syntax/ — Les axiomes, leur grammaire, et la syntaxe fonctionnelle que Cepheus lit et
+  écrit.
+- **[W3C OWL 2 XML 2012]** B. Motik, B. Parsia, P. F. Patel-Schneider (eds.). OWL 2 Web Ontology Language XML
+  Serialization (Second Edition). Recommandation du W3C, 11 décembre 2012.
+  https://www.w3.org/TR/owl2-xml-serialization/ — OWL/XML, les éléments de son schéma, lus et écrits.
+- **[W3C OWL 2 Primer 2012]** P. Hitzler, M. Krötzsch, B. Parsia, P. F. Patel-Schneider, S. Rudolph (eds.). OWL 2 Web
+  Ontology Language Primer (Second Edition). Recommandation du W3C, 11 décembre 2012. https://www.w3.org/TR/owl2-primer/
+  — Ses exemples, dans chaque syntaxe : un test des lecteurs et des writers
+  ([RDF](rdf.md#les-syntaxes-propres-dowl--la-syntaxe-fonctionnelle-et-owlxml)).
+- **[W3C OWL 2 tests 2012]** M. Smith, I. Horrocks, M. Krötzsch, B. Glimm (eds.). OWL 2 Web Ontology Language
+  Conformance (Second Edition). Recommandation du W3C, 11 décembre 2012. https://www.w3.org/TR/owl2-conformance/, ses
+  cas de test approuvés sur https://www.w3.org/2009/11/owl-test/approved/all.rdf — Leurs prémisses et leurs
+  conclusions en syntaxe fonctionnelle et en RDF/XML, lues, écrites et comparées.
+- **[ELK tests]** Les entrées de test du reasoner ELK (Apache-2.0). https://github.com/liveontologies/elk-reasoner —
+  Des axiomes en syntaxe fonctionnelle avec leurs taxonomies attendues, chargés à travers la base et classifiés.
+- **[Cuenca Grau 2008]** B. Cuenca Grau, I. Horrocks, Y. Kazakov, U. Sattler. Modular Reuse of Ontologies: Theory and
+  Practice. *JAIR* 31, 273–318, 2008. https://doi.org/10.1613/jair.2375 — La localité syntaxique (définition 24,
+  figure 3) et le ⊥-module d'une signature (section 5), qu'extrait `Module` ; le théorème 21, pourquoi le module
+  implique ce que le tout implique sur sa signature.
+- **[Sattler 2009]** U. Sattler, T. Schneider, M. Zakharyaschev. Which Kind of Module Should I Extract? *DL* 2009,
+  CEUR Workshop Proceedings 477. https://ceur-ws.org/Vol-477/ — Les sortes de modules syntaxiques comparées : pourquoi
+  le ⊥-module, qui garde les superclasses d'une classe et laisse ses sous-classes, est celui dont un modèle a besoin.
+- **[Stickler 2005]** P. Stickler. CBD – Concise Bounded Description. W3C Member Submission, 3 juin 2005.
+  https://www.w3.org/submissions/CBD/ — Les triples d'une chose et ceux des blank nodes qu'elle atteint : ce qu'écrit
+  `Dump(..., things = ...)` (une classe avec ses restrictions).

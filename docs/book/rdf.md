@@ -2,7 +2,8 @@
 
 Cepheus reads and writes the files the world publishes its data and ontologies in: **RDF** (the W3C's Resource
 Description Framework: a dataset of triples `subject predicate object`, each name an IRI, a web address) in its six
-syntaxes, N-Triples, N-Quads, Turtle, TriG, RDF/XML and JSON-LD. A file is loaded into a database as facts, streaming
+syntaxes, N-Triples, N-Quads, Turtle, TriG, RDF/XML and JSON-LD, and OWL's own two, the functional syntax and OWL/XML
+(with RDF/XML, the three forms Protégé saves). A file is loaded into a database as facts, streaming
 and resumable; an ontology written in OWL's RDF form (schema.org, FOAF, Dublin Core, SKOS, PROV-O, the Gene Ontology,
 LUBM's univ-bench...) is reasoned on by the rules of OWL 2 RL ([rules](rules.md#owl-2-rl-a-library-of-rules)); a
 database is written back as RDF, the facts written or the derived ones too. Library `cepheus_rdf` (module
@@ -254,6 +255,63 @@ one), numbers and booleans in their short forms; RDF/XML an `rdf:Description` a 
 no XML name cannot be written: the writer says so); JSON-LD in the flattened expanded form. All stream: a dump's
 memory does not grow with the database.
 
+## OWL's own syntaxes: the functional syntax and OWL/XML
+
+Axioms are often not written in RDF: Protégé saves `.owl` files in three syntaxes, RDF/XML, **OWL 2's functional syntax**
+(`SubClassOf(:Laptop :Computer)`, the W3C's own notation of OWL [W3C OWL 2 FS 2012]) and **OWL/XML** (the same axioms as XML
+elements [W3C OWL 2 XML 2012]); ELK's and HermiT's tests are in the functional syntax. Cepheus reads both, and writes both:
+
+```sh
+cepheus load db park.ofn            # the functional syntax (.ofn), OWL/XML (.owx)
+cepheus load db park.owl            # the syntax its first 4 KiB show: OWL/XML, functional, else RDF/XML
+cepheus dump db --format ofn > park.ofn
+cepheus dump db --format owx > park.owx
+```
+
+- **Read as their triples.** A document in either syntax becomes the triples OWL's mapping to RDF graphs gives each
+  axiom (OWL 2 Mapping to RDF Graphs, Table 1 [W3C OWL 2 RDF 2012]), then loads as RDF does: the same facts as the RDF/XML
+  file Protégé would have saved, the same rules and reasoner on them, the same resumable groups. A class expression
+  nests at most 256 deep; a syntax error names its line and column. An `.owl` file (or `--format owl`) is read in the
+  syntax its first 4 KiB show.
+- **Written from the triples.** A dump in these syntaxes reads the database's triples back as OWL's axioms (the
+  mapping's reverse, its Tables 3 to 18: a restriction's blank node, a list, an annotated axiom), then writes each. A
+  class or property no axiom declares is declared by its use; the header (the document's IRI, its version, its
+  imports) is the loaded document's when the triples hold none. A triple that makes no axiom (plain RDF data, a
+  broken list) cannot be written in these syntaxes: the dump says which, and Turtle keeps it. A blank node's label
+  that is no XML name is renamed in OWL/XML.
+- **From Cesia**, the same with `Load(source, "functional", db)`, `"owlxml"` or `"owl"`, and `Dump("functional", db)`
+  or `"owlxml"` ([Load, Loads and Dump](cesia.md#rdf-documents-load-loads-and-dump)).
+
+**Tested** against the documents of others (`tools/owl-suites.sh DIR` fetches them, `test/owl_syntax_suite.exe DIR`
+runs them):
+
+| suite | what is checked | passed |
+|---|---|---|
+| ELK's test inputs (functional syntax, with their expected taxonomies) | loaded through the database and classified by the [EL reasoner](reasoner.md): the expected taxonomy | **69 / 71** (2 name `owl:topObjectProperty` and `owl:bottomObjectProperty`, which the vocabulary has not) |
+| the same, dumped | the functional dump, then the OWL/XML dump, read again: the same axioms | **71 / 71** and **71 / 71** |
+| the W3C OWL 2 tests (approved), their documents in the functional syntax | dumped in the functional syntax and in OWL/XML, read again: the same axioms | **78 / 78** and **78 / 78** |
+| the same, premises in both the functional syntax and RDF/XML | the functional premise's triples are the RDF/XML premise's | **36 / 40** (the 4 others: a defect of the test's data, checked by its exact fix) |
+| the W3C OWL 2 Primer, its examples in each syntax | the OWL/XML examples give the functional ones' triples | **54 / 57** (3 typos of the page itself) |
+| the same | the functional examples written in OWL/XML and read again | **57 / 57** |
+| ELK's inputs, 20 random signatures each | each ⊥-module classified alone gives what the whole gives between the signature's classes; every axiom left out is local | **1360 / 1360** |
+
+## Loads: records, versions and imports
+
+Each document loaded keeps a **record**, a thing of the database: its name, the digest of its bytes, the groups that
+wrote it, how far each reached, and its header: the `owl:Ontology` IRI, its `owl:versionIRI`, its `owl:imports`. So:
+
+- **A load is resumable**: cut (a lost connection, a server stopped), the same document loaded again goes on from its
+  last group; loaded whole, it is not loaded again (its digest names it).
+- **A new version** of a document (`replaces`: the record of its old version) writes only the difference, as
+  retractions and additions in groups; a blank node whose triples stay the same (a restriction, a list) is kept as
+  it is, so the facts that name it do not change.
+- **Imports are kept, never followed**: a program loads what a document imports, from where it chooses; a load never
+  reaches the network.
+- **A load is undone** by reverting its groups ([the history](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)).
+
+A database's axioms, read back from its triples, also give its **modules**: the piece of the axioms and the rules that a
+set of classes needs ([Module](cesia.md#module-the-piece-a-template-needs)), for a template.
+
 ## Limits
 
 - JSON-LD documents are read whole (256 MiB at most); the other syntaxes stream.
@@ -265,6 +323,10 @@ memory does not grow with the database.
 - Thousands of predicates load more slowly than Oxigraph loads them (a property a predicate, each a section of every
   run: Wikidata, above).
 - One load at a time a database.
+- A dump in the functional syntax or OWL/XML, and a module, read the whole graph's triples into memory to find the
+  axioms (the other syntaxes stream).
+- `owl:topObjectProperty`, `owl:bottomObjectProperty` and their data twins have no property in the OWL library's
+  vocabulary: an axiom that names them loads as triples, and no rule or reasoner reads it.
 
 ## SPARQL
 
@@ -278,7 +340,11 @@ pattern is Cepheus questions over the properties of this page's mapping, an upda
   Web Ontology Language: Mapping to RDF Graphs, and Profiles (W3C Recommendations, 2012). XML 1.0 (Fifth Edition,
   2008) and Namespaces in XML 1.0 (Third Edition, 2009). RFC 3986 (URIs: section 5.2, resolving a reference), RFC
   3629 (UTF-8), RFC 8259 (JSON), RFC 8785 (JSON canonicalization, for `rdf:JSON`), RFC 7693 (BLAKE2).
-- The W3C's test suites: github.com/w3c/rdf-tests (rdf/rdf11), github.com/w3c/json-ld-api (tests/toRdf).
+- OWL 2 Web Ontology Language: Structural Specification and Functional-Style Syntax [W3C OWL 2 FS 2012], XML Serialization
+  [W3C OWL 2 XML 2012], Mapping to RDF Graphs [W3C OWL 2 RDF 2012], Primer (W3C Recommendations, Second Edition, 2012): the two
+  syntaxes and the mapping both ways ([references](references.md#formulas-the-history-and-owls-syntaxes)).
+- The W3C's test suites: github.com/w3c/rdf-tests (rdf/rdf11), github.com/w3c/json-ld-api (tests/toRdf); the W3C
+  OWL 2 test cases (approved) and ELK's test inputs (github.com/liveontologies/elk-reasoner).
 - Neumann, Weikum, "RDF-3X: a RISC-style engine for RDF" (PVLDB 2008) and Weiss, Karras, Bernstein, "Hexastore:
   sextuple indexing for Semantic Web data management" (PVLDB 2008): a triple kept in every order a join needs, ids for
   IRIs (Cepheus: three orders of each fact, a thing an IRI).

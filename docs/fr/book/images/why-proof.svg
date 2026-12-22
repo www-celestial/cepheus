@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="712" height="352" viewBox="0 0 712 352">
+<title>La preuve d'un fait : les règles qui l'ont donné, jusqu'aux faits écrits</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.c{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.h{font-weight:600}
+.sm{font-size:11.5px}
+.a{fill:#3a5ad9}
+.bg{fill:#ffffff}
+.row{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+.cur{fill:#eef1fc;stroke:#3a5ad9;stroke-width:1.6}
+.br{stroke:#3a5ad9;stroke-width:1.4;fill:none}
+.fa{fill:#3a5ad9}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.a{fill:#8fa8ff}
+.bg{fill:#0d1117}
+.row{fill:#161b22;stroke:#3d444d}
+.cur{fill:#1f2a4d;stroke:#8fa8ff}
+.br{stroke:#8fa8ff}
+.fa{fill:#8fa8ff}
+}
+</style>
+<rect class="bg" width="712" height="352"/>
+<text class="h" x="16" y="24">Why [order, order/Ttc, 115.80] : la preuve, telle que Why la donne</text>
+<rect class="row" x="16" y="48" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="65">[#65537 line/Order #65536]</text>
+<rect class="row" x="16" y="78" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="95">[#65537 line/Amount 60,00]</text>
+<path class="br" d="M 238 76 C 254 76, 254 194, 264 194"/>
+<polygon class="fa" points="270.0,194.0 262.0,190.0 262.0,198.0"/>
+<rect class="row" x="16" y="116" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="133">[#65538 line/Order #65536]</text>
+<rect class="row" x="16" y="146" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="163">[#65538 line/Amount 12,50]</text>
+<path class="br" d="M 238 144 C 254 144, 254 194, 264 194"/>
+<polygon class="fa" points="270.0,194.0 262.0,190.0 262.0,198.0"/>
+<rect class="row" x="16" y="184" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="201">[#65539 line/Order #65536]</text>
+<rect class="row" x="16" y="214" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="231">[#65539 line/Amount 4,00]</text>
+<path class="br" d="M 238 212 C 254 212, 254 194, 264 194"/>
+<polygon class="fa" points="270.0,194.0 262.0,190.0 262.0,198.0"/>
+<rect class="row" x="16" y="252" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="269">[#65540 line/Order #65536]</text>
+<rect class="row" x="16" y="282" width="220" height="26" rx="5"/>
+<text class="c sm" xml:space="preserve" x="26" y="299">[#65540 line/Amount 20,00]</text>
+<path class="br" d="M 238 280 C 254 280, 254 194, 264 194"/>
+<polygon class="fa" points="270.0,194.0 262.0,190.0 262.0,198.0"/>
+<rect class="cur" x="272" y="180" width="194" height="28" rx="5"/>
+<text class="c a" xml:space="preserve" x="282" y="199">[#65536 order/Ht 96,50]</text>
+<text class="a sm" x="272" y="228">order-ht: Over(a, LAMBDA(as,</text>
+<text class="a sm" x="272" y="245">SUM(as)))</text>
+<line class="br" x1="468" y1="194" x2="478" y2="194"/>
+<polygon class="fa" points="484.0,194.0 476.0,190.0 476.0,198.0"/>
+<rect class="cur" x="486" y="180" width="210" height="28" rx="5"/>
+<text class="c a" xml:space="preserve" x="496" y="199">[#65536 order/Ttc 115,80]</text>
+<text class="a sm" x="486" y="228">order-ttc: Bind(t, ht × 1.2)</text>
+<rect class="cur" x="16" y="323" width="14" height="14" rx="3"/>
+<text class="sm" x="36" y="334">un fait qu'une règle a donné, à partir des faits à sa gauche</text>
+<rect class="row" x="380" y="323" width="14" height="14" rx="3"/>
+<text class="sm" x="400" y="334">un fait qu'un programme a écrit (Given)</text>
+</svg>

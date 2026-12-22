@@ -853,7 +853,7 @@ let[@inline never] strata (v : Store.view) (rules : t array) =
     Ok (Array.init n (fun i -> if comp.(i) < 0 then 0 else cs.(comp.(i))))
 
 (* ---- rules with expressions, as the engine runs them ----
-   The error link (D6: errors propagate through the error link of the property read): a property P that a rule gives
+   The error link (errors propagate through the error link of the property read): a property P that a rule gives
    with Errors E has E as its link, and a pattern that reads P of a thing whose E holds a code reads that error. The
    links are the rule set's: a property thing takes only cepheus/ properties, every number below 16 is one already,
    and first_prop stays 16. A rule's Errors property is its own (Resolve), so that the code read is that rule's. *)

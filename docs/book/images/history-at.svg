@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="712" height="312" viewBox="0 0 712 312">
+<title>A past view, made by undoing the journal's later groups</title>
+<style>
+text{font-family:system-ui,sans-serif;font-size:13px;fill:#1f2328}
+.c{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.h{font-weight:600}
+.sm{font-size:11.5px}
+.s{fill:#57606a}
+.a{fill:#3a5ad9}
+.add{fill:#1a7f37}
+.del{fill:#cf222e}
+.bg{fill:#ffffff}
+.row{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+.box{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1}
+.cur{fill:#eef1fc;stroke:#3a5ad9;stroke-width:1.6}
+.br{stroke:#3a5ad9;stroke-width:1.4;fill:none}
+.gr{stroke:#57606a;stroke-width:1.2;fill:none}
+.fa{fill:#3a5ad9}
+.fs{fill:#57606a}
+@media (prefers-color-scheme:dark){
+text{fill:#e6edf3}
+.s{fill:#9198a1}
+.a{fill:#8fa8ff}
+.add{fill:#3fb950}
+.del{fill:#f85149}
+.bg{fill:#0d1117}
+.row{fill:#161b22;stroke:#3d444d}
+.box{fill:#1c2128;stroke:#3d444d}
+.cur{fill:#1f2a4d;stroke:#8fa8ff}
+.br{stroke:#8fa8ff}
+.gr{stroke:#9198a1}
+.fa{fill:#8fa8ff}
+.fs{fill:#9198a1}
+}
+</style>
+<rect class="bg" width="712" height="312"/>
+<text class="h" x="16" y="24">The journal of page #65536, oldest first</text>
+<rect class="box" x="16" y="40" width="214" height="84" rx="6"/>
+<text xml:space="preserve" x="26" y="60"><tspan class="h">group 3</tspan><tspan class="s">, by 7, "create"</tspan></text>
+<text class="c add" xml:space="preserve" x="26" y="84">+ page/Title "Lyon"</text>
+<line class="gr" x1="231" y1="82" x2="240" y2="82"/>
+<polygon class="fs" points="246.0,82.0 238.0,78.0 238.0,86.0"/>
+<rect class="box" x="247" y="40" width="214" height="84" rx="6"/>
+<text xml:space="preserve" x="257" y="60"><tspan class="h">group 4</tspan><tspan class="s">, by 8, "rename"</tspan></text>
+<text class="c del" xml:space="preserve" x="257" y="84">- page/Title "Lyon"</text>
+<text class="c add" xml:space="preserve" x="257" y="102">+ page/Title "Paris"</text>
+<line class="gr" x1="462" y1="82" x2="471" y2="82"/>
+<polygon class="fs" points="477.0,82.0 469.0,78.0 469.0,86.0"/>
+<rect class="box" x="478" y="40" width="214" height="84" rx="6"/>
+<text xml:space="preserve" x="488" y="60"><tspan class="h">group 5</tspan><tspan class="s">, by 7, "rename again"</tspan></text>
+<text class="c del" xml:space="preserve" x="488" y="84">- page/Title "Paris"</text>
+<text class="c add" xml:space="preserve" x="488" y="102">+ page/Title "Rome"</text>
+<rect class="cur" x="478" y="160" width="214" height="44" rx="6"/>
+<text class="a" x="488" y="178">the view now</text>
+<text class="c" xml:space="preserve" x="488" y="196">page/Title "Rome"</text>
+<line class="gr" x1="585" y1="126" x2="585" y2="152"/>
+<polygon class="fs" points="585.0,158.0 589.0,150.0 581.0,150.0"/>
+<path class="br" d="M 480 182 C 471 182, 471 182, 457 182"/>
+<polygon class="fa" points="463.0,182.0 471.0,186.0 471.0,178.0"/>
+<rect class="row" x="247" y="160" width="214" height="62" rx="6"/>
+<text class="a sm" x="257" y="176">group 5 undone</text>
+<text class="c add" xml:space="preserve" x="257" y="194">+ page/Title "Paris"</text>
+<text class="c del" xml:space="preserve" x="257" y="212">- page/Title "Rome"</text>
+<path class="br" d="M 249 182 C 240 182, 240 182, 226 182"/>
+<polygon class="fa" points="232.0,182.0 240.0,186.0 240.0,178.0"/>
+<rect class="row" x="16" y="160" width="214" height="62" rx="6"/>
+<text class="a sm" x="26" y="176">group 4 undone</text>
+<text class="c add" xml:space="preserve" x="26" y="194">+ page/Title "Lyon"</text>
+<text class="c del" xml:space="preserve" x="26" y="212">- page/Title "Paris"</text>
+<rect class="cur" x="16" y="252" width="214" height="44" rx="6"/>
+<text class="a" x="26" y="270">At(3): the view then</text>
+<text class="c" xml:space="preserve" x="26" y="288">page/Title "Lyon"</text>
+<line class="gr" x1="123" y1="224" x2="123" y2="244"/>
+<polygon class="fs" points="123.0,250.0 127.0,242.0 119.0,242.0"/>
+<text class="s sm" x="247" y="266">The journal holds every group's changes: a past view is the state now with the later</text>
+<text class="s sm" x="247" y="283">groups' changes inverted, newest first; nothing else is stored for it.</text>
+</svg>

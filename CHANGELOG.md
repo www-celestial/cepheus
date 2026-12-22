@@ -54,6 +54,7 @@ For Celestial's knowledge tool:
 - `Dump(…, "owlxml", db)` and `cepheus dump --format owx` write OWL/XML, as Protégé saves it.
 - `Module(signature, db)`: the piece of a database's axioms and rules that a set of types needs (its ⊥-module), in
   Turtle for a template (protocol 16).
+- The book: formulas, the history, Protégé's formats and modules, in English and in French.
 
 Fixed:
 

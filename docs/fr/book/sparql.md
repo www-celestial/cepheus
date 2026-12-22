@@ -243,6 +243,14 @@ store protocol et de la service description, décrites en prose (le protocole es
 un vrai serveur). Les tests de SERVICE tournent contre des endpoints (des adresses qui répondent en SPARQL) dans le
 même process.
 
+**`REGEX` et `REPLACE`** tournent sur le moteur d'expressions régulières du cœur de Cepheus, celui qu'utilisent les
+`REGEXTEST`, `REGEXEXTRACT` et `REGEXREPLACE` des formules ([formules](formulas.md#les-expressions-régulières)) : les
+motifs et les flags de XPath (`s`, `m`, `i`, `x`, `q`), reconnus par une Pike VM (d'après Pike et Thompson ; Cox 2009),
+si bien qu'une correspondance prend au plus (la longueur du texte) × (la longueur du motif) pas quel que soit le
+motif : une requête est un texte venu de n'importe qui, et aucun motif ne peut la faire revenir en arrière sans fin
+(backtracking). Ce qu'une VM ne sait pas faire est refusé avec un message : les back-references (`\1`, un renvoi au
+texte d'un groupe). Les tests `functions` ci-dessus passent sur lui comme avant qu'il ne rejoigne le cœur.
+
 ## Le protocole, ses droits et ses limites
 
 `[sparql]` dans cluster.toml ([limites](limits.md)) : `listen` (HTTP simple sur le loopback, l'adresse de la machine

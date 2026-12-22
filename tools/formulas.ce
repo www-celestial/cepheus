@@ -1,0 +1,49 @@
+(** The catalog of the formula language for docs/book/formulas.md and its French copy, printed from the language
+    itself: every function formula.Functions() gives, by category, with its numbers of arguments. test/cesia.sh checks
+    that each page holds what this prints. Run from the repository's root:
+
+      cesia run --allow native=cepheus tools/formulas.ce en
+      cesia run --allow native=cepheus tools/formulas.ce fr *)
+use cesia/cepheus/formula
+use std/io
+use std/result
+use std/sys
+use std/text
+use std/value
+
+fr = value.Len(sys.Args) > 0 and sys.Args[1] == "fr"
+q = text.Char(96)
+
+(* each category in the page's order, with its title in English and in French *)
+categories = [
+  {Key: "math", En: "Maths", Fr: "Mathématiques"},
+  {Key: "stat", En: "Statistics", Fr: "Statistiques"},
+  {Key: "logic", En: "Logic", Fr: "Logique"},
+  {Key: "text", En: "Text", Fr: "Texte"},
+  {Key: "date", En: "Dates and times", Fr: "Dates et heures"},
+  {Key: "lookup", En: "Lookups and arrays", Fr: "Recherches et tableaux"},
+  {Key: "finance", En: "Finance", Fr: "Finance"},
+  {Key: "info", En: "Information", Fr: "Information"},
+  {Key: "operator", En: "Operators", Fr: "Opérateurs"},
+  {Key: "array", En: "Arrays written in a formula", Fr: "Tableaux écrits dans une formule"}]
+
+defn arity(f)
+  (** Its numbers of arguments: 2, 1-3, or 1+ for as many as a call holds (255). *)
+  if f.Min == f.Max
+    return "$(f.Min)"
+  end
+  if f.Max >= 255
+    return "$(f.Min)+"
+  end
+  "$(f.Min)-$(f.Max)"
+end
+
+fs = result.Unwrap(formula.Functions())
+io.Print(if fr "$(value.Len(fs)) fonctions. Après chaque nom, son nombre d'arguments (1-3 : de 1 à 3 ; 1+ : 1 ou plus, jusqu'à 255) ; une étoile, une fonction volatile, que Watch et Rule refusent." else "$(value.Len(fs)) functions. After each name, its number of arguments (1-3: from 1 to 3; 1+: 1 or more, up to 255); a star, a volatile function, which Watch and Rule refuse." end)
+for c in categories
+  some = [f for f in fs if f.Category == c.Key]
+  io.Print("")
+  io.Print("### $(if fr c.Fr else c.En end) ($(value.Len(some)))")
+  io.Print("")
+  io.Print(text.Join(", ", ["$q$(f.Name)$q $(arity(f))$(if f.Volatile "*" else "" end)" for f in some]))
+end

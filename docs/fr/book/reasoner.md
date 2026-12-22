@@ -26,9 +26,9 @@ trouve, ce sont des **faits dérivés** de propriétés à lui (`dl/SubClassOf`,
 groupe comme ceux des règles : une question les lit à la vitesse de n'importe quel fait, les preuves du moteur donnent
 leur justification, et le replay (la relecture du journal à l'ouverture) ne raisonne jamais.
 
-Un programme Cesia ne peut pas encore définir `dl/el` : le `Define` du package prend les règles d'OWL 2 RL de la
-bibliothèque du moteur (`owl.Rl()`), pas le reasoner ([ce qui n'est pas encore construit](cesia.md#ce-qui-nest-pas-encore-construit)).
-Cette page dit ce que le moteur en fait.
+Un programme Cesia le met en marche avec `cepheus.Define(dl.El(), db)` ([depuis Cesia](#depuis-cesia)), et ses
+règles peuvent lire ce qu'il trouve ([des règles au-dessus du reasoner](#des-règles-au-dessus-du-reasoner)). Cette page
+dit ce que le moteur en fait.
 
 ## Une première ontologie
 
@@ -83,7 +83,9 @@ n'importe quelle question et gardée dans le journal.
 **La même ontologie depuis un fichier.** Un fichier d'ontologie (RDF/XML, la forme sous laquelle la plupart des
 ontologies sont publiées, Turtle, N-Triples, JSON-LD) devient ces faits par le chargeur de RDF ([RDF](rdf.md) : le
 chargement, sa dernière étape qui écrit les listes et les chaînes, et les règles du mapping, la traduction du RDF en
-faits) ; la règle du reasoner la classifie ensuite de la même façon. Ici l'ontologie ci-dessus en Turtle :
+faits) ; la règle du reasoner la classifie ensuite de la même façon. La functional syntax ci-dessus se lit telle
+quelle (`cepheus load med.ofn`), tout comme OWL/XML (`.owx`) et les trois formes des fichiers `.owl` qu'enregistre
+Protégé. Ici les mêmes axiomes en Turtle :
 
 ```turtle
 @prefix : <http://example.org/med#> .
@@ -103,6 +105,54 @@ Un blank node (`[ owl:onProperty ... ]`, un nœud RDF sans IRI) est une expressi
 est nommée ; `rdf:type owl:NamedIndividual`, `owl:Class` ou `owl:ObjectProperty` déclare et n'est pas un type : le
 reasoner saute les types des vocabulaires OWL, RDF et RDFS ([le vocabulaire](#le-vocabulaire)). Le fichier de la Gene
 Ontology, 130 MB de RDF/XML, est classifié ainsi dans Ce que cela coûte.
+
+## Depuis Cesia
+
+Le package `cesia/cepheus/dl` tient le vocabulaire du reasoner et sa règle : `dl.Vocabulary`, donné à `Connect` (ou à
+`Fork`) avec `owl.Vocabulary`, déclare les propriétés qu'il écrit (`dl.SubClassOf`, `dl.DirectSubClassOf`,
+`dl.EquivalentClass`, `dl.Type`, `dl.DirectType`), et `cepheus.Define(dl.El(), db)` le met en marche. Voici un parc
+d'ordinateurs en Turtle, chargé sur le serveur, puis classifié :
+
+```cesia norun
+use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/cepheus/cesia/cepheus/owl
+use deps/www-celestial/cepheus/cesia/cepheus/dl
+use std/dict
+use std/io
+use std/list
+use std/result
+use std/sys
+use std/text
+
+Care = cepheus.Kind("care", {Warranty: cepheus.Bool(many = true), Team: cepheus.Link(many = true)})
+db = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [owl.Vocabulary, dl.Vocabulary, Care], token = sys.Env("CEPHEUS_TOKEN")))
+park = text.Join("\n", [
+  "@prefix : <https://example.org/park#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  ":Laptop rdfs:subClassOf :Computer , [ owl:onProperty :hasPart ; owl:someValuesFrom :Battery ] .",
+  ":Portable owl:equivalentClass [ owl:intersectionOf ( :Computer [ owl:onProperty :hasPart ; owl:someValuesFrom :Battery ] ) ] .",
+  ":Computer rdfs:subClassOf :Equipment .",
+  ":x1 a :Laptop ."])
+result.Unwrap(cepheus.Load(park, "ttl", db))
+result.Unwrap(cepheus.Define(dl.El(), db))
+iri(t) = result.Unwrap(cepheus.IriOf(t, db))
+x1 = result.Unwrap(cepheus.Thing("https://example.org/park#x1", db))
+laptop = result.Unwrap(cepheus.Thing("https://example.org/park#Laptop", db))
+io.Print(list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[laptop, dl.DirectSubClassOf, c]], Give: {C: c}}, db))]))
+io.Print(list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[x1, dl.Type, c]], Give: {C: c}}, db))]))
+```
+
+```text
+["https://example.org/park#Portable"]
+["https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Laptop", "https://example.org/park#Portable"]
+```
+
+Rien n'a dit qu'un portable (Laptop) est transportable (Portable) : un portable est un ordinateur avec une batterie, et
+un transportable est exactement cela. Les faits du reasoner sont des faits : `Find`, `Get` et `Watch` les lisent, et ils
+changent dans le groupe qui change un axiome ou un type. Le package donne aussi `dl.Unsatisfiable(db)` (les classes
+où aucune chose ne peut être) et `dl.Consistent(db)` ; `Define(dl.El(), db)` sans `dl.Vocabulary` déclaré est un
+`Err` de Code `"invalid"`.
 
 ## Le vocabulaire
 
@@ -251,7 +301,8 @@ peut pas laisser deux de ses faits qui ne se soutiennent que l'un l'autre (le bu
 dérivations, des [règles](rules.md#le-retrait--backwardforward)), et aucun Backward/Forward (l'algorithme des règles
 qui garde les faits dérivés justes quand des faits s'en vont) n'est nécessaire pour eux : après un groupe, ses faits
 sont exactement ce que l'ontologie et les données de la vue impliquent, et la frame du groupe tient la différence. Dans
-cette version, aucune règle ne lit une propriété `dl/`.
+cette version, des règles peuvent lire ses faits : elles tournent au-dessus de lui
+([des règles au-dessus du reasoner](#des-règles-au-dessus-du-reasoner)).
 
 **Quels groupes.** Un groupe qui change les règles (la règle du reasoner définie ou retirée) ou les axiomes de
 l'ontologie (tout fait `owl/` sauf les types et les égalités d'individus) raisonne de nouveau à partir de l'ontologie :
@@ -296,6 +347,68 @@ part en entier, un bloc qui ne le peut pas est coupé en deux. Un axiome gardé 
 autres alors présents, et reste nécessaire quand d'autres partent (l'implication est monotone : moins d'axiomes
 n'impliquent jamais plus) : le résultat est minimal. Une justification de k axiomes dans un module de m coûte environ
 k log₂(m / k) saturations d'au plus m axiomes. Calculée quand on la demande ; rien n'est rangé au moment de l'écriture.
+
+## Des règles au-dessus du reasoner
+
+Une règle peut lire les faits du reasoner : « un ordinateur déduit a une garantie ». Le moteur fait tourner les règles
+d'un groupe en **strata** (des couches, chacune calculée en entier avant que la suivante ne la lise, comme pour `Not` et
+les agrégats [Apt 1988]) : les règles **en dessous** du reasoner (celles qui ne lisent aucune propriété `dl/`), puis le
+reasoner sur tout ce qu'elles donnent, puis les règles **au-dessus**, qui lisent ses faits ou ceux d'autres règles
+au-dessus.
+
+![Un groupe en quatre colonnes : écrit, t/model « X1 Carbon » ; les règles en dessous (x1-model) donnent owl/Type Laptop ; le reasoner dl/el donne dl/Type Laptop, Computer et Equipment, depuis les axiomes Laptop ⊑ Computer et Computer ⊑ Equipment ; les règles au-dessus (warranty) donnent care/Warranty true. Une flèche rouge des règles au-dessus vers le reasoner : la règle back, qui donnerait owl/Type depuis care/Warranty, est refusée au Define comme un cycle.](images/strata-reasoner.svg)
+
+```cesia norun
+computer = result.Unwrap(cepheus.Thing("https://example.org/park#Computer", db))
+warranty = cepheus.Rule("warranty", 1, (x) -> {Where: [[x, dl.Type, computer]], Then: [x, Care.Warranty, true]})
+result.Unwrap(cepheus.Define([warranty], db))
+io.Print(cepheus.Get(Care, x1, db))
+defn show(p, indent)
+  (** A proof, one fact a line: what a program wrote, or the rule that gave it with the facts it read below. *)
+  if dict.Has("Given", p)
+    io.Print("$indent$(p.Fact) given")
+  else
+    io.Print("$indent$(p.Fact) by $(p.Rule)")
+    for f in p.From
+      show(f, "$indent  ")
+    end
+  end
+end
+show(result.Unwrap(cepheus.Why([x1, Care.Warranty, true], db)), "")
+back = cepheus.Rule("back", 1, (x) -> {Where: [[x, Care.Warranty, true]], Then: [x, owl.Type, computer]})
+io.Print(cepheus.Define([warranty, back], db))
+support = result.Unwrap(cepheus.Thing("https://example.org/park#it-team", db))
+team = cepheus.Rule("team", 1, (x) -> {Where: [[x, dl.Type, computer]], Then: [x, Care.Team, support]})
+result.Unwrap(cepheus.Define([warranty, team], db))
+r = cepheus.New(1)
+io.Print(cepheus.Write([cepheus.Add(r, owl.OnProperty, Care.Team), cepheus.Add(r, owl.SomeValuesFrom, computer),
+  cepheus.Add(laptop, owl.SubClassOf, r)], db))
+```
+
+```text
+Ok({Warranty: [true], Team: []})
+[65605, "care/Warranty", true] by warranty
+  [65605, "dl/Type", 65607] by dl/el
+    [65605, "owl/Type", 65606] given
+    [65606, "owl/SubClassOf", 65607] given
+Err({Kind: "cepheus", Code: "invalid", Message: "cycle: back reads dl/Type and gives owl/Type, which the reasoner reads"})
+Err({Kind: "cepheus", Code: "invalid", Message: "the axioms now name care/Team, which rule team gives from the reasoner's facts"})
+```
+
+- **Un cycle est refusé.** La règle `back` lit ce que `warranty` donne depuis les faits du reasoner, et donne un type,
+  que le reasoner lit : le reasoner lirait alors ses propres conséquences à travers deux règles, et un retrait pourrait
+  laisser des faits qui ne se soutiennent que l'un l'autre. `Define` la refuse avec le Code `"invalid"`, en nommant le
+  cycle ; une règle au-dessus dont la propriété est une variable (elle peut donner n'importe quelle propriété) est
+  refusée de la même façon.
+- **Tout comme un axiome qui en ferait un.** La règle `team` donne à chaque ordinateur son équipe, un lien, depuis les
+  faits du reasoner. Un axiome sur `care/Team` (une restriction `owl:onProperty` sur elle, la dernière écriture) ferait
+  lire au reasoner ce que donne une règle au-dessus : le groupe est refusé, en nommant la propriété et la règle. (Une
+  restriction sur une propriété de bools, comme `care/Warranty`, n'est pas un axiome que le reasoner lit : elle n'est
+  pas refusée.)
+- **Dans le groupe.** Un groupe qui écrit des données réalise (range dans leurs classes) les individus qu'il a touchés,
+  puis fait tourner les règles au-dessus sur les changements du reasoner, dans ce groupe ; un changement des axiomes est
+  classifié en arrière-plan ([dans la base](#dans-la-base)), et les règles au-dessus suivent dans le groupe qui
+  l'installe. `Why` d'un fait au-dessus donne la règle, puis le fait du reasoner avec sa justification.
 
 ## Son code, un plugin
 
@@ -346,10 +459,10 @@ rien, lire les faits du reasoner non plus : ce sont des faits.
 **Les suites de tests d'ELK** : 66 tests de classification et 5 tests de réalisation, du dépôt d'ELK (chacun une
 ontologie en functional syntax, l'écriture d'OWL en forme d'appels de fonctions, et sa taxonomie attendue). Le reasoner
 seul en passe 71 sur 71, sur 1, 4 et 8 domains. À travers la base, par la seule voie qui fait d'un fichier
-d'ontologie des faits (chaque test converti en RDF/XML par l'OWL API dans le harness, chargé par Cepheus_rdf, classifié
-par la règle), 68 : deux emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne peut pas
-nommer, et la conversion de l'OWL API perd l'axiome de DisjointSelf (`DisjointClasses(:A :A)` : elle tient les
-opérandes comme un ensemble, l'axiome n'a donc qu'une classe et ne dit rien). Sur la même suite, à travers l'OWL API : ELK 0.6.0 67,
+d'axiomes des faits (chaque test lu tel quel par le lecteur de functional syntax de Cepheus, classifié par la règle),
+69 : les deux autres emploient `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire ne peut pas
+nommer. (Lu à travers la conversion en RDF/XML de l'OWL API, c'était 68 : l'OWL API perd l'axiome de DisjointSelf,
+`DisjointClasses(:A :A)`, dont elle tient les opérandes comme un ensemble.) Sur la même suite, à travers l'OWL API : ELK 0.6.0 67,
 HermiT 1.4.5 68, Konclude 0.7.0 68, Openllet 2.6.5 63.
 
 **Des ontologies et des données aléatoires** (`test/el.ml`) : 8 classes, 6 restrictions, 3 intersections, 3 propriétés
@@ -382,8 +495,6 @@ l'ontologie atteint par une égalité).
   14 500 lignes, cinq chantiers de la taille de celui-ci ; ALCHIQ d'abord (la plupart des ontologies du corpus DL d'ORE
   sont SHIQ ou moins), puis SROIQ(D). Ce dont le reasoner DL partirait est construit : la partie EL
   d'une ontologie DL est classifiée correctement, ses autres expressions structurellement.
-- **Des règles qui lisent les faits du reasoner** (une règle sur `dl/Type`) : un stratum au-dessus, refusé pour
-  l'instant.
 - Les propriétés universelle et vide dans le vocabulaire ; les types de données ; la fusion de CR6 pour les nominaux.
 - Une maintenance de la saturation de l'ontologie à la manière de B/F (le raisonnement EL incrémental sans bookkeeping,
   sans registre des dérivations, de Kazakov et Klinov [Kazakov 2013]) : un changement des axiomes sature de nouveau

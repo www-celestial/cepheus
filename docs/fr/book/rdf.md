@@ -2,7 +2,8 @@
 
 Cepheus lit et écrit les fichiers dans lesquels le monde publie ses données et ses ontologies : **RDF** (le Resource
 Description Framework du W3C : un dataset, un ensemble de triples `sujet prédicat objet`, chaque nom un IRI, une
-adresse web) dans ses six syntaxes, N-Triples, N-Quads, Turtle, TriG, RDF/XML et JSON-LD. Un fichier se charge dans
+adresse web) dans ses six syntaxes, N-Triples, N-Quads, Turtle, TriG, RDF/XML et JSON-LD, et les deux propres à OWL,
+la syntaxe fonctionnelle et OWL/XML (avec RDF/XML, les trois formes qu'enregistre Protégé). Un fichier se charge dans
 une base comme des faits, en streaming (lu au fil de l'eau, sans tout garder en mémoire) et de façon reprenable ;
 une ontologie écrite dans la forme RDF d'OWL (schema.org, FOAF, Dublin Core, SKOS, PROV-O, la Gene Ontology, l'univ-bench
 de LUBM...) est raisonnée par les règles d'OWL 2 RL ([règles](rules.md#owl-2-rl-une-bibliothèque-de-règles)) ; une
@@ -265,6 +266,66 @@ et rouvert autour d'un), nombres et booléens sous leur forme courte ; RDF/XML u
 prédicat dont l'IRI ne finit pas par un nom XML ne peut pas s'écrire : le writer le dit) ; JSON-LD sous la forme
 expansée aplatie. Tous en streaming : la mémoire d'un dump ne grandit pas avec la base.
 
+## Les syntaxes propres d'OWL : la syntaxe fonctionnelle et OWL/XML
+
+Des axiomes ne sont souvent pas écrits en RDF : Protégé enregistre les fichiers `.owl` dans trois syntaxes, RDF/XML, la
+**syntaxe fonctionnelle d'OWL 2** (functional syntax : `SubClassOf(:Laptop :Computer)`, la notation d'OWL propre au
+W3C [W3C OWL 2 FS 2012]) et **OWL/XML** (les mêmes axiomes en éléments XML [W3C OWL 2 XML 2012]) ; les tests d'ELK et
+de HermiT sont en syntaxe fonctionnelle. Cepheus lit les deux, et écrit les deux :
+
+```sh
+cepheus load db park.ofn            # the functional syntax (.ofn), OWL/XML (.owx)
+cepheus load db park.owl            # the syntax its first 4 KiB show: OWL/XML, functional, else RDF/XML
+cepheus dump db --format ofn > park.ofn
+cepheus dump db --format owx > park.owx
+```
+
+- **Lues comme leurs triples.** Un document dans l'une ou l'autre syntaxe devient les triples que le mapping d'OWL vers
+  les graphes RDF donne à chaque axiome (OWL 2 Mapping to RDF Graphs, table 1 [W3C OWL 2 RDF 2012]), puis se charge
+  comme le RDF : les mêmes faits que le fichier RDF/XML qu'aurait enregistré Protégé, les mêmes règles et le même
+  reasoner dessus, les mêmes groupes reprenables. Une expression de classe s'imbrique sur 256 niveaux au plus ; une
+  erreur de syntaxe nomme sa ligne et sa colonne. Un fichier `.owl` (ou `--format owl`) se lit dans la syntaxe que
+  montrent ses 4 premiers Kio.
+- **Écrites depuis les triples.** Un dump dans ces syntaxes relit les triples de la base comme les axiomes d'OWL (le
+  mapping à l'envers, ses tables 3 à 18 : le blank node d'une restriction, une liste, un axiome annoté), puis écrit
+  chacun. Une classe ou une propriété qu'aucun axiome ne déclare est déclarée par son usage ; l'en-tête (l'IRI du
+  document, sa version, ses imports) est celui du document chargé quand les triples n'en tiennent pas. Un triple qui ne
+  fait aucun axiome (des données RDF simples, une liste cassée) ne peut pas s'écrire dans ces syntaxes : le dump dit
+  lequel, et Turtle le garde. Le label d'un blank node qui n'est pas un nom XML est renommé en OWL/XML.
+- **Depuis Cesia**, la même chose avec `Load(source, "functional", db)`, `"owlxml"` ou `"owl"`, et
+  `Dump("functional", db)` ou `"owlxml"` ([Load, Loads et Dump](cesia.md#les-documents-rdf--load-loads-et-dump)).
+
+**Testé** sur les documents des autres (`tools/owl-suites.sh DIR` les télécharge, `test/owl_syntax_suite.exe DIR` les
+fait tourner) :
+
+| suite | ce qui est vérifié | réussis |
+|---|---|---|
+| les entrées de test d'ELK (syntaxe fonctionnelle, avec leurs taxonomies attendues) | chargées à travers la base et classifiées par le [reasoner EL](reasoner.md) : la taxonomie attendue | **69 / 71** (2 nomment `owl:topObjectProperty` et `owl:bottomObjectProperty`, que le vocabulaire n'a pas) |
+| les mêmes, en dump | le dump en syntaxe fonctionnelle, puis le dump en OWL/XML, relus : les mêmes axiomes | **71 / 71** et **71 / 71** |
+| les tests OWL 2 du W3C (approuvés), leurs documents en syntaxe fonctionnelle | en dump en syntaxe fonctionnelle et en OWL/XML, relus : les mêmes axiomes | **78 / 78** et **78 / 78** |
+| les mêmes, prémisses à la fois en syntaxe fonctionnelle et en RDF/XML | les triples de la prémisse fonctionnelle sont ceux de la prémisse RDF/XML | **36 / 40** (les 4 autres : un défaut des données du test, vérifié par sa correction exacte) |
+| le Primer OWL 2 du W3C, ses exemples dans chaque syntaxe | les exemples OWL/XML donnent les triples des fonctionnels | **54 / 57** (3 coquilles de la page elle-même) |
+| le même | les exemples fonctionnels écrits en OWL/XML et relus | **57 / 57** |
+| les entrées d'ELK, 20 signatures aléatoires chacune | chaque ⊥-module classifié seul donne ce que donne le tout entre les classes de la signature ; chaque axiome laissé de côté est local | **1360 / 1360** |
+
+## Les chargements : registres, versions et imports
+
+Chaque document chargé garde un **registre**, une chose de la base : son nom, le digest (l'empreinte) de ses octets,
+les groupes qui l'ont écrit, jusqu'où chacun est allé, et son en-tête : l'IRI `owl:Ontology`, son `owl:versionIRI`,
+ses `owl:imports`. Ainsi :
+
+- **Un chargement est reprenable** : coupé (une connexion perdue, un serveur arrêté), le même document chargé à nouveau
+  reprend depuis son dernier groupe ; chargé en entier, il ne l'est pas une deuxième fois (son digest le nomme).
+- **Une nouvelle version** d'un document (`replaces` : le registre de son ancienne version) n'écrit que la différence,
+  en retraits et en ajouts dans des groupes ; un blank node dont les triples restent les mêmes (une restriction, une
+  liste) est gardé tel quel, si bien que les faits qui le nomment ne changent pas.
+- **Les imports sont gardés, jamais suivis** : un programme charge ce qu'un document importe, depuis où il le choisit ;
+  un chargement n'atteint jamais le réseau.
+- **Un chargement se défait** en défaisant ses groupes ([l'historique](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)).
+
+Les axiomes d'une base, relus depuis ses triples, donnent aussi ses **modules** : le morceau des axiomes et des règles
+dont un ensemble de classes a besoin ([Module](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)), pour un modèle.
+
 ## Les limites
 
 - Les documents JSON-LD se lisent en entier (256 Mio au plus) ; les autres syntaxes en streaming.
@@ -278,6 +339,11 @@ expansée aplatie. Tous en streaming : la mémoire d'un dump ne grandit pas avec
 - Des milliers de prédicats se chargent plus lentement qu'Oxigraph ne les charge (une propriété par prédicat, chacune
   une section de chaque run : Wikidata, plus haut).
 - Un chargement à la fois par base.
+- Un dump en syntaxe fonctionnelle ou en OWL/XML, et un module, lisent en mémoire les triples du graphe entier pour
+  trouver les axiomes (les autres syntaxes sont en streaming).
+- `owl:topObjectProperty`, `owl:bottomObjectProperty` et leurs jumeaux de données n'ont pas de propriété dans le
+  vocabulaire de la bibliothèque OWL : un axiome qui les nomme se charge en triples, et aucune règle ni aucun reasoner
+  ne le lit.
 
 ## SPARQL
 
@@ -293,7 +359,12 @@ page, un update (une requête qui change les données) un seul groupe.
   (Fifth Edition, 2008) et Namespaces in XML 1.0 (Third Edition, 2009). RFC 3986 (les URI : section 5.2, résoudre une
   référence), RFC 3629 (UTF-8), RFC 8259 (JSON), RFC 8785 (la canonicalisation de JSON, pour `rdf:JSON`), RFC 7693
   (BLAKE2).
-- Les suites de tests du W3C : github.com/w3c/rdf-tests (rdf/rdf11), github.com/w3c/json-ld-api (tests/toRdf).
+- OWL 2 Web Ontology Language : Structural Specification and Functional-Style Syntax [W3C OWL 2 FS 2012], XML
+  Serialization [W3C OWL 2 XML 2012], Mapping to RDF Graphs [W3C OWL 2 RDF 2012], Primer (Recommandations du W3C,
+  Second Edition, 2012) : les deux syntaxes et le mapping dans les deux sens
+  ([références](references.md#formules-historique-et-syntaxes-dowl)).
+- Les suites de tests du W3C : github.com/w3c/rdf-tests (rdf/rdf11), github.com/w3c/json-ld-api (tests/toRdf) ; les
+  cas de test OWL 2 du W3C (approuvés) et les entrées de test d'ELK (github.com/liveontologies/elk-reasoner).
 - Neumann, Weikum, « RDF-3X: a RISC-style engine for RDF » (PVLDB 2008) et Weiss, Karras, Bernstein, « Hexastore:
   sextuple indexing for Semantic Web data management » (PVLDB 2008) : un triple gardé dans chaque ordre dont une
   jointure a besoin, des ids pour les IRI (Cepheus : trois ordres de chaque fait, une chose par IRI).

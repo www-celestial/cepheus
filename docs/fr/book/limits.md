@@ -240,6 +240,30 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | contextes distants en chaîne | 32 | `Rdf_json.max_remote` |
 | une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
 | prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
+| un chargement sur un serveur | des groupes de 1 à 1 000 000 triples (0 : les 250 000 du serveur) ; un chargement à la fois par base | `Server_rdf.max_group` |
+| une nouvelle version (`replaces`) | 1 000 000 triples, lus en entier pour trouver la différence | `Rdf_load.max_replace` |
+| imbrication des expressions de la syntaxe fonctionnelle et d'OWL/XML | 256 | `Rdf_ofn.read ~max_depth` |
+| un dump en syntaxe fonctionnelle ou en OWL/XML, un module | les triples du graphe entier en mémoire | `Rdf_axioms.axioms` |
+
+## Formules, historique et outil de connaissances
+
+| quoi | limite ou défaut | où |
+|---|---|---|
+| les pas de l'évaluation d'une formule (chaque appel, chaque cellule, chaque pas d'une correspondance de regex) | 1 000 000, puis `#CALC!` | `Fx_value.max_steps` |
+| les cellules d'un tableau | 1 000 000, puis `#CALC!` | `Fx_value.max_cells` |
+| les appels imbriqués pendant l'évaluation | 256, puis `#CALC!` | `Fx_value.max_depth` |
+| une formule imbriquée lue depuis son texte | 10 000 | `Expr.max_depth` |
+| un texte que fait une formule | 32 767 caractères (celle d'Excel), puis `#VALUE!` | `Fx_value.max_text` |
+| le texte d'une formule dans une question sur le wire | 65 536 octets | `Wire.max_formula` |
+| un taux trouvé par itération (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 pas de Newton jusqu'à 1e-10, puis bissection ; sinon `#NUM!` | `Fx_fin.max_iter` |
+| les séries et les fractions continues des distributions | 100 000 termes | `Fx_stat.max_iter` |
+| les `Optional` d'une règle | 4 (16 variantes) | `Rules.max_optionals` |
+| le fuseau et la langue d'une formule sans `Locale` | UTC, `en` ; `TODAY()` vaut `#N/A` | `Rules.default_env` |
+| les nœuds d'un `Why` | de 1 à 100 000 (1 000 par défaut) | `Wire.why_limit` |
+| les changements défaits pour une vue passée (`At`) | 1 000 000, au-delà `too_old` nomme le plus ancien groupe atteint | `History.cap` |
+| les groupes d'un appel `Groups` ou `History` | de 1 à 1 000 (50 par défaut) ; 1 000 changements par groupe au plus sur un serveur | `Wire.max_groups`, `max_changes` |
+| les vues que tient une connexion (`At`, `Suppose`) | 16 ; une vue sans usage pendant 600 s est fermée | `Wire.max_views`, `Views.idle` |
+| les propriétés et les règles d'une base | les numéros 16 à 65 535, partagés ; `Schema(db).Free` compte ceux qui restent | `Schema` |
 
 ## SPARQL
 
@@ -254,5 +278,5 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | le corps d'une requête HTTP, son en-tête | 16 Mio (`[sparql] max_body`) ; 64 Kio et 30 s | `sparql/plugin/sparql_http.ml` |
 | les connexions, les requêtes | 256 à la fois (`[sparql] max_connections`) ; `[sparql] rate` par seconde et par token (aucune borne par défaut) | `sparql/plugin/sparql_http.ml` |
 | SERVICE, LOAD | désactivés ; SERVICE vers les endpoints de `[sparql] service` seulement (curl : pas de redirection, 64 Mio, le temps de la requête) | `sparql/plugin/sparql_http.ml` |
-| une expression régulière | 65 536 octets, 20 000 pas de son programme ; pas de back-reference | `Sparql_regex` |
+| une expression régulière | 65 536 octets, 20 000 pas de son programme ; pas de back-reference (le seul moteur du cœur, celui des formules aussi) | `Regex.max_program` |
 | le moteur de SPARQL | un plugin, `cepheus_sparql.cmxs`, porté dans la commande `cepheus` comme celui du reasoner (plus haut), chargé seulement par `cepheus sparql` et par un serveur avec `[sparql]` (avant que ses bases s'ouvrent : un serveur qui ne peut pas le charger ne démarre pas, en disant pourquoi) | `Sparql_hook.load`, `Plugin.ensure` |

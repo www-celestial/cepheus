@@ -556,7 +556,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | corps de la requête | corps de la réponse |
 |---|---|---|
-| 1 Hello | la version en varint (1 à 14), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
+| 1 Hello | la version en varint (1 à 16), le token en string, le programme en string, la session en varint (0 : une nouvelle) | Welcome : l'id du serveur, l'id du cluster, la session, la limite des frames, la limite des écritures en cours ; puis la place du serveur ([failover](#le-failover--ce-que-voit-un-programme)) : les membres d'un cluster Raft (un nombre, puis l'adresse de chacun pour les programmes ; 0 ailleurs), son rôle (0 il prend les écritures, 1 une replica, 2 un membre Raft qui ne dirige pas en ce moment), où vont les écritures (une adresse pour les programmes, ou vide), les adresses des autres serveurs du cluster. Un client plus ancien saute ces octets. Un second Hello sur une connexion est `invalid` (son token reste celui du premier) |
 | 2 Open | le nom de la base | Opened : le handle (le numéro de la base ouverte sur cette connexion), le groupe le plus récent, les propriétés (id, nom, code du type, many, unique) ; au-delà de la limite des frames, en frames d'environ 1 MiB de propriétés, toutes sauf la dernière avec `more`, chacune avec son handle, son groupe et son nombre |
 | 3 Get | handle, chose | Facts : le groupe de la vue, le nombre, (propriété, valeur)... ; au-delà de la limite des frames, en frames d'environ 1 MiB de faits, toutes sauf la dernière avec `more`, chacune avec son groupe et son nombre |
 | 4 Find | handle, question, select, puis, seulement quand la question en a, ses opérateurs et son ordre : un octet 1, ses opérateurs (un nombre, puis chacun : 0 un pattern, 1 un range, 2 In : variable, nombre, valeurs, 3 Not : nombre, éléments, 4 Or : nombre d'alternatives, chacune un nombre et ses éléments, 5 Prefix : variable, texte, 6 Less : deux variables, 7 LessOrEqual : deux variables, 8 Optional : un pattern, depuis la version 7 ; 9 Trunc : sa variable, la variable de la date, l'unité et le fuseau (deux textes), depuis la version 9 ; 10 Match : la variable de son score (en zigzag, -1 pour aucune), la variable de sa chose, un nombre de champs, chacun une propriété et son poids (les 8 octets du float), la requête (un texte), depuis la version 11), Sort (un nombre, puis la colonne de chaque clé et un octet 1 quand elle est décroissante), Limit (0 : aucune), After (un octet 0, ou 1, un nombre et les valeurs) ; puis, depuis la version 6 et seulement quand le programme en donne un, le temps de la question en millisecondes (de 1 à une semaine ; l'ordre est alors envoyé, vide s'il le faut) | Rows (en frames d'environ 1 MiB, toutes sauf la dernière avec `more` ; un Give sans Sort qui dépasse les cellules que le serveur tient, lignes fois colonnes, est envoyé à mesure que ses lignes sont trouvées, aucune n'est tenue) : le groupe de la vue, les colonnes, le nombre, les valeurs ligne par ligne ; une cellule qu'un Optional a laissée sans valeur est le link $-2^{62}$, qu'aucune chose n'a (une valeur des lignes seulement) |
@@ -571,6 +571,16 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 | 16 Load | handle, chose, la propriété Content du kind, from, length (zigzag ; -1 : jusqu'à la fin) | les octets, en frames de 1 MiB, toutes sauf la dernière avec `more` |
 | 17 Erase | handle, owner (une chose, > 0 ; réservé à un token qui écrit toute la base) | Erased |
 | 18 Reads | un octet : 1, les lectures de cette connexion sur n'importe quel membre d'un cluster Raft (version 14 ; [les lectures sur n'importe quel membre](#les-lectures-et-ce-que-voit-un-programme)), 0 sur le leader | Status : "reads", "follower" ou "leader" (ce que fait le serveur : un serveur seul et une replica lisent chez eux) |
+| 19 Why (version 16) | le handle (ou l'id d'une vue), 0, la limite (de 1 à 100 000 nœuds en tout), le nombre de faits, puis chaque fait : chose, propriété, valeur | Proofs : le nombre, puis pour chaque fait un octet 0 (pas un fait) ou 1 et sa preuve, nœud par nœud en préordre : Given, By (le nom de la règle, puis ses enfants), Hidden (un fait d'une propriété que le token ne peut pas lire : rien de lui), Cut (au-delà de la limite) |
+| 20 View (version 16) | le handle, un groupe (un varint facultatif : une vue passée, en lecture seule) ou aucun (un fork de la base maintenant), les règles à y définir (un nombre, puis chaque nom et texte), les opérations à y écrire (celles de Write) | Viewed : l'id de la vue, $2^{30}$ ou plus, nommé à la place d'un handle par Get, Find, Watch, Why, Write et les requêtes RDF |
+| 21 Unview (version 16) | l'id de la vue | Unviewed : la vue fermée, ses watches terminés |
+| 22 Groups (version 16) | le handle, le filtre (by, un préfixe de la raison, from et until en millisecondes, after, before : chacun un varint ou un texte facultatif ; les choses : un nombre, puis chacune ; la limite, de 1 à 1000), un octet : 0 aucun changement, 1 chaque changement, 2 ceux des choses du filtre | Grouped : le nombre, puis chaque groupe (son numéro, son temps, son auteur, sa raison, son nombre de changements, et ses changements comme demandé : 1000 par groupe au plus), puis `before` (facultatif) : celui des suivants |
+| 23 Revert (version 16) | le handle, les groupes (un nombre, puis chacun), un octet 1 pour partial, by (zigzag), why | Reverted : le reçu d'un Write, puis les faits remis, les changements gardés, et les faits sautés (chacun chose, propriété, valeur et le groupe plus récent qui l'a changé) |
+| 24 Restore (version 16) | le handle, les choses (un nombre, puis chacune), le groupe, by, why | le reçu d'un Write |
+| 25 RdfLoad (version 16) | le handle, la syntaxe, la base, les graphes, why, le nom (facultatif), le digest et la taille du document, le registre qu'il remplace (facultatif), le groupe d'où il repart, puis ses premiers octets ; le flag `more` quand des Pieces suivent, comme pour un Put | RdfLoaded : la chose du registre, les triples écrits, ceux sautés, les groupes qui l'ont écrit, ce sur quoi aucune règle ne raisonne (chacun un texte, un nombre et ses premiers exemples) |
+| 26 RdfDump (version 16) | le handle, la syntaxe, les choses (un nombre, puis chacune ; aucune : chaque sujet), un octet 1 avec les faits dérivés | les octets du document, en frames d'environ 1 Mio, toutes sauf la dernière avec `more` |
+| 27 Module (version 16) | le handle, la signature (un nombre, puis chaque IRI ou nom de propriété), des choses (un nombre, puis chacune : leurs IRI), un octet 1 avec les données, une syntaxe (facultative) | Extracted : la signature, les axiomes (des textes en syntaxe fonctionnelle), les noms des règles, le texte du module (facultatif) ; au-delà d'une frame, en parties avec `more`, chacune tenant des entrées entières des listes et une tranche du texte |
+| 28 RdfLoads (version 16) | le handle | Records : le nombre, puis pour chaque chargement sa chose, son nom, son IRI `owl:Ontology` et sa version (des textes facultatifs), ses imports, ses groupes et son digest |
 
 Sur un follow stream, le serveur pousse (id de requête 0) :
 
@@ -601,7 +611,16 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   et un octet 1 pour dense ; 2 `Prev`, une colonne et `back`) ; la colonne de chaque fenêtre vient après celles de ses
   lignes, dans cet ordre ([les fenêtres](cesia.md#les-fenêtres--running-rank-prev-each)). Au plus 64 fenêtres et 64
   colonnes d'Each ; un `Over` d'un `Over` est refusé à la lecture.
-- **Les versions.** La version 14 ajoute `Reads` (kind 18) et rien d'autre : un programme de version 14 ne
+- **Les versions.** La version 16 ajoute `Why` (kind 19), les vues que tient une connexion (`View`, 20, et `Unview`,
+  21), l'historique (`Groups`, 22, `Revert`, 23, `Restore`, 24), le RDF sur le serveur (`RdfLoad`, 25, `RdfDump`, 26,
+  `RdfLoads`, 28), le ⊥-module d'une signature (`Module`, 27), et les formules d'une question (`Bind` et `Test`, les
+  tags 11 et 12 des opérateurs d'une question : une formule en son texte canonique, 65 536 octets au plus). Un
+  programme de version 16 se connecte à un serveur plus ancien dans la version de ce serveur, et un appel qui demande 16
+  (`Why`, `At`, `Suppose`, `Groups`, `Revert`, `Restore`, `Load`, `Dump`, `Loads`, `Module` de Cesia, une question avec
+  une formule) est refusé dans le programme (`invalid` : il demande un serveur de protocole 16) avant d'être envoyé. La
+  version 15 ajoute les liens qui nomment une chose d'une autre base (les faits de `cepheus/outside`, la propriété 15,
+  dans un Write : `Connect(..., outside = true)`) et rien d'autre. La version 14 ajoute `Reads` (kind 18) et rien
+  d'autre : un programme de version 14 ne
   l'envoie après la poignée de main qu'à un serveur de 14, et face à un plus ancien lit sur le leader, comme avant. La
   version 13 ajoute les durées de vie d'un Write (`Expire`, après ses opérations) et rien d'autre : un programme de
   version 13 se connecte à un serveur de 12 en 12, et une écriture avec une durée de vie est
@@ -649,7 +668,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   fichiers (Put, Piece, Load, Erase) et rien d'autre : un programme de version 3 se connecte à un serveur de 2 en 2
   (comme plus bas), et un fichier est refusé dans le programme (`invalid` : « this server speaks protocol 2 or older:
   files need a server of protocol 3 »). La version 2 ajoute les opérateurs et l'ordre de la question (plus bas) et rien
-  d'autre ; un serveur parle les versions 1 à 14, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
+  d'autre ; un serveur parle les versions 1 à 16, et répond de la même façon à chaque connexion. Une bibliothèque dit 2
   dans Hello ; un serveur de version 1 se contente de la refuser (`version`) et ferme, et la bibliothèque se reconnecte
   en 1 : ses questions de patterns et de ranges reçoivent leur réponse comme avant, et une question avec `Not`, `Or`,
   `In`, `Prefix`, Sort, Limit ou After est refusée dans le programme (`invalid` : « this server speaks protocol 1: ...
@@ -750,7 +769,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 |---|---|---|
 | `auth` | Hello avec un token inconnu ; une requête avant Hello ; un token retiré depuis | vérifier le token ; la connexion se ferme |
 | `denied` | il manque au token le droit pour cette base ou cette opération ; une session d'un autre token | un token qui a ce droit |
-| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 14) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
+| `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 16) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
 | `too_large` | une frame de plus de 16 MiB (la connexion se ferme) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
@@ -769,6 +788,24 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 | `invalid` (promote) | `promote` (qui fait d'une replica un primary : la promotion) sur un primary, pendant que le primary envoie encore, ou sans son handover (la passation que fait l'arrêt propre du primary) et sans `--force` | arrêter proprement le primary, puis promouvoir ; `--force` une fois qu'il ne peut plus écrire |
 | `busy` (promote) | une promotion en cours, ou une page de visibilité tenue par un autre serveur de cette machine | promouvoir à nouveau une fois qu'elle s'est terminée |
 | `unreachable` (promote) | la connexion a rompu avant la réponse : la promotion a été faite une fois ou pas du tout | `cepheus status` dit laquelle des deux |
+
+### Les vues d'une connexion (protocole 16)
+
+Une **vue** est une base qu'une connexion lit à part de la base maintenant : la base telle qu'elle était après un groupe
+passé (`At` en Cesia), ou un fork d'elle maintenant où les écritures restent (`Suppose`). `View` en fait une et donne
+son id, à partir de $2^{30}$, qu'une requête suivante nomme à la place du handle d'une base : `Get`, `Find`, `Watch`,
+`Why`, les requêtes RDF, et `Write` pour un fork (une vue passée est en lecture seule : `invalid`, « a past view is
+read-only »).
+
+- **Faite depuis le journal.** Une vue passée est l'état actuel de la base avec les changements des groupes plus récents
+  défaits, les plus récents d'abord ([l'historique](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)) ;
+  1 000 000 de changements au plus sont défaits pour une vue, au-delà de quoi la requête reçoit `too_old`, qui nomme le
+  plus ancien groupe atteint. Un fork partage l'état d'où il part (une structure persistante) : il ne copie rien.
+- **Tenue par la connexion.** Une connexion tient 16 vues au plus (`too_large` au-delà) ; `Unview` en ferme une, une vue
+  sans usage pendant 600 s est fermée par le ticker du serveur, et toutes se ferment avec leur connexion. La mémoire
+  d'une vue, ce sont ses changements défaits, ou les écritures de son fork.
+- **Les droits.** Une vue se lit avec les droits du token sur sa base ; les faits d'une vue passée d'un kind que le token
+  ne peut pas lire ne sont pas donnés, comme pour la base maintenant.
 
 ## Écritures appliquées une seule fois, les sessions (G14)
 

@@ -227,6 +227,13 @@ run: entailment regimes (Cepheus' entailment is OWL 2 RL materialised by its rul
 the graph store protocol and the service description, described in prose (the protocol is tested by
 `test/sparql_http.sh` on a real server). SERVICE's tests run against endpoints in the same process.
 
+**`REGEX` and `REPLACE`** run on the regex engine of Cepheus's core, the one the formulas' `REGEXTEST`,
+`REGEXEXTRACT` and `REGEXREPLACE` use ([formulas](formulas.md#regular-expressions)): XPath's patterns and flags (`s`,
+`m`, `i`, `x`, `q`), matched by a Pike VM (after Pike and Thompson; Cox 2009), so a match takes at most (the text's
+length) × (the pattern's length) steps whatever the pattern: a query is text from anyone, and no pattern makes it
+backtrack without end. What a VM cannot do is refused with a message: back-references (`\1`). The `functions` tests
+above pass on it as they did before it moved into the core.
+
 ## The protocol, its rights and its limits
 
 `[sparql]` in cluster.toml ([limits](limits.md)): `listen` (plain HTTP on the loopback, HTTPS with the server's

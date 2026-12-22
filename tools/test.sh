@@ -1,5 +1,7 @@
 #!/bin/sh
-# Every test: unit and property tests, the rules' property tests (G17, G18, G20), the EL reasoner (its threats, an
+# Every test: unit and property tests, the rules' property tests (G17, G18, G20), the formula language's cases, rules
+# with expressions and Over against a model (EXPR_SEEDS seeds, 300), the history's past views, groups, revert and
+# restore (HISTORY_SEEDS seeds, 20), the EL reasoner (its threats, an
 # ontology from Turtle, EL_SEEDS random sequences against a saturation from scratch, 2,000 by default, and EL_KILLS
 # kill -9 rounds during a classification, 5), the reasoner as a plugin (loaded at its first use, refused missing, not
 # trusted or of another build; an installed copy of cepheus classifying), the background path of rule changes
@@ -26,7 +28,8 @@
 # syntaxes when RDF_SUITES names their folder: tools/rdf-suites.sh), OWL 2's functional syntax and OWL/XML (each row
 # of the W3C mapping, each element of the OWL/XML schema, .owl files of each syntax through cepheus load; with
 # OWL_SUITES, the folder tools/owl-suites.sh filled: ELK's suites through the database, the W3C OWL 2 tests' two
-# premises, the W3C OWL 2 Primer's examples in OWL/XML and the functional syntax), SPARQL (its threats, the protocol
+# premises, the W3C OWL 2 Primer's examples in OWL/XML and the functional syntax, the writers' round trips, and
+# ⊥-modules of ELK's inputs for random signatures), ⊥-modules of a park and its rules, SPARQL (its threats, the protocol
 # on a real server, and the W3C's SPARQL 1.1 and 1.0 suites with RDF_SUITES).
 # Scratch databases go in $CEPHEUS_TMP (default: the system's temp dir).
 # The Cesia client, when a Cesia with its native interface is here: its engine, built against that Cesia's
@@ -81,6 +84,11 @@ step() {  # the lines to show, then the command
 step 1 env CEPHEUS_TMP="$tmp" $b/unit.exe
 step 1 $b/reasoning.exe
 step 1 env CEPHEUS_TMP="$tmp" $b/rulechange.exe "${CHANGE_KILLS:-10}"
+# formulas: the language's cases (OpenFormula's and Excel's), rules with expressions and Over against a model, and
+# the history's past views, groups, revert and restore against the journal's states
+step 1 $b/formula.exe
+step 1 env CEPHEUS_TMP="$tmp" $b/exprules.exe "${EXPR_SEEDS:-300}"
+step 1 env CEPHEUS_TMP="$tmp" $b/history.exe --seeds "${HISTORY_SEEDS:-20}"
 step 1 env CEPHEUS_TMP="$tmp" $b/owl.exe "${OWL_SEEDS:-200}"
 step 1 env CEPHEUS_TMP="$tmp" EL_KILLS="${EL_KILLS:-5}" $b/el.exe "${EL_SEEDS:-2000}"
 # the reasoner as a plugin the program carries (src/plugin.ml, plugins/): loaded at its first use only, once; the

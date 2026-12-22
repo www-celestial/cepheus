@@ -509,7 +509,7 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 
 | kind | request body | reply body |
 |---|---|---|
-| 1 Hello | version varint (1 to 14), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; then the server's place ([failover](#failover-what-a-program-sees)): the members of a Raft cluster (a count, then each address for programs; 0 elsewhere), its role (0 it takes writes, 1 a replica, 2 a Raft member that does not lead now), where writes go (an address for programs, or empty), the addresses of the cluster's other servers. An older client skips these bytes. A second Hello on a connection is `invalid` (its token stays the first's) |
+| 1 Hello | version varint (1 to 16), token string, program string, session varint (0: a new one) | Welcome: server id, cluster id, session, frame limit, writes in flight limit; then the server's place ([failover](#failover-what-a-program-sees)): the members of a Raft cluster (a count, then each address for programs; 0 elsewhere), its role (0 it takes writes, 1 a replica, 2 a Raft member that does not lead now), where writes go (an address for programs, or empty), the addresses of the cluster's other servers. An older client skips these bytes. A second Hello on a connection is `invalid` (its token stays the first's) |
 | 2 Open | database name | Opened: handle, newest group, the properties (id, name, type code, many, unique); past the frame limit, in frames of about 1 MiB of properties, all but the last with `more`, each with its handle, group and count |
 | 3 Get | handle, thing | Facts: the view's group, count, (property, value)...; past the frame limit, in frames of about 1 MiB of facts, all but the last with `more`, each with its group and count |
 | 4 Find | handle, question, select, then, only when the question has them, its operators and order: a byte 1, its operators (a count, then each: 0 a pattern, 1 a range, 2 In: variable, count, values, 3 Not: count, items, 4 Or: count of alternatives, each a count and its items, 5 Prefix: variable, text, 6 Less: two variables, 7 LessOrEqual: two variables, 8 Optional: a pattern, from version 7; 9 Trunc: its variable, the date's variable, the unit and the zone (two texts), from version 9; 10 Match: its score's variable (zigzag, -1 for none), its thing's variable, a count of fields, each a property and its weight (the float's 8 bytes), the query (a text), from version 11), Sort (a count, then each key's column and a byte 1 when descending), Limit (0: none), After (a byte 0, or 1, a count and the values); then, from version 6 and only when the program gives one, the question's time in milliseconds (1 to a week; the order is then sent, empty if need be) | Rows (in frames of about 1 MiB, all but the last with `more`; a Give without Sort past the server's cells sent as its rows are found, none held): the view's group, columns, count, values row by row; a cell an Optional left without a value is the link $-2^{62}$, which no thing has (a value of rows only) |
@@ -524,6 +524,16 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 | 16 Load | handle, thing, the kind's Content property, from, length (zigzag; -1: to the end) | the bytes, in frames of 1 MiB, all but the last with `more` |
 | 17 Erase | handle, owner (a thing, > 0; a token that writes the whole database) | Erased |
 | 18 Reads | a byte: 1, this connection's reads at any member of a Raft cluster (version 14; [reads at any member](#reads-and-what-a-program-sees)), 0 at the leader | Status: "reads", "follower" or "leader" (what the server does: a single server and a replica read at themselves) |
+| 19 Why (version 16) | handle (or a view's id), 0, limit (1 to 100,000 nodes in all), count, then each fact: thing, property, value | Proofs: count, then for each fact a byte 0 (no such fact) or 1 and its proof, node by node in preorder: Given, By (the rule's name, then its children), Hidden (a fact of a property the token may not read: nothing of it), Cut (past the limit) |
+| 20 View (version 16) | handle, a group (an optional varint: a past view, read only) or none (a fork of the database now), the rules to define in it (a count, then each name and text), the operations to write in it (Write's) | Viewed: the view's id, $2^{30}$ or more, named in place of a handle by Get, Find, Watch, Why, Write and the RDF requests |
+| 21 Unview (version 16) | the view's id | Unviewed: the view closed, its watches ended |
+| 22 Groups (version 16) | handle, the filter (by, a reason's prefix, from and until in milliseconds, after, before: each an optional varint or text; the things: a count, then each; the limit, 1 to 1000), a byte: 0 no changes, 1 every change, 2 those of the filter's things | Grouped: count, then each group (its number, time, author, reason, count of changes, and its changes as asked: at most 1000 a group), then `before` (optional): the next ones' |
+| 23 Revert (version 16) | handle, the groups (a count, then each), a byte 1 for partial, by (zigzag), why | Reverted: a Write's receipt, then the facts put back, the changes kept, and the facts skipped (each thing, property, value and the later group that changed it) |
+| 24 Restore (version 16) | handle, the things (a count, then each), the group, by, why | a Write's receipt |
+| 25 RdfLoad (version 16) | handle, syntax, base, graphs, why, name (optional), the document's digest and size, the record it replaces (optional), the group it starts from, then its first bytes; the flag `more` when Pieces follow, as a Put's | RdfLoaded: the record's thing, the triples written, those skipped, the groups that wrote it, what no rule reasons on (each a text, a count and its first examples) |
+| 26 RdfDump (version 16) | handle, syntax, the things (a count, then each; none: every subject), a byte 1 with the derived facts | the document's bytes, in frames of about 1 MiB, all but the last with `more` |
+| 27 Module (version 16) | handle, the signature (a count, then each IRI or property name), things (a count, then each: their IRIs), a byte 1 with the data, a syntax (optional) | Extracted: the signature, the axioms (texts of the functional syntax), the rules' names, the module's text (optional); past a frame, in parts with `more`, each holding whole entries of the lists and a slice of the text |
+| 28 RdfLoads (version 16) | handle | Records: count, then each load's thing, name, `owl:Ontology` IRI and version (optional texts), imports, groups and digest |
 
 On a follow stream the server pushes (request id 0):
 
@@ -551,7 +561,15 @@ On a follow stream the server pushes (request id 0):
   group's first row; 1 `Rank`, the keys of Sort it ranks by and a byte 1 for dense; 2 `Prev`, a column and `back`); each
   window's column comes after its rows' own, in that order ([windows](cesia.md#windows-running-rank-prev-each)). At
   most 64 windows and 64 columns of Each; an `Over` of an `Over` is refused when it is read.
-- **Versions.** Version 14 adds `Reads` (kind 18) and nothing else: a program of version 14 sends it after the
+- **Versions.** Version 16 adds `Why` (kind 19), the views a connection holds (`View`, 20, and `Unview`, 21), the
+  history (`Groups`, 22, `Revert`, 23, `Restore`, 24), RDF at the server (`RdfLoad`, 25, `RdfDump`, 26, `RdfLoads`,
+  28), the ⊥-module of a signature (`Module`, 27), and the formulas of a question (`Bind` and `Test`, tags 11 and 12 of
+  a question's operators: a formula as its canonical text, at most 65,536 bytes). A program of version 16 connects to
+  an older server in that server's version, and a call that needs 16 (Cesia's `Why`, `At`, `Suppose`, `Groups`,
+  `Revert`, `Restore`, `Load`, `Dump`, `Loads`, `Module`, a question with a formula) is refused in the program
+  (`invalid`: it needs a server of protocol 16) before it is sent. Version 15 adds the links that name a thing of
+  another database (the facts of `cepheus/outside`, property 15, in a Write: `Connect(..., outside = true)`) and
+  nothing else. Version 14 adds `Reads` (kind 18) and nothing else: a program of version 14 sends it after the
   handshake only to a server of 14, and against an older one reads at the leader, as before. Version 13 adds the
   times to live of a Write (`Expire`, after its operations) and nothing else: a program of version 13 connects to a
   server of 12 in 12, and a write with a time to live is refused in the program
@@ -595,7 +613,7 @@ On a follow stream the server pushes (request id 0):
   older: Incr needs a server of protocol 4") before it is sent. Version 3 adds the files (Put, Piece, Load, Erase) and
   nothing else: a program of version 3 connects to a server of 2 in 2 (as below), and a file is refused in the program
   (`invalid`: "this server speaks protocol 2 or older: files need a server of protocol 3"). Version 2 adds the
-  question's operators and order (below) and nothing else; a server speaks 1 to 14, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
+  question's operators and order (below) and nothing else; a server speaks 1 to 16, and answers each connection alike. A library says 2 in Hello; a server of version 1 only refuses it (`version`)
   and closes, and the library connects again in 1: its questions of patterns and ranges are answered as before, and
   one with `Not`, `Or`, `In`, `Prefix`, Sort, Limit or After is refused in the program (`invalid`: "this server speaks
   protocol 1: ... need a server of protocol 2") rather than sent. A program of version 1 is served by a server of 2
@@ -683,7 +701,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 |---|---|---|
 | `auth` | Hello with an unknown token; a request before Hello; a token removed since | check the token; the connection closes |
 | `denied` | the token lacks the right for this database or operation; a session of another token | a token with the right |
-| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 14) | a library connects again in the version before; else a server and a library of the same release |
+| `version` | Hello with a protocol version the server does not speak (it speaks 1 to 16) | a library connects again in the version before; else a server and a library of the same release |
 | `too_large` | a frame over 16 MiB (the connection closes); a question past the server's work budget, or an answer it would hold past its cells (a Find with Sort or aggregates, a watch's first answer); a Watch past the watches of a connection or of the server ([limits](limits.md#questions)) | write in smaller groups; ask a narrower question, or pages; unwatch first |
 | `unknown_database` | a name or handle the server does not hold | declare it in cluster.toml |
 | `stopping` | the server is stopping | connect again: the library does |
@@ -702,6 +720,23 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 | `invalid` (promote) | `promote` on a primary, while the primary still sends, or without its handover and without `--force` | stop the primary cleanly, then promote; `--force` once it cannot write any more |
 | `busy` (promote) | a promotion under way, or a visibility page held by another server of this machine | promote again once it ends |
 | `unreachable` (promote) | the connection broke before the answer: the promotion was made once or not at all | `cepheus status` says which |
+
+### Views a connection holds (protocol 16)
+
+A **view** is a database a connection reads apart from the database now: the database as it was after a past group
+(`At` in Cesia), or a fork of it now where writes stay (`Suppose`). `View` makes one and gives its id, from $2^{30}$
+up, which a later request names in place of a database's handle: `Get`, `Find`, `Watch`, `Why`, the RDF requests,
+and `Write` for a fork (a past view is read only: `invalid`, "a past view is read-only").
+
+- **Made from the journal.** A past view is the database's current state with the changes of the later groups
+  undone, newest first ([the history](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)); at most
+  1,000,000 changes are undone for one view, past which the request is answered `too_old`, naming the oldest group it
+  reaches. A fork shares the state it starts from (a persistent structure): it copies nothing.
+- **Held by the connection.** A connection holds 16 views at most (`too_large` past them); `Unview` closes one, a view
+  unused for 600 s is closed by the server's ticker, and all close with their connection. A view's memory is its
+  changes undone, or its fork's writes.
+- **Rights.** A view is read with the token's rights on its database; a past view's facts of a kind the token may
+  not read are not given, as for the database now.
 
 ## Writes applied once: sessions (G14)
 

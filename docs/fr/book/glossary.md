@@ -65,6 +65,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   majeure. [architecture](architecture.md#grands-groupes)
 - **binary join** — un join de deux entrées à la fois ; un plan fait de tels joins peut construire plus de lignes
   intermédiaires que la réponse sur des questions cycliques. [architecture](architecture.md#questions)
+- **Bind**, **Test** — une formule dans le corps d'une question ou d'une règle : `Bind` donne à une variable la valeur
+  de la formule sur les variables liées avant elle, `Test` garde une ligne quand sa formule est vraie ; des functors de
+  Datalog, comme ceux de Soufflé. [règles](rules.md#les-expressions--bind-test-optional-errors-et-over)
 - **binding** — une valeur pour chaque variable d'une question ; une réponse est un binding qui fait de chaque pattern
   un fait. [concepts](concepts.md#les-questions)
 - **birthday problem** (le paradoxe des anniversaires) — la probabilité que parmi m personnes deux aient le même
@@ -134,6 +137,10 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [serveur](server.md#ce-que-cest-et-pourquoi)
 - **CLOCK** — une politique d'éviction qui approche LRU (retirer la page utilisée il y a le plus longtemps) avec un bit
   par page et une aiguille qui tourne (Corbató 1968).
+- **clock of a database** (l'horloge d'une base) — les faits `cepheus/today`, le minuit local de la base, et
+  `cepheus/locale`, son fuseau et sa langue, que lisent `TODAY()` et `TEXT` ; quand le jour change, les règles qui les
+  lisent sont recalculées, comme après le changement d'une règle.
+  [règles](rules.md#les-expressions--bind-test-optional-errors-et-over)
 - **closed loop**, **open loop** — une charge où chaque client attend sa dernière écriture avant la suivante, contre
   une charge où les écritures sont dues à un rythme fixe quoi qu'il arrive ; seule l'open loop mesure la latence
   pendant les blocages. benchmarks
@@ -291,6 +298,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **epoch** (une epoch) — une partie numérotée de l'historique d'une base, entre deux promotions : `DIR/epochs` liste
   chaque epoch et son premier groupe (PostgreSQL l'appelle une timeline). Une copie ne peut suivre un primary que si
   son historique est un préfixe de celui du primary. [serveur](server.md#la-promotion-à-la-main)
+- **error twin** (le jumeau d'erreur) — la variante d'une règle qui nomme une propriété `Errors` : pour une ligne dont
+  la formule donne une erreur (`#DIV/0!`), elle y écrit le code de l'erreur au lieu de la tête.
+  [règles](rules.md#les-expressions--bind-test-optional-errors-et-over)
 - **eviction policy** (la politique d'éviction) — la règle qui choisit quelle page quitte un cache plein ; celle de
   Cepheus est S3-FIFO.
 - **exact sum** (la somme exacte) — une somme gardée comme un entier d'autant de morceaux de 30 bits qu'il lui faut (un
@@ -340,6 +350,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   vers laquelle il pointe est de ce kind, vérifié à chaque écriture. [Cesia](cesia.md#les-kinds-et-les-valeurs-quils-tiennent)
 - **fork** — une base temporaire qui part d'une vue : les mêmes écritures et les mêmes vérifications, rien sur le
   disque, rien à payer pour en faire un. [concepts](concepts.md#les-forks)
+- **formula** (une formule) — une expression de la langue des tableurs, celle d'OpenFormula avec les fonctions plus
+  récentes d'Excel (`"Qty * Unit"`, `"XLOOKUP(...)"`), calculée dans les questions, les règles et `formula.Evaluate`.
+  [formules](formulas.md)
 - **frame** — l'unité d'une écriture et d'un fsync dans le journal : un en-tête, les groupes, un trailer.
   formats
 - **frame** (le cadre d'une fenêtre) — les lignes que lit l'agrégat d'une fenêtre pour une ligne : de la première
@@ -354,6 +367,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   ses faits restent les mêmes, ce sont les règles dépliées qui tournent ; un groupe qui change l'un de ses faits fait
   tourner les règles telles qu'elles sont écrites. [règles](rules.md#la-spécialisation-par-petites-relations)
 - **fsync** — l'appel système qui revient une fois que les octets d'un fichier sont sur le disque.
+- **functional syntax** (OWL 2 Functional-Style Syntax, `.ofn` ; la syntaxe fonctionnelle) — la notation propre d'OWL
+  pour les axiomes, `SubClassOf(:Laptop :Computer)` ; les tests d'ELK sont écrits dedans ; Cepheus la lit et l'écrit.
+  [RDF](rdf.md#les-syntaxes-propres-dowl--la-syntaxe-fonctionnelle-et-owlxml)
 - **fuzzing**, **libFuzzer**, **sanitizer** — le fuzzing fait tourner une fonction sur des millions d'entrées qu'un
   programme modifie pour atteindre de nouveaux chemins dans le code, et s'arrête à la première qui échoue ; libFuzzer
   est le fuzzer de LLVM. Un sanitizer est une vérification que le compilateur ajoute à chaque accès à la mémoire
@@ -480,6 +496,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **local read** (une lecture locale) — une lecture qu'un programme fait dans sa propre mémoire, sur la machine du
   serveur, à partir de la base qu'il suit : aucun round trip, linearizable (G15).
   [serveur](server.md#lectures-locales-g15)
+- **locality** (syntaxique, ⊥- ; la localité) — un axiome est ⊥-local pour une signature quand, toute classe et toute
+  propriété hors de la signature lues comme vides, il ne dit rien ; un module laisse de côté ce qui est local (Cuenca
+  Grau et al. 2008). [Cesia](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)
 - **loopback** — l'adresse réseau de la machine elle-même (127.0.0.1, ::1) : du TCP qui ne quitte jamais la machine.
   [serveur](server.md#ce-que-cest-et-pourquoi)
 - **lost update** — deux read-then-writes lisent la même valeur et écrivent tous les deux, donc un changement est
@@ -505,6 +524,10 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   le fait pour TLA+. tester
 - **missing** (une cellule absente) — la cellule d'une ligne où un `Optional` n'a pas trouvé de valeur : `missing` en
   Cesia, rangée après toute valeur dans les deux sens. [Cesia](cesia.md#less-lessorequal-et-optional)
+- **⊥-module** (lire « module bottom ») — les axiomes qui ne sont pas ⊥-locaux pour une signature, la signature
+  grandissant des noms de chaque axiome gardé jusqu'à ce que rien ne change : ce que la base dit de ces classes (leurs
+  superclasses, pas leurs sous-classes), et tout ce qu'elle implique sur elles. `Module` le donne.
+  [Cesia](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)
 - **monotone sequence** (une suite monotone) — des nombres qui ne décroissent jamais (des offsets), rangés par blocs de
   128 sous forme de frame of reference avec l'en-tête de chaque bloc à part, pour que l'entrée q soit un en-tête et un
   champ. formats
@@ -531,10 +554,15 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   toutes les entrées d'avant le sont aussi. [serveur](server.md#les-élections)
 - **nominal** (un nominal) — la classe {a} d'un seul individu a (l'ObjectOneOf d'OWL avec un seul individu, ou le
   filler d'ObjectHasValue) ; le reasoner raisonne avec elle comme le fait ELK. [reasoner](reasoner.md#le-vocabulaire)
+- **OpenFormula** — la langue des formules d'OpenDocument (OASIS, ODF 1.3 Part 4) : ses types, ses conversions et ses
+  fonctions, ceux de LibreOffice et, pour l'essentiel, d'Excel ; les formules de Cepheus la suivent. [formules](formulas.md)
 - **optimistic concurrency control** — lire sans locks, et vérifier à la fin que ce qui a été lu est toujours vrai
   (Kung et Robinson 1981) : `Expect`.
 - **Optional** — un pattern d'une question qui peut n'avoir aucun fait : l'`OPTIONAL` de SPARQL et le `LEFT JOIN` de
   SQL sur une propriété. [Cesia](cesia.md#less-lessorequal-et-optional)
+- **Over** — la tête d'une règle dont la valeur est une fonction de toutes les valeurs de ses lignes (un `SUM`, un
+  `MEDIAN` d'une formule) : un agrégat, au stratum de sa partie la plus haute.
+  [règles](rules.md#les-expressions--bind-test-optional-errors-et-over)
 - **OWL 2 EL** — le profil d'OWL (une partie du langage, taillée pour un usage) fait pour les grandes ontologies de la
   médecine et de la biologie : conjonctions, restrictions existentielles, chaînes de propriétés, ranges, nominaux ; un
   raisonnement polynomial ; ce avec quoi raisonne le reasoner EL. [reasoner](reasoner.md)
@@ -544,6 +572,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **origin** — le nom du token, la session, le numéro de série et le floor qu'un groupe écrit à travers le serveur porte
   dans son `why` : quel programme l'a écrit, et comment une écriture renvoyée est reconnue.
   [serveur](server.md#écritures-appliquées-une-seule-fois-les-sessions-g14)
+- **OWL/XML** (`.owx`) — les axiomes d'OWL en éléments XML, l'une des trois formes sous lesquelles Protégé enregistre
+  les fichiers `.owl` ; Cepheus la lit et l'écrit. [RDF](rdf.md#les-syntaxes-propres-dowl--la-syntaxe-fonctionnelle-et-owlxml)
 - **page** — 16 KiB d'un fichier de run, l'unité du cache, vérifiée par son CRC chaque fois qu'elle est lue sur le
   disque.
 - **page cache** (celui du noyau) — la copie en mémoire des fichiers que garde le système d'exploitation ; ce qu'un
@@ -553,6 +583,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   pages qui contiennent des octets sont écrites. formats
 - **part** (d'un run ; une partie) — un run en a deux : les faits qu'il ajoute (la partie a) et les faits des runs en
   dessous de lui qu'il retire (la partie t). [architecture](architecture.md#les-index--les-runs-et-le-delta)
+- **past view** (une vue passée) — la base telle qu'elle était après un groupe passé, en lecture seule :
+  `At(group, db)`, faite depuis la base maintenant en défaisant les changements des groupes plus récents, les plus
+  récents d'abord. [Cesia](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)
 - **PAX** (Partition Attributes Across) — une disposition de page qui garde ensemble, à l'intérieur de chaque page, les
   valeurs de chaque attribut (Ailamaki et al. 2001) : des colonnes à l'intérieur d'une page. Mesurée pour les thing
   blocks et mise de côté : chercher une chose touchait une cache line (le bloc de 64 octets que le processeur lit d'un
@@ -565,6 +598,10 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **piece** (morceau d'une frame) — dans un cluster Raft, une entrée qui porte un MiB d'une frame plus longue ; la
   frame est appliquée en entier à son dernier morceau, sur chaque serveur, ou jamais.
   [serveur](server.md#un-seul-log-pour-le-cluster)
+- **Pike VM** — un moteur d'expressions régulières qui suit à la fois tous les chemins par lesquels un motif peut
+  correspondre, un caractère du texte à la fois (Pike 1987 ; Cox 2009) : au plus (la longueur du texte) × (celle du
+  motif) pas, quel que soit le motif ; les back-references sont laissées de côté. Le `REGEX` de SPARQL et celles des
+  formules tournent dessus. [formules](formulas.md#les-expressions-régulières)
 - **pipelining** — envoyer des requêtes sans attendre les réponses des précédentes : les round trips se recouvrent, et
   beaucoup de réponses reviennent en un seul appel système.
   [serveur](server.md#lordre-le-pipelining-et-la-back-pressure)
@@ -633,6 +670,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   directement ou à travers d'autres règles : « chaque ancêtre », à n'importe quelle profondeur.
   [règles](rules.md#une-règle-est-une-question-avec-une-conclusion)
 - **redo log** — un log de changements à appliquer de nouveau après un crash, jamais à défaire ; le journal en est un.
+- **ReDoS** (regular expression denial of service, un déni de service par expression régulière) — un motif qui fait
+  prendre un temps exponentiel à un moteur à backtracking sur un texte fabriqué, si bien qu'un serveur se bloque ; une
+  Pike VM ne le peut pas. [formules](formulas.md#les-expressions-régulières)
 - **removable cumulative aggregation** (l'agrégation cumulative qu'on peut retirer) — garder l'agrégat d'un frame qui
   glisse en ajoutant la ligne qui arrive et en retirant celle qui part (Leis et al. 2015) : $O(1)$ par ligne pour une
   somme, un compte ou une moyenne ; exacte avec des sommes exactes, là où des sommes de floats dérivent.
@@ -655,6 +695,9 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   [règles](rules.md#légalité--des-classes-de-choses-égales)
 - **retry** — exécuter de nouveau une transaction après que la base l'a refusée (un `Conflict` dans Cepheus, une
   serialization failure dans PostgreSQL), à partir d'une nouvelle lecture.
+- **Revert**, **Restore** — `Revert` : un nouveau groupe qui défait les changements de groupes donnés, l'historique
+  gardé (le revert de Git) ; `Restore` : un nouveau groupe qui donne à des choses les faits qu'elles avaient après un
+  groupe. [Cesia](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)
 - **rewriting** (de l'égalité ; la réécriture) — garder les faits d'une classe de choses égales sur son représentant,
   au lieu de copier chaque fait sur chaque membre comme le feraient les règles de l'égalité d'OWL (Motik et al., AAAI
   2015). [règles](rules.md#légalité--des-classes-de-choses-égales)
@@ -731,6 +774,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   que chaque processus qui les mappe voie une seule copie physique : ce qu'écrit l'un est vu aussitôt par les autres.
   La page de visibilité est mappée ainsi, en lecture-écriture par le serveur et en lecture seule par les lecteurs.
   [serveur](server.md#lectures-locales-g15)
+- **signature** — les classes et les propriétés (leurs IRI) pour lesquelles on demande un module.
+  [Cesia](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)
 - **single writer** (un seul writer) — un seul thread writer applique chaque groupe d'une base, dans l'ordre.
   [architecture](architecture.md#un-seul-writer-threads-et-domains)
 - **sink** (un puits) — une règle dont aucune règle ne lit les faits : aucun pattern d'aucune règle ne peut correspondre à
@@ -789,6 +834,8 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   valable ; un client vérifie avec lui l'hôte auquel il s'est connecté. [serveur](server.md#tls)
 - **subsumption** (la subsomption) — A ⊑ B : tout A est un B, dans chaque modèle de l'ontologie ;
   `[A dl/SubClassOf B]`. [reasoner](reasoner.md#le-vocabulaire)
+- **Suppose** — un fork de la base maintenant, tenu par la connexion sur un serveur, où des règles sont définies et des
+  écritures faites : ce que la base dériverait si. [Cesia](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)
 - **syncer** — le thread qui écrit et force les frames, à côté du writer.
 - **system property** (une propriété système) — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (de
   1 à 4).
@@ -854,6 +901,10 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   est visible : le serveur l'écrit après chaque fsync, avant de répondre aux programmes qui ont écrit ; une lecture
   locale le charge et sert l'état tenu sous lui. Une seule écriture en mémoire rend un groupe visible à tous les
   lecteurs au même instant. [serveur](server.md#lectures-locales-g15)
+- **volatile function** (une fonction volatile) — `NOW`, `RAND`, `RANDARRAY`, `RANDBETWEEN` : une nouvelle valeur à
+  chaque évaluation sans écriture ; refusées dans une règle et dans un watch. [formules](formulas.md)
+- **Why** — l'appel de Cesia qui donne la preuve d'un fait : sa règle et les faits qu'elle a lus, jusqu'aux faits
+  donnés, un fait d'une propriété que le token ne peut pas lire étant caché. [Cesia](cesia.md#why--la-preuve-dun-fait)
 - **window** (la fenêtre, d'un watch) — les lignes que tient un watch avec `Sort` et `Limit` : les k premières lignes
   de `Find` dans son ordre et les copies de la k-ième, tenues par les lignes de chaque frame comparées à sa dernière
   ligne, et remplies à nouveau par un `Find` d'une page après cette ligne quand une ligne en part ([Sort et Limit dans
