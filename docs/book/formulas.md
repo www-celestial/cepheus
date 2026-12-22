@@ -153,7 +153,10 @@ value), or another call. The values are OpenFormula's: numbers, texts, logical v
   rounded half away from zero at the money's scale (as Excel's `ROUND`). It comes back as a Float, as `Find` gives it,
   and a rule writes it into a `Money` property at that property's scale.
 - **Date** is an instant (a `Date` property's value); a date plus a number of days is a date, a date minus a date a
-  number of days. `TODAY()` is the database's day in its zone, set by `cepheus.Locale(db, zone, language)`.
+  number of days. `TODAY()` is the database's day in its zone, set by `cepheus.Locale(db, zone, language)`. A date's
+  year is 0 to 9999 (`DATE(9999, 13, 1)` is `#NUM!`, as Excel's). A number given where a date is asked counts days
+  from 1970-01-01, where Excel's serial numbers count from 1900: `DAY(45000)` is not Excel's; give a date
+  (`DATE(2023, 3, 15)`), not its serial number.
 - **A text** compares in the order of the **Unicode Collation Algorithm** (a dictionary's order, written down by
   Unicode for every script [UTS #10]) on the root collation of CLDR [Unicode CLDR], the same for English and French
   (CLDR changes it for neither): letters first, then their accents, so `"écran" < "zoo"` and
@@ -166,7 +169,9 @@ value), or another call. The values are OpenFormula's: numbers, texts, logical v
 - **An error** is a value: `#DIV/0!`, `#VALUE!` (a value of the wrong type, a pattern this engine refuses), `#N/A` (no
   value: a lookup that finds nothing, `TODAY()` without a locale), `#NUM!` (a number out of reach: `SQRT(-1)`, a rate
   that does not converge), `#REF!`, `#NAME?`, `#NULL!`, and `#CALC!` for a formula past its limits (below). A function
-  that receives an error gives it on, but those made to test one (`IFERROR`, `IFNA`, `ISERROR`...).
+  that receives an error gives it on, but those made to test one (`IFERROR`, `IFNA`, `ISERROR`...). `AND` and `OR`
+  stop at the first argument that decides them, as `IF` does: `AND(FALSE, 1/0)` is FALSE, where Excel gives
+  `#DIV/0!`.
 
 The names are OpenFormula's, which are those of Excel before 2010: `STDEV` is Excel's `STDEV.S`, `STDEVP` its
 `STDEV.P`, `NORMDIST` its `NORM.DIST`. A name that is no function of the language is an `Err` of Code `"invalid"`, at

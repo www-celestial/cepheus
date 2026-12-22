@@ -966,8 +966,8 @@ français.
 - **[OASIS 2021]** OASIS. Open Document Format for Office Applications (OpenDocument) Version 1.3, Part 4: Recalculated
   Formula (OpenFormula) Format. OASIS Standard, 27 avril 2021.
   https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part4-formula/OpenDocument-v1.3-os-part4-formula.html
-  — La langue des formules : ses types (section 4), ses conversions implicites (6.3), l'ordre des comparaisons (6.4), et
-  la définition de chaque fonction ([formules](formulas.md)).
+  — La langue des formules : ses types, ses conversions implicites, l'ordre des comparaisons, et la définition de
+  chaque fonction ([formules](formulas.md)).
 - **[W3C F&O 2017]** M. Kay (ed.). XPath and XQuery Functions and Operators 3.1. Recommandation du W3C, 21 mars 2017.
   https://www.w3.org/TR/xpath-functions-31/ — La section 5.6, les expressions régulières du `REGEX` de SPARQL et des
   `REGEXTEST`, `REGEXEXTRACT` et `REGEXREPLACE` des formules, et leurs flags.
@@ -1027,9 +1027,8 @@ français.
 - **[ELK tests]** Les entrées de test du reasoner ELK (Apache-2.0). https://github.com/liveontologies/elk-reasoner —
   Des axiomes en syntaxe fonctionnelle avec leurs taxonomies attendues, chargés à travers la base et classifiés.
 - **[Cuenca Grau 2008]** B. Cuenca Grau, I. Horrocks, Y. Kazakov, U. Sattler. Modular Reuse of Ontologies: Theory and
-  Practice. *JAIR* 31, 273–318, 2008. https://doi.org/10.1613/jair.2375 — La localité syntaxique (définition 24,
-  figure 3) et le ⊥-module d'une signature (section 5), qu'extrait `Module` ; le théorème 21, pourquoi le module
-  implique ce que le tout implique sur sa signature.
+  Practice. *JAIR* 31, 273–318, 2008. https://doi.org/10.1613/jair.2375 — La localité syntaxique et le ⊥-module d'une
+  signature, qu'extrait `Module`, et pourquoi le module implique ce que le tout implique sur sa signature.
 - **[Sattler 2009]** U. Sattler, T. Schneider, M. Zakharyaschev. Which Kind of Module Should I Extract? *DL* 2009,
   CEUR Workshop Proceedings 477. https://ceur-ws.org/Vol-477/ — Les sortes de modules syntaxiques comparées : pourquoi
   le ⊥-module, qui garde les superclasses d'une classe et laisse ses sous-classes, est celui dont un modèle a besoin.

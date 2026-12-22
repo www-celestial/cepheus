@@ -62,7 +62,7 @@ exception Syntax_error = Rdf_src.Error
 let syntax_of_file = Rdf.syntax_of_file
 let syntax_of_name = Rdf.syntax_of_name
 
-(* an OWL document's syntax by its first 4 KiB, and a document's by its name, its head read for "owl" *)
+(** an OWL document's syntax by its first 4 KiB, and a document's by its name, its head read for "owl" *)
 let sniff = Rdf.sniff
 let syntax_of_document = Rdf.syntax_of_document
 
@@ -121,14 +121,14 @@ let owl_report_lines = Rdf_owl.report_lines
 
 let dump = Rdf_dump.dump
 
-(* each OWL axiom a view's asserted facts make, with the triples it came from (Owl_struct.read_triples) *)
+(** each OWL axiom a view's asserted facts make, with the triples it came from (Owl_struct.read_triples) *)
 let axioms = Rdf_axioms.axioms
 
 module Rdf_module = Rdf_module
 
 type module_ = Rdf_module.module_ = { signature : string list; axioms : (Owl_struct.axiom * Rdf_term.quad list) list; rules : string list }
 
-(* the ⊥-module of a signature: the axioms and rules it needs (Rdf_module) *)
+(** the ⊥-module of a signature: the axioms and rules it needs (Rdf_module) *)
 let module_of = Rdf_module.module_of
 
 (* the thing of an IRI (or of a blank node's skolem name "_:scope:label"), if the database has one *)

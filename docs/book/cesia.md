@@ -1737,7 +1737,7 @@ the newest first. Nothing else is stored for it.
 
 ![Above, the journal of page 65536: group 3, by 7, "create", adds page/Title "Lyon"; group 4, by 8, "rename", retracts Lyon and adds Paris; group 5, by 7, "rename again", retracts Paris and adds Rome. Below, from the view now (Rome): group 5 undone (Paris back, Rome gone), then group 4 undone (Lyon back, Paris gone), which gives At(3), the view then, titled Lyon.](images/history-at.svg)
 
-Ada moves to Paris, by author 9; her history, the database before the move, a hypothesis, and the move undone:
+Ada moves to Paris, by author 9; the history of that client, the database before the move, a hypothesis, and the move undone:
 
 ```cesia norun
 moved = result.Unwrap(cepheus.Update(Client, ada, {City: "Paris"}, db, by = 9, why = "move"))

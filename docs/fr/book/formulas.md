@@ -156,7 +156,10 @@ logiques, des erreurs et des tableaux ([OASIS 2021], section 4), chaque nombre g
   propriété.
 - **Date** est un instant (la valeur d'une propriété `Date`) ; une date plus un nombre de jours est une date, une date
   moins une date un nombre de jours. `TODAY()` est le jour de la base dans son fuseau, fixé par
-  `cepheus.Locale(db, zone, language)`.
+  `cepheus.Locale(db, zone, language)`. L'année d'une date va de 0 à 9999 (`DATE(9999, 13, 1)` est `#NUM!`, comme
+  chez Excel). Un nombre donné là où une date est attendue compte des jours depuis le 1970-01-01, là où les numéros de
+  série d'Excel comptent depuis 1900 : `DAY(45000)` n'est pas celui d'Excel ; donnez une date (`DATE(2023, 3, 15)`),
+  pas son numéro de série.
 - **Un texte** se compare dans l'ordre de l'**Unicode Collation Algorithm** (l'ordre d'un dictionnaire, écrit par
   Unicode pour toutes les écritures [UTS #10]) sur la collation racine de CLDR [Unicode CLDR], la même pour l'anglais
   et le français (CLDR ne la change pour aucun des deux) : les lettres d'abord, puis leurs accents, donc
@@ -170,7 +173,8 @@ logiques, des erreurs et des tableaux ([OASIS 2021], section 4), chaque nombre g
   `#N/A` (pas de valeur : une recherche qui ne trouve rien, `TODAY()` sans locale), `#NUM!` (un nombre hors d'atteinte :
   `SQRT(-1)`, un taux qui ne converge pas), `#REF!`, `#NAME?`, `#NULL!`, et `#CALC!` pour une formule qui passe ses
   limites (plus bas). Une fonction qui reçoit une erreur la transmet, sauf celles faites pour en tester une
-  (`IFERROR`, `IFNA`, `ISERROR`...).
+  (`IFERROR`, `IFNA`, `ISERROR`...). `AND` et `OR` s'arrêtent au premier argument qui les décide, comme `IF` :
+  `AND(FALSE, 1/0)` vaut FALSE, là où Excel donne `#DIV/0!`.
 
 Les noms sont ceux d'OpenFormula, qui sont ceux d'Excel avant 2010 : `STDEV` est le `STDEV.S` d'Excel, `STDEVP` son
 `STDEV.P`, `NORMDIST` son `NORM.DIST`. Un nom qui n'est pas une fonction du langage est un `Err` de Code `"invalid"`, au

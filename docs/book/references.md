@@ -870,8 +870,8 @@ the authors' page), and what Cepheus took from it. Every entry was checked again
 - **[OASIS 2021]** OASIS. Open Document Format for Office Applications (OpenDocument) Version 1.3, Part 4: Recalculated
   Formula (OpenFormula) Format. OASIS Standard, 27 April 2021.
   https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part4-formula/OpenDocument-v1.3-os-part4-formula.html
-  — The formula language: its types (section 4), its implicit conversions (6.3), the order of comparisons (6.4), and
-  each function's definition ([formulas](formulas.md)).
+  — The formula language: its types, its implicit conversions, the order of comparisons, and each function's
+  definition ([formulas](formulas.md)).
 - **[W3C F&O 2017]** M. Kay (ed.). XPath and XQuery Functions and Operators 3.1. W3C Recommendation, 21 March 2017.
   https://www.w3.org/TR/xpath-functions-31/ — Section 5.6, the regular expressions of SPARQL's `REGEX` and of the
   formulas' `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE`, and their flags.
@@ -926,9 +926,8 @@ the authors' page), and what Cepheus took from it. Every entry was checked again
 - **[ELK tests]** The ELK reasoner's test inputs (Apache-2.0). https://github.com/liveontologies/elk-reasoner —
   Axioms in the functional syntax with their expected taxonomies, loaded through the database and classified.
 - **[Cuenca Grau 2008]** B. Cuenca Grau, I. Horrocks, Y. Kazakov, U. Sattler. Modular Reuse of Ontologies: Theory and
-  Practice. *JAIR* 31, 273–318, 2008. https://doi.org/10.1613/jair.2375 — Syntactic locality (Definition 24, Figure
-  3) and the ⊥-module of a signature (section 5), which `Module` extracts; Theorem 21, why the module entails what the
-  whole entails over its signature.
+  Practice. *JAIR* 31, 273–318, 2008. https://doi.org/10.1613/jair.2375 — Syntactic locality and the ⊥-module of a
+  signature, which `Module` extracts, and why the module entails what the whole entails over its signature.
 - **[Sattler 2009]** U. Sattler, T. Schneider, M. Zakharyaschev. Which Kind of Module Should I Extract? *DL* 2009,
   CEUR Workshop Proceedings 477. https://ceur-ws.org/Vol-477/ — The kinds of syntactic module compared: why the
   ⊥-module, which keeps a class's superclasses and leaves its subclasses, is the one a template needs.

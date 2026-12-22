@@ -309,6 +309,7 @@ let cases =
     "math", "EUROCONVERT(1,\"EUR\",\"FRF\")", N 6.56;
     "math", "EUROCONVERT(100,\"frf\",\"EUR\",TRUE)", N (100. /. 6.55957);
     "math", "EUROCONVERT(1,\"FRF\",\"XXX\")", E "#VALUE!";
+    "math", "EUROCONVERT(1.95583,\"BGN\",\"EUR\")", N 1.;
     "math", "EVEN(1.5)", I 2;
     "math", "EVEN(3)", I 4;
     "math", "EVEN(2)", I 2;
@@ -536,6 +537,13 @@ let cases =
     (* 6.10 Date and Time: a number given as a date counts days since 1970-01-01 (no serial numbers of 1900), so the
        examples give their dates by DATE *)
     "date", "DATE(2008,1,1)", Dt (2008, 1, 1);
+    "date", "DATE(9999,12,31)", Dt (9999, 12, 31);
+    "date", "DATE(9999,13,1)", E "#NUM!";
+    "date", "DATE(2024,120000,1)", E "#NUM!";
+    "date", "DATE(2024,4E+18,1)", E "#NUM!";
+    "date", "DATE(2024,1,4E+18)", E "#NUM!";
+    "date", "EDATE(DATE(2024,1,31),1E+18)", E "#NUM!";
+    "date", "EOMONTH(DATE(2024,1,1),200000)", E "#NUM!";
     "date", "DATE(2008,14,2)", Dt (2009, 2, 2);
     "date", "DATE(2008,1,-15)", Dt (2007, 12, 16);
     "date", "DATE(108,1,2)", Dt (2008, 1, 2);

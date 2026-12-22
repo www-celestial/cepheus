@@ -634,7 +634,7 @@ let vocab_of (v : view) : vocab option =
 (* The member description of a program's predicate (cepheus.Predicate): [m rdf/predicate t] [m rdf/kind suffix]
    [m owl/Property p], written once in a group of its own, the predicate's thing made when missing; nothing when the
    property is not declared or has its member already. *)
-let rec describe_at (b : remote) (vo : vocab) ~pred ~suffix : (unit, error) result =
+let rec describe_at ?(tries = 3) (b : remote) (vo : vocab) ~pred ~suffix : (unit, error) result =
   let v = b.reads () in
   let ops = ref [] and next = ref 0 in
   let add op = ops := op :: !ops in
@@ -644,7 +644,8 @@ let rec describe_at (b : remote) (vo : vocab) ~pred ~suffix : (unit, error) resu
   else
     match b.rwrite ~why:"rdf: describe" (List.rev !ops) with
     | Ok _ -> Ok ()
-    | Error (Conflict _ | Not_unique _) -> describe_at b vo ~pred ~suffix (* another writer described it meanwhile: read again *)
+    | Error (Conflict _ | Not_unique _) when tries > 1 ->
+      describe_at ~tries:(tries - 1) b vo ~pred ~suffix (* another writer described it meanwhile: read again, 3 times at most *)
     | Error e -> Error e
 
 let describe_via (b : backend) vo ~pred ~suffix = describe_at (remote_of b) vo ~pred ~suffix

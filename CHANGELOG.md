@@ -70,6 +70,10 @@ For Celestial's knowledge tool:
   groups of the same numbers.
 - A fact several loaded documents state stays while one still states it: a new version without it, or the revert of
   a load's groups, takes it away only with the last.
+- A member named twice in `owl:AllDifferent` or `owl:AllDisjointClasses` is different from (disjoint with) itself, as
+  OWL 2's Direct Semantics reads the list: `AllDisjointClasses(:A :B :A)` makes `:A` empty; a document that named one
+  twice by mistake loads otherwise than before.
+- Dates in formulas: `DATE`, `EDATE` and `EOMONTH` give `#NUM!` past the year 9999; `EUROCONVERT` knows `BGN`.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

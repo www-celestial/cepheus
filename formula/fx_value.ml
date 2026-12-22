@@ -465,7 +465,11 @@ let instant_of_local zone days ms_of_day =
   (utc * 1000) + Zone.fmod ms_of_day 1000
 
 (* a local day's midnight, as a Date *)
-let local_date zone days = date (instant_of_local zone days 0)
+(* the days a date may be, years 0 to 9999 (Excel's last); past them, #NUM! *)
+let min_day = Zone.days_from_civil 0 1 1
+let max_day = Zone.days_from_civil 9999 12 31
+
+let local_date zone days = if days < min_day || days > max_day then Err e_num else date (instant_of_local zone days 0)
 
 (* a text as a number, a date or a time (OpenFormula 6.3.7, "Conversion from Text to Number"): a number, a percent, an
    ISO date YYYY-MM-DD (its local midnight in the zone), a date and a time (a space or T between), or a time alone

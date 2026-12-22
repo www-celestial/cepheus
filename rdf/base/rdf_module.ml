@@ -112,12 +112,12 @@ let local (inside : string -> bool) (ax : O.axiom) =
 
 (* the entities an axiom names, but its annotation properties and the built-in ones *)
 let entities (ax : O.axiom) =
-  let l = ref [] in
+  let l = ref [] and seen = Hashtbl.create 8 in
   O.iter_entities
     (function
       | O.Annotation_property_entity _ -> ()
       | Class_entity i | Datatype_entity i | Object_property_entity i | Data_property_entity i | Named_individual_entity i ->
-        if not (O.reserved i || List.mem i !l) then l := i :: !l)
+        if not (O.reserved i || Hashtbl.mem seen i) then (Hashtbl.replace seen i (); l := i :: !l))
     ax;
   !l
 

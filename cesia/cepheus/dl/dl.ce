@@ -51,8 +51,8 @@ DirectType = Vocabulary.DirectType
 (** [owl:Thing, Reasoner, "el"]: the head of the reasoner's rule. *)
 Reasoner = Vocabulary.Reasoner
 
-(** The reasoner as data for cepheus.Define: its one rule, dl/el, from the engine. Undefine it to turn it off (its
-    facts go). The database needs owl.Vocabulary and dl.Vocabulary. *)
+(** The reasoner as data for cepheus.Define: its one rule, dl/el, from the engine. The database needs owl.Vocabulary
+    and dl.Vocabulary. *)
 El() = [{Rule: "dl/el", Library: "dl"}]
 
 defn builtin(name, db)

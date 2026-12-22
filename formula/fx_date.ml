@@ -202,7 +202,8 @@ let () =
       let m = int_of m in
       let d = int_of d in
       let y = if y >= 0 && y < 1900 then y + 1900 else y in
-      if y < 0 || y > 9999 then Err e_num else local_date c.env.zone (days_of y m d)
+      (* months and days past 10,000 years' worth are no date: #NUM! before they overflow *)
+      if y < 0 || y > 9999 || abs m > 120_000 || abs d > 3_700_000 then Err e_num else local_date c.env.zone (days_of y m d)
     | _ -> Err e_value);
   lifted "DATEDIF" ~min:3 ~max:3 (fun c -> function
     | [ a; b; u ] -> let d1 = day_of c a in let d2 = day_of c b in int (datedif d1 d2 (to_text c.env.zone u))
@@ -236,13 +237,17 @@ let () =
         let x1 = if x1 = 31 then 30 else if is_last_of_feb a then 30 else x1 in
         let x2 = if x2 = 31 && x1 = 30 then 30 else x2 in
         int (((y2 * 360) + (m2 * 30) + x2) - ((y1 * 360) + (m1 * 30) + x1)));
-  lifted "EDATE" ~min:2 ~max:2 (fun c -> function [ s; n ] -> let d = day_of c s in let n = int_of n in local_date c.env.zone (add_months d n) | _ -> Err e_value);
+  lifted "EDATE" ~min:2 ~max:2 (fun c -> function
+    | [ s; n ] -> let d = day_of c s in let n = int_of n in if abs n > 120_000 then Err e_num else local_date c.env.zone (add_months d n)
+    | _ -> Err e_value);
   lifted "EOMONTH" ~min:2 ~max:2 (fun c -> function
     | [ s; n ] ->
       let d = day_of c s in
       let n = int_of n in
-      let y, m, _ = civil (add_months d n) in
-      local_date c.env.zone (Zone.days_from_civil y m (last_of_month y m))
+      if abs n > 120_000 then Err e_num
+      else
+        let y, m, _ = civil (add_months d n) in
+        local_date c.env.zone (Zone.days_from_civil y m (last_of_month y m))
     | _ -> Err e_value);
   reg "NETWORKDAYS" ~min:2 ~max:4 (Strict (fun c args -> try networkdays c args with E e -> Err e));
   reg ~volatile:true "NOW" ~min:0 ~max:0 (Strict (fun _ _ -> date (Formula_hook.now_ms ())));
