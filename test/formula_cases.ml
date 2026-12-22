@@ -349,6 +349,13 @@ let cases =
     "math", "LN(86)", Near (4.454347296, 1e-8);
     "math", "LN(0)", E "#NUM!";
     "math", "LOG(10)", N 1.;
+    "math", "LOG(1000)=3", B true;
+    "math", "INT(LOG(1000))", N 3.;
+    "math", "LOG(1E15)=15", B true;
+    "math", "LOG(8,2)=3", B true;
+    "math", "\"x\"&ROUND(-0.4,0)", T "x0";
+    "math", "\"x\"&(0*-1.5)", T "x0";
+    "math", "\"x\"&ROUNDDOWN(-0.0001,0)", T "x0";
     "math", "LOG(8,2)", N 3.;
     "math", "LOG(8,1)", E "#DIV/0!";
     "math", "LOG10(86)", Near (1.934498451, 1e-8);
@@ -551,6 +558,9 @@ let cases =
     "date", "DAYS360(DATE(2011,1,30),DATE(2011,12,31))", I 330;
     "date", "DAYS360(DATE(2011,1,15),DATE(2011,3,31))", I 76;
     "date", "DAYS360(DATE(2011,2,28),DATE(2011,3,31))", I 30;
+    "date", "DAYS360(DATE(2011,2,28),DATE(2011,2,28))", I 0;
+    "date", "DAYS360(DATE(2012,2,29),DATE(2013,2,28))", I 360;
+    "date", "DAYS360(DATE(2011,2,28),DATE(2012,2,29))", I 360;
     "date", "DAYS360(DATE(2011,1,30),DATE(2011,12,31),TRUE)", I 330;
     "date", "DAYS360(DATE(2011,1,15),DATE(2011,3,31),TRUE)", I 75;
     "date", "EDATE(DATE(2011,1,15),1)", Dt (2011, 2, 15);

@@ -76,7 +76,7 @@ let read c v = match v with Val (Text s, _) -> steps c (1 + (String.length s lsr
 let charged c v = (match v with Val (Text s, _) -> bytes c (String.length s) | _ -> ()); v
 
 let int i = Val (Int i, Tint)
-let float f = if Float.is_finite f then Val (Float f, Tfloat) else Err e_num
+let float f = if Float.is_finite f then Val (Float (if f = 0. then 0. else f), Tfloat) else Err e_num  (* never -0 *)
 let bool b = Val (Bool b, Tbool)
 let text s = if String.length s > max_text then Err e_value else Val (Text s, Ttext)
 let money u s = Val (Money u, Tmoney s)
@@ -293,6 +293,7 @@ let fold s = lower s
 
 (* a Float as Excel's General format writes it: 15 significant digits at most *)
 let general f =
+  let f = if f = 0. then 0. else f in  (* -0 writes 0, as Excel's *)
   if Float.is_integer f && Float.abs f < 1e15 then Printf.sprintf "%.0f" f
   else String.map (fun c -> if c = 'e' then 'E' else c) (Printf.sprintf "%.15g" f)
 

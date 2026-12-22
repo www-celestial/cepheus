@@ -49,6 +49,8 @@ For Celestial's knowledge tool:
 - At a server, a dump in the functional syntax or OWL/XML and a module read 1,000,000 triples at most
   (`too_large` past them), a module without `data` reads no individual's facts, and the replies of a load and of
   `Loads` come in parts of about a MiB.
+- `LOG` of base 10 and 2 is exact on their powers (`LOG(1000)` is 3), no formula gives `-0`, and `DAYS360` counts
+  two last days of February as the 30th.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

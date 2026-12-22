@@ -654,7 +654,10 @@ let () =
   lifted "LOG" ~min:1 ~max:2 (fun _ args ->
       let x = fnum (List.hd args) in
       let b = match arg_opt args 1 Blank with Blank -> 10. | v -> fnum v in
-      if x <= 0. || b <= 0. then Err e_num else if b = 1. then Err e_div0 else float (log x /. log b));
+      (* base 10 and 2 by their own functions, exact on their powers: LOG(1000) is 3, not 2.9999999999999996 *)
+      if x <= 0. || b <= 0. then Err e_num
+      else if b = 1. then Err e_div0
+      else float (if b = 10. then log10 x else if b = 2. then Float.log2 x else log x /. log b));
   f1 "LOG10" (fun x -> if x <= 0. then nan else log10 x);
   lifted "MOD" ~min:2 ~max:2 (fun _ -> function
     | [ a; b ] -> (

@@ -228,6 +228,11 @@ let () =
         let x1 = if x1 = 31 then 30 else x1 and x2 = if x2 = 31 then 30 else x2 in
         int (sign * (((y2 * 360) + (m2 * 30) + x2) - ((y1 * 360) + (m1 * 30) + x1)))
       else
+        (* the US (NASD) method: both the last day of February, the end the 30th; the start the last of February or
+           the 31st, the 30th; the end the 31st after a start of the 30th, the 30th. Its own reading of procedure A,
+           as Excel's DAYS360 and YEARFRAC's basis 0 differ on a start of the last of February and an end of the
+           31st *)
+        let x2 = if is_last_of_feb a && is_last_of_feb (y2, m2, x2) then 30 else x2 in
         let x1 = if x1 = 31 then 30 else if is_last_of_feb a then 30 else x1 in
         let x2 = if x2 = 31 && x1 = 30 then 30 else x2 in
         int (((y2 * 360) + (m2 * 30) + x2) - ((y1 * 360) + (m1 * 30) + x1)));
