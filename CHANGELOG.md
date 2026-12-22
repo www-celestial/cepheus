@@ -129,7 +129,10 @@ Fixed:
   says so, instead of keeping it closed. What a failed write left half made gives its room back.
 - The same for a damaged list of erasures on a full disk or beside a torn journal, and for a fault nobody expected in a
   merge of the replay. An open that fails gives its lock back, so that the same process may try again.
-- A search index that does not read is made again from the texts at the next merge.
+- A search index that does not read is made again from the texts by the next full merge that meets it; until then,
+  after a smaller merge, the searches read the texts. A list that a merge copies is checked first.
+- A list of a search index made to claim more entries or positions than it holds is refused before memory is taken for
+  them.
 
 ## 0.1.0 (2026-12-10)
 

@@ -63,13 +63,14 @@ processus (le masque des droits qu'un processus retire aux fichiers qu'il crée)
    avant que `cepheus/rule` existe n'a pas la description de celle-ci : ses règles marchent tout de même) ;
 10. compacte les effacements qui attendent (`DIR/erasures`).
 
-Le travail des étapes 6 et 10 qui ne fait que gagner du temps ou de la place ne garde jamais une base fermée. Sur un
-disque plein, un merge du replay qui ne peut pas être écrit laisse ses groupes en mémoire ; un compactage
+Le travail des étapes 6 et 10 qui ne fait que gagner du temps ou de la place ne garde jamais une base fermée. Un
+merge du replay qui échoue (un disque plein) laisse ses groupes en mémoire ; un compactage
 d'effacements qui échoue, quelle qu'en soit la raison, les laisse enregistrés (aucune question ne donne les faits
 effacés, dont les octets restent sur le disque jusqu'à ce qu'il réussisse) et il est essayé de nouveau après le
 prochain merge, dans le délai `erase_within`, et à la prochaine ouverture. Si les effacements eux-mêmes n'ont pas pu
 être enregistrés, la base s'ouvre pour ses questions et refuse les écritures. Un index de recherche dont les listes ne
-se lisent pas est refait à partir des textes, par le merge qui le rencontre. stderr (le log du serveur) a une ligne
+se lisent pas est refait à partir des textes par le merge complet qui le rencontre ; un merge plus petit le laisse de
+côté, et les recherches lisent les textes jusqu'au prochain merge complet. stderr (le log du serveur) a une ligne
 pour chacun ([les erreurs](errors.md#io--le-disque-a-lâché)).
 
 Le temps de recovery, c'est la vérification des runs plus le replay des groupes qui suivent le plus récent. Chaque

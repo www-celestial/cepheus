@@ -55,12 +55,13 @@ is made 0600 and every folder 0700, whatever the process's umask: they hold the 
    `cepheus/rule` existed lacks the description of that one: its rules work all the same);
 10. compacts the erasures that wait (`DIR/erasures`).
 
-The work of steps 6 and 10 that only saves time or space never keeps a database closed. On a full disk, a merge of the
-replay that cannot be written leaves its groups in memory; a compaction of erasures that fails, whatever its reason,
+The work of steps 6 and 10 that only saves time or space never keeps a database closed. A merge of the replay that
+fails (a full disk) leaves its groups in memory; a compaction of erasures that fails, whatever its reason,
 leaves them recorded (no question gives the erased facts, whose bytes stay on the disk until it succeeds) and is tried
 again after the next merge, within `erase_within`, and at the next open. If the erasures themselves could not be
 recorded, the database opens for its questions and refuses writes. A search index whose lists do not read is made
-again from the texts, by the merge that meets it. stderr (the server's log) has a line for each
+again from the texts by the full merge that meets it; a smaller merge leaves it out, and the searches read the texts
+until the next full one. stderr (the server's log) has a line for each
 ([errors](errors.md#io-the-disk-failed)).
 
 Recovery time is the runs' check plus the replay of the groups after the newest one. Every merge writes a run, so

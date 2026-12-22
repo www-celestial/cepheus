@@ -513,7 +513,14 @@ let stream_codec () =
       incr i;
       c.adv ()
     done;
-    C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n
+    C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n;
+    (* the check of a list copied as it is takes it, and no part of it, nor another count *)
+    let sum = Array.fold_left ( + ) 0 (if norm then dl else tf) in
+    let checks n sum len = match Sbuild.check_list ~word ~norm bytes len ~n ~sum with () -> true | exception Codec.Short -> false in
+    let len = Bytes.length bytes in
+    C.check (checks n sum len) "stream codec %d: the list copied checks" case;
+    C.check (not (checks (n + 1) sum len) && not (checks n sum (len - 1)) && (word || norm || not (checks n (sum + 1) len)))
+      "stream codec %d: a list cut, or of another count, does not check" case
   done
 
 (* Lists as regular as an application makes them: things evenly numbered (a page and its 4 steps, 5,000 times), each
@@ -534,6 +541,9 @@ let regular_lists () =
             (match Postings.decode_list ~word bytes 0 (Bytes.length bytes) with
              | l ->
                Postings.positions l;
+               (match Sbuild.check_list ~word ~norm bytes (Bytes.length bytes) ~n:k ~sum:(k * if norm then dl else tf) with
+                | () -> ()
+                | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
                if not (l.n = k && Array.for_all (( = ) true) (Array.mapi (fun i e -> e = 65_536 + (stride * i) && l.tf.(i) = tf && l.dl.(i) = dl) l.things))
                then bad := (word, norm, stride, k) :: !bad
              | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
@@ -588,15 +598,15 @@ let regular_notes () =
 (* A run whose list of a term does not read although its pages check (a fault of what wrote it): the list's first block
    given a width of 127 bits, the page's, the table's and the header's CRCs made again. The merge says so and makes the
    index again from the texts: no snapshot fails, no open is refused, no note is lost. *)
-let unread_index () =
+let unread_index_of word =
   let sim = Sim_disk.create (Rng.make 6) in
   let disk = Sim_disk.disk sim in
   let db = ok (open_on disk "db") in
   let[@warning "-8"] [ note; _; _ ] = ok (declare db props) in
   ok (search db [ (note, "simple") ]);
-  let add db = List.assoc (-1) (ok (write db [ Add (-1, note, Text "x") ])).things in
-  let first = add db in
-  for _ = 2 to 100 do ignore (add db) done;
+  let add db s = List.assoc (-1) (ok (write db [ Add (-1, note, Text s) ])).things in
+  let first = add db "x" in
+  for _ = 2 to 100 do ignore (add db "x") done;
   ok (snapshot db);
   close db;
   let run = List.find (fun f -> Filename.check_suffix f ".run") (Sim_disk.files sim) in
@@ -626,13 +636,39 @@ let unread_index () =
   disk.close fd;
   let db = ok (open_on disk "db") in
   C.check (notes db = []) "unread index: the run checks (%s)" (String.concat "; " (notes db));
-  ignore (add db);
+  ignore (add db word);
+  let wanted = if word = "x" then 101 else 100 in
   C.check (Result.is_ok (snapshot db)) "unread index: a merge makes it again";
   (match ask (view db) { Question.vars = 1; items = [ Question.Match (-1, 0, [ (note, 1.) ], "x") ]; give = [| 0 |]; sort = []; limit = 0; after = None } with
-   | Ok rows -> C.check (List.length rows = 101) "unread index: %d notes found after it, 101 wanted" (List.length rows)
-   | Error e -> C.fail "unread index: %s" (message e));
+   | Ok rows -> C.check (List.length rows = wanted) "unread index: %d notes found after it, %d wanted" (List.length rows) wanted
+   | Error e -> C.fail "unread index: %s" (message e)
+   | exception e -> C.fail "unread index (a new note %S): the question raises %s" word (Printexc.to_string e));
   C.check (Sread.search_ready (view db) note (List.assoc note (Schema.searches (view db).schema))) "unread index: the index is there again";
   close db
+
+(* the new note holds the term of the list that does not read, or another: the list is then in one run alone, copied *)
+let unread_index () = List.iter unread_index_of [ "x"; "y" ]
+
+(* lists made to cost much memory: refused before anything is allocated for what they claim *)
+let hostile_lists () =
+  let refused what most f =
+    let a = Gc.allocated_bytes () in
+    let short = match f () with _ -> false | exception Codec.Short -> true in
+    let mb = (Gc.allocated_bytes () -. a) /. 1e6 in
+    C.check (short && mb < most) "hostile list, %s: refused %b, %.1f MB allocated" what short mb
+  in
+  let list n f = let b = Buffer.create 64 in Codec.put_varint b n; f b; Buffer.to_bytes b in
+  let len = 1 lsl 20 in
+  let zeros = Bytes.extend (list (Pack.most len) ignore) 0 len in
+  Bytes.fill zeros 4 (Bytes.length zeros - 4) '\000';
+  refused "more entries than the run has things" 1. (fun () -> Postings.decode_list ~things:1000 zeros 0 (Bytes.length zeros));
+  let tf_of tf np b = Pack.put_ints b 5 Fun.id; Pack.put_ints b 5 (fun _ -> tf); Pack.put_ints b 5 (fun _ -> 1); Codec.put_varint b np in
+  List.iter
+    (fun (what, tf, np) ->
+      let b = list 5 (tf_of tf np) in
+      refused what 1. (fun () -> Postings.positions (Postings.decode_list b 0 (Bytes.length b))))
+    [ "terms repeated 2^25 times", 1 lsl 25, 1; "the same, its positions' count with it", 1 lsl 25, 5 lsl 25; "a negative count", -1, 0;
+      "a sum that wraps", max_int, 5 * max_int land max_int ]
 
 (* a run's text order (format 9, Prefix), now sorted by prefix keys: texts sharing 14 bytes and more, texts with NUL
    bytes, texts that are prefixes of others, all in the order of their bytes *)
@@ -766,6 +802,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); unread_index (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); unread_index (); hostile_lists (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"

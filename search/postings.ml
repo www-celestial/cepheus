@@ -181,12 +181,13 @@ let encode_list ?(word = false) (b : Buffer.t) n ~(thing : int -> int) ~(tf : in
     end
   end
 
-(* raises Codec.Short on bytes that are not a list *)
-let decode_list ?(word = false) (src : Bytes.t) off len =
+(* raises Codec.Short on bytes that are not a list; [things]: how many things the run has, which a list, of distinct
+   ones, never passes *)
+let decode_list ?(word = false) ?(things = max_int) (src : Bytes.t) off len =
   let r = Codec.reader src off len in
   let n = Codec.get_varint r in
   (* a regular list takes far less than a byte an entry (Pack): the bound is the columns' own *)
-  if n > Pack.most len then raise Codec.Short;
+  if n > Pack.most len || n > things then raise Codec.Short;
   let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 in
   if n <= short then begin
     (* the positions read now: they are a few *)
@@ -216,14 +217,19 @@ let decode_list ?(word = false) (src : Bytes.t) off len =
 
 let positions (l : plist) =
   if Array.length l.pstart = 0 then begin
+    (* the count the list says, held to what its bytes can hold, before anything is allocated for the sum of its tf *)
+    let r = Codec.reader l.src (max 0 l.at) (if l.at < 0 then 0 else Bytes.length l.src - l.at) in
+    let p = if l.at < 0 then 0 else Codec.get_varint r in
+    if p > Pack.most (r.stop - r.pos) then raise Codec.Short;
     let ps = Array.make (l.n + 1) 0 in
-    for i = 0 to l.n - 1 do ps.(i + 1) <- ps.(i) + l.tf.(i) done;
-    let p = ps.(l.n) in
+    for i = 0 to l.n - 1 do
+      let tf = l.tf.(i) in
+      if tf < 0 || tf > p - ps.(i) then raise Codec.Short;
+      ps.(i + 1) <- ps.(i) + tf
+    done;
+    if ps.(l.n) <> p then raise Codec.Short;
     let pos = Array.make p 0 in
-    if p > 0 && l.at >= 0 then begin
-      let r = Codec.reader l.src l.at (Bytes.length l.src - l.at) in
-      let np = Codec.get_varint r in
-      if np <> p then raise Codec.Short;
+    if p > 0 then begin
       Pack.get_ints r p pos 0;
       for i = 0 to l.n - 1 do
         for j = ps.(i) + 1 to ps.(i + 1) - 1 do pos.(j) <- pos.(j) + pos.(j - 1) done
