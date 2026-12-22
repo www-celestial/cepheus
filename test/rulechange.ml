@@ -71,7 +71,8 @@ let interleavings () =
   let a, b, ty, sub = schema db in
   let t = things db 40 in
   for i = 0 to 38 do ignore (ok (write db [ Add (t.(i), a, Link t.(i + 1)) ])) done;
-  Engine.change_pause := 0.3;
+  (* the ten writes below, each durable, must end while the change waits: 2 s, as a loaded disk may take 0.3 s *)
+  Engine.change_pause := 2.;
   let res = in_thread (fun () -> define db [ rule "copy" [ { e = x; p = a; v = y } ] (Give { e = x; p = b; v = y }) ]) in
   Unix.sleepf 0.05;
   (* meanwhile: retractions and additions of what the rule reads, a type, all confirmed under the old rules *)
@@ -88,6 +89,7 @@ let interleavings () =
      C.check (Store.count_prop v b = 39) "every edge copied, those written meanwhile included (%d)" (Store.count_prop v b);
      C.check (List.for_all (fun g -> g < v.group) !gs) "the groups written meanwhile are ordered before the change"
    | Error e -> C.fail "the change: %s" (message e));
+  Engine.change_pause := 0.3;
   section "a group written meanwhile that writes a fact the change writes: Conflict";
   let id = free_id (view db) in
   let text = Rules.to_text (rule "mixed" [ { e = x; p = ty; v = y } ] (Give { e = y; p = b; v = x })) in
