@@ -857,29 +857,26 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let v = ref start and merged = ref start.group in
         (* the erasures not compacted: those of the file, and those of the groups replayed, recorded before a run
            holds their groups *)
-        let pending =
-          ref
-            (match read_erasures disk dir with
-             | l -> l
-             | exception Journal.Damaged m ->
-               (* the file only says which of the journal's erasures wait: all of them do, then (a compaction where
-                  nothing is left to drop changes nothing). A damage of the journal itself is the recovery's to tell *)
-               prerr_endline (Printf.sprintf "cepheus: %s: every erasure of the journal is compacted again" m);
-               let l = ref [] in
-               Journal.read_after disk jdir id 0 (fun g -> l := List.rev_append (markers g) !l);
-               let l = List.rev !l in
-               write_erasures disk dir l;
-               l)
+        let pending, unlisted =
+          match read_erasures disk dir with
+          | l -> ref l, false
+          | exception Journal.Damaged m ->
+            (* the file only says which of the journal's erasures wait: all of them do, then (a compaction where nothing
+               is left to drop changes nothing). They are read below, once the journal is recovered *)
+            prerr_endline (Printf.sprintf "cepheus: %s: every erasure of the journal is compacted again" m);
+            ref [], true
         and found = ref [] in
         let flush () =
-          if !found <> [] then begin
+          if unlisted then found := []
+          else if !found <> [] then begin
             let fresh = List.filter (fun m -> not (List.mem m !pending)) (List.rev !found) in
             if fresh <> [] then (write_erasures disk dir (!pending @ fresh); pending := !pending @ fresh);
             found := []
           end
         in
-        (* A merge the replay makes on its way that the disk refuses (it is full) does not stop the open: the groups
-           stay in memory, replayed, and no other merge is tried before the writer's own. [f] makes the merge and
+        (* A merge the replay makes on its way that fails (the disk is full, a fault of ours) does not stop the open:
+           the groups stay in memory, replayed, and no other merge is tried before the writer's own. Damage does, and a
+           searchable property in a program without the search plugin. [f] makes the merge and
            installs it; a run left without its name goes. *)
         let merging = ref true in
         let merged_on_the_way f =
@@ -888,8 +885,10 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
           let made = ref None in
           match f (fun w -> made := Some w; w) with
           | () -> true
-          | exception Disk.Io m ->
-            prerr_endline (Printf.sprintf "cepheus: %s: the groups read back could not be merged into a run, they stay in memory: %s" dir m);
+          | exception ((Disk.Killed | Pages.Unreadable _ | Journal.Damaged _ | Search_hook.Unavailable _) as e) -> raise e
+          | exception e ->
+            prerr_endline
+              (Printf.sprintf "cepheus: %s: the groups read back could not be merged into a run, they stay in memory: %s" dir (reason_of e));
             Option.iter (Snapshot.abandon disk) !made;
             merging := false;
             false
@@ -933,6 +932,14 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         (* the erasures replayed that the file does not hold and cannot take (a full disk): the database opens for its
            questions, and takes no write nor merge, whose run would hold their groups without them being recorded *)
         let unrecorded = match flush () with () -> None | exception Disk.Io m -> Some m in
+        if unlisted then begin
+          let l = ref [] in
+          Journal.read_after disk jdir id 0 (fun g -> l := List.rev_append (markers g) !l);
+          pending := List.rev !l;
+          (* the damaged file still says that all of them wait: one that cannot be written now (a full disk) is made at
+             the next open, or by the next erasure or compaction *)
+          try write_erasures disk dir !pending with Disk.Io _ -> ()
+        end;
         (* a journal whose groups passed 2^31 - 1 under a meta file that does not say so (a copy of an older one) *)
         if !v.wide && not wide then write_meta disk dir id ~wide:true;
         let t =
@@ -979,6 +986,9 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
       | Refused m -> release (); Error (Busy m)
       | Too_new m -> release (); Error (Invalid m)
       | Search_hook.Unavailable m -> release (); Error (Invalid m)
+      | Disk.Killed -> raise Disk.Killed
+      (* a fault nobody expected: raised, the lock given back, so that this process may try again *)
+      | e -> release (); raise e
   with
   | Disk.Io m -> Error (Io m)
   | Journal.Damaged m -> Error (Damaged m)

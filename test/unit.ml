@@ -2684,4 +2684,63 @@ let () =
   C.check (Result.is_error (write [ Add (-1, n, Int 8) ])) "rotate: no write is confirmed after it";
   C.check (match Journal.checkpoint e.journal with () -> false | exception Disk.Io _ -> true) "rotate: the commit buffer keeps its frames"
 
+(* what an open meets and survives: a damaged list of erasures on a full disk, or beside a torn journal; a fault nobody
+   expected in a merge of its replay, or anywhere else *)
+let () =
+  section "an open: a damaged list of erasures, a full disk, a torn frame, a fault nobody expected";
+  let damaged () =
+    let sim = Sim_disk.create (Rng.make 8) in
+    let disk = Sim_disk.disk sim in
+    let db = Result.get_ok (open_on disk "db") in
+    let[@warning "-8"] (Ok [ n ]) = declare db [ prop "a/n" Tint ] in
+    let r = Result.get_ok (write db [ Add (-1, n, Int 1) ]) in
+    ignore (Result.get_ok (write db [ Erase (List.assoc (-1) r.things, "a") ]));
+    close db;
+    let fd = disk.openf "db/erasures" false in
+    disk.pwrite fd 20 (Bytes.of_string "\255") 0 1;
+    disk.fsync fd;
+    disk.close fd;
+    sim, disk
+  in
+  let opens what disk left =
+    match open_on disk "db" with
+    | Ok db -> C.check (erasures db = left) "%s: %d erasures wait, %d wanted" what (erasures db) left; close db
+    | Error e -> C.fail "%s: the database stays closed: %s" what (message e)
+  in
+  let sim, disk = damaged () in
+  Sim_disk.set_room sim 0;
+  opens "a damaged list of erasures, a full disk" disk 1;
+  Sim_disk.set_room sim (-1);
+  opens "the same with room again" disk 0;
+  let _, disk = damaged () in
+  let seg = List.hd (List.rev (List.sort compare (List.filter (fun f -> Filename.check_suffix f ".seg") (disk.readdir "db/journal")))) in
+  let fd = disk.openf ("db/journal/" ^ seg) false in
+  disk.pwrite fd (disk.size fd) (Bytes.make 50 'z') 0 50;
+  disk.fsync fd;
+  disk.close fd;
+  disk.remove "db/closed";
+  opens "a damaged list of erasures, a torn frame" disk 0;
+  let sim = Sim_disk.create (Rng.make 21) in
+  let d = Sim_disk.disk sim in
+  let armed = ref "" and paths = Hashtbl.create 16 in
+  let fault p = if !armed <> "" && contains p !armed then failwith "a fault of the test" in
+  let disk =
+    { d with
+      openf = (fun p c -> (if !armed = "journal" then fault p); let fd = d.openf p c in Hashtbl.replace paths fd p; fd);
+      pwrite = (fun fd off b pos len -> fault (Hashtbl.find paths fd); d.pwrite fd off b pos len) }
+  in
+  let db = Result.get_ok (open_on disk "db") in
+  let[@warning "-8"] (Ok [ n ]) = declare db [ prop "a/n" Tint ] in
+  for i = 1 to 50 do ignore (Result.get_ok (write db [ Add (-1, n, Int i) ])) done;
+  close db;
+  let min = !Engine.compact_min in
+  Engine.compact_min := 5;
+  armed := ".run";
+  opens "a fault in a merge of the replay" disk 0;
+  Engine.compact_min := min;
+  armed := "journal";
+  C.check (match open_on disk "db" with exception Failure _ -> true | Ok _ | Error _ -> false) "a fault elsewhere in an open is raised";
+  armed := "";
+  opens "after it, in the same process" disk 0
+
 let () = C.finish "unit"
