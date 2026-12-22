@@ -855,9 +855,21 @@ let chunked sp p lang (all : int array) (texts : int -> string list) =
   done;
   List.rev !segs
 
+(* The copy of p's entries, [f]; false when a run's lists do not read (their pages check: what wrote or reads them is at
+   fault). The entries are made from the texts, which the facts hold: a bottom merge makes them again, any other leaves
+   the new run without p's, as for a run from before p was searchable. An index never stops a merge, nor so an open. *)
+let copied p f =
+  match f () with
+  | () -> true
+  | exception ((Codec.Short | Invalid_argument _) as e) ->
+    prerr_endline
+      (Printf.sprintf "cepheus: the search index of property %d does not read (%s): it is made again from the texts" p (Printexc.to_string e));
+    false
+
 let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk : Bulk.t) =
   let t_start = clock () in
   let pa = part disk (Filename.concat dir (name ^ ".search-a.tmp")) and pt = part disk (Filename.concat dir (name ^ ".search-t.tmp")) in
+  let make () =
   let np = Schema.count v.schema in
   List.iter
     (fun (p, lang) ->
@@ -881,7 +893,7 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           (* a large group's documents alone (no run taken, no change of p in the delta): its entries are its
              documents', added, none retracted: inverted by chunks, a segment each, as a rebuild *)
           pa.props <- (p, Analyze.code lang, chunked pa.sp p lang bulk_es bulk_texts) :: pa.props
-        else if indexed then begin
+        else if indexed && copied p (fun () ->
           (* the copy: every source's cursors, newest first *)
           let srcs = ref [] in
           if Array.length bulk_es > 0 then begin
@@ -951,8 +963,8 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           let sa = seg_finish wa and st = seg_finish wt in
           say "property %d: copied from %d sources, %d terms, in %.0f ms (since the build's start)" p (Array.length srcs) sa.terms ((clock () -. t_start) *. 1000.);
           pa.props <- (p, Analyze.code lang, [ sa ]) :: pa.props;
-          pt.props <- (p, Analyze.code lang, [ st ]) :: pt.props
-        end
+          pt.props <- (p, Analyze.code lang, [ st ]) :: pt.props)
+        then ()
         else if bottom then begin
           (* the rebuild: every document of the new state, in thing order, by chunks *)
           let es = ref [] in
@@ -963,9 +975,13 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           pa.props <- (p, Analyze.code lang, chunked pa.sp p lang all texts) :: pa.props
         end
       end)
-    (Schema.searches v.schema);
-  tidy ();
-  pa, pt
+    (Schema.searches v.schema)
+  in
+  match make () with
+  | () -> tidy (); pa, pt
+  | exception Disk.Killed -> raise Disk.Killed
+  (* a full disk, say: the spools' files give their room back *)
+  | exception e -> close_spool pa.sp; close_spool pt.sp; raise e
 
 let close (pt : part) = close_spool pt.sp
 

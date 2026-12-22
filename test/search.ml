@@ -537,9 +537,10 @@ let regular_lists () =
                if not (l.n = k && Array.for_all (( = ) true) (Array.mapi (fun i e -> e = 65_536 + (stride * i) && l.tf.(i) = tf && l.dl.(i) = dl) l.things))
                then bad := (word, norm, stride, k) :: !bad
              | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
-            n := k + if k < 300 then 1 else 97
+            (* every length to 1,200 (some ten blocks of 128), then every one within 2 of a block's edge *)
+            n := if k < 1200 || (k + 3) mod 128 < 5 then k + 1 else ((k + 3 + 127) / 128 * 128) - 2
           done)
-        [ 1; 5; 1000 ])
+        [ 1; 2; 5; 1000 ])
     [ false, false; false, true; true, false ];
   match List.rev !bad with
   | [] -> C.check true "regular lists"
@@ -583,6 +584,55 @@ let regular_notes () =
     C.check (erasures d = 0) "regular notes: nothing left to compact";
     count "a question after the erasure" 100;
     close d
+
+(* A run whose list of a term does not read although its pages check (a fault of what wrote it): the list's first block
+   given a width of 127 bits, the page's, the table's and the header's CRCs made again. The merge says so and makes the
+   index again from the texts: no snapshot fails, no open is refused, no note is lost. *)
+let unread_index () =
+  let sim = Sim_disk.create (Rng.make 6) in
+  let disk = Sim_disk.disk sim in
+  let db = ok (open_on disk "db") in
+  let[@warning "-8"] [ note; _; _ ] = ok (declare db props) in
+  ok (search db [ (note, "simple") ]);
+  let add db = List.assoc (-1) (ok (write db [ Add (-1, note, Text "x") ])).things in
+  let first = add db in
+  for _ = 2 to 100 do ignore (add db) done;
+  ok (snapshot db);
+  close db;
+  let run = List.find (fun f -> Filename.check_suffix f ".run") (Sim_disk.files sim) in
+  let b = Sim_disk.durable_bytes sim run in
+  let list = Buffer.create 64 in
+  Postings.encode_list list 100 ~thing:(fun i -> first + i) ~tf:(fun _ -> 1) ~dl:(fun _ -> 1) ~pos:(fun _ _ -> 0);
+  let list = Buffer.contents list in
+  let rec find i = if Bytes.sub_string b i (String.length list) = list then i else find (i + 1) in
+  let at = find Snapshot.header in
+  Bytes.set b (at + 1) '\127';
+  let u32 i = Int32.to_int (Bytes.get_int32_le b i) land 0xFFFFFFFF and set i x = Bytes.set_int32_le b i (Int32.of_int x) in
+  let f = (at - Snapshot.header) / Pages.size in
+  let e = 24 + (8 * Snapshot.fields_of (u32 4)) in
+  let field k = Int64.to_int (Bytes.get_int64_le b (24 + (8 * k))) in
+  let nfields = Snapshot.fields_of (u32 4) in
+  let written = field (nfields - 1) in
+  let table = Snapshot.header + (written * Pages.size) in
+  let size = Bytes.length b - table in
+  for k = 0 to (size / 8) - 1 do
+    if u32 (table + (8 * k)) = f then set (table + (8 * k) + 4) (Crc32c.bytes b (Snapshot.header + (f * Pages.size)) Pages.size)
+  done;
+  set e (Crc32c.bytes b table size);
+  set (e + 4) (Crc32c.bytes b 0 (e + 4));
+  let fd = disk.openf run false in
+  disk.pwrite fd 0 b 0 (Bytes.length b);
+  disk.fsync fd;
+  disk.close fd;
+  let db = ok (open_on disk "db") in
+  C.check (notes db = []) "unread index: the run checks (%s)" (String.concat "; " (notes db));
+  ignore (add db);
+  C.check (Result.is_ok (snapshot db)) "unread index: a merge makes it again";
+  (match ask (view db) { Question.vars = 1; items = [ Question.Match (-1, 0, [ (note, 1.) ], "x") ]; give = [| 0 |]; sort = []; limit = 0; after = None } with
+   | Ok rows -> C.check (List.length rows = 101) "unread index: %d notes found after it, 101 wanted" (List.length rows)
+   | Error e -> C.fail "unread index: %s" (message e));
+  C.check (Sread.search_ready (view db) note (List.assoc note (Schema.searches (view db).schema))) "unread index: the index is there again";
+  close db
 
 (* a run's text order (format 9, Prefix), now sorted by prefix keys: texts sharing 14 bytes and more, texts with NUL
    bytes, texts that are prefixes of others, all in the order of their bytes *)
@@ -716,6 +766,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); unread_index (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"

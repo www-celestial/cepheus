@@ -123,6 +123,7 @@ Fixed:
   with the error, and what was confirmed stays.
 - A database opens on a full disk: a merge or a compaction of erasures that its open cannot write waits, and stderr
   says so, instead of keeping it closed. What a failed write left half made gives its room back.
+- A search index that does not read is made again from the texts at the next merge.
 
 ## 0.1.0 (2026-12-10)
 
