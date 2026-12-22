@@ -68,10 +68,25 @@ merge du replay qui échoue (un disque plein) laisse ses groupes en mémoire ; u
 d'effacements qui échoue, quelle qu'en soit la raison, les laisse enregistrés (aucune question ne donne les faits
 effacés, dont les octets restent sur le disque jusqu'à ce qu'il réussisse) et il est essayé de nouveau après le
 prochain merge, dans le délai `erase_within`, et à la prochaine ouverture. Si les effacements eux-mêmes n'ont pas pu
-être enregistrés, la base s'ouvre pour ses questions et refuse les écritures. Un index de recherche dont les listes ne
-se lisent pas est refait à partir des textes par le merge complet qui le rencontre ; un merge plus petit le laisse de
-côté, et les recherches lisent les textes jusqu'au prochain merge complet. stderr (le log du serveur) a une ligne
-pour chacun ([les erreurs](errors.md#io--le-disque-a-lâché)).
+être enregistrés, la base s'ouvre pour ses questions et refuse les écritures. stderr (le log du serveur) a une
+ligne pour chacun ([les erreurs](errors.md#io--le-disque-a-lâché)).
+
+Un index de recherche ne contient rien que les faits ne contiennent : une de ses listes qui ne se lit pas, alors que ses
+pages sont bonnes, coûte du temps et aucune réponse. Un merge copie la plupart des listes sans les lire : la liste reste
+donc telle quelle, à travers les merges et les redémarrages, jusqu'à ce que quelque chose la lise :
+
+- une **recherche** qui en a besoin répond à partir des textes, le dit une fois sur stderr et marque l'index en mémoire.
+  Dès lors les recherches de cette propriété lisent ses textes (tous, une fois pour chaque état de la base), un merge de
+  quelques runs laisse l'index de côté, et le prochain merge complet le refait. La marque ne lance aucun merge : un merge
+  qui échoue (un disque plein) n'est donc pas recommencé pour elle. Après un redémarrage, la recherche suivante retrouve
+  la liste ;
+- un **merge** qui doit la lire (son mot a été écrit de nouveau) laisse l'index de côté, ou le refait s'il prend tous
+  les runs ;
+- **`cepheus compact DIR`**, sur une base qu'aucun serveur ne tient, lit toutes les listes, puis refait un index qui ne
+  se lit pas. Dans un programme qui tient la base, `Cepheus.snapshot` est un merge complet.
+
+Un replica fait ses propres runs : il trouve, dit et répare son propre index. Un programme qui ne fait que lire une base
+répond à partir des textes et n'écrit rien.
 
 Le temps de recovery, c'est la vérification des runs plus le replay des groupes qui suivent le plus récent. Chaque
 merge écrit un run, donc le replay est d'au plus un seuil de merge de changements (et des groupes écrits pendant que

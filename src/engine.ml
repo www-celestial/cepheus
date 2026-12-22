@@ -770,7 +770,10 @@ let snapshot t =
     (* a page of the base that cannot be read, or a failed disk: no snapshot, an error, and the writer goes on *)
     match
       if t.erasures <> [] then compact_erasures t
-      else if t.working.group > t.merged || Array.length t.working.runs > 1 then compact t
+      (* one run and nothing new: a merge all the same when a question found its search index unreadable *)
+      else if t.working.group > t.merged || Array.length t.working.runs > 1
+              || Array.exists (fun (r : Store.run) -> Atomic.get r.unread <> []) t.working.runs
+      then compact t
     with
     | () -> Ok ()
     | exception Disk.Io m -> Error (Io m)

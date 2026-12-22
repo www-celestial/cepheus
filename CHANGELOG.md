@@ -129,8 +129,11 @@ Fixed:
   says so, instead of keeping it closed. What a failed write left half made gives its room back.
 - The same for a damaged list of erasures on a full disk or beside a torn journal, and for a fault nobody expected in a
   merge of the replay. An open that fails gives its lock back, so that the same process may try again.
-- A search index that does not read is made again from the texts by the next full merge that meets it; until then,
-  after a smaller merge, the searches read the texts. A list that a merge copies is checked first.
+- A search that meets a list of the index that does not read answers from the texts instead of failing: right, slower,
+  and said once in the log. The next full merge makes the index again from the texts; until then every search of that
+  property reads the texts. A merge copies the lists without reading them, as before: a list that does not read is
+  found by the first search that needs it, after a merge, a restart or on a replica alike, or by `cepheus compact DIR`,
+  which reads them all.
 - A list of a search index made to claim more entries or positions than it holds is refused before memory is taken for
   them.
 

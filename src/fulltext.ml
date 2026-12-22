@@ -26,6 +26,7 @@ type impl = {
       (* a Match in a view: its fields with their weights, its query *)
   snippet : ?width:int -> Lang.lang -> string -> string -> string * (int * int) list;
       (* the window of a text that holds the most words a query matches, and their byte spans in it *)
+  check : Store.view -> unit;  (* every index read whole; one that does not read is marked, for the next full merge *)
 }
 
 let impl : impl option Atomic.t = Atomic.make None

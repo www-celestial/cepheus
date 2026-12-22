@@ -363,7 +363,7 @@ et attend :
 | `cepheus: DIR: its erasures could not be recorded (REASON): it takes no write until it is opened again` | la base ne répond qu'à ses questions | faire de la place, puis redémarrer |
 | `cepheus: DIR/erasures does not check: every erasure of the journal is compacted again` | la liste des effacements qui attendent est abîmée ; le journal les contient tous | regarder l'état du disque |
 | `cepheus: the search index of property P does not read (REASON): it is made again from the texts` | une faute de l'index, pas des faits ; le merge continue | la signaler |
-| `cepheus: the search index of property P does not read (REASON): searches read the texts until the next full merge, which makes it again` | la même, rencontrée par un merge de quelques runs seulement : les recherches sont justes, et plus lentes | la signaler ; `cepheus compact DIR` le refait tout de suite |
+| `cepheus: the search index of property P does not read (REASON): searches read the texts until the next full merge, which makes it again` | la même, rencontrée par une recherche ou par un merge de quelques runs seulement, dite une fois : les recherches sont justes, et plus lentes | la signaler ; `cepheus compact DIR`, sur une base qu'aucun serveur ne tient, lit tout l'index et le refait tout de suite |
 
 ## `Busy` et `Closed`
 

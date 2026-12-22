@@ -11,8 +11,8 @@
      the end. The lists are copied (decoded, merged, coded again), never analysed again: Lucene merges its segments
      so (Lucene's documentation, "Index File Formats"). One segment a part.
    - rebuild: a bottom merge (it takes every run) where some run lacks p's entries (written before p was searchable,
-     or by another version of the analyzer): every document of p in the new state is analysed from its texts, in
-     thing order, and inverted in memory by chunks of [chunk_bytes] bytes of text, a segment each (the single-pass
+     or by another version of the analyzer, or entries a question could not read: Sread.mark_unread): every document
+     of p in the new state is analysed from its texts, in thing order, and inverted in memory by chunks of [chunk_bytes] bytes of text, a segment each (the single-pass
      in-memory inversion of Zobel and Moffat, "Inverted files for text search engines", ACM Computing Surveys 2006,
      section 5): memory bounded whatever the corpus.
    - none: a merge that takes a run without p's entries and is no bottom merge: the new run holds none of p either
@@ -223,7 +223,7 @@ type src = {
 }
 
 (* a run part's segment j of entry k *)
-let seg_src (b : Store.base) k j ~kind ~rank =
+let seg_src (b : Store.base) k j ~things ~kind ~rank =
   let body = Sread.sr_body b in
   let nb = Sread.sr_seg b k j 1 and dir = body + Sread.sr_seg b k j 2 in
   let q = ref 0 and blk = ref { Sread.strs = [||]; nums = [||]; lists = 0 } and i = ref (-1) and off = ref 0 in
@@ -244,7 +244,7 @@ let seg_src (b : Store.base) k j ~kind ~rank =
   in
   let ents () =
     let len = !blk.nums.((3 * !i) + 2) in
-    of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) ~things:b.ne (Sread.read_bytes b !off len) 0 len)
+    of_plist (Postings.decode_list ~word:(Postings.is_word !blk.strs.(!i)) ~things (Sread.read_bytes b !off len) 0 len)
   in
   let raw () = let len = !blk.nums.((3 * !i) + 2) in Some (Sread.read_bytes b !off len, !blk.nums.(3 * !i), !blk.nums.((3 * !i) + 1)) in
   let count () = !blk.nums.(3 * !i) in
@@ -578,39 +578,6 @@ let skip_ints (r : Codec.reader) n =
     i := !i + len
   done
 
-(* A list copied as it is, checked first: a list that does not read would go from run to run, and every question on its
-   term fail, until the term is written again. Its entries' count and its positions' are the term's record's, each
-   block of its columns has its header and its bits, and nothing follows; no value is decoded, but for a list of
-   [Postings.short] entries or fewer. Raises Codec.Short. *)
-let check_list ~word ~norm (l : Bytes.t) len ~n ~sum =
-  let r = Codec.reader l 0 len in
-  if Codec.get_varint r <> n then raise Codec.Short;
-  let positions = if word || norm then 0 else sum in
-  if n <= Postings.short then begin
-    let p = ref 0 in
-    for _ = 1 to n do
-      ignore (Codec.get_varint r);
-      if not word then begin
-        let tf = Codec.get_varint r in
-        ignore (Codec.get_varint r);
-        if tf > positions - !p then raise Codec.Short;
-        p := !p + tf;
-        for _ = 1 to tf do ignore (Codec.get_varint r) done
-      end
-    done;
-    if !p <> positions then raise Codec.Short
-  end
-  else begin
-    skip_ints r n;
-    if not word then begin
-      skip_ints r n;
-      skip_ints r n;
-      if Codec.get_varint r <> positions then raise Codec.Short;
-      skip_ints r positions
-    end
-  end;
-  if not (Codec.at_end r) then raise Codec.Short
-
 (* a column read a block at a time *)
 type colr ={ rr : Codec.reader; cb : int array; mutable ci : int; mutable cn : int; mutable left : int }
 
@@ -922,7 +889,9 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
             es, fun e -> Option.value (Hashtbl.find_opt tbl e) ~default:[]
           end
         in
-        let indexed = Array.for_all (fun (r : Store.run) -> holds r.a p lang >= 0 && (Sread.sr_find r.t p < 0 || holds r.t p lang >= 0)) src in
+        (* entries a question could not read are left as if they were not there *)
+        let indexed = Array.for_all (fun (r : Store.run) ->
+            (not (Sread.unread_in r p)) && holds r.a p lang >= 0 && (Sread.sr_find r.t p < 0 || holds r.t p lang >= 0)) src in
         let delta_holds = match Sread.delta_search v p with Some pd -> not (Postings.SMap.is_empty pd.terms) | None -> false in
         if indexed && Array.length bulk_es > 0 && Array.length src = 0 && not delta_holds then
           (* a large group's documents alone (no run taken, no change of p in the delta): its entries are its
@@ -940,10 +909,10 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
           (match Sread.delta_search v p with Some pd -> srcs := delta_src pd ~rank:1 :: !srcs | None -> ());
           Array.iteri
             (fun j (r : Store.run) ->
-              let ka = holds r.a p lang in
-              for s = 0 to Sread.sr_segments r.a ka - 1 do srcs := seg_src r.a ka s ~kind:2 ~rank:(2 + (2 * j)) :: !srcs done;
+              let ka = holds r.a p lang and things = Sread.most_things r in
+              for s = 0 to Sread.sr_segments r.a ka - 1 do srcs := seg_src r.a ka s ~things ~kind:2 ~rank:(2 + (2 * j)) :: !srcs done;
               let kt = holds r.t p lang in
-              if kt >= 0 then for s = 0 to Sread.sr_segments r.t kt - 1 do srcs := seg_src r.t kt s ~kind:3 ~rank:(3 + (2 * j)) :: !srcs done)
+              if kt >= 0 then for s = 0 to Sread.sr_segments r.t kt - 1 do srcs := seg_src r.t kt s ~things ~kind:3 ~rank:(3 + (2 * j)) :: !srcs done)
             src;
           let srcs = Array.of_list (List.rev !srcs) in
           let wa = segw pa.sp and wt = segw pt.sp in
@@ -964,11 +933,10 @@ let build disk ~dir ~name (v : Store.view) (src : Store.run array) ~bottom (bulk
               (match at with
                | [| s |] when s.kind = 2 || (s.kind = 3 && not bottom) -> (
                  (* the term in one run's segment alone: no other place has an entry of it, so its entries are the
-                    new run's as they are (an addition stays one, a retraction too): its bytes checked and copied, no
-                    decoding *)
+                    new run's as they are (an addition stays one, a retraction too): its bytes copied, neither decoded
+                    nor checked (a question that cannot read them says so: Search.run) *)
                  match s.raw () with
                  | Some (l, n, sum) ->
-                   check_list ~word:(Postings.is_word t) ~norm:(t = "") l (Bytes.length l) ~n ~sum;
                    seg_raw (if s.kind = 2 then wa else wt) t ~n ~sum ~lo:s.slo ~hi:s.shi l (Bytes.length l)
                  | None -> ())
                | _ when Array.fold_left (fun m s -> m + s.count ()) 0 at >= !stream_min ->

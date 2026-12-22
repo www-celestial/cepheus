@@ -90,6 +90,9 @@ type run = {
   hi : int;  (* its last group *)
   level : int;  (* 1, 2, ...: level l holds at most compact_min * ratio^l rows *)
   s0 : int;  (* the id of its first text *)
+  unread : int list Atomic.t;
+      (* the searchable properties whose entries a question could not read here or in a run beside it (the search
+         plugin's Search.run): in memory alone, gone with the run once a merge replaced it *)
 }
 
 (* A provisional run (level 0): a change of the rules' derived facts, a run of their own on top of the others, under

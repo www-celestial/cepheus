@@ -152,9 +152,56 @@ let of_facts ?stop (v : Store.view) p lang w =
 (* for the tests: every field read from its facts *)
 let force_scan = ref false
 
-let field ?stop (v : Store.view) (p, w) =
+(* entries of property p that do not read, though their pages check: a fault of what wrote them *)
+exception Unread of int * exn
+
+let guarded p f = try f () with (Codec.Short | Invalid_argument _) as e -> raise (Unread (p, e))
+
+(* p's entries in v do not read: said once, and marked on its runs (Sread.mark_unread) *)
+let unreadable v p e =
+  if Sread.mark_unread v p then
+    prerr_endline
+      (Printf.sprintf "cepheus: the search index of property %d does not read (%s): searches read the texts until the next full merge, which makes it again"
+         p (Printexc.to_string e))
+
+(* Every list of every index of v read whole; an index one of whose lists does not read is said and marked, as by a
+   question that met it, for the full merge that follows (cepheus compact) *)
+let check (v : Store.view) =
+  List.iter
+    (fun (p, lang) ->
+      if Sread.search_ready v p lang && not (Sread.unread v p) then
+        try
+          guarded p (fun () ->
+              Array.iter
+                (fun (r : Store.run) ->
+                  let things = Sread.most_things r in
+                  let part b =
+                    let k = Sread.sr_find b p in
+                    if k >= 0 then
+                      Sread.iter_lists b k (fun t n sum l ->
+                          let word = Postings.is_word t in
+                          let x = Postings.decode_list ~word ~things l 0 (Bytes.length l) in
+                          Postings.positions x;
+                          if x.n <> n || ((not word) && Array.fold_left ( + ) 0 (if t = "" then x.dl else x.tf) <> sum) then raise Codec.Short)
+                  in
+                  part r.a;
+                  part r.t)
+                v.runs)
+        with Unread (p, e) -> unreadable v p e)
+    (Schema.searches v.schema)
+
+(* [texts]: the properties to read from their facts whatever the runs hold *)
+let field ?stop ~texts (v : Store.view) (p, w) =
   match Schema.search v.schema p with
-  | Some lang -> if Sread.search_ready v p lang && not !force_scan then of_entries v p lang w else of_facts ?stop v p lang w
+  | Some lang ->
+    if Sread.search_ready v p lang && not (!force_scan || List.mem p texts || Sread.unread v p) then
+      guarded p (fun () ->
+          let x = of_entries v p lang w in
+          { x with
+            list = (fun t ~positions -> guarded p (fun () -> x.list t ~positions));
+            count = (fun t -> guarded p (fun () -> x.count t));
+            prefix = (fun pre limit -> guarded p (fun () -> x.prefix pre limit)) })
+    else of_facts ?stop v p lang w
   | None -> (
     match Schema.find v.schema p with
     | Some d -> bad "%s is not searchable: declare it with search (Text(search = \"fr\") in Cesia) first" d.name
@@ -187,11 +234,13 @@ let expand (f : fx) ~prefix ~fuzzy word =
       let d = if fuzzy = 3 then (if len <= 2 then 0 else if len <= 5 then 1 else 2) else fuzzy in
       let a = Fuzzy.make word d in
       let found = Hashtbl.create 16 in
-      List.iter
-        (fun (n, word, get, seek) ->
-          Fuzzy.walk ?seek a ~n ~word (fun i d ->
-              if Hashtbl.length found < 4 * max_candidates then (let w, t = get i in Hashtbl.replace found (w, t) d)))
-        (f.word_lists ());
+      (* the words are read as the walk asks for them *)
+      guarded f.p (fun () ->
+          List.iter
+            (fun (n, word, get, seek) ->
+              Fuzzy.walk ?seek a ~n ~word (fun i d ->
+                  if Hashtbl.length found < 4 * max_candidates then (let w, t = get i in Hashtbl.replace found (w, t) d)))
+            (f.word_lists ()));
       Hashtbl.fold
         (fun (w, t) d acc -> if f.count (Postings.word_key w t) > 0 then (t, 1. -. (float d /. float (len + 1)), w) :: acc else acc)
         found []
@@ -438,23 +487,36 @@ let run ?stop (v : Store.view) (fields : (int * float) list) (q : string) =
   let cs = parse q in
   (* the question's time looked at as each term's entries are read: a search's work is its lists' *)
   let look () = match stop with Some s -> Query.check s | None -> () in
-  let fs = List.map (fun f -> let x = field ?stop v f in { x with list = (fun t ~positions -> look (); x.list t ~positions) }) fields in
-  let nmax = List.fold_left (fun m (f : fx) -> max m f.ndocs) 0 fs in
-  let clause c =
-    let parts = List.filter_map (alt_scores fs nmax) c.alts in
-    match parts with
-    | [] -> None
-    | [ x ] -> Some x
-    | l -> let es, sc = union_sum (List.map (fun x -> x.es, x.sc) l) in Some { es; sc }
+  let answer texts =
+    let fs = List.map (fun f -> let x = field ?stop ~texts v f in { x with list = (fun t ~positions -> look (); x.list t ~positions) }) fields in
+    let nmax = List.fold_left (fun m (f : fx) -> max m f.ndocs) 0 fs in
+    let clause c =
+      let parts = List.filter_map (alt_scores fs nmax) c.alts in
+      match parts with
+      | [] -> None
+      | [ x ] -> Some x
+      | l -> let es, sc = union_sum (List.map (fun x -> x.es, x.sc) l) in Some { es; sc }
+    in
+    let pos = List.filter_map (fun c -> if c.neg then None else clause c) cs in
+    let negs = List.filter_map (fun c -> if c.neg then clause c else None) cs in
+    (* clauses of stop words only take no part; a query of stop words only matches nothing *)
+    match List.sort (fun a b -> compare (Array.length a.es) (Array.length b.es)) pos with
+    | [] -> empty
+    | first :: rest ->
+      let r = List.fold_left inter first rest in
+      List.fold_left minus r negs
   in
-  let pos = List.filter_map (fun c -> if c.neg then None else clause c) cs in
-  let negs = List.filter_map (fun c -> if c.neg then clause c else None) cs in
-  (* clauses of stop words only take no part; a query of stop words only matches nothing *)
-  match List.sort (fun a b -> compare (Array.length a.es) (Array.length b.es)) pos with
-  | [] -> empty
-  | first :: rest ->
-    let r = List.fold_left inter first rest in
-    List.fold_left minus r negs
+  (* A property whose entries do not read: said once, marked on the view's runs, so that the merges copy them no more and
+     the next one of every run makes them again from the texts; the question is answered from the texts, as each one
+     after it. The mark starts no merge: one that fails to make them again is not begun again for it. *)
+  let rec go texts =
+    try answer texts
+    with Unread (p, e) ->
+      if List.mem p texts then raise e;
+      unreadable v p e;
+      go (p :: texts)
+  in
+  go []
 
 (* the score as a question gives it (Fulltext) *)
 let score_digits = Fulltext.score_digits
@@ -534,6 +596,7 @@ let install () =
           Sbuild.as_part a, Sbuild.as_part t);
       parse = (fun q -> ignore (parse q));
       run = (fun ?stop v fields q -> run ?stop v fields q);
-      snippet = (fun ?width lang q text -> snippet ?width lang q text) }
+      snippet = (fun ?width lang q text -> snippet ?width lang q text);
+      check }
 
 let () = install ()

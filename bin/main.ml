@@ -463,7 +463,8 @@ let erase_help =
    compact: the things of kinds kept so many days and made before them erased (cepheus/keep), then the erasures\n\
    recorded compacted: their facts, in every group up to the erasure's, leave the journal (its sealed segments\n\
    written again without them; each group keeps its number, time, who and why) and the runs (one run written\n\
-   again, its dictionary without the texts only they held). A backup taken before still holds them.\n\
+   again, its dictionary without the texts only they held). A backup taken before still holds them. A search\n\
+   index that does not read is found, and made again from the texts.\n\
    A server compacts on its own: at the next merge, within an hour, or at its next start.\n"
 
 let local cmd rest =
@@ -489,7 +490,12 @@ let local cmd rest =
       Printf.printf "thing %d erased (kind %s) at group %d, and compacted\n" x kind r.group
     | Error e -> Cepheus.close db; die "%s" (Cepheus.message e))
   | "compact", [ dir ] ->
+    (* a search index that does not read, met by no question of this process: found here, so that the merge below makes
+       it again. A page that cannot be read is the compaction's to say *)
     let db = open_db dir in
+    let v = Cepheus.view db in
+    if Cepheus.Schema.searches v.schema <> [] then
+      (match (Cepheus.Fulltext.get ()).check v with () -> () | exception (Cepheus.Unreadable _ | Cepheus.Search_hook.Unavailable _) -> ());
     compact db;
     Cepheus.close db;
     Printf.printf "%s compacted\n" dir

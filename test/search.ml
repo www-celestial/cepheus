@@ -480,6 +480,8 @@ let disk_run seed =
   check_entries seed v;
   check_questions seed r v;
   C.check (List.for_all (fun (p, l) -> Sread.search_ready v p l) (Schema.searches v.schema)) "seed %d: on the disk, a snapshot leaves the index ready" seed;
+  Search.check v;
+  C.check (not (List.exists (fun (p, _) -> Sread.unread v p) (Schema.searches v.schema))) "seed %d: every list of the index checks" seed;
   close !db;
   Snapshot.format10 := false
 
@@ -514,13 +516,17 @@ let stream_codec () =
       c.adv ()
     done;
     C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n;
-    (* the check of a list copied as it is takes it, and no part of it, nor another count *)
-    let sum = Array.fold_left ( + ) 0 (if norm then dl else tf) in
-    let checks n sum len = match Sbuild.check_list ~word ~norm bytes len ~n ~sum with () -> true | exception Codec.Short -> false in
+    (* what a question reads: the list whole, and no part of it *)
+    let reads len =
+      match let l = Postings.decode_list ~word ~things:n (Bytes.sub bytes 0 len) 0 len in Postings.positions l; l with
+      | l -> l.n = n && l.things = things && l.tf = tf && l.dl = dl && l.pos = Array.concat (Array.to_list pos)
+      | exception Codec.Short -> false
+    in
     let len = Bytes.length bytes in
-    C.check (checks n sum len) "stream codec %d: the list copied checks" case;
-    C.check (not (checks (n + 1) sum len) && not (checks n sum (len - 1)) && (word || norm || not (checks n (sum + 1) len)))
-      "stream codec %d: a list cut, or of another count, does not check" case
+    C.check (reads len) "stream codec %d: the list reads, of as many things as the run has" case;
+    C.check (not (List.exists reads (List.init len Fun.id))) "stream codec %d: no part of the list reads" case;
+    C.check (n = 0 || match Postings.decode_list ~word ~things:(n - 1) bytes 0 len with _ -> false | exception Codec.Short -> true)
+      "stream codec %d: a list of more things than its run has is refused" case
   done
 
 (* Lists as regular as an application makes them: things evenly numbered (a page and its 4 steps, 5,000 times), each
@@ -541,9 +547,6 @@ let regular_lists () =
             (match Postings.decode_list ~word bytes 0 (Bytes.length bytes) with
              | l ->
                Postings.positions l;
-               (match Sbuild.check_list ~word ~norm bytes (Bytes.length bytes) ~n:k ~sum:(k * if norm then dl else tf) with
-                | () -> ()
-                | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
                if not (l.n = k && Array.for_all (( = ) true) (Array.mapi (fun i e -> e = 65_536 + (stride * i) && l.tf.(i) = tf && l.dl.(i) = dl) l.things))
                then bad := (word, norm, stride, k) :: !bad
              | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
@@ -595,24 +598,14 @@ let regular_notes () =
     count "a question after the erasure" 100;
     close d
 
-(* A run whose list of a term does not read although its pages check (a fault of what wrote it): the list's first block
-   given a width of 127 bits, the page's, the table's and the header's CRCs made again. The merge says so and makes the
-   index again from the texts: no snapshot fails, no open is refused, no note is lost. *)
-let unread_index_of word =
-  let sim = Sim_disk.create (Rng.make 6) in
+(* In a run's file, the list of a term that [n] things from [first] hold once each, alone in their notes, made one that
+   does not read although its pages check (a fault of what wrote it): its first block given a width of 127 bits, the
+   page's, the table's and the header's CRCs made again *)
+let spoil_list sim run ~first n =
   let disk = Sim_disk.disk sim in
-  let db = ok (open_on disk "db") in
-  let[@warning "-8"] [ note; _; _ ] = ok (declare db props) in
-  ok (search db [ (note, "simple") ]);
-  let add db s = List.assoc (-1) (ok (write db [ Add (-1, note, Text s) ])).things in
-  let first = add db "x" in
-  for _ = 2 to 100 do ignore (add db "x") done;
-  ok (snapshot db);
-  close db;
-  let run = List.find (fun f -> Filename.check_suffix f ".run") (Sim_disk.files sim) in
   let b = Sim_disk.durable_bytes sim run in
   let list = Buffer.create 64 in
-  Postings.encode_list list 100 ~thing:(fun i -> first + i) ~tf:(fun _ -> 1) ~dl:(fun _ -> 1) ~pos:(fun _ _ -> 0);
+  Postings.encode_list list n ~thing:(fun i -> first + i) ~tf:(fun _ -> 1) ~dl:(fun _ -> 1) ~pos:(fun _ _ -> 0);
   let list = Buffer.contents list in
   let rec find i = if Bytes.sub_string b i (String.length list) = list then i else find (i + 1) in
   let at = find Snapshot.header in
@@ -633,7 +626,24 @@ let unread_index_of word =
   let fd = disk.openf run false in
   disk.pwrite fd 0 b 0 (Bytes.length b);
   disk.fsync fd;
-  disk.close fd;
+  disk.close fd
+
+(* A run whose list of a term does not read although its pages check ([spoil_list]). The merge that meets it, or the
+   next one after a question met it, makes the index again from the texts: no snapshot fails, no open is refused, no
+   note is lost, no question fails. *)
+let unread_index_of word =
+  let sim = Sim_disk.create (Rng.make 6) in
+  let disk = Sim_disk.disk sim in
+  let db = ok (open_on disk "db") in
+  let[@warning "-8"] [ note; _; _ ] = ok (declare db props) in
+  ok (search db [ (note, "simple") ]);
+  let add db s = List.assoc (-1) (ok (write db [ Add (-1, note, Text s) ])).things in
+  let first = add db "x" in
+  for _ = 2 to 100 do ignore (add db "x") done;
+  ok (snapshot db);
+  close db;
+  let run = List.find (fun f -> Filename.check_suffix f ".run") (Sim_disk.files sim) in
+  spoil_list sim run ~first 100;
   let db = ok (open_on disk "db") in
   C.check (notes db = []) "unread index: the run checks (%s)" (String.concat "; " (notes db));
   ignore (add db word);
@@ -644,10 +654,184 @@ let unread_index_of word =
    | Error e -> C.fail "unread index: %s" (message e)
    | exception e -> C.fail "unread index (a new note %S): the question raises %s" word (Printexc.to_string e));
   C.check (Sread.search_ready (view db) note (List.assoc note (Schema.searches (view db).schema))) "unread index: the index is there again";
+  (* the list copied unread is still there after the first merge: the question above marked it, the next merge heals *)
+  C.check (Result.is_ok (snapshot db)) "unread index: a second snapshot";
+  let v = view db in
+  C.check (not (Sread.unread v note)) "unread index: nothing is marked after it";
+  C.check (match Sread.search_list v note "x" ~positions:true with l -> l.n = wanted | exception _ -> false) "unread index: the list itself reads (a new note %S)" word;
   close db
 
 (* the new note holds the term of the list that does not read, or another: the list is then in one run alone, copied *)
 let unread_index () = List.iter unread_index_of [ "x"; "y" ]
+
+(* the lines [f] writes on the standard error that say an index does not read *)
+let said f =
+  let path = Filename.temp_file "cepheus-search" ".err" in
+  let fd = Unix.openfile path [ Unix.O_RDWR; Unix.O_TRUNC; Unix.O_CLOEXEC ] 0o600 and old = Unix.dup ~cloexec:true Unix.stderr in
+  flush stderr;
+  Unix.dup2 fd Unix.stderr;
+  let r = Fun.protect f ~finally:(fun () -> flush stderr; Unix.dup2 old Unix.stderr; Unix.close old; Unix.close fd) in
+  let lines = In_channel.with_open_bin path In_channel.input_lines in
+  Sys.remove path;
+  let has l = let s = "does not read" in List.exists (fun i -> String.sub l i (String.length s) = s) (List.init (max 0 (String.length l - String.length s + 1)) Fun.id) in
+  r, List.length (List.filter has lines)
+
+(* What becomes of a list nobody has read since its fault: 3,000 notes in a bottom run, 120 notes "x" in a run above it
+   whose list of x does not read. The merges copy it unread (partial, full), the database is opened again, a replica
+   takes its primary's frames over a copy of the files: whichever question meets the list first is answered from the
+   texts, says so once however many ask at once, and marks the index; a partial merge then leaves the index out, a full
+   one makes it again, and one that fails is not tried again on its own. *)
+let unread_lists () =
+  let eok = function Ok x -> x | Error e -> failwith (Engine.message e) in
+  let base = 3000 and xs = 120 in
+  let start dir =
+    let sim = Sim_disk.create (Rng.make 6) in
+    let disk = Sim_disk.disk sim in
+    let db = ok (open_on disk dir) in
+    let[@warning "-8"] [ note; _; _ ] = ok (declare db props) in
+    ok (search db [ (note, "simple") ]);
+    ignore (ok (write db (List.init base (fun i -> Add (-1 - i, note, Text (if i mod 2 = 0 then "old even" else "old odd"))))));
+    ok (snapshot db);
+    close db;
+    sim, disk, note
+  in
+  let commit e b = eok (Engine.commit e b).(0) in
+  let add (e : Engine.t) note n text =
+    let r : Engine.receipt = commit e (Engine.prepare e [| List.init n (fun i -> Resolve.Add (-1 - i, note, Text text)), 0, "" |]) in
+    List.fold_left (fun m (_, x) -> min m x) max_int r.things
+  in
+  (* the delta and the [take] newest runs into one *)
+  let merge (e : Engine.t) take =
+    let w = Snapshot.merge e.disk (Engine.sdir e) e.id e.working ~take ~level:(1 + take) (Atomic.get e.at) in
+    Engine.install e w w.view
+  in
+  let spoiled dir =
+    let sim, disk, note = start dir in
+    let runs () = List.filter (fun f -> Filename.check_suffix f ".run") (Sim_disk.files sim) in
+    let before = runs () in
+    let e = eok (Engine.open_ disk dir) in
+    let first = add e note xs "x" in
+    merge e 0;
+    Engine.close e;
+    spoil_list sim (List.find (fun f -> not (List.mem f before)) (runs ())) ~first xs;
+    let e = eok (Engine.open_ disk dir) in
+    C.check (e.notes = [] && Array.length e.working.runs = 2) "unread lists: the run checks";
+    sim, disk, note, e
+  in
+  let v (e : Engine.t) = Atomic.get e.published in
+  let ready e note = Sread.search_ready (v e) note (List.assoc note (Schema.searches (v e).schema)) in
+  let reads e note n = match Sread.search_list (v e) note "x" ~positions:true with l -> l.n = n | exception _ -> false in
+  let ask_ view note q =
+    match ask view { Question.vars = 1; items = [ Question.Match (-1, 0, [ (note, 1.) ], q) ]; give = [| 0 |]; sort = []; limit = 0; after = None } with
+    | Ok r -> List.length r
+    | Error e -> C.fail "unread lists: %s: %s" q (message e); -1
+    | exception e -> C.fail "unread lists: the question %s raises %s" q (Printexc.to_string e); -1
+  in
+  (* every kind of question right, and how many lines they say *)
+  let right what e note ~x ~y ~lines =
+    let l, n = said (fun () -> List.map (ask_ (v e) note) [ "x"; "x*"; "\"x\""; "xx~1"; "old"; "\"old even\""; "old -odd"; "y"; "x OR y" ]) in
+    let wanted = [ x; x; x; x; base; base / 2; base / 2; y; x + y ] in
+    C.check (l = wanted) "unread lists: %s: %s found" what (String.concat " " (List.map string_of_int l));
+    C.check (n = lines) "unread lists: %s: said %d times, not %d" what n lines
+  in
+  (* a partial merge copies the list unread; an open; the question that meets it; a partial merge, a full one *)
+  let _, disk, note, e = spoiled "/a" in
+  ignore (add e note 1 "y");
+  let (), n = said (fun () -> merge e 1) in
+  C.check (n = 0 && ready e note && Array.length e.working.runs = 2 && not (reads e note xs)) "unread lists: a partial merge copies the list as it is";
+  Engine.close e;
+  let e = eok (Engine.open_ disk "/a") in
+  right "after a partial merge and an open" e note ~x:xs ~y:1 ~lines:1;
+  right "asked again" e note ~x:xs ~y:1 ~lines:0;
+  C.check (match (Search.field ~texts:[] (v e) (note, 1.)).list "x" ~positions:true with l -> l.n = xs | exception _ -> false)
+    "unread lists: once marked, a question goes to the texts at once";
+  ignore (add e note 1 "y");
+  right "after a write" e note ~x:xs ~y:2 ~lines:0;
+  merge e 1;
+  C.check (not (ready e note)) "unread lists: a partial merge leaves a marked index out";
+  right "after a partial merge of a marked run" e note ~x:xs ~y:2 ~lines:0;
+  Engine.close e;
+  let e = eok (Engine.open_ disk "/a") in
+  right "opened without the index" e note ~x:xs ~y:2 ~lines:0;
+  eok (Engine.snapshot e);
+  C.check (ready e note && not (Sread.unread (v e) note) && reads e note xs) "unread lists: a full merge makes the index again";
+  right "after the full merge" e note ~x:xs ~y:2 ~lines:0;
+  Engine.close e;
+  (* a full merge copies it unread; many ask at once; the disk is full as it is made again; then it is not *)
+  let sim, disk, note, e = spoiled "/b" in
+  let _, n = said (fun () -> eok (Engine.snapshot e)) in
+  C.check (n = 0 && ready e note && Array.length e.working.runs = 1 && not (reads e note xs)) "unread lists: a full merge copies the list as it is";
+  let l, n =
+    said (fun () ->
+        List.concat_map Domain.join (List.init 4 (fun _ -> Domain.spawn (fun () -> List.init 5 (fun _ -> ask_ (v e) note "x")))))
+  in
+  C.check (List.for_all (( = ) xs) l && n = 1) "unread lists: 20 questions of 4 domains at once: all right, said once (%d)" n;
+  Sim_disk.set_room sim 0;
+  for _ = 1 to 3 do
+    C.check (Result.is_error (Engine.snapshot e)) "unread lists: no room to make the index again";
+    right "after a merge that failed" e note ~x:xs ~y:0 ~lines:0
+  done;
+  Sim_disk.set_room sim (-1);
+  let l = Engine.start e in
+  let merges = Atomic.get e.merged_runs in
+  for _ = 1 to 5 do Engine.tidy l; Thread.delay 0.02 done;
+  C.check (Result.is_ok (Engine.write l [ Resolve.Add (-1, note, Text "y") ] 0 "")) "unread lists: a write goes on";
+  C.check (Atomic.get e.merged_runs = merges) "unread lists: the mark starts no merge of its own";
+  Engine.stop l;
+  let e = eok (Engine.open_ disk "/b") in
+  let (), n = said (fun () -> Search.check (v e)) in
+  C.check (n = 1 && Sread.unread (v e) note) "unread lists: the check of every list (cepheus compact) finds it";
+  right "one run, opened again and checked" e note ~x:xs ~y:1 ~lines:0;
+  eok (Engine.snapshot e);
+  C.check (ready e note && reads e note xs) "unread lists: the merge after a failed one makes the index again";
+  let w = v e in
+  let (), n = said (fun () -> Search.check w) in
+  C.check (n = 0 && not (Sread.unread w note)) "unread lists: the check of an index that reads marks nothing";
+  eok (Engine.snapshot e);
+  C.check (v e == w) "unread lists: nothing marked, nothing to merge";
+  Engine.close e;
+  (* a question on an old view, asked once the runs were merged: right too, and the new run is not marked by it *)
+  let _, _, note, e = spoiled "/c" in
+  let old = v e in
+  ignore (add e note 1 "y");
+  C.check (ask_ (v e) note "x" = xs) "unread lists: the question that marks it";
+  eok (Engine.snapshot e);
+  C.check (ask_ old note "x" = xs && ask_ old note "y" = 0) "unread lists: an old view answers from its texts";
+  C.check (not (Sread.unread (v e) note)) "unread lists: the merged run bears no mark";
+  right "after it" e note ~x:xs ~y:1 ~lines:0;
+  Engine.close e;
+  (* a replica on a copy of the files, its groups the primary's frames; then a fork of its view, which writes nothing *)
+  let sim, disk, note, p = spoiled "/d" in
+  Engine.close p;
+  let sim' = Sim_disk.create (Rng.make 7) in
+  let disk' = Sim_disk.disk sim' in
+  List.iter
+    (fun f ->
+      let rec dirs d = if not (disk'.exists d) then (dirs (Filename.dirname d); disk'.mkdir d; disk'.sync_dir (Filename.dirname d)) in
+      dirs (Filename.dirname f);
+      Disk.write_file disk' f (Sim_disk.durable_bytes sim f))
+    (Sim_disk.files sim);
+  let p = eok (Engine.open_ disk "/d") and r = eok (Engine.open_ disk' "/d") in
+  let send text =
+    let b = Engine.prepare p [| [ Resolve.Add (-1, note, Text text) ], 0, "" |] in
+    let body = Buffer.to_bytes b.body in
+    let f = { Engine.first = b.first; count = b.count; body; len = Bytes.length body } in
+    ignore (commit p b);
+    ignore (Engine.commit r (eok (Result.bind (Engine.decode_frame f) (Engine.prepare_apply r f))))
+  in
+  send "y";
+  merge r 1;
+  send "x";
+  C.check ((v r).group = (v p).group) "unread lists: the replica holds the primary's groups";
+  right "on the replica" r note ~x:(xs + 1) ~y:1 ~lines:1;
+  right "on its primary, for itself" p note ~x:(xs + 1) ~y:1 ~lines:1;
+  let files = List.map (fun f -> f, Sim_disk.durable_bytes sim' f) (Sim_disk.files sim') in
+  ignore (ask_ (v r) note "x");
+  C.check (files = List.map (fun f -> f, Sim_disk.durable_bytes sim' f) (Sim_disk.files sim')) "unread lists: a question writes nothing on the disk";
+  eok (Engine.snapshot r);
+  C.check (ready r note && reads r note (xs + 1)) "unread lists: the replica makes its index again";
+  Engine.close r;
+  Engine.close p
 
 (* lists made to cost much memory: refused before anything is allocated for what they claim *)
 let hostile_lists () =
@@ -668,7 +852,26 @@ let hostile_lists () =
       let b = list 5 (tf_of tf np) in
       refused what 1. (fun () -> Postings.positions (Postings.decode_list b 0 (Bytes.length b))))
     [ "terms repeated 2^25 times", 1 lsl 25, 1; "the same, its positions' count with it", 1 lsl 25, 5 lsl 25; "a negative count", -1, 0;
-      "a sum that wraps", max_int, 5 * max_int land max_int ]
+      "a sum that wraps", max_int, 5 * max_int land max_int ];
+  (* the bound a run gives its lists: the things it changed, not the highest thing's number. 50 notes above 100,000
+     things of another kind, each with a tag, then a second one: the run retracts 50 entries of things whose facts it
+     only adds *)
+  Engine.compact_min := 200_000;
+  let db = ok (open_on (Sim_disk.disk (Sim_disk.create (Rng.make 8))) "db") in
+  let[@warning "-8"] [ _; tag; title ] = ok (declare db props) in
+  ok (search db [ (tag, "simple") ]);
+  ignore (ok (write db (List.init 100_000 (fun i -> Add (-1 - i, title, Text "t")))));
+  let ids = List.map snd (ok (write db (List.init 50 (fun i -> Add (-1 - i, tag, Text "one"))))).things in
+  ok (snapshot db);
+  ignore (ok (write db (List.map (fun e -> Resolve.Add (e, tag, Text "two")) ids)));
+  fresh_disk ();
+  let v = push (view db) in
+  let r = v.runs.(0) in
+  C.check (r.a.ne > 100_000 && r.t.k = 0 && Sread.most_things r = 50) "a run of 50 things numbered past 100,000: the bound of its lists is %d (part a up to thing %d, %d in part t)"
+    (Sread.most_things r) r.a.ne r.t.k;
+  C.check ((Sread.part_list r.t (Sread.sr_find r.t tag) "one" ~things:(Sread.most_things r)).n = 50) "its 50 entries retracted read";
+  check_entries (-1) v;
+  close db
 
 (* a run's text order (format 9, Prefix), now sorted by prefix keys: texts sharing 14 bytes and more, texts with NUL
    bytes, texts that are prefixes of others, all in the order of their bytes *)
@@ -802,6 +1005,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); unread_index (); hostile_lists (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); unread_index (); unread_lists (); hostile_lists (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"

@@ -146,12 +146,22 @@ let part_counts b k t =
   done;
   !n, !s
 
-(* t's list in a part's entry k, its segments' lists one after the other *)
-let part_list b k t =
+(* The things a list of either part of a run may name, at most: an entry added or retracted is a document changed by the
+   run, so by one of its facts, whose thing has a row in one of the two parts (both counts are in memory; the highest
+   thing's number, a.ne, says nothing in a database of many things). Part t alone is no bound: a value added to a field
+   of many retracts the entries of its old document, and no fact *)
+let most_things (r : run) = r.a.k + r.t.k
+
+(* t's list in a part's entry k, its segments' lists one after the other; [things]: the most things its run may have
+   entries of. Raises Codec.Short on a list that is not one, or not of the entries its record counts *)
+let part_list b k t ~things =
   let ls = ref [] in
   for j = sr_segments b k - 1 downto 0 do
     match sr_term b k j t with
-    | Some (_, _, off, len) -> ls := Postings.decode_list ~word:(Postings.is_word t) ~things:b.ne (read_bytes b off len) 0 len :: !ls
+    | Some (n, _, off, len) ->
+      let l = Postings.decode_list ~word:(Postings.is_word t) ~things (read_bytes b off len) 0 len in
+      if l.n <> n then raise Codec.Short;
+      ls := l :: !ls
     | None -> ()
   done;
   match !ls with
@@ -167,6 +177,23 @@ let part_list b k t =
     for i = 0 to n - 1 do pstart.(i + 1) <- pstart.(i) + tf.(i) done;
     { Postings.n; things; tf; dl; pstart; pos; src = Bytes.empty; at = -1 }
 
+(* [f] on each list of a part's entry k: its term, its entries' count and sum as the term's record says them, its bytes *)
+let iter_lists b k f =
+  let body = sr_body b in
+  for j = 0 to sr_segments b k - 1 do
+    let dir = body + sr_seg b k j 2 in
+    for q = 0 to sr_seg b k j 1 - 1 do
+      let blk = decode_block b (body + ci64 b (dir + (8 * q))) ~fields:true in
+      let off = ref blk.lists in
+      Array.iteri
+        (fun i t ->
+          let len = blk.nums.((3 * i) + 2) in
+          f t blk.nums.(3 * i) blk.nums.((3 * i) + 1) (read_bytes b !off len);
+          off := !off + len)
+        blk.strs
+    done
+  done
+
 (* Does every run of v hold p's entries in [lang] at this version (each run written while p was searchable in it):
    then a search reads them; else it reads p's facts *)
 let search_ready v p lang =
@@ -178,6 +205,21 @@ let search_ready v p lang =
       k >= 0 && sr_entry r.a k 1 = code && sr_entry r.a k 2 = Lang.version
       && (let k = sr_find r.t p in k < 0 || (sr_entry r.t k 1 = code && sr_entry r.t k 2 = Lang.version)))
     v.runs
+
+(* The properties whose entries a question could not read, on the runs of its view (Store.run.unread): searches read
+   their texts, and a merge that takes one of these runs copies none of their entries (Sbuild). In memory alone: after
+   a restart, or once a merge under way has copied the entries, the next question that meets them marks them again. *)
+let unread_in (r : run) p = match Atomic.get r.unread with [] -> false | l -> List.mem p l
+let unread v p = Array.exists (fun r -> unread_in r p) v.runs
+
+(* p marked on every run of v (which of them does not read is not known); true for one alone of the questions that
+   mark the same runs at once *)
+let mark_unread v p =
+  let rec add (r : run) =
+    let l = Atomic.get r.unread in
+    (not (List.mem p l)) && (Atomic.compare_and_set r.unread l (p :: l) || add r)
+  in
+  Array.fold_left (fun _ r -> add r) false v.runs
 
 let delta_search v p = IM.find_opt p v.delta.dft
 
@@ -240,10 +282,11 @@ let search_list v p t ~positions =
    | None -> ());
   Array.iter
     (fun r ->
+      let most = most_things r in
       let k = sr_find r.a p in
-      if k >= 0 then (let l = part_list r.a k t in if l.n > 0 then srcs := (l, true) :: !srcs);
+      if k >= 0 then (let l = part_list r.a k t ~things:most in if l.n > 0 then srcs := (l, true) :: !srcs);
       let k = sr_find r.t p in
-      if k >= 0 then (let l = part_list r.t k t in if l.n > 0 then srcs := (l, false) :: !srcs))
+      if k >= 0 then (let l = part_list r.t k t ~things:most in if l.n > 0 then srcs := (l, false) :: !srcs))
     rs;
   let srcs = Array.of_list (List.rev !srcs) in
   let ns = Array.length srcs in

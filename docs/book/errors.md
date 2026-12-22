@@ -349,7 +349,7 @@ A database opens on a full disk too; what its open could not do is on stderr (th
 | `cepheus: DIR: its erasures could not be recorded (REASON): it takes no write until it is opened again` | the database answers its questions only | make room, then restart |
 | `cepheus: DIR/erasures does not check: every erasure of the journal is compacted again` | the list of the erasures that wait is damaged; the journal holds them all | look at the disk |
 | `cepheus: the search index of property P does not read (REASON): it is made again from the texts` | a fault of the index, not of the facts; the merge goes on | report it |
-| `cepheus: the search index of property P does not read (REASON): searches read the texts until the next full merge, which makes it again` | the same, met by a merge of some runs only: the searches are right, and slower | report it; `cepheus compact DIR` makes it again at once |
+| `cepheus: the search index of property P does not read (REASON): searches read the texts until the next full merge, which makes it again` | the same, met by a search or by a merge of some runs only, said once: the searches are right, and slower | report it; `cepheus compact DIR`, on a database no server holds, reads the whole index and makes it again at once |
 
 ## `Busy` and `Closed`
 

@@ -59,10 +59,24 @@ The work of steps 6 and 10 that only saves time or space never keeps a database 
 fails (a full disk) leaves its groups in memory; a compaction of erasures that fails, whatever its reason,
 leaves them recorded (no question gives the erased facts, whose bytes stay on the disk until it succeeds) and is tried
 again after the next merge, within `erase_within`, and at the next open. If the erasures themselves could not be
-recorded, the database opens for its questions and refuses writes. A search index whose lists do not read is made
-again from the texts by the full merge that meets it; a smaller merge leaves it out, and the searches read the texts
-until the next full one. stderr (the server's log) has a line for each
+recorded, the database opens for its questions and refuses writes. stderr (the server's log) has a line for each
 ([errors](errors.md#io-the-disk-failed)).
+
+A search index holds nothing that the facts do not: a list of it that does not read, though its pages check, costs time
+and no answer. A merge copies most lists without reading them, so the list stays as it is, through the merges and the
+restarts, until something reads it:
+
+- a **search** that needs it answers from the texts, says so once on stderr, and marks the index in memory. From then
+  on the searches of that property read its texts (all of them, once for each state of the database), a merge of some
+  runs leaves the index out, and the next full merge makes it again. The mark starts no merge, so one that fails (a full
+  disk) is not begun again for it. After a restart the next search finds the list again;
+- a **merge** that must read it (its word was written again) leaves the index out, or makes it again when it takes
+  every run;
+- **`cepheus compact DIR`**, on a database no server holds, reads every list, then makes again an index that does not
+  read. In a program that holds the database, `Cepheus.snapshot` is a full merge.
+
+A replica makes its own runs: it finds, says and mends its own index. A program that only reads a database answers from
+the texts and writes nothing.
 
 Recovery time is the runs' check plus the replay of the groups after the newest one. Every merge writes a run, so
 the replay is at most a merge threshold of changes (and the groups written while the last merge ran).

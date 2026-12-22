@@ -1716,7 +1716,7 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
     if disk == Disk.real then Disk.close_when_gone fd pg;
     let part (l : Store.base) ~n ~k = Store.ready { l with pg; hot = pg.Pages.hot; n; k; r0 = k } in
     let a = part la ~n:!na ~k:ta.things and t = part lt ~n:!nt ~k:tt.things in
-    let run = { Store.a; t; lo; hi = v.group; level; s0 } in
+    let run = { Store.a; t; lo; hi = v.group; level; s0; unread = Atomic.make [] } in
     let runs = Array.append [| run |] (Array.sub rs take (nr - take)) in
     { tmp; path; group = v.group; view = Store.of_runs ~schema:v.schema ~wide:v.wide ~group:v.group ~next_e:v.next_e runs;
       replaced = Array.to_list src; sync = (fun () -> disk.fsync fd); forced = sync; bytes = header + (o.next * Pages.size) + (8 * npages) }
@@ -2065,7 +2065,7 @@ let check_and_build disk dir (lo0, hi0, file) id =
           if 16 + (64 * q) + (64 * !segs) <> h then sf "have a head of the wrong size"
         end)
       [ a, "its additions"; t, "its retractions" ];
-    { Store.a = Store.ready a; t = Store.ready t; lo; hi; level; s0 }, next_e, { Journal.segment = seg; offset = off; next }
+    { Store.a = Store.ready a; t = Store.ready t; lo; hi; level; s0; unread = Atomic.make [] }, next_e, { Journal.segment = seg; offset = off; next }
   with
   | r -> r
   | exception e -> (try disk.close fd with Disk.Io _ -> ()); raise e
