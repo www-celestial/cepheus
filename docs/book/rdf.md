@@ -314,7 +314,8 @@ wrote it, how far each reached, and its header: the `owl:Ontology` IRI, its `owl
   documents share, say. A record notes the facts its document found held when it came (`rdf/also`), and those its
   groups wrote that it no longer states while another document does (`rdf/gave`); a new version without the fact, or
   the revert of a load's groups, takes it away only when no loaded document states it any more. A fact a program wrote
-  before a document stated it stays when that document stops stating it.
+  before a document stated it stays when that document stops stating it, and so does a fact written again by another
+  after a version of the document dropped it.
 
 A database's axioms, read back from its triples, also give its **modules**: the piece of the axioms and the rules that a
 set of classes needs ([Module](cesia.md#module-the-piece-a-template-needs)), for a template.

@@ -381,5 +381,70 @@ let () =
        (String.concat "" (List.init 1000 (fun _ -> "[] a owl:AllDisjointClasses ; owl:members _:l .\n")))
        "a list other axioms name too")
 
+(* ---- several documents and their versions: a fact is taken back by the document that writes it, and it alone ---- *)
+let () =
+  let history db =
+    let gs = ok_or "groups" (Result.map_error message (groups db { any_group with limit = max_int })) |> fst in
+    let gs = List.sort (fun (a : Group.t) (b : Group.t) -> compare b.n a.n) gs in
+    let back ~before f =
+      let rec go = function [] -> () | (g : Group.t) :: r -> if g.n >= before then go r else (match f g with `Go -> go r | `Stop -> ()) in
+      go gs
+    in
+    { History.newest = view db; first = (match List.rev gs with g :: _ -> g.n | [] -> 1); back }
+  in
+  let fresh () =
+    let db = fork empty in
+    ignore (groups db any_group);
+    db, ok_or "setup" (Result.map_error message (Rdf_map.setup db))
+  in
+  let facts l = String.concat "" (List.map (fun p -> Printf.sprintf "<http://ex.org/%s> <http://ex.org/p> <http://ex.org/x> .\n" p) l) in
+  let load ?replaces (db, vo) name l =
+    let doc = "# " ^ name ^ "\n" ^ facts l in
+    let replaces = Option.map (fun r -> r, history db) replaces in
+    let digest = String.sub (Digest.BLAKE128.to_hex (Digest.BLAKE128.string doc)) 0 16 in
+    match Rdf_load.load_document_via (Rdf_map.backend db) vo (Rdf_load.default Rdf.Turtle) ~name ?replaces ~digest ~size:(String.length doc) (Rdf_src.of_string doc) with
+    | Ok o -> o
+    | Error (e, _) -> failwith (name ^ ": " ^ Rdf_load.error_message e)
+  in
+  let holds (db, vo) s =
+    let v = view db in
+    match Rdf_map.thing_of v vo ("http://ex.org/" ^ s), Rdf_map.property_of v vo ~pred:"http://ex.org/p" ~suffix:"" with
+    | Some t, Some p -> values v t p <> []
+    | _ -> false
+  in
+  let revert (db, _) (o : Rdf_load.outcome) =
+    let src = history db in
+    match History.revert src o.doc_groups ~partial:false with
+    | Ok (ops, _) -> ignore (ok_or "revert" (Result.map_error message (write db ~why:"revert" ops)))
+    | Error _ -> check "revert" false
+  in
+  let program ((db, vo) as d) s op =
+    let v = view db in
+    match Rdf_map.thing_of v vo ("http://ex.org/" ^ s), Rdf_map.thing_of v vo "http://ex.org/x", Rdf_map.property_of v vo ~pred:"http://ex.org/p" ~suffix:"" with
+    | Some t, Some x, Some p -> ignore (ok_or "write" (Result.map_error message (write db [ op t p x ]))); ignore d
+    | _ -> check "the program's fact" false
+  in
+  (* v1 states P, v2 drops it, b writes it, v3 lacks it still *)
+  let d = fresh () in
+  let a1 = load d "a1" [ "P"; "Q" ] in
+  ignore (load d ~replaces:a1.thing "a2" [ "Q" ]);
+  check "versions: P goes with the version that drops it" (not (holds d "P"));
+  let b = load d "b" [ "P"; "R" ] in
+  ignore (load d ~replaces:a1.thing "a3" [ "Q"; "S" ]);
+  check "versions: P that b wrote after a dropped it stays through a's next version" (holds d "P" && holds d "Q" && holds d "S");
+  (* v4 states P again, found held: b's revert keeps it, a's next version without it takes it *)
+  ignore (load d ~replaces:a1.thing "a4" [ "Q"; "S"; "P" ]);
+  revert d b;
+  check "versions: P that a states again stays when b is reverted" (holds d "P" && not (holds d "R"));
+  ignore (load d ~replaces:a1.thing "a5" [ "Q" ]);
+  check "versions: and goes with the last document that states it" (not (holds d "P") && not (holds d "S") && holds d "Q");
+  (* the same with a program's fact *)
+  let d = fresh () in
+  let a1 = load d "a1" [ "P"; "Q" ] in
+  ignore (load d ~replaces:a1.thing "a2" [ "Q" ]);
+  program d "P" (fun t p x -> Add (t, p, Link x));
+  ignore (load d ~replaces:a1.thing "a3" [ "Q"; "S" ]);
+  check "versions: P that a program wrote after a dropped it stays" (holds d "P")
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"

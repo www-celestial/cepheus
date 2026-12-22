@@ -695,22 +695,29 @@ let max_replace = 1_000_000
 
 let resolve_message : Cepheus.Resolve.error -> string = function Conflict m | Invalid m | Not_unique m -> m
 
-(* the facts the groups [gs] added (of triples' properties) that hold asserted in [v]: (quad, fact), the quad's blank
-   nodes "b" and the thing's number *)
-let old_triples ?(gave = Hashtbl.create 1) ?(also = []) (v : view) (vo : vocab) (gs : Cepheus.Group.t list) =
-  let what = triple_props v vo in
-  let n = Array.length what in
-  let added = Hashtbl.create 1024 in
+(* The facts the groups [gs] wrote and did not take back, each with the group that wrote it last: read oldest first, a
+   retraction forgets the fact (a version that dropped it is its writer no more, though another writes it again) *)
+let written_by (gs : Cepheus.Group.t list) =
+  let wrote = Hashtbl.create 1024 in
   List.iter
     (fun (g : Cepheus.Group.t) ->
       Array.iter
         (fun (c : Cepheus.Group.change) ->
           match c.kind with
-          | (Added | Now_asserted) when c.p < n && what.(c.p) <> None && (Hashtbl.length gave = 0 || not (Hashtbl.mem gave (fact_key (c.e, c.p, c.v)))) ->
-            Hashtbl.replace added (c.e, c.p, c.v) ()
-          | _ -> ())
+          | Added | Now_asserted -> Hashtbl.replace wrote (c.e, c.p, c.v) g.n
+          | Retracted | Now_derived | Erased -> Hashtbl.remove wrote (c.e, c.p, c.v)
+          | Derived | Underived -> ())
         g.changes)
-    gs;
+    (List.sort (fun (a : Cepheus.Group.t) (b : Cepheus.Group.t) -> Int.compare a.n b.n) gs);
+  wrote
+
+(* the facts a document's old version states (of triples' properties) that hold asserted in [v]: those of [own], and
+   [also]: (quad, fact), the quad's blank nodes "b" and the thing's number *)
+let old_triples (v : view) (vo : vocab) ~own ~also =
+  let what = triple_props v vo in
+  let n = Array.length what in
+  let added = Hashtbl.create 1024 in
+  Hashtbl.iter (fun ((_, p, _) as f) _ -> if p < n && what.(p) <> None then Hashtbl.replace added f ()) own;
   List.iter (fun ((_, p, _) as f) -> if p < n && what.(p) <> None then Hashtbl.replace added f ()) also;
   Hashtbl.fold
     (fun (e, p, x) () acc ->
@@ -788,14 +795,10 @@ let shared_retracts (v : view) (r : record_props) l ~own retracts =
 let shared_revert (v : view) (gs : Cepheus.Group.t list) ops =
   match property v "rdf/also", property v "rdf/gave", property v "rdf/groups", property v "rdf/iri" with
   | Some ralso, Some rgave, Some rgroups, Some riri ->
-    let writer = Hashtbl.create 1024 in
-    List.iter
-      (fun (g : Cepheus.Group.t) ->
-        match things v rgroups (Int g.n) with
-        | l :: _ ->
-          Array.iter (fun (c : Cepheus.Group.change) -> match c.kind with Added | Now_asserted -> Hashtbl.replace writer (c.e, c.p, c.v) l | _ -> ()) g.changes
-        | [] -> ())
-      gs;
+    let load_of = Hashtbl.create 16 in
+    List.iter (fun (g : Cepheus.Group.t) -> match things v rgroups (Int g.n) with l :: _ -> Hashtbl.replace load_of g.n l | [] -> ()) gs;
+    let writer = written_by (List.filter (fun (g : Cepheus.Group.t) -> Hashtbl.mem load_of g.n) gs) in
+    Hashtbl.filter_map_inplace (fun _ n -> Hashtbl.find_opt load_of n) writer;
     (* the keys this revert takes from records *)
     let leaving = Hashtbl.create 16 in
     List.iter (function Retract (t, p, Text k) when p = ralso || p = rgave -> Hashtbl.replace leaving (t, p, k) () | _ -> ()) ops;
@@ -916,18 +919,10 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
       let key_set p = let h = Hashtbl.create 16 in List.iter (function Text k -> Hashtbl.replace h k () | _ -> ()) (values v l p); h in
       let gave = key_set r.rgave in
       let also = Hashtbl.fold (fun k () acc -> match held_fact v k with Some f -> f :: acc | None -> acc) (key_set r.ralso) [] in
-      let old = old_triples ~gave ~also v vo gs in
-      (* those its groups wrote and it did not give up: it is their writer *)
-      let own = Hashtbl.create 1024 in
-      List.iter
-        (fun (g : Cepheus.Group.t) ->
-          Array.iter
-            (fun (c : Cepheus.Group.change) ->
-              match c.kind with
-              | (Added | Now_asserted) when Hashtbl.length gave = 0 || not (Hashtbl.mem gave (fact_key (c.e, c.p, c.v))) -> Hashtbl.replace own (c.e, c.p, c.v) ()
-              | _ -> ())
-            g.changes)
-        gs;
+      (* those its groups wrote, no later version of it dropped and it did not give up: it is their writer *)
+      let own = written_by gs in
+      if Hashtbl.length gave > 0 then Hashtbl.filter_map_inplace (fun f g -> if Hashtbl.mem gave (fact_key f) then None else Some g) own;
+      let old = old_triples v vo ~own ~also in
       let news = ref [] and count = ref 0 in
       parse opt src
         ~quad:(fun q ->

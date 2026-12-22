@@ -329,7 +329,8 @@ ses `owl:imports`. Ainsi :
   (`rdf/also`), et ceux que ses groupes ont écrits et qu'il n'énonce plus quand un autre document les énonce
   (`rdf/gave`) ; une nouvelle version sans le fait, ou le revert des groupes d'un chargement, ne l'enlève que quand plus
   aucun document chargé ne l'énonce. Un fait qu'un programme a écrit avant qu'un document l'énonce reste quand ce
-  document cesse de l'énoncer.
+  document cesse de l'énoncer, et de même un fait qu'un autre a écrit de nouveau après qu'une version du document l'a
+  abandonné.
 
 Les axiomes d'une base, relus depuis ses triples, donnent aussi ses **modules** : le morceau des axiomes et des règles
 dont un ensemble de classes a besoin ([Module](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)), pour un modèle.
