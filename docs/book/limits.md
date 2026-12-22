@@ -253,7 +253,9 @@ defaults, and the cache's size (`set_cache`).
 
 | what | limit or default | where |
 |---|---|---|
-| the steps of one formula's evaluation (each call, each cell, each step of a regex match) | 1,000,000, then `#CALC!` | `Fx_value.max_steps` |
+| the steps of one formula's evaluation (each call, each cell, each turn of a function's loop, each step of a regex match, each 64 bytes of text built or compared) | 1,000,000, then `#CALC!` | `Fx_value.max_steps` |
+| decimals of `FIXED`, `DOLLAR`; characters of `BASE`, `DEC2BIN`/`HEX`/`OCT`, of a Roman numeral; `FACT`, `PERMUT`'s factors, `FACTDOUBLE`; `DOLLARDE`'s denominator | 127; 255; 255; 170, 300; $10^{18}$ (Excel's where it has one), then `#VALUE!` or `#NUM!` | `Fx_text.max_decimals`, `Fx_math.max_places` |
+| the patterns the regular expressions keep compiled | 256, and 1,000,000 units of their programs; past either, all are dropped and compiled again when met | `Regex.max_cache_units` |
 | the cells of one array | 1,000,000, then `#CALC!` | `Fx_value.max_cells` |
 | calls nested while evaluating | 256, then `#CALC!` | `Fx_value.max_depth` |
 | a formula nested when read from its text | 10,000 | `Expr.max_depth` |
@@ -266,7 +268,7 @@ defaults, and the cache's size (`set_cache`).
 | the nodes of a `Why` | 1 to 100,000 (1,000 by default): the prover stops there, the premises left one `{More: n}`; a fact met twice is proved once | `Wire.why_limit`, `Reason.why_within` |
 | the facts of one `Why`'s answer | 8 MiB, the premises past it one `{More: n}` | `Wire.max_proof_bytes` |
 | changes undone for one past view (`At`) | 1,000,000, past which `too_old` names the oldest group reached | `History.cap` |
-| the groups of one `Groups` or `History` call | 1 to 1,000 (50 by default); at most 1,000 changes a group at a server | `Wire.max_groups`, `max_changes` |
+| the groups of one `Groups` or `History` call; of one `Revert`; the things of one `Restore` | 1 to 1,000 (50 by default); at most 1,000 changes a group at a server; 1,000; 1,000 | `Wire.max_groups`, `max_changes` |
 | the views a connection holds (`At`, `Suppose`) | 16; one unused for 600 s is closed | `Wire.max_views`, `Views.idle` |
 | the changes a `Suppose` view holds at a server (written in it, and derived from them) | 1,000,000, then `too_large` | `History.cap` |
 | the changes all the views of a server hold (undone for `At`, held by `Suppose`), every connection's | 4,000,000, then `too_large` until a view closes | `Views.budget` |

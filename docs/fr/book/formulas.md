@@ -177,6 +177,11 @@ Les noms sont ceux d'OpenFormula, qui sont ceux d'Excel avant 2010 : `STDEV` est
 `Define`, au `Find` ou à l'`Evaluate`, tout comme un mauvais nombre d'arguments : une faute de frappe se voit quand la
 règle est définie, pas quand une ligne l'atteint.
 
+Là où OpenFormula et Excel diffèrent, une formule suit OpenFormula : `CEILING` et `FLOOR` à deux arguments arrondissent
+vers $+\infty$ et vers $-\infty$, donc `CEILING(-2.5, -2)` vaut -2 et `FLOOR(-2.5, -2)` vaut -4, là où Excel donne -4
+et -2. Avec un troisième argument non nul, `CEILING` arrondit en s'éloignant de zéro et `FLOOR` vers zéro :
+`CEILING(-2.5, -2, 1)` vaut le -4 d'Excel.
+
 ## Où une formule s'exécute
 
 **`Bind` et `Test` dans le `Where` d'une règle.** `formula.Bind(v, expr)` donne à la variable `v` la valeur de la
@@ -274,7 +279,7 @@ replacement, [occurrence], [case])` sont celles d'Excel, avec les arguments d'Ex
 correspondance, 1 toutes (un tableau), 2 les groupes de la première ; `case` 1 pour ignorer la casse ; `$1` dans un
 remplacement le texte du groupe 1.
 
-Ce qui diffère, c'est le moteur. Celui d'Excel est PCRE2, qui fait du **backtracking** (du retour arrière) : il essaie
+Ce qui diffère, c'est le moteur. Celui d'Excel est PCRE2 (Perl Compatible Regular Expressions, une bibliothèque C), qui fait du **backtracking** (du retour arrière) : il essaie
 un chemin, et quand il échoue, revient en arrière et essaie le suivant, si bien que certains motifs prennent un temps
 exponentiel dans le texte (`(a+)+$` sur une ligne de a : l'attaque nommée **ReDoS**, un déni de service par
 expression régulière). Une formule dans une base est un texte que quiconque a le droit d'écrire une règle peut
@@ -289,11 +294,14 @@ Functions and Operators 3.1, section 5.6 [W3C F&O 2017], sur ceux de XML Schema 
 | `\d \w \s`, `\D \W \S`, `.`, `[a-z]`, `[^0-9]`, `\p{L}` (une catégorie Unicode) | pareil | pareil |
 | `* + ? {n,m}` et leurs formes paresseuses `*? +? ?? {n,m}?` | pareil | pareil |
 | `( )` un groupe, `(?: )` un groupe qui ne capture rien, `\|` une alternative, `^ $` | pareil | pareil |
-| `case` 1, ou les flags `s m i x` | pareil | pareil |
-| `\1` (une back-reference, un renvoi au texte d'un groupe), `(?= ) (?! ) (?<= ) (?<! )` (lookaround, un regard autour sans avancer), `(?<name> )` (un groupe nommé), `\b` | `#VALUE!` | reconnu |
+| `case` 1 : la casse ignorée | pareil | pareil |
+| `\1` (une back-reference, un renvoi au texte d'un groupe), `(?= ) (?! ) (?<= ) (?<! )` (lookaround, un regard autour sans avancer), `(?<name> )` (un groupe nommé), `\b`, `\<`, et les flags écrits dans le motif, `(?i)` `(?s)` | `#VALUE!` | reconnu |
 
-Un motif que ce moteur refuse est `#VALUE!`, comme Excel répond à un motif qu'il ne sait pas lire ; les positions
-comptent des caractères (des points de code Unicode), comme toute fonction de texte ici.
+Un motif que ce moteur refuse est `#VALUE!`, comme Excel répond à un motif qu'il ne sait pas lire : un motif d'Excel
+qui commence par `(?i)` s'écrit ici sans lui, avec `case` 1. Les flags `s m i x` sont ceux de SPARQL, le troisième
+argument de `REGEX` ; une formule ne prend que `case`. `REGEXEXTRACT` sans correspondance donne `#N/A`, comme celui
+d'Excel ; une `occurrence` négative de `REGEXREPLACE` compte depuis la dernière correspondance (-1 la dernière). Les
+positions comptent des caractères (des points de code Unicode), comme toute fonction de texte ici.
 
 ```cesia norun
 F(C("REGEXTEST", ["2026-12-22", "^\\d{4}-\\d{2}-\\d{2}$"]))        (* a date's shape *)
@@ -324,14 +332,16 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 
 | Limite | Valeur | Au-delà |
 |---|---|---|
-| Pas d'une évaluation (chaque appel, chaque cellule d'un tableau, chaque pas d'une correspondance de regex) | 1 000 000 | `#CALC!` |
+| Pas d'une évaluation (chaque appel, chaque cellule d'un tableau, chaque tour de la boucle d'une fonction, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte construit ou comparé) | 1 000 000 | `#CALC!` |
+| Décimales de `FIXED` et `DOLLAR` ; caractères de `BASE` et de `DEC2BIN`, `DEC2HEX`, `DEC2OCT` ; un nombre romain lu par `ARABIC` | 127 ; 255 ; 255 (ceux d'Excel) | `#VALUE!` ou `#NUM!` |
+| Facteurs de `FACT` et `PERMUT`, `FACTDOUBLE` ; dénominateur de `DOLLARDE` et `DOLLARFR` | 170, 300 (au-delà, le plus grand Float) ; $10^{18}$ | `#NUM!` |
 | Cellules d'un tableau | 1 000 000 | `#CALC!` |
 | Imbrication des appels pendant l'évaluation (un `LAMBDA` qui s'appelle lui-même compris) | 256 | `#CALC!` |
 | Imbrication d'une formule lue depuis son texte | 10 000 | refusée au `Define`, au `Find` |
 | La longueur d'un texte | 32 767 caractères (celle d'Excel) | `#VALUE!` |
 | Le texte d'une formule dans une question envoyée à un serveur | 65 536 octets | refusé, `"too_large"` |
 | Le programme d'une expression régulière | 20 000 pas de la VM | `#VALUE!` |
-| Un taux trouvé par itération (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 pas de Newton jusqu'à 1e-10, puis bissection | `#NUM!` |
+| Un taux trouvé par itération (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 pas de Newton (chacun suit la pente jusqu'à la racine) jusqu'à 1e-10, puis bissection (un intervalle qui tient la racine, coupé en deux) | `#NUM!` |
 | Les `Optional` d'une règle | 4 | refusé au `Define` |
 
 ## Catalogue

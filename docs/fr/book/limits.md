@@ -253,7 +253,9 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 
 | quoi | limite ou défaut | où |
 |---|---|---|
-| les pas de l'évaluation d'une formule (chaque appel, chaque cellule, chaque pas d'une correspondance de regex) | 1 000 000, puis `#CALC!` | `Fx_value.max_steps` |
+| les pas de l'évaluation d'une formule (chaque appel, chaque cellule, chaque tour de la boucle d'une fonction, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte construit ou comparé) | 1 000 000, puis `#CALC!` | `Fx_value.max_steps` |
+| décimales de `FIXED`, `DOLLAR` ; caractères de `BASE`, `DEC2BIN`/`HEX`/`OCT`, d'un nombre romain ; facteurs de `FACT`, `PERMUT`, `FACTDOUBLE` ; dénominateur de `DOLLARDE` | 127 ; 255 ; 255 ; 170, 300 ; $10^{18}$ (ceux d'Excel là où il en a), puis `#VALUE!` ou `#NUM!` | `Fx_text.max_decimals`, `Fx_math.max_places` |
+| les motifs que les expressions régulières gardent compilés | 256, et 1 000 000 d'unités de leurs programmes ; au-delà de l'un ou l'autre, tous sont lâchés et compilés à nouveau quand on les rencontre | `Regex.max_cache_units` |
 | les cellules d'un tableau | 1 000 000, puis `#CALC!` | `Fx_value.max_cells` |
 | les appels imbriqués pendant l'évaluation | 256, puis `#CALC!` | `Fx_value.max_depth` |
 | une formule imbriquée lue depuis son texte | 10 000 | `Expr.max_depth` |
@@ -266,7 +268,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | les nœuds d'un `Why` | de 1 à 100 000 (1 000 par défaut) : le prover s'arrête là, les prémisses restantes en un `{More: n}` ; un fait rencontré deux fois est prouvé une fois | `Wire.why_limit`, `Reason.why_within` |
 | les faits de la réponse d'un `Why` | 8 Mio, les prémisses au-delà en un `{More: n}` | `Wire.max_proof_bytes` |
 | les changements défaits pour une vue passée (`At`) | 1 000 000, au-delà `too_old` nomme le plus ancien groupe atteint | `History.cap` |
-| les groupes d'un appel `Groups` ou `History` | de 1 à 1 000 (50 par défaut) ; 1 000 changements par groupe au plus sur un serveur | `Wire.max_groups`, `max_changes` |
+| les groupes d'un appel `Groups` ou `History` ; d'un `Revert` ; les choses d'un `Restore` | de 1 à 1 000 (50 par défaut) ; 1 000 changements par groupe au plus sur un serveur ; 1 000 ; 1 000 | `Wire.max_groups`, `max_changes` |
 | les vues que tient une connexion (`At`, `Suppose`) | 16 ; une vue sans usage pendant 600 s est fermée | `Wire.max_views`, `Views.idle` |
 | les changements que tient une vue `Suppose` sur un serveur (écrits en elle, et dérivés d'eux) | 1 000 000, puis `too_large` | `History.cap` |
 | les changements que tiennent toutes les vues d'un serveur (défaits pour `At`, tenus par `Suppose`), de toutes les connexions | 4 000 000, puis `too_large` jusqu'à ce qu'une vue se ferme | `Views.budget` |

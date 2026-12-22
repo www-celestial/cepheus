@@ -14,8 +14,8 @@ LibreOffice's formulas, ODF 1.3 Part 4 [OASIS 2021]) with Excel's later function
 
 A rule keeps what it computes up to date at every write, as any rule does ([rules](rules.md)): a formula in a rule is
 a **computed column** of the database, always exact, read by a question as fast as a fact. A formula's error never
-refuses a write: it goes to a property of the rule's, and the row gives nothing. The functions run in a **plugin**
-beside the engine (`cepheus_formula`), loaded by the first formula: a program without formulas maps none of it.
+refuses a write: it goes to a property of the rule's, and the row gives nothing. The functions run in a **plugin** (a
+module loaded on demand) beside the engine (`cepheus_formula`), loaded by the first formula: a program without formulas maps none of it.
 
 ## A first formula: an order's total
 
@@ -173,6 +173,10 @@ The names are OpenFormula's, which are those of Excel before 2010: `STDEV` is Ex
 `Define`, `Find` or `Evaluate`, as is a wrong number of arguments: a typo is found when the rule is defined, not when
 a row reaches it.
 
+Where OpenFormula and Excel differ, a formula follows OpenFormula: `CEILING` and `FLOOR` of two arguments round toward
+$+\infty$ and $-\infty$, so `CEILING(-2.5, -2)` is -2 and `FLOOR(-2.5, -2)` is -4, where Excel gives -4 and -2. With a
+third argument not 0, `CEILING` rounds away from zero and `FLOOR` toward it: `CEILING(-2.5, -2, 1)` is Excel's -4.
+
 ## Where a formula runs
 
 **`Bind` and `Test` in a rule's `Where`.** `formula.Bind(v, expr)` gives the variable `v` the formula's value on each
@@ -265,7 +269,7 @@ Err({Kind: "cepheus", Code: "invalid", Message: "NOSUCH is not a function"})
 replacement, [occurrence], [case])` are Excel's, with Excel's arguments: `mode` 0 the first match, 1 every match (an
 array), 2 the groups of the first match; `case` 1 to ignore case; `$1` in a replacement the text of group 1.
 
-What differs is the engine. Excel's is PCRE2, which **backtracks**: it tries one way, and when it fails goes back and
+What differs is the engine. Excel's is PCRE2 (Perl Compatible Regular Expressions, a C library), which **backtracks**: it tries one way, and when it fails goes back and
 tries the next, so some patterns take a time exponential in the text (`(a+)+$` on a line of a's: the attack named
 **ReDoS**, a regular-expression denial of service). A formula in a database is text that anyone with a right to
 write a rule may send, so Cepheus matches every pattern with its one regex engine, the one SPARQL's `REGEX` uses: a
@@ -279,11 +283,14 @@ Schema's [W3C XSD 2012]):
 | `\d \w \s`, `\D \W \S`, `.`, `[a-z]`, `[^0-9]`, `\p{L}` (a Unicode category) | the same | the same |
 | `* + ? {n,m}` and their lazy forms `*? +? ?? {n,m}?` | the same | the same |
 | `( )` a group, `(?: )` a group that captures nothing, `\|` an alternative, `^ $` | the same | the same |
-| `case` 1, or the flags `s m i x` | the same | the same |
-| `\1` (a back-reference), `(?= ) (?! ) (?<= ) (?<! )` (lookaround), `(?<name> )` (a named group), `\b` | `#VALUE!` | matched |
+| `case` 1: case ignored | the same | the same |
+| `\1` (a back-reference: the text a group matched, asked again), `(?= ) (?! ) (?<= ) (?<! )` (lookaround: a look ahead or behind that does not move), `(?<name> )` (a named group), `\b`, `\<`, and flags written in the pattern, `(?i)` `(?s)` | `#VALUE!` | matched |
 
-A pattern this engine refuses is `#VALUE!`, as Excel answers a pattern it cannot read; positions count characters
-(Unicode code points), as every text function here does.
+A pattern this engine refuses is `#VALUE!`, as Excel answers a pattern it cannot read: an Excel pattern that starts
+with `(?i)` is written here without it, with `case` 1. The flags `s m i x` are SPARQL's, `REGEX`'s third argument; a
+formula takes `case` alone. `REGEXEXTRACT` with no match is `#N/A`, as Excel's; a negative `occurrence` of
+`REGEXREPLACE` counts from the last match (-1 the last). Positions count characters (Unicode code points), as every
+text function here does.
 
 ```cesia norun
 F(C("REGEXTEST", ["2026-12-22", "^\\d{4}-\\d{2}-\\d{2}$"]))        (* a date's shape *)
@@ -314,14 +321,16 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 
 | Limit | Value | Past it |
 |---|---|---|
-| Steps of one evaluation (each call, each cell of an array, each step of a regex match) | 1,000,000 | `#CALC!` |
+| Steps of one evaluation (each call, each cell of an array, each turn of a function's loop, each step of a regex match, each 64 bytes of text built or compared) | 1,000,000 | `#CALC!` |
+| Decimals of `FIXED` and `DOLLAR`; characters of `BASE` and `DEC2BIN`, `DEC2HEX`, `DEC2OCT`; a Roman numeral read by `ARABIC` | 127; 255; 255 (Excel's) | `#VALUE!` or `#NUM!` |
+| `FACT` and `PERMUT`'s factors, `FACTDOUBLE`; `DOLLARDE` and `DOLLARFR`'s denominator | 170, 300 (past them the largest Float); $10^{18}$ | `#NUM!` |
 | Cells of one array | 1,000,000 | `#CALC!` |
 | Nesting of calls while evaluating (a `LAMBDA` calling itself included) | 256 | `#CALC!` |
 | Nesting of a formula read from its text | 10,000 | refused at `Define`, `Find` |
 | A text's length | 32,767 characters (Excel's) | `#VALUE!` |
 | A formula's text in a question sent to a server | 65,536 bytes | refused, `"too_large"` |
 | A regular expression's program | 20,000 steps of the VM | `#VALUE!` |
-| A rate found by iteration (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 Newton steps to 1e-10, then bisection | `#NUM!` |
+| A rate found by iteration (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 Newton steps (each follows the slope down to the root) to 1e-10, then bisection (an interval that holds the root, halved) | `#NUM!` |
 | `Optional`s in one rule | 4 | refused at `Define` |
 
 ## Catalog
