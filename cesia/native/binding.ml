@@ -2666,14 +2666,16 @@ let owl_of ctx d =
   go 3
 
 (* the EL reasoner's rule (Cepheus.Dl.el) for this database: its vocabulary declared (dl.Vocabulary and
-   owl.Vocabulary, kinds given to Connect or Fork, as Cepheus.Dl.setup declares them), owl:Thing made *)
+   owl.Vocabulary, kinds given to Connect or Fork, as Cepheus.Dl.setup declares them; dl.Inputs when given), owl:Thing
+   made *)
 let dl_rule ctx d =
   let ids =
-    List.map
-      (fun (n, typ, many, unique) ->
+    List.filter_map
+      (fun ((n, typ, many, unique) as v) ->
         match declared d n with
-        | Some (p, (x : Schema.prop)) when x.typ = typ && x.many = many && x.unique = unique -> p
+        | Some (p, (x : Schema.prop)) when x.typ = typ && x.many = many && x.unique = unique -> Some p
         | Some _ -> refuse "invalid" "%s is declared in this database otherwise than in the EL reasoner's vocabulary" n
+        | None when List.mem v El_hook.self_inputs -> None
         | None -> refuse "invalid" "the EL reasoner needs its vocabulary: give owl.Vocabulary and dl.Vocabulary to Connect (or Fork)")
       El_hook.vocabulary
   in

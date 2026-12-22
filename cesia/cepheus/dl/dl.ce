@@ -26,6 +26,17 @@ Vocabulary = cepheus.Kind("dl", {
   EquivalentClass: cepheus.Link(many = true), Type: cepheus.Link(many = true), DirectType: cepheus.Link(many = true),
 })
 
+(** Two inputs of the reasoner beyond owl.Vocabulary, the kind owl with the properties owl/Reflexive and owl/HasSelf:
+    give it to cepheus.Connect (or Fork) beside owl.Vocabulary and dl.Vocabulary to write reflexive properties and
+    self restrictions. owl.Vocabulary keeps the fields it had, so that a database set up before needs no declaration. *)
+Inputs = cepheus.Kind("owl", {Reflexive: cepheus.Bool(), HasSelf: cepheus.Bool()})
+
+(** [d, Reflexive, true]: every thing is linked to itself by d's property (owl:ReflexiveProperty), d a description
+    with owl.Property. *)
+Reflexive = Inputs.Reflexive
+(** [r, HasSelf, true], with owl.OnProperty: r holds the things linked to themselves by r's property (owl:hasSelf). *)
+HasSelf = Inputs.HasSelf
+
 (** [a, SubClassOf, b]: a ⊑ b follows from the axioms, a and b named classes, a satisfiable, b not owl:Thing. *)
 SubClassOf = Vocabulary.SubClassOf
 (** [a, DirectSubClassOf, b]: b is a direct superclass of a, the taxonomy (owl:Thing for the highest classes). *)

@@ -29,7 +29,6 @@ Vocabulary = cepheus.Kind("owl", {
   ChainOf: cepheus.Link(many = true), First: cepheus.Link(many = true), Second: cepheus.Link(many = true),
   SourceIndividual: cepheus.Link(many = true), AssertionProperty: cepheus.Link(many = true),
   TargetIndividual: cepheus.Link(many = true), TargetValue: cepheus.Text(many = true), Builtin: cepheus.Text(unique = true),
-  Reflexive: cepheus.Bool(), HasSelf: cepheus.Bool(),
 })
 
 (** [x, Type, c]: the thing x is a member of the class c (rdf:type). *)
@@ -120,13 +119,6 @@ TargetValue = Vocabulary.TargetValue
 
       thing = cepheus.Find(1, (t) -> {Where: [[t, owl.Builtin, "Thing"]], Give: {T: t}}, db)?[1].T *)
 Builtin = Vocabulary.Builtin
-
-(** [d, Reflexive, true]: every thing is linked to itself by d's property (owl:ReflexiveProperty), read by the EL
-    reasoner (cesia/cepheus/dl). *)
-Reflexive = Vocabulary.Reflexive
-(** [r, HasSelf, true], with OnProperty: r holds the things linked to themselves by r's property (owl:hasSelf), read
-    by the EL reasoner. *)
-HasSelf = Vocabulary.HasSelf
 
 (** The rules of OWL 2 RL, as data for cepheus.Define: one map a rule, {Rule, Library}, Rule its name, owl/ then the
     W3C's (owl/cax-sco), which Define takes from the engine's library, for that database. 63 rules: the W3C's that

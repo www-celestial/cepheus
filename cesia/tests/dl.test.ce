@@ -81,3 +81,17 @@ defn isRuleOnInferredType()
   after = cepheus.Get(Care, i, u.Db)?
   after == missing or value.Len(after.Warranty) == 0
 end
+
+defn isElSelfInputs()
+  (* owl/HasSelf, of the kind dl.Inputs: D ≡ ∃r.Self is under E ≡ ∃r.⊤ *)
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, Gear])?
+  cepheus.Define(dl.El(), t)?
+  thing = cepheus.Find(1, (x) -> {Where: [[x, owl.Builtin, "Thing"]], Give: {X: x}}, t)?[1].X
+  n(k) = cepheus.New(k)
+  r = Gear.HasBattery
+  o = cepheus.Write([
+    cepheus.Add(n(1), owl.OnProperty, r), cepheus.Add(n(1), dl.HasSelf, true), cepheus.Add(n(2), owl.EquivalentClass, n(1)),
+    cepheus.Add(n(3), owl.OnProperty, r), cepheus.Add(n(3), owl.SomeValuesFrom, thing), cepheus.Add(n(4), owl.EquivalentClass, n(3)),
+  ], t)?
+  o.Things[4] in supers(dl.SubClassOf, o.Things[2], t)
+end

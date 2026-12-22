@@ -110,8 +110,11 @@ Ontology, 130 MB de RDF/XML, est classifié ainsi dans Ce que cela coûte.
 
 Le package `cesia/cepheus/dl` tient le vocabulaire du reasoner et sa règle : `dl.Vocabulary`, donné à `Connect` (ou à
 `Fork`) avec `owl.Vocabulary`, déclare les propriétés qu'il écrit (`dl.SubClassOf`, `dl.DirectSubClassOf`,
-`dl.EquivalentClass`, `dl.Type`, `dl.DirectType`), et `cepheus.Define(dl.El(), db)` le met en marche. Voici un parc
-d'ordinateurs en Turtle, chargé sur le serveur, puis classifié :
+`dl.EquivalentClass`, `dl.Type`, `dl.DirectType`), et `cepheus.Define(dl.El(), db)` le met en marche. `dl.Inputs`, un
+kind nommé `owl` de deux champs, `dl.Reflexive` et `dl.HasSelf`, est donné à côté par un programme qui écrit des
+propriétés réflexives ou des restrictions sur soi (les deux entrées ci-dessous) ; `owl.Vocabulary` garde les champs
+qu'il avait, pour qu'une base installée avant n'ait rien à déclarer. Voici un parc d'ordinateurs en Turtle, chargé sur
+le serveur, puis classifié :
 
 ```cesia norun
 use deps/www-celestial/cepheus/cesia/cepheus

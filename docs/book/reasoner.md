@@ -96,8 +96,11 @@ classified this way in What it costs.
 
 The package `cesia/cepheus/dl` holds the reasoner's vocabulary and its rule: `dl.Vocabulary`, given to `Connect` (or
 `Fork`) with `owl.Vocabulary`, declares the properties it writes (`dl.SubClassOf`, `dl.DirectSubClassOf`,
-`dl.EquivalentClass`, `dl.Type`, `dl.DirectType`), and `cepheus.Define(dl.El(), db)` turns it on. Here a park of
-computers in Turtle, loaded at the server, then classified:
+`dl.EquivalentClass`, `dl.Type`, `dl.DirectType`), and `cepheus.Define(dl.El(), db)` turns it on. `dl.Inputs`, a kind
+named `owl` of two fields, `dl.Reflexive` and `dl.HasSelf`, is given beside them by a program that writes reflexive
+properties or self restrictions (the two inputs below); `owl.Vocabulary` keeps the fields it had, so that a
+database set up before needs no declaration. Here a park of computers in Turtle, loaded at the server, then
+classified:
 
 ```cesia norun
 use deps/www-celestial/cepheus/cesia/cepheus

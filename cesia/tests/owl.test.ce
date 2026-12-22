@@ -170,3 +170,27 @@ defn isDefiningAgainWritesNothing()
   g2 = cepheus.Write([cepheus.Add(cepheus.New(1), Person.Name, "y")], u.Db)?.Group
   g2 == g1 + 1
 end
+
+defn isVocabularyAsBefore()
+  (* owl.Vocabulary declares the properties it declared in 0.1.0 and no other: a database set up by 0.1.0, opened
+     with a token that may only read, needs no declaration *)
+  before = cepheus.Kind("owl", {
+    Type: cepheus.Link(many = true), SameAs: cepheus.Link(many = true), DifferentFrom: cepheus.Link(many = true),
+    SubClassOf: cepheus.Link(many = true), EquivalentClass: cepheus.Link(many = true), DisjointWith: cepheus.Link(many = true),
+    ComplementOf: cepheus.Link(many = true), IntersectionOf: cepheus.Link(many = true), UnionOf: cepheus.Link(many = true),
+    OneOf: cepheus.Link(many = true), HasKey: cepheus.Link(many = true), OnProperty: cepheus.Link(many = true),
+    SomeValuesFrom: cepheus.Link(many = true), AllValuesFrom: cepheus.Link(many = true), HasValue: cepheus.Link(many = true),
+    MaxCardinality: cepheus.Int(many = true), MaxQualifiedCardinality: cepheus.Int(many = true), OnClass: cepheus.Link(many = true),
+    Property: cepheus.Link(many = true), Domain: cepheus.Link(many = true), Range: cepheus.Link(many = true),
+    SubPropertyOf: cepheus.Link(many = true), EquivalentProperty: cepheus.Link(many = true), InverseOf: cepheus.Link(many = true),
+    PropertyDisjointWith: cepheus.Link(many = true), Functional: cepheus.Bool(), InverseFunctional: cepheus.Bool(),
+    Transitive: cepheus.Bool(), Symmetric: cepheus.Bool(), Asymmetric: cepheus.Bool(), Irreflexive: cepheus.Bool(),
+    ChainOf: cepheus.Link(many = true), First: cepheus.Link(many = true), Second: cepheus.Link(many = true),
+    SourceIndividual: cepheus.Link(many = true), AssertionProperty: cepheus.Link(many = true),
+    TargetIndividual: cepheus.Link(many = true), TargetValue: cepheus.Text(many = true), Builtin: cepheus.Text(unique = true),
+  })
+  t = cepheus.Fork(cepheus.Empty, [before])?
+  n = cepheus.Schema(t)?.Properties
+  cepheus.Declare([owl.Vocabulary], t)?
+  cepheus.Schema(t)?.Properties == n
+end

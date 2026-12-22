@@ -15,11 +15,15 @@ let el = "el"
 (* the reasoner's outputs, in the order of Dl.vocabulary *)
 let outputs = [ "dl/SubClassOf"; "dl/DirectSubClassOf"; "dl/EquivalentClass"; "dl/Type"; "dl/DirectType" ]
 
-(* the properties the reasoner needs beside Owl's (Cepheus.Dl.vocabulary, the Cesia package's dl.Vocabulary and its
-   owl.Vocabulary): name, type, many, unique *)
+(* two inputs beyond Owl's vocabulary, which a database may lack (the Cesia package's dl.Inputs): the reasoner reads
+   no reflexive property and no self restriction without them *)
+let self_inputs = [ ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
+
+(* the properties the reasoner needs beside Owl's (Cepheus.Dl.vocabulary, the Cesia package's dl.Vocabulary), then
+   self_inputs: name, type, many, unique *)
 let vocabulary =
   let l n = n, Value.Tlink, true, false in
-  [ (reasoner_prop, Value.Ttext, false, false) ] @ List.map l outputs @ [ ("owl/Reflexive", Value.Tbool, false, false); ("owl/HasSelf", Value.Tbool, false, false) ]
+  [ (reasoner_prop, Value.Ttext, false, false) ] @ List.map l outputs @ self_inputs
 
 (* the reasoner's rule, dl/el: no body, the head [owl:Thing dl/Reasoner "el"] *)
 let rule ~thing ~reasoner =
