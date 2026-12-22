@@ -340,7 +340,8 @@ An `Erase` (Cesia's `cepheus.Erase(thing, db, kind = K)`) is a write as any: it 
 the right a `Delete` takes, goes to the primary (or the Raft leader), and is applied by every server that applies the
 group. Each of them then:
 
-- destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once;
+- destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once; a server that died before it
+  did, or could not reach its vault, does it at its next start;
 - records the erasure (`DIR/erasures`), and compacts it after the first merge that follows, or once it has waited
   `erase_within` seconds, or at its next start: the erased facts leave its journal and its runs
   ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its
@@ -352,7 +353,8 @@ Every hour, each database runs its retention: the things of a kind kept so many 
 keep = 30)`) and made before are erased, in groups of a thousand (by 0, why `"cepheus: keep
 KIND"`), and the log says how many. A replica, and a Raft follower, leave it to the primary or the leader, whose groups
 they apply. `cepheus compact DIR` does both at once on a database no server holds; `cepheus erase DIR THING KIND`
-erases a thing there ([commands](#commands)).
+erases a thing there ([commands](#commands)). Neither has the master key of the vault: when the database has one, the
+key of the erased thing's files is destroyed at the server's next start.
 
 ### Databases added and dropped while the server runs
 

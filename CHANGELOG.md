@@ -129,6 +129,11 @@ Fixed:
   says so, instead of keeping it closed. What a failed write left half made gives its room back.
 - The same for a damaged list of erasures on a full disk or beside a torn journal, and for a fault nobody expected in a
   merge of the replay. An open that fails gives its lock back, so that the same process may try again.
+- The vault key of an erased thing could stay in place when the server died just after the erasure was confirmed: the
+  next start compacted the erasure and forgot the key. A start now destroys it first, and an erasure stays recorded
+  (`DIR/erasures`) until its key is gone: also when the vault could not be opened, and after `cepheus erase` or
+  `cepheus compact` on a database with a vault, which have no master key. A key that 0.1.0 left so is not found by
+  this: if a server died at that moment, `cepheus.Erase(thing, db)`, without `kind`, destroys it.
 - A search that meets a list of the index that does not read answers from the texts instead of failing: right, slower,
   and said once in the log. The next full merge makes the index again from the texts; until then every search of that
   property reads the texts. A merge copies the lists without reading them, as before: a list that does not read is

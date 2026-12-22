@@ -48,6 +48,24 @@ let on_disk c =
   | Some v -> Some v
   | None -> if c.disk.exists (Filename.concat c.dir "keys") then Result.to_option (vault ~make:false c) else None
 
+(* The vault key of each erased thing that owns files destroyed (Engine's on_erase: its files are unreadable wherever
+   their records went, as Wire.Erase does), on every server that applies the group. False when one may be left, [say]
+   told why: the engine keeps the erasure recorded, and tells it again. *)
+let erase_keys ~say c things =
+  (not (c.disk.exists (Filename.concat c.dir "keys")))
+  ||
+  match vault ~make:false c with
+  | Error m -> say (Printf.sprintf "the vault keys of erased things were not destroyed, they will be at the next start: %s" m); false
+  | Ok vt ->
+    List.fold_left
+      (fun all (x, _) ->
+        if Vault.domain_entry vt x = None then all
+        else
+          match Vault.erase vt x with
+          | Ok () -> all
+          | Error e -> say (Printf.sprintf "the vault key of erased thing %d was not destroyed, it will be at the next start: %s" x (Vault.message e)); false)
+      true (List.sort_uniq compare things)
+
 (* ---- the master key ---- *)
 
 let log_made = ref (fun (_ : string) -> ())

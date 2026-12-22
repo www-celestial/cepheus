@@ -1051,6 +1051,96 @@ let run seed steps =
    with Over -> ());
   incr C.checks
 
+(* ---- the vault keys of erased things: whatever call the server dies at, from the erasure's write on and through its
+   restarts, a server that comes back with the erasure confirmed has destroyed the key ----
+   A person owns a file; the program erases them, a few writes follow and a merge, which compacts the erasure. A server is
+   what Net.open_one makes of a database: its engine, its cell of files, and Files.erase_keys told by the engine. *)
+let erased_keys () =
+  let open Cepheus_vault in
+  let master = String.make 32 'm' in
+  let eok = function Ok x -> x | Error e -> failwith (Engine.message e) and vok = function Ok x -> x | Error e -> failwith (Vault.message e) in
+  let kept = ref 0 and confirmed = ref 0 and missing = ref 0 and first = ref "" in
+  (* [i]: the call the server dies at, from the erasure on; [j]: the one its restart dies at; [hands]: who opens the
+     database between the two *)
+  let run ~power i j hands =
+    let sim = Sim_disk.create (Rng.make ((i * 1000) + j)) in
+    let disk = Sim_disk.disk sim in
+    disk.mkdir "/s";
+    disk.sync_dir "/";
+    let key = ref true in
+    let start () =
+      let files = Files.cell ~disk ~master:(fun () -> if !key then Ok master else Error "vault.key is missing") "/s/vault" in
+      eok (Engine.open_ ~on_erase:(Files.erase_keys ~say:ignore files) disk "/s"), files
+    in
+    let die () = Sim_disk.crash_after sim (-1); if power then Sim_disk.crash sim else Sim_disk.kill sim in
+    let e, files = start () in
+    let w (e : Engine.t) ops : Engine.receipt = eok (Engine.commit e (Engine.prepare e [| ops, 0, "" |])).(0) in
+    let n = Schema.first_prop in
+    ignore (w e (List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts n (prop "person/name" Ttext))));
+    let who = List.assoc (-1) (w e [ Add (-1, n, Text "SECRETSECRET") ]).things in
+    let other = List.assoc (-1) (w e [ Add (-1, n, Text "another") ]).things in
+    let put domain =
+      let x = vok (Vault.writer (Result.get_ok (Files.vault files)) ~domain ~cold:false) in
+      vok (Vault.feed x (Bytes.make 5000 'f') 0 5000);
+      fst (vok (Vault.finish x))
+    in
+    let theirs = put who and others = put other in
+    let erased = e.working.group + 1 in
+    Sim_disk.crash_after sim i;
+    let died =
+      match
+        ignore (w e [ Erase (who, "person") ]);
+        for k = 1 to 3 do ignore (w e [ Add (-1, n, Text (string_of_int k)) ]) done;
+        eok (Engine.snapshot e)
+      with
+      | () -> false
+      | exception Sim_disk.Crash -> true
+    in
+    die ();
+    Sim_disk.crash_after sim j;
+    let again = match hands disk key start with () -> false | exception Sim_disk.Crash -> true in
+    die ();
+    key := true;
+    let e, files = start () in
+    if e.working.group >= erased then begin
+      incr confirmed;
+      let load root = Vault.load (Result.get_ok (Files.vault files)) root ~from:0 ~len:5000 (fun _ _ _ -> ()) in
+      if load theirs <> Error (Vault.Erased who) then begin
+        incr kept;
+        if !first = "" then first := Printf.sprintf "power %b, died at call %d, then at %d" power i j
+      end;
+      if load others <> Ok () then incr missing
+    end;
+    died, again
+  in
+  let sweep name hands =
+    kept := 0; confirmed := 0; missing := 0; first := "";
+    List.iter
+      (fun power ->
+        let i = ref 0 and go = ref true in
+        while !go do
+          (* the restart dies at each of its calls in turn, or lives *)
+          let j = ref 0 and more = ref true in
+          while !more do
+            let died, again = run ~power !i !j hands in
+            if not died then go := false;
+            more := again;
+            j := !j + 3
+          done;
+          incr i
+        done)
+      [ false; true ];
+    C.check (!confirmed > 100 && !kept = 0) "erased keys, %s: %d of %d confirmed erasures left their key (%s)" name !kept !confirmed !first;
+    C.check (!missing = 0) "erased keys, %s: another owner's file reads (%d do not)" name !missing;
+    Printf.printf "erased keys, %s: %d confirmed erasures, %d keys left\n%!" name !confirmed !kept
+  in
+  sweep "a server that starts again" (fun _ _ start -> ignore (start ()));
+  (* a program that knows no vault (cepheus compact DIR): the erasure waits for the server's next start *)
+  sweep "opened by a program without the vault" (fun disk _ _ ->
+      let e = eok (Engine.open_ disk "/s") in
+      eok (Engine.snapshot e));
+  sweep "a server without its master key" (fun _ key start -> key := false; ignore (start ()))
+
 let () =
   let seeds = ref 100 and one = ref None and steps = ref 400 in
   Arg.parse
@@ -1059,7 +1149,7 @@ let () =
     (fun _ -> ()) "server_sim.exe [--seeds N | --seed S] [--steps N]";
   Pages.set_capacity (32 lsl 20);
   Snapshot.sync_every := 8 * Pages.size;
-  (match !one with Some s -> run s !steps | None -> for s = 1 to !seeds do run s !steps done);
+  (match !one with Some s -> run s !steps | None -> erased_keys (); for s = 1 to !seeds do run s !steps done);
   let l = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) stats []) in
   Printf.printf "server simulation: %s\n" (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%d %s" v k) l));
   C.finish "server sim"

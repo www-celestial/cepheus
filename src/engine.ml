@@ -89,8 +89,12 @@ type t = {
       (* the erasures not yet compacted, (group, thing, kind), oldest first: the file DIR/erasures holds them *)
   mutable erase_since : int;  (* the clock (ms) when the oldest of them was recorded *)
   mutable erase_merges : int;  (* [merged_runs] then: the first merge after them compacts them *)
-  mutable on_erase : (int * string) list -> unit;
-      (* the things (and kinds) a durable group erased, once recorded: a server erases their vault keys *)
+  mutable keys_left : (int * int * string) list;
+      (* erasures compacted whose vault keys could not be destroyed: DIR/erasures holds them too, before those of
+         [erasures], until a compaction or an open tells them again *)
+  on_erase : (int * string) list -> bool;
+      (* the things (and kinds) a durable group erased, once recorded, and again before their erasures are compacted: a
+         server destroys their vault keys; false when one may be left *)
   mutable on_compacted : unit -> unit;
       (* after a compaction took erased facts out of the journal: a server cuts its other copies (Raft log, buffer) *)
   forget : bool;
@@ -461,7 +465,10 @@ let sweep t =
    erasure is recorded in DIR/erasures (at open, from the groups replayed, before a run holds them): "cepheus
    erasures\n", their count, each (group, thing, kind), a CRC-32C of what is before it, written whole, beside, forced,
    renamed over, the directory forced (Disk.write_file); removed once none is left. The compaction ([compact_erasures])
-   takes their facts out of the runs and the journal, then out of the file. *)
+   takes their facts out of the runs and the journal, then out of the file. An erasure leaves the file only once the
+   vault keys of its things were destroyed too ([on_erase]): a server that died between the two, or could not reach
+   them, is told again at its next start. A program that opens a database with a vault and knows none (cepheus compact
+   DIR) leaves them there for the server. *)
 let erasures_magic = "cepheus erasures\n"
 let erasures_file dir = Filename.concat dir "erasures"
 
@@ -509,11 +516,11 @@ let record t l =
   if l <> [] then begin
     let fresh = List.filter (fun m -> not (List.mem m t.erasures)) l in
     if fresh <> [] then begin
-      write_erasures t.disk t.dir (t.erasures @ fresh);
+      write_erasures t.disk t.dir (t.keys_left @ t.erasures @ fresh);
       if t.erasures = [] then (t.erase_since <- t.disk.now (); t.erase_merges <- Atomic.get t.merged_runs);
       t.erasures <- t.erasures @ fresh
     end;
-    t.on_erase (List.map (fun (_, x, k) -> x, k) l)
+    ignore (t.on_erase (List.map (fun (_, x, k) -> x, k) l))
   end
 
 let meta_magic = "cepheus database\n"
@@ -688,7 +695,8 @@ let compact ?blank t =
    3. the sealed segments written again without the changes of erased facts (Journal.erase_segments): a change of
       thing x, of a property of kind k, in a group up to the erasure's, unless the fact is in the state now (written
       again after the erasure, or derived);
-   4. the erasures done leave DIR/erasures, and the server is told ([on_compacted]: its Raft log, its commit buffer).
+   4. the erasures done leave DIR/erasures, but for those whose vault keys may be left ([on_erase], told once more
+      before step 1's segments are read again), and the server is told ([on_compacted]: its Raft log, its commit buffer).
    A crash at any point leaves the old runs or the new one, each segment old or new, whole (Journal.convert removes
    a .seg.tmp), and DIR/erasures as it was: the next open does it again, and a segment already clean is not written.
    As in RocksDB's compaction filter (Apache-2.0: a compaction drops the entries a filter says, and only a
@@ -719,6 +727,9 @@ let compact_erasures t =
     (* the erasures the journal holds: a group replaced since (a Raft take-back) holds no such marker *)
     let held = Hashtbl.create 8 in
     Journal.read_after t.disk jdir t.id (low - 1) (fun g -> if g.n <= upto then List.iter (fun m -> Hashtbl.replace held m ()) (markers g));
+    (* the keys first: a server that died after it recorded an erasure may not have destroyed them *)
+    let keys = t.keys_left @ List.filter (Hashtbl.mem held) pending in
+    let destroyed = t.on_erase (List.map (fun (_, x, k) -> x, k) keys) in
     let ix = Schema.index v.schema in
     let by_thing = Hashtbl.create 8 in
     List.iter
@@ -759,8 +770,10 @@ let compact_erasures t =
     compact ~blank:(Hashtbl.mem blanks) t;
     ignore (Journal.erase_segments t.disk jdir t.id segs ~drop);
     let left = List.filter (fun m -> not (List.mem m pending)) t.erasures in
-    write_erasures t.disk t.dir left;
+    let keys_left = if destroyed then [] else keys in
+    write_erasures t.disk t.dir (keys_left @ left);
     t.erasures <- left;
+    t.keys_left <- keys_left;
     t.on_compacted ()
 
 let snapshot t =
@@ -800,8 +813,11 @@ let rec mkdirs disk d =
 (* Opens or creates the database in [dir]: recovery = newest snapshot that checks, then the journal after it.
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
    id, the frames the buffer holds for it, which recovery writes again into the journal. [bootstrap] false: a new
-   database stays empty, at group 0 (a replica's copy, whose groups all come from its primary, the first included). *)
-let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) ?(on_compacted = ignore) ?(forget = false) disk dir =
+   database stays empty, at group 0 (a replica's copy, whose groups all come from its primary, the first included).
+   [on_erase]: destroys the vault keys of erased things (t.on_erase), told here already of those a crash left. *)
+let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = true) ?(on_compacted = ignore) ?on_erase ?(forget = false) disk dir =
+  (* without [on_erase], the keys of a vault beside the database are not in reach: they are left, and said so *)
+  let on_erase = match on_erase with Some f -> f | None -> fun _ -> not (disk.Disk.exists (Filename.concat (Filename.concat dir "vault") "keys")) in
   (* a Raft cluster's database: its journal is shared with the Raft log as with a commit buffer (the marker), and
      [raft id g] gives, for the newest run's group g, the frames to write again and the group to cut the journal at *)
   let buffer = match raft with Some _ -> Some (fun _ -> []) | None -> buffer in
@@ -949,7 +965,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
           { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
-            provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; on_erase = ignore;
+            provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; keys_left = []; on_erase;
             on_compacted; forget; meta_wide = wide || !v.wide }
         in
         if !v.group = 0 && bootstrap then begin

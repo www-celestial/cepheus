@@ -373,7 +373,8 @@ Un `Erase` (le `cepheus.Erase(thing, db, kind = K)` de Cesia) est une écriture 
 une autre : il prend le droit que prend un `Delete`, va au primary (ou au leader Raft), et est appliqué par chaque
 serveur qui applique le groupe. Chacun d'eux alors :
 
-- détruit la clé du vault de chaque chose effacée qui possède des fichiers (`DIR/vault` ; G24), tout de suite ;
+- détruit la clé du vault de chaque chose effacée qui possède des fichiers (`DIR/vault` ; G24), tout de suite ; un
+  serveur mort avant de l'avoir fait, ou qui n'a pas pu atteindre son vault, le fait à son démarrage suivant ;
 - note l'effacement (`DIR/erasures`), et le compacte après le premier merge qui suit, ou une fois qu'il a attendu
   `erase_within` secondes, ou à son démarrage suivant : les faits effacés quittent son journal et ses runs
   ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et
@@ -385,7 +386,8 @@ Toutes les heures, chaque base applique sa rétention : les choses d'un kind gar
 fields, keep = 30)`) et faites avant sont effacées, par groupes de mille (by 0, why `"cepheus: keep
 KIND"`), et le log dit combien. Un replica, et un follower Raft, le laissent au primary ou au leader, dont ils
 appliquent les groupes. `cepheus compact DIR` fait les deux d'un coup sur une base qu'aucun serveur ne tient ;
-`cepheus erase DIR THING KIND` y efface une chose ([les commandes](#les-commandes)).
+`cepheus erase DIR THING KIND` y efface une chose ([les commandes](#les-commandes)). Aucune des deux n'a la master key
+du vault : quand la base en a un, la clé des fichiers de la chose effacée est détruite au démarrage suivant du serveur.
 
 ### Des bases ajoutées et supprimées pendant que le serveur tourne
 

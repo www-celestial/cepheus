@@ -807,7 +807,9 @@ beside, forced, renamed over (whole or not at all); any other change, and every 
 values of the dropped changes were in no other change of the journal (a change kept with the same value is of a fact
 in the state, whose text the dictionary keeps), so none is left; the frames of the newest segment, appended after
 (1), are not of groups up to the erasure's. (4) The file of erasures is updated last: a crash before leaves it, and
-the next open does (1) to (4) again; (3) writes no segment where nothing is left to drop. Not covered: a copy made
+the next open does (1) to (4) again. An erasure whose vault key may be left (the server died before it destroyed it,
+its vault did not open, the command that compacted has no master key) stays in the file too, and a server's start
+destroys the key before anything leaves the file; (3) writes no segment where nothing is left to drop. Not covered: a copy made
 before (a backup), the file system's free blocks, the group's `why`, facts of other kinds, facts other things derived
 ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)).
 
@@ -817,7 +819,9 @@ replayed shows none of them and proves the derived fact by `cepheus/erased`; a `
 before each segment's rename and before the file of erasures goes: the next open finishes, nothing else lost; the
 file of erasures damaged: made again from the journal; the disk given back; a
 retention of a day) and `test/erase_server.ml` (a primary and its replica: no file of either database directory, nor
-of a backup taken after, holds the person's texts; the owner's file key destroyed); `test/sim.ml` and
+of a backup taken after, holds the person's texts; the owner's file key destroyed); `test/server_sim.ml` (the server
+dead at each call of an erasure and of its compaction, then at the calls of its restart: no confirmed erasure
+leaves its key); `test/sim.ml` and
 `test/wal_sim.ml` (erasures and compactions at random among the writes, merges, power losses, process deaths, failed
 fsyncs and, in the first, a full disk: every group read back is the one written, less the erased changes alone, and
 no database is kept closed by a full disk).

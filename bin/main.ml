@@ -465,6 +465,7 @@ let erase_help =
    written again without them; each group keeps its number, time, who and why) and the runs (one run written\n\
    again, its dictionary without the texts only they held). A backup taken before still holds them. A search\n\
    index that does not read is found, and made again from the texts.\n\
+   The vault key of an erased thing that owns files is destroyed at the server's next start.\n\
    A server compacts on its own: at the next merge, within an hour, or at its next start.\n"
 
 let local cmd rest =

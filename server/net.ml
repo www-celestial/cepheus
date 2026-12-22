@@ -581,23 +581,6 @@ let notify msg =
 
 let file_stamp path = match Unix.stat path with st -> Some (st.st_mtime, st.st_size, st.st_ino) | exception Unix.Unix_error _ -> None
 
-(* An erasure's hooks (Engine.on_erase, on_compacted): the vault key of each erased thing that owns files destroyed (its
-   files unreadable wherever their records went, as Wire.Erase does), on every server that applies the group; after a
-   compaction, the commit buffer's rounds and the Raft log's older segments that hold the erased facts' frames leave
-   at their next switch (Wal.purge, Raftlog.rotate: the old segments are cut once every member holds what follows) *)
-let erase_keys name dir files things =
-  if Sys.file_exists (Filename.concat dir "vault") then
-    match Files.vault ~make:false files with
-    | Error m -> log "database %s: the vault keys of erased things were not erased: %s" name m
-    | Ok vt ->
-      List.iter
-        (fun (x, _) ->
-          if Cepheus_vault.Vault.domain_entry vt x <> None then
-            match Cepheus_vault.Vault.erase vt x with
-            | Ok () -> ()
-            | Error e -> log "database %s: the vault key of erased thing %d was not erased: %s" name x (Cepheus_vault.Vault.message e))
-        (List.sort_uniq compare things)
-
 (* A memory database's engine (Mem_disk: its journal keeps no history, Engine ~forget), its follow stream (no local
    reader: its number in memory) and its live questions *)
 let memory_engine dir =
@@ -698,6 +681,9 @@ let sweep_memory (d : database) =
 let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~raft_id i name =
   if List.mem name cfg.memory then open_memory cfg i name
   else
+    (* after a compaction, the commit buffer's rounds and the Raft log's older segments that hold the erased facts' frames
+       leave at their next switch (Wal.purge, Raftlog.rotate: the old segments are cut once every member holds what
+       follows) *)
     let compacted () =
       Wal.purge wal;
       match raft with Some (o : Cluster.opened) -> (try Raftlog.rotate o.rlog with Disk.Io m -> log "the Raft log could not start a segment: %s" m) | None -> ()
@@ -716,62 +702,69 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
     match made with
     | Error m -> Error m
     | Ok id_source ->
+    let files =
+      Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
+        ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault")
+    in
+    let on_erase = Files.erase_keys ~say:(log "database %s: %s" name) files in
     let opened =
       match raft with
-      | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted Disk.real dir
+      | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted ~on_erase Disk.real dir
       | Some (o : Cluster.opened) ->
         (* a Raft cluster's: the same id and first group on every server; its journal written again from the Raft log *)
         let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g in
-        Engine.open_ ~id_source ~raft:frames ~bootstrap_time:0 ~on_compacted:compacted Disk.real dir
+        Engine.open_ ~id_source ~raft:frames ~bootstrap_time:0 ~on_compacted:compacted ~on_erase Disk.real dir
     in
-    match opened with
-    | Error e -> Error (Printf.sprintf "database %s: %s" name (Engine.message e))
-    | Ok e when raft <> None && e.id <> raft_id ->
-      Engine.close e;
-      Error (Printf.sprintf "database %s was not made by this Raft cluster (its id is not the cluster's): a cluster of three starts from empty data directories" name)
-    | Ok e ->
-      (* what the open set aside (a run that does not check: its groups come back from the journal) *)
-      List.iter (log "database %s: %s" name) e.notes;
-      let sessions =
-        try Ok (Sessions.load Disk.real dir e.id)
-        with Journal.Damaged m -> Engine.close e; Error (Printf.sprintf "database %s: %s" name m)
-      in
-      match sessions with
-      | Error m -> Error m
-      | Ok sessions -> (
-        (* a replica serves no local reader: its visibility number lives in memory until a promotion *)
-        match if replica = None && raft = None then (let w, p = Follow.open_page (Follow.page_path e.id) in w, Some p) else Follow.memory_word (), None with
-        | exception Unix.Unix_error (err, _, p) ->
-          Engine.close e;
-          Error (Printf.sprintf "database %s: %s: %s" name p (Unix.error_message err))
-        | exception Failure m -> Engine.close e; Error (Printf.sprintf "database %s: %s" name m)
-        | word, page ->
-          (* the follow stream and the live questions first: the writer calls them from its first frame *)
-          let follow = Follow.create e word in
-          let watch = Watch.create e in
-          (* a replica's and a Raft member's session tables follow the groups they apply *)
-          let is_replica = ref (replica <> None || raft <> None) in
-          let s_before, s_after = Replica.session_hooks sessions e in
-          let hooks =
-            { Engine.before = (fun b -> Follow.before follow b; Watch.before watch b; if !is_replica then s_before b);
-              after = (fun () -> Follow.after follow; Watch.after watch; if !is_replica then s_after ()) }
-          in
-          let live = Engine.start ~follow:hooks ~replica:(replica <> None) ~raft:(raft <> None) e in
-          let lines = ref (fun () -> []) in
-          let core =
-            { Core.name; index = i; dir; view = (fun () -> Follow.view follow); sessions;
-              more = (fun () -> Follow.status follow @ Watch.status watch @ !lines () @ Space.database_lines dir e);
-              hub = (fun () -> Watch.hub watch);
-              files =
-                Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
-                  ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault");
-              memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> Some e.journal) }
-          in
-          (* the vault keys of erased things: those a crash left before their erase too (each erased once) *)
-          e.on_erase <- erase_keys name dir core.files;
-          erase_keys name dir core.files (List.map (fun (_, x, k) -> x, k) e.erasures);
-          Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica; mem = None; term = -1;
-                rm = Mutex.create () }, lines))
+    let r =
+      match opened with
+      | Error e -> Error (Printf.sprintf "database %s: %s" name (Engine.message e))
+      | Ok e when raft <> None && e.id <> raft_id ->
+        Engine.close e;
+        Error (Printf.sprintf "database %s was not made by this Raft cluster (its id is not the cluster's): a cluster of three starts from empty data directories" name)
+      | Ok e ->
+        (* what the open set aside (a run that does not check: its groups come back from the journal) *)
+        List.iter (log "database %s: %s" name) e.notes;
+        let sessions =
+          try Ok (Sessions.load Disk.real dir e.id)
+          with Journal.Damaged m -> Engine.close e; Error (Printf.sprintf "database %s: %s" name m)
+        in
+        match sessions with
+        | Error m -> Error m
+        | Ok sessions -> (
+          (* a replica serves no local reader: its visibility number lives in memory until a promotion *)
+          match if replica = None && raft = None then (let w, p = Follow.open_page (Follow.page_path e.id) in w, Some p) else Follow.memory_word (), None with
+          | exception Unix.Unix_error (err, _, p) ->
+            Engine.close e;
+            Error (Printf.sprintf "database %s: %s: %s" name p (Unix.error_message err))
+          | exception Failure m -> Engine.close e; Error (Printf.sprintf "database %s: %s" name m)
+          | word, page ->
+            (* the follow stream and the live questions first: the writer calls them from its first frame *)
+            let follow = Follow.create e word in
+            let watch = Watch.create e in
+            (* a replica's and a Raft member's session tables follow the groups they apply *)
+            let is_replica = ref (replica <> None || raft <> None) in
+            let s_before, s_after = Replica.session_hooks sessions e in
+            let hooks =
+              { Engine.before = (fun b -> Follow.before follow b; Watch.before watch b; if !is_replica then s_before b);
+                after = (fun () -> Follow.after follow; Watch.after watch; if !is_replica then s_after ()) }
+            in
+            let live = Engine.start ~follow:hooks ~replica:(replica <> None) ~raft:(raft <> None) e in
+            let lines = ref (fun () -> []) in
+            let core =
+              { Core.name; index = i; dir; view = (fun () -> Follow.view follow); sessions;
+                more = (fun () -> Follow.status follow @ Watch.status watch @ !lines () @ Space.database_lines dir e);
+                hub = (fun () -> Watch.hub watch);
+                files;
+                memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> Some e.journal) }
+            in
+            (* the vault keys of the erasures whose compaction the open could not finish *)
+            if e.erasures <> [] then ignore (on_erase (List.map (fun (_, x, k) -> x, k) e.erasures));
+            Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica; mem = None; term = -1;
+                  rm = Mutex.create () }, lines))
+    in
+    (* the vault that the open may have opened to destroy keys *)
+    if Result.is_error r then Files.close files;
+    r
 
 (* every database of [cfg] (its catalog applied), in parallel, a domain each, at most [domains] at once *)
 let open_databases ?(replica = None) ?raft ~raft_id (cfg : Config.t) wal =
