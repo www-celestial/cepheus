@@ -9,6 +9,10 @@ type fd = int
 exception Io of string
 (** A failed system call; the message names the call and the file. *)
 
+exception Killed
+(** The process dies here: raised by {!Sim_disk} alone (its [Crash]), never by a machine's disk. What handles any
+    exception lets this one go. *)
+
 type t = {
   exists : string -> bool;
   mkdir : string -> unit;

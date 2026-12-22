@@ -812,6 +812,10 @@ before (a backup), the file system's free blocks, the group's `why`, facts of ot
 *Tested by* `test/erase.ml` (a person, their order by cascade, an old and a new mail, a rule's fact derived from them:
 after the compaction no file holds any of their texts, the others' facts are whole, the database verifies, the history
 replayed shows none of them and proves the derived fact by `cepheus/erased`; a `kill -9` before the run is named,
-before each segment's rename and before the file of erasures goes: the next open finishes, nothing else lost; a
+before each segment's rename and before the file of erasures goes: the next open finishes, nothing else lost; the
+file of erasures damaged: made again from the journal; the disk given back; a
 retention of a day) and `test/erase_server.ml` (a primary and its replica: no file of either database directory, nor
-of a backup taken after, holds the person's texts; the owner's file key destroyed).
+of a backup taken after, holds the person's texts; the owner's file key destroyed); `test/sim.ml` and
+`test/wal_sim.ml` (erasures and compactions at random among the writes, merges, power losses, process deaths, failed
+fsyncs and, in the first, a full disk: every group read back is the one written, less the erased changes alone, and
+no database is kept closed by a full disk).

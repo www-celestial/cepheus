@@ -72,6 +72,59 @@ let layered r (v0 : Store.view) rounds write =
 let apply_group s (g : Group.t) =
   Array.fold_left (fun s (c : Group.change) -> if Group.present c then F.add (c.e, c.p, c.v) s else F.remove (c.e, c.p, c.v) s) s g.changes
 
+(* ---- a journal after erasures (G25) ----
+   The groups of [written] (as the writer made them) hold the erasures' markers; a group read back is the one written,
+   or, once a compaction ran, that one without changes of facts erased by a later group, with a trace. *)
+
+(* [erased written schema] n e p: did a group n or later erase thing e's facts of property p's kind *)
+let erased (written : (int, Group.t) Hashtbl.t) schema =
+  let ix = Schema.index schema and by = Hashtbl.create 8 in
+  Hashtbl.iter
+    (fun _ g ->
+      List.iter
+        (fun (n, e, k) ->
+          let i = Schema.kind_id ix k in
+          if i >= 0 then Array.iter (fun p -> let m = Option.value (Hashtbl.find_opt by (e, p)) ~default:0 in Hashtbl.replace by (e, p) (max m n)) ix.members.(i))
+        (Engine.markers g))
+    written;
+  fun n e p -> match Hashtbl.find_opt by (e, p) with Some m -> n <= m | None -> false
+
+(* is [g], read back, the group [g'] written, less changes [gone] names *)
+let same_but_erased gone (g : Group.t) (g' : Group.t) =
+  Group.equal g g'
+  || Group.equal { g with changes = [||] } { g' with changes = [||] }
+     &&
+     let trace (c : Group.change) = c.kind = Erased && c.e = 0 in
+     let same (x : Group.change) (y : Group.change) = x.kind = y.kind && x.e = y.e && x.p = y.p && Value.equal x.v y.v in
+     let rec go (l : Group.change list) (l' : Group.change list) =
+       match l, l' with
+       | [], [] -> true
+       | x :: r, y :: r' when same x y -> go r r'
+       | _, y :: r' when gone g.n y.e y.p && y.kind <> Erased -> go l r'
+       | _ -> false
+     in
+     let ch = Array.to_list g.changes in
+     List.exists trace ch && go (List.filter (fun c -> not (trace c)) ch) (Array.to_list g'.changes)
+
+(* was c's fact held at the end of the last group that erased its property of its thing, or later (written again, or
+   derived still)? The compaction may have met it in the state, and kept its older changes (G25). *)
+let held_after (written : (int, Group.t) Hashtbl.t) gone (c : Group.change) =
+  let ns = List.sort compare (Hashtbl.fold (fun n _ l -> n :: l) written []) in
+  let held = ref false in
+  List.exists
+    (fun n ->
+      Array.iter
+        (fun (x : Group.change) -> if x.kind <> Erased && x.e = c.e && x.p = c.p && Value.equal x.v c.v then held := Group.after x.kind > 0)
+        (Hashtbl.find written n).changes;
+      !held && not (gone (n + 1) c.e c.p))
+    ns
+
+(* the changes of erased facts a group read back still holds, those of facts held since ([again]) aside *)
+let left_of_erased gone again (g : Group.t) =
+  List.filter
+    (fun (c : Group.change) -> c.kind <> Erased && gone g.n c.e c.p && not (again c))
+    (Array.to_list g.changes)
+
 let show_diff a b =
   let only_a = F.diff a b and only_b = F.diff b a in
   let pr s = String.concat "; " (List.map (fun (e, p, x) -> Printf.sprintf "%d %d %s" e p (Value.to_string x)) (F.elements s)) in

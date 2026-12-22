@@ -1489,6 +1489,15 @@ The compaction runs after the first merge that follows the erasure, within `eras
 the server's next start, or at `cepheus compact DIR` on a database no server holds. As PostgreSQL's `DELETE` and
 `VACUUM`, the bytes leave when the files are written again, not when the erasure is answered.
 
+**The room on the disk** comes back at the compaction, not before: until then each `Erase` adds a group (the values it
+retracts among them), and the compaction itself needs room beside the old files, for a run of everything left and for
+one segment at a time. 1,000 notes of 2,000 bytes, a group each, in a run: 4.2 MB on the disk; 6.1 MB once 900 are
+erased one by one; 0.7 MB compacted. What stays is what was not erased, once in the journal and once in the run, and
+some 100 to 200 bytes for every group ever written, erased or not: its number, its time, who, why, and the mark that
+it lost facts. So erasing many small things, a group each, gives back little or nothing; erase large ones, or several
+in a group. A full disk makes the compaction wait, and never keeps the database closed
+([opening](operations.md#opening-and-recovery)).
+
 **What is not erased**, said plainly:
 
 - **A backup taken before the compaction** holds the values, whole: Cepheus cannot reach a copy outside its data

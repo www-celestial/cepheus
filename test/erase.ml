@@ -227,6 +227,57 @@ let test_keep () =
   C.check (retention (view db) = []) "a retention of 0 takes it away";
   Cepheus.close db
 
+(* ---- the disk given back ----
+   1,000 things of 2,000 bytes that no coding shortens, 900 of them erased, one by one: after the compaction the files
+   take the room of the 100 left, and of what is kept of each group written (its number, its time, who and why, and the
+   mark that it lost changes: some 150 bytes a group with its frame), and an open changes nothing of it. *)
+let test_space () =
+  Journal.segment_limit := 200_000;
+  let dir = fresh "space" in
+  let db = ok "open" (Cepheus.open_ dir) in
+  let[@warning "-8"] [ body ] = ok "declare" (declare db [ prop "note/body" Ttext ]) in
+  let r = Rng.make 9 in
+  let size () = List.fold_left (fun n f -> n + (Unix.stat f).st_size) 0 (files dir) in
+  let things =
+    List.init 1000 (fun _ -> thing (ok "note" (write db [ Add (-1, body, Text (String.init 2000 (fun _ -> Char.chr (32 + Rng.int r 95)))) ])) (-1))
+  in
+  ok "snapshot" (snapshot db);
+  let full = size () in
+  List.iteri (fun i x -> if i mod 10 <> 0 then ignore (ok "erase" (write db [ Erase (x, "note") ]))) things;
+  let erased = size () in
+  ok "compact" (Cepheus.compact db);
+  let compacted = size () in
+  Cepheus.close db;
+  let db = ok "reopen" (Cepheus.open_ dir) in
+  let reopened = size () in
+  Cepheus.close db;
+  Printf.printf "space: %d bytes of 1,000 notes, %d once 900 are erased, %d compacted, %d opened again\n%!" full erased compacted reopened;
+  (* the 100 left are in the journal and in the run *)
+  let left = 2 * 100 * 2000 and groups = 1902 * 150 in
+  C.check (compacted < left + groups + 100_000) "the disk is given back: %d bytes for %d of notes left and 1,902 groups" compacted left;
+  C.check (reopened <= compacted + 1000) "an open gives the same: %d then %d" compacted reopened;
+  C.check (List.for_all (fun f -> not (Filename.check_suffix f ".tmp")) (files dir)) "no file is left half made"
+
+(* ---- the file of erasures damaged: the journal holds every erasure, the database opens ---- *)
+let test_file () =
+  Journal.segment_limit := 4000;
+  let dir = fresh "file" in
+  let db, ids = populate dir in
+  let before = facts_but ids (view db) in
+  ignore (erase_group db ids);
+  Cepheus.close db;
+  let f = dir // "erasures" in
+  let b = Bytes.of_string (read f) in
+  Bytes.set b 20 (Char.chr (Char.code (Bytes.get b 20) lxor 1));
+  Out_channel.with_open_bin f (fun o -> Out_channel.output_bytes o b);
+  match Cepheus.open_ dir with
+  | Error e -> C.fail "a damaged file of erasures keeps the database closed: %s" (Cepheus.message e)
+  | Ok db ->
+    C.check (Cepheus.erasures db = 0) "a damaged file of erasures: every erasure compacted at the open";
+    C.check (C.F.equal (facts_but ids (view db)) before) "a damaged file of erasures: nothing else lost";
+    Cepheus.close db;
+    List.iter (fun s -> C.check (holding dir s = []) "a damaged file of erasures: no file holds %S" s) secrets
+
 (* ---- a database written before: a copy made by the command of an older build, when given ---- *)
 
 let test_old () =
@@ -253,5 +304,7 @@ let () =
     test_erase ();
     test_refuse ();
     test_keep ();
+    test_space ();
+    test_file ();
     test_old ();
     C.finish "erase"

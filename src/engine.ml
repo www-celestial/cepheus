@@ -857,42 +857,70 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let v = ref start and merged = ref start.group in
         (* the erasures not compacted: those of the file, and those of the groups replayed, recorded before a run
            holds their groups *)
-        let pending = ref (read_erasures disk dir) and found = ref [] in
+        let pending =
+          ref
+            (match read_erasures disk dir with
+             | l -> l
+             | exception Journal.Damaged m ->
+               (* the file only says which of the journal's erasures wait: all of them do, then (a compaction where
+                  nothing is left to drop changes nothing). A damage of the journal itself is the recovery's to tell *)
+               prerr_endline (Printf.sprintf "cepheus: %s: every erasure of the journal is compacted again" m);
+               let l = ref [] in
+               Journal.read_after disk jdir id 0 (fun g -> l := List.rev_append (markers g) !l);
+               let l = List.rev !l in
+               write_erasures disk dir l;
+               l)
+        and found = ref [] in
         let flush () =
           if !found <> [] then begin
             let fresh = List.filter (fun m -> not (List.mem m !pending)) (List.rev !found) in
-            found := [];
-            if fresh <> [] then (pending := !pending @ fresh; write_erasures disk dir !pending)
+            if fresh <> [] then (write_erasures disk dir (!pending @ fresh); pending := !pending @ fresh);
+            found := []
           end
+        in
+        (* A merge the replay makes on its way that the disk refuses (it is full) does not stop the open: the groups
+           stay in memory, replayed, and no other merge is tried before the writer's own. [f] makes the merge and
+           installs it; a run left without its name goes. *)
+        let merging = ref true in
+        let merged_on_the_way f =
+          !merging
+          &&
+          let made = ref None in
+          match f (fun w -> made := Some w; w) with
+          | () -> true
+          | exception Disk.Io m ->
+            prerr_endline (Printf.sprintf "cepheus: %s: the groups read back could not be merged into a run, they stay in memory: %s" dir m);
+            Option.iter (Snapshot.abandon disk) !made;
+            merging := false;
+            false
         in
         (* a long tail is merged as it is replayed, into files, as the writer would have: the newest segment is
            forced before the replay (Journal.recover), so each group replayed is durable *)
         let at = ref None in
         let frame pos = at := Some pos in
+        let install_replayed (w : Snapshot.written) =
+          flush ();
+          Snapshot.install disk sdir w;
+          v := w.view;
+          merged := w.group;
+          drop_runs w.replaced
+        in
         let replay (g : Group.t) =
           if g.n > !v.group then begin
             found := List.rev_append (markers g) !found;
             match Resolve.replay_large !v g with
-            | Some (v', facts) ->
-              (* a large group: merged at once, as the writer did *)
-              let take, level = plan_large ~extra:facts.n v' in
-              let w = Snapshot.merge ~bulk:facts disk sdir id v' ~take ~level (Option.get !at) in
-              flush ();
-              Snapshot.install disk sdir w;
-              v := w.view;
-              merged := w.group;
-              drop_runs w.replaced
-            | None ->
-            v := Resolve.replay !v g;
-            if needs_compaction !v then begin
-              let take, level = plan !v in
-              let w = Snapshot.merge disk sdir id !v ~take ~level (Option.get !at) in
-              flush ();
-              Snapshot.install disk sdir w;
-              v := w.view;
-              merged := w.group;
-              drop_runs w.replaced
-            end
+            | Some (v', facts)
+              when merged_on_the_way (fun made ->
+                       (* a large group: merged at once, as the writer did *)
+                       let take, level = plan_large ~extra:facts.n v' in
+                       install_replayed (made (Snapshot.merge ~bulk:facts disk sdir id v' ~take ~level (Option.get !at)))) -> ()
+            | _ ->
+              v := Resolve.replay !v g;
+              if needs_compaction !v then
+                ignore
+                  (merged_on_the_way (fun made ->
+                       let take, level = plan !v in
+                       install_replayed (made (Snapshot.merge disk sdir id !v ~take ~level (Option.get !at)))))
           end
         in
         let copy, cut = match raft, buffer with Some f, _ -> f id start.group | None, Some f -> f id, None | None, None -> [], None in
@@ -902,7 +930,9 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         if Journal.next_group journal <= start.group then
           raise (Journal.Damaged (Printf.sprintf "the journal ends at group %d, before the snapshot of group %d"
                                     (Journal.next_group journal - 1) start.group));
-        flush ();
+        (* the erasures replayed that the file does not hold and cannot take (a full disk): the database opens for its
+           questions, and takes no write nor merge, whose run would hold their groups without them being recorded *)
+        let unrecorded = match flush () with () -> None | exception Disk.Io m -> Some m in
         (* a journal whose groups passed 2^31 - 1 under a meta file that does not say so (a copy of an older one) *)
         if !v.wide && not wide then write_meta disk dir id ~wide:true;
         let t =
@@ -926,8 +956,22 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
             Atomic.set t.published v'
           | Error e -> failwith ("bootstrap: " ^ Resolve.error_message e)
         end;
-        (* erasures recorded and not compacted (a crash during a compaction, or before one): compacted now *)
-        compact_erasures t;
+        (match unrecorded with
+         | Some m ->
+           prerr_endline (Printf.sprintf "cepheus: %s: its erasures could not be recorded (%s): it takes no write until it is opened again" dir m);
+           t.stopped <- Some (Io m)
+         | None -> (
+           (* erasures recorded and not compacted (a crash during a compaction, or before one): compacted now. The facts
+              are erased already (no question gives them): a compaction that fails (a full disk, an old segment that no
+              longer checks, a fault of ours) never keeps the database closed. It is said, and tried again after the
+              next merge, within [erase_within], and at the next open. *)
+           match compact_erasures t with
+           | () -> ()
+           | exception Disk.Killed -> raise Disk.Killed
+           | exception e ->
+             prerr_endline
+               (Printf.sprintf "cepheus: %s: the compaction of its %d erasures failed, they wait for the next one: %s" dir
+                  (List.length t.erasures) (reason_of e))));
         Ok t
       with
       | Journal.Damaged m | Pages.Unreadable m -> release (); Error (Damaged m)

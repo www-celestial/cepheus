@@ -954,6 +954,10 @@ dérivés ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)).
 dérivé d'eux : après le compactage aucun fichier ne tient aucun de leurs textes, les faits des autres sont entiers, la
 base se vérifie, l'historique rejoué n'en montre aucun et prouve le fait dérivé par `cepheus/erased` ; un `kill -9`
 avant que le run soit nommé, avant le renommage de chaque segment et avant que le fichier des effacements parte :
-l'ouverture suivante finit, rien d'autre perdu ; une rétention d'un jour) et `test/erase_server.ml` (un primary et son
+l'ouverture suivante finit, rien d'autre perdu ; le fichier des effacements abîmé : refait à partir du journal ; la
+place rendue sur le disque ; une rétention d'un jour) et `test/erase_server.ml` (un primary et son
 replica : aucun fichier d'aucun des deux répertoires de base, ni d'une sauvegarde prise après, ne tient les textes de
-la personne ; la clé de fichiers du propriétaire détruite).
+la personne ; la clé de fichiers du propriétaire détruite) ; `test/sim.ml` et `test/wal_sim.ml` (des effacements et des
+compactages au hasard parmi les écritures, les merges, les coupures de courant, les morts du processus, les fsyncs qui
+échouent et, dans le premier, un disque plein : chaque groupe relu est celui qui a été écrit, moins les seuls
+changements effacés, et aucune base n'est gardée fermée par un disque plein).

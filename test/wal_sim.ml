@@ -88,13 +88,15 @@ let gen_ops w (v : Store.view) =
     let some () = if things = 0 then -1 else Schema.first_thing + Rng.int r things in
     let small = [| "a"; "b"; "c" |] in
     let one () =
-      match Rng.int r 8 with
+      match Rng.int r 10 with
       | 0 | 1 -> [ Add (-1, p "name", Text ("n" ^ Rng.pick r small)) ]
       | 2 -> [ Add (some (), p "score", Int (Rng.int r 5)) ]
       | 3 -> [ Add (some (), p "tag", Text (Rng.pick r small)) ]
       | 4 -> [ Retract (some (), p "tag", Text (Rng.pick r small)) ]
       | 5 -> [ Add (-1, p "name", Text (String.make (Rng.int r 900) 'x')) ]  (* frames across sectors *)
       | 6 -> [ Add (-1, p "name", Text (String.make (Rng.int r 3000) 'y')) ]  (* a frame over shared_max *)
+      | 7 -> [ Erase (some (), "name") ]
+      | 8 -> [ Erase (some (), "tag") ]
       | _ -> [ Expect (some (), p "score", Some (Int (Rng.int r 5))); Add (some (), p "score", Int 9) ]
     in
     List.concat (List.init (1 + Rng.int r 3) (fun _ -> one ()))
@@ -216,7 +218,7 @@ let rec recover ?(kill = false) ?(close = false) w =
       Array.mapi
         (fun i d ->
           let frames id = let l = Wal.frames x id in if l <> [] then count "databases given frames at recovery"; l in
-          Engine.open_ ~id_source:(fun _ -> id_of i) ~buffer:frames w.disk d.dir)
+          Engine.open_ ~id_source:(fun _ -> id_of i) ~buffer:frames ~on_compacted:(fun () -> count "erasures compacted"; Wal.purge x) w.disk d.dir)
         w.dbs
     in
     x, opened
@@ -268,9 +270,10 @@ let rec recover ?(kill = false) ?(close = false) w =
             if k < d.acked then fail w "%s: lost confirmed groups: recovered %d, confirmed %d" d.name k d.acked;
             if k > d.prepared && d.prepared > 0 then fail w "%s: recovered %d groups, only %d were prepared" d.name k d.prepared;
             (try
+               let gone = C.erased d.groups e.working.schema in
                Journal.read w.disk (d.dir ^ "/journal") e.id (fun g ->
                    match Hashtbl.find_opt d.groups g.n with
-                   | Some g' -> if not (Group.equal g g') then fail w "%s: group %d differs from what was written" d.name g.n
+                   | Some g' -> if not (C.same_but_erased gone g g') then fail w "%s: group %d differs from what was written" d.name g.n
                    | None -> if g.n > 1 then fail w "%s: group %d was never written" d.name g.n)
              with Journal.Damaged m -> fail w "%s: journal unreadable after recovery: %s" d.name m);
             if k >= 1 && not (Hashtbl.mem d.groups 1) then

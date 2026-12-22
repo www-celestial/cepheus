@@ -60,6 +60,10 @@ val fail_fsync_at : ?crash_after:int -> t -> int -> unit
 val failures : t -> int
 (** The fsyncs that failed so far. *)
 
+val set_room : t -> int -> unit
+(** [set_room t n]: the files may grow by [n] bytes in all from now (what a file removed or cut held comes back), then
+    a write puts what fits and fails with [Disk.Io], as a full disk does (ENOSPC); [n < 0]: never full, the default. *)
+
 val advance : t -> int -> unit
 (** Moves the simulated clock by some milliseconds. *)
 

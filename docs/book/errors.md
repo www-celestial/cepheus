@@ -340,6 +340,16 @@ a large group whose run file fails returns `Io` for that group only. The message
 left on device`); or `read PATH: short file` (a file shorter than its header says), `file N is closed`, `journal is
 closed`, and `journal: an earlier write failed; reopen the database` (the writes after the first failure).
 
+A database opens on a full disk too; what its open could not do is on stderr (the server's log), and waits:
+
+| line | what it means | do |
+|---|---|---|
+| `cepheus: DIR: the compaction of its N erasures failed, they wait for the next one: REASON` | the erased facts are out of every answer; their bytes are still on the disk | make room; the next merge, `erase_within`, the next open or `cepheus compact DIR` finishes |
+| `cepheus: DIR: the groups read back could not be merged into a run, they stay in memory: REASON` | nothing is lost; the next open replays them again | make room |
+| `cepheus: DIR: its erasures could not be recorded (REASON): it takes no write until it is opened again` | the database answers its questions only | make room, then restart |
+| `cepheus: DIR/erasures does not check: every erasure of the journal is compacted again` | the list of the erasures that wait is damaged; the journal holds them all | look at the disk |
+| `cepheus: the search index of property P does not read (REASON): it is made again from the texts` | a fault of the index, not of the facts; the merge goes on | report it |
+
 ## `Busy` and `Closed`
 
 | error | message | when | do |

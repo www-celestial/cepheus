@@ -1,6 +1,7 @@
 type fd = int
 
 exception Io of string
+exception Killed
 
 type t = {
   exists : string -> bool;
@@ -209,9 +210,16 @@ let write_file d path b =
   let tmp = path ^ ".tmp" in
   if d.exists tmp then d.remove tmp;
   let fd = d.openf tmp true in
-  Fun.protect ~finally:(fun () -> d.close fd) (fun () ->
-      d.truncate fd 0;
-      d.pwrite fd 0 b 0 (Bytes.length b);
-      d.fsync fd);
+  (match
+     d.truncate fd 0;
+     d.pwrite fd 0 b 0 (Bytes.length b);
+     d.fsync fd
+   with
+   | () -> d.close fd
+   | exception (Io _ as e) ->
+     (* a full disk: the part written goes, it would only fill it more; the file of before stays *)
+     (try d.close fd with Io _ -> ());
+     (try d.remove tmp with Io _ -> ());
+     raise e);
   d.rename tmp path;
   d.sync_dir (Filename.dirname path)

@@ -121,6 +121,8 @@ Fixed:
   that start. Nothing to repair, restore or convert; 0.1.0 would stop on it again.
 - `cepheus compact`, `Snapshot` or a write waited for ever when the merge met a fault nobody expected: each is answered
   with the error, and what was confirmed stays.
+- A database opens on a full disk: a merge or a compaction of erasures that its open cannot write waits, and stderr
+  says so, instead of keeping it closed. What a failed write left half made gives its room back.
 
 ## 0.1.0 (2026-12-10)
 

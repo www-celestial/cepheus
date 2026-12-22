@@ -730,6 +730,8 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
       Engine.close e;
       Error (Printf.sprintf "database %s was not made by this Raft cluster (its id is not the cluster's): a cluster of three starts from empty data directories" name)
     | Ok e ->
+      (* what the open set aside (a run that does not check: its groups come back from the journal) *)
+      List.iter (log "database %s: %s" name) e.notes;
       let sessions =
         try Ok (Sessions.load Disk.real dir e.id)
         with Journal.Damaged m -> Engine.close e; Error (Printf.sprintf "database %s: %s" name m)
@@ -776,9 +778,15 @@ let open_databases ?(replica = None) ?raft ~raft_id (cfg : Config.t) wal =
   let names = Array.of_list cfg.databases in
   let res = Array.make (Array.length names) (Error "not opened") in
   let i = ref 0 in
+  (* a fault nobody expected names its database, rather than end the server with an exception alone *)
+  let open_or_say j =
+    match open_one ~replica ?raft cfg wal ~raft_id:(raft_id names.(j)) j names.(j) with
+    | r -> r
+    | exception e -> Error (Printf.sprintf "database %s: its open failed: %s" names.(j) (Printexc.to_string e))
+  in
   while !i < Array.length names do
     let batch = List.init (min cfg.domains (Array.length names - !i)) (fun j -> !i + j) in
-    let ds = List.map (fun j -> j, Pool.spawn (fun () -> open_one ~replica ?raft cfg wal ~raft_id:(raft_id names.(j)) j names.(j))) batch in
+    let ds = List.map (fun j -> j, Pool.spawn (fun () -> open_or_say j)) batch in
     List.iter (fun (j, d) -> res.(j) <- Domain.join d) ds;
     i := !i + List.length batch
   done;

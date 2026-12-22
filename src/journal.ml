@@ -1311,7 +1311,17 @@ let rotate j =
           j.fd <- fd;
           j.seg <- j.next;
           j.size <- seg_header
-        | exception (Disk.Io _ as e) -> j.failed <- true; raise e
+        | exception (Disk.Io _ as e) ->
+          (* the segment that was not made (a full disk) goes, its name with it, durably: the journal goes on in the
+             old one, whose frames are all forced. Only if it cannot be taken away is the journal never used again: a
+             segment left there would follow the next groups written in the old one *)
+          (match
+             if j.disk.exists (path j.dir j.next) then j.disk.remove (path j.dir j.next);
+             j.disk.sync_dir j.dir
+           with
+           | () -> ()
+           | exception Disk.Io _ -> j.failed <- true);
+          raise e
       end)
 
 let current_segment j = j.seg
@@ -1412,7 +1422,11 @@ let erase_segments disk dir id segs ~drop =
            disk.fsync fd
          with
          | () -> disk.close fd
-         | exception (Disk.Io _ as e) -> (try disk.close fd with Disk.Io _ -> ()); raise e);
+         | exception (Disk.Io _ as e) ->
+           (* the part written goes (a full disk needs its room), the old segment stays *)
+           (try disk.close fd with Disk.Io _ -> ());
+           (try disk.remove tmp with Disk.Io _ -> ());
+           raise e);
         disk.rename tmp file;
         disk.sync_dir dir;
         incr written

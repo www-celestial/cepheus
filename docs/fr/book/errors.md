@@ -353,6 +353,17 @@ left on device`) ; ou bien `read PATH: short file` (un fichier plus court que ne
 closed`, `journal is closed`, et `journal: an earlier write failed; reopen the database` (les écritures après le
 premier échec).
 
+Une base s'ouvre aussi sur un disque plein ; ce que son ouverture n'a pas pu faire est sur stderr (le log du serveur),
+et attend :
+
+| ligne | ce qu'elle veut dire | que faire |
+|---|---|---|
+| `cepheus: DIR: the compaction of its N erasures failed, they wait for the next one: REASON` | les faits effacés ne sont plus dans aucune réponse ; leurs octets sont encore sur le disque | faire de la place ; le prochain merge, `erase_within`, la prochaine ouverture ou `cepheus compact DIR` finit le travail |
+| `cepheus: DIR: the groups read back could not be merged into a run, they stay in memory: REASON` | rien n'est perdu ; la prochaine ouverture les rejoue | faire de la place |
+| `cepheus: DIR: its erasures could not be recorded (REASON): it takes no write until it is opened again` | la base ne répond qu'à ses questions | faire de la place, puis redémarrer |
+| `cepheus: DIR/erasures does not check: every erasure of the journal is compacted again` | la liste des effacements qui attendent est abîmée ; le journal les contient tous | regarder l'état du disque |
+| `cepheus: the search index of property P does not read (REASON): it is made again from the texts` | une faute de l'index, pas des faits ; le merge continue | la signaler |
+
 ## `Busy` et `Closed`
 
 | erreur | message | quand | que faire |

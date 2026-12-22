@@ -13,11 +13,15 @@
    Checked: G1 durable, G2 all or nothing, G3 prefix, G5 published views are durable (a recovered state too: a later
    power loss must keep it), G6 damage detected, G7 snapshots, G8 forks, G10 stop after a failed fsync, G11 questions
    (their answers, and their work within the Generic Join bound, on views with a delta and after recoveries), G12 a
-   merge leaves the old base or the new one (no snapshot is ever set aside after a crash, no merge file is left). *)
+   merge leaves the old base or the new one (no snapshot is ever set aside after a crash, no merge file is left), G25
+   an erasure compacted leaves the journal's older groups without the erased facts and with every other change, a
+   compaction stopped anywhere is finished by a later one. The disk is full now and then, for some steps: the database
+   opens then too, and nothing confirmed is lost. The names are searchable, so that every merge makes an index. *)
 
 open Cepheus
 module C = Check
 
+let () = Cepheus_search.Search.install ()
 let dir = "/db"
 let jdir = "/db/journal"
 let sdir = "/db/snapshots"
@@ -42,6 +46,7 @@ type w = {
   mutable stopped : bool;  (* a failed fsync: the engine must refuse everything until restart *)
   mutable merge : Snapshot.written option;  (* a merge begun, not installed *)
   mutable flipped_snapshots : string list;  (* snapshots damaged on purpose: setting them aside is right *)
+  mutable full : bool;  (* the disk has no room left, or little *)
   mutable unsure : Journal.position option;
       (* where a frame was written that no fsync confirmed (it failed, or the process died first): a power loss may
          leave its body and trailer without its header's sector, the false alarm G6 accepts *)
@@ -74,6 +79,7 @@ let declare_ops (v : Store.view) =
         incr next;
         ops := !ops @ List.map (fun (e, q, x) -> Add (e, q, x)) (Schema.facts p d);
         (* a boss is a thing with a name; when it loses its name, the link goes (clear) *)
+        if d.name = "name" then ops := !ops @ [ Add (p, Schema.p_search, Text "simple") ];
         if d.name = "boss" then ops := !ops @ [ Add (p, Schema.p_to, Text "name"); Add (p, Schema.p_delete, Text "clear") ]
       end)
     props;
@@ -117,7 +123,7 @@ let gen_ops w (v : Store.view) =
     let some () = if things = 0 then -1 else Schema.first_thing + Rng.int r things in
     let small = [| "a"; "b"; "c"; "d" |] in
     let one () =
-      match Rng.int r 20 with
+      match Rng.int r 23 with
       | 0 | 1 -> [ Add (-1, p "name", Text ("n" ^ Rng.pick r small)); Add (-1, p "score", Int (Rng.int r 5)) ]
       | 2 -> [ Add (some (), p "score", Int (Rng.int r 5)) ]
       | 3 -> [ Add (some (), p "tag", Text (Rng.pick r small)) ]
@@ -141,6 +147,10 @@ let gen_ops w (v : Store.view) =
       | 16 -> [ Add (-1, p "inv/client", Link (some ())); Add (-1, p "inv/due", Date (Rng.int r 50)) ]
       | 17 -> [ (if Rng.bool r then Add (some (), p "inv/client", Link (some ())) else Add (some (), p "inv/due", Date (Rng.int r 50))) ]
       | 18 -> [ Delete (some (), "inv") ]
+      (* erased: out of the state now, out of the history at the next compaction *)
+      | 19 -> [ Erase (some (), "name") ]
+      | 20 -> [ Erase (some (), "inv") ]
+      | 21 -> [ Erase (some (), "tag") ]
       | _ -> [ Retract (some (), p "friend", Link (some ())) ]
     in
     List.concat (List.init (1 + Rng.int r 3) (fun _ -> one ()))
@@ -192,6 +202,7 @@ let rec recover ?(kill = false) ?(close = false) w =
   else if kill then (count "process deaths"; Sim_disk.kill w.sim)
   else Sim_disk.crash w.sim;
   if Rng.chance w.r 0.15 then Sim_disk.crash_after w.sim (Rng.int w.r 12);
+  let failures = Sim_disk.failures w.sim in
   match Engine.open_ ~id_source:(fun _ -> "0123456789abcdef") w.disk dir with
   | exception Sim_disk.Crash -> count "crash during recovery"; recover w
   | Error (Damaged m) ->
@@ -206,6 +217,7 @@ let rec recover ?(kill = false) ?(close = false) w =
     if w.flipped_journal then (count "damage refused at open"; raise Over)
     else if at_unsure then (count "false alarm: an unconfirmed frame without its header's sector"; raise Over)
     else (fail w "recovery says damaged: %s" m; raise Over)
+  | Error (Io m) when w.full && not (Sim_disk.failures w.sim > failures) -> fail w "a full disk keeps the database closed: %s" m; raise Over
   | Error (Io _) ->
     (* an fsync failed at open (one planned before a clean close): the database refuses, and opens again (G10), in the
        same boot (what that open wrote stays in the page cache) or after a power loss *)
@@ -225,10 +237,22 @@ let rec recover ?(kill = false) ?(close = false) w =
     (* the groups on disk are exactly the recorded ones (G2, G3) *)
     if not w.flipped_journal then
     (try
+       (* the groups a crash took back wrote no erasure *)
+       let kept = Hashtbl.copy w.groups in
+       Hashtbl.filter_map_inplace (fun n g -> if n <= k then Some g else None) kept;
+       let gone = C.erased kept e.working.schema in
+       if e.erasures = [] && List.exists (fun n -> Engine.markers (Hashtbl.find w.groups n) <> []) (List.filter (Hashtbl.mem w.groups) (List.init k succ)) then
+         count "recoveries with every erasure compacted";
        Journal.read w.disk jdir e.id (fun g ->
-           match Hashtbl.find_opt w.groups g.n with
-           | Some g' -> if not (Group.equal g g') then fail w "group %d differs from what was written" g.n
-           | None -> if g.n > 1 then fail w "group %d was never written" g.n)
+           (match Hashtbl.find_opt w.groups g.n with
+            | Some g' ->
+              if not (Group.equal g g') then count "groups read back without erased facts";
+              if not (C.same_but_erased gone g g') then fail w "group %d differs from what was written" g.n
+            | None -> if g.n > 1 then fail w "group %d was never written" g.n);
+           if e.erasures = [] && e.stopped = None then
+             match C.left_of_erased gone (C.held_after kept gone) g with
+             | [] -> ()
+             | c :: _ -> fail w "G25: every erasure is compacted, and group %d still holds a change of thing %d's property %d" g.n c.e c.p)
      with Journal.Damaged m -> fail w "journal unreadable after recovery: %s" m);
     (* group 1 of a fresh database is the bootstrap, recorded now *)
     if k >= 1 && not (Hashtbl.mem w.groups 1) then fail w "no record of group 1";
@@ -237,6 +261,8 @@ let rec recover ?(kill = false) ?(close = false) w =
     (* the recovered state is published: from now on it must survive any crash (G5) *)
     w.acked <- k;
     w.e <- Some e;
+    w.stopped <- e.stopped <> None;
+    if w.full then count "opens on a full disk";
     let got = C.facts_of_view e.working and want = model w k in
     if not (C.F.equal got want) then fail w "recovered state at %d differs from the model: %s" k (C.show_diff got want);
     check_rules w e.working "recovered";
@@ -272,9 +298,14 @@ let commit_pending w =
           if w.stopped then fail w "a write was confirmed after a failed fsync";
           w.acked <- max w.acked r.group;
           count "acked"
+        | Error (Io _) when w.full && (engine w).stopped = None ->
+          (* the run of a large group has no room: this group alone is refused, nothing of it written *)
+          count "large groups refused on a full disk"
         | Error (Io _) -> w.stopped <- true; count "io error"
         | Error _ -> count "refused")
-      res
+      res;
+    (* a durable group whose erasures or run could not be recorded: confirmed, and the database stops after it *)
+    if (engine w).stopped <> None && not w.stopped then (w.stopped <- true; count "stops after a durable group")
 
 (* The background merge, in steps: begun from the working view (which may hold a batch not yet durable), installed
    later with nothing in flight, the groups written meanwhile replayed onto it; abandoned if the database stopped. *)
@@ -322,7 +353,10 @@ let step w =
     finish_merge w;
     commit_pending w;
     if not w.stopped then begin
-      match Engine.snapshot e with Ok () -> count "snapshots" | Error _ -> count "failed snapshots"
+      let n = List.length e.erasures in
+      match Engine.snapshot e with
+      | Ok () -> count "snapshots"; if n > 0 then count "erasures compacted by a snapshot"
+      | Error _ -> count "failed snapshots"
     end
   | n when n < 67 ->
     finish_merge w;
@@ -371,6 +405,10 @@ let step w =
         w.flipped_journal <- true;
         recover w
     end
+  | n when n < 82 ->
+    (* the disk fills up, or gets its room back *)
+    w.full <- not w.full;
+    Sim_disk.set_room w.sim (if w.full then (if Rng.bool w.r then 0 else Rng.int w.r 6000) else -1)
   | n when n < 84 -> (
     (* a damaged snapshot is set aside, never served (G7) *)
     match snapshot_files w with
@@ -403,7 +441,7 @@ let run seed steps =
   let w =
     { seed; sim; disk = Sim_disk.disk sim; r; e = None; groups = Hashtbl.create 64; acked = 0; prepared = 0; pending = None;
       flipped_journal = false; in_newest_frame = false; stopped = false; merge = None; flipped_snapshots = [];
-      unsure = None }
+      unsure = None; full = false }
   in
   Journal.segment_limit := 600 + Rng.int r 4000;
   (* the journal read through a window smaller than its frames, half the time *)

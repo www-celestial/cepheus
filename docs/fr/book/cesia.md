@@ -1607,6 +1607,16 @@ démarrage suivant du serveur, ou à `cepheus compact DIR` sur une base qu'aucun
 le `VACUUM` de PostgreSQL, les octets partent quand les fichiers sont réécrits, pas quand l'effacement reçoit sa
 réponse.
 
+**La place sur le disque** revient au compactage, pas avant : d'ici là chaque `Erase` ajoute un groupe (avec les valeurs
+qu'il retire), et le compactage lui-même a besoin de place à côté des anciens fichiers, pour un run de tout ce qui
+reste et pour un segment à la fois. 1 000 notes de 2 000 octets, un groupe chacune, dans un run : 4,2 MB sur le
+disque ; 6,1 MB une fois 900 effacées une à une ; 0,7 MB après le compactage. Ce qui reste est ce qui n'a pas été
+effacé, une fois dans le journal et une fois dans le run, et 100 à 200 octets environ pour chaque groupe jamais écrit,
+effacé ou non : son numéro, son heure, qui, pourquoi, et la marque qu'il a perdu des faits. Effacer beaucoup de petites
+choses, un groupe chacune, ne rend donc que peu de place, ou aucune ; effacez-en de grandes, ou plusieurs dans un
+groupe. Un disque plein fait attendre le compactage, et ne garde jamais la base fermée
+([l'ouverture](operations.md#louverture-et-la-recovery)).
+
 **Ce qui n'est pas effacé**, dit clairement :
 
 - **Une sauvegarde prise avant le compactage** tient les valeurs, entières : Cepheus ne peut pas atteindre une copie

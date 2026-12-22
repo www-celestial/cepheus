@@ -31,15 +31,16 @@ type t = {
   reverts : bool;  (* a failed fsync undoes the failed writes in memory too (Btrfs), rather than keeping them (ext4, XFS) *)
   mutable clock : int;
   mutable countdown : int;  (* mutating calls left before a crash; -1: none planned *)
+  mutable room : int;  (* bytes the files may still grow by, all together; -1: a disk that is never full *)
 }
 
-exception Crash
+exception Crash = Disk.Killed
 
 let create ?(reverts = false) rng =
   let t =
     { rng; names = Hashtbl.create 16; dnames = Hashtbl.create 16; dirs = Hashtbl.create 8; ddirs = Hashtbl.create 8;
       pending = Hashtbl.create 8; inodes = Hashtbl.create 16; next_inode = 1; fds = Hashtbl.create 16; next_fd = 1;
-      locks = Hashtbl.create 2; fail_in = -1; then_crash = -1; failures = 0; reverts; clock = 1_700_000_000_000; countdown = -1 }
+      locks = Hashtbl.create 2; fail_in = -1; then_crash = -1; failures = 0; reverts; clock = 1_700_000_000_000; countdown = -1; room = -1 }
   in
   Hashtbl.replace t.dirs "." ();
   Hashtbl.replace t.ddirs "." ();
@@ -99,8 +100,21 @@ let openf t p create =
   Hashtbl.replace t.fds fd (i, p);
   fd
 
-let pwrite t fd off buf pos len =
+(* the files grow by [k] bytes in all (k < 0: they shrink) *)
+let grow t k = if t.room >= 0 then t.room <- max 0 (t.room - k)
+
+let full = "no space left on device (simulated)"
+
+let rec pwrite t fd off buf pos len =
   let n = inode t fd in
+  let more = off + len - n.cur_len in
+  if t.room >= 0 && more > t.room then begin
+    (* what fits is written, as write(2) does, then ENOSPC *)
+    let fits = len - (more - t.room) in
+    if fits > 0 then pwrite t fd off buf pos fits;
+    io "write: %s" full
+  end;
+  if more > 0 then grow t more;
   if off > n.cur_len then begin
     ensure n off;
     Bytes.fill n.cur n.cur_len (off - n.cur_len) '\000';
@@ -119,6 +133,8 @@ let pread t fd off buf pos len =
 
 let truncate t fd len =
   let n = inode t fd in
+  if t.room >= 0 && len - n.cur_len > t.room then io "truncate: %s" full;
+  grow t (len - n.cur_len);
   if len < n.cur_len then n.cur_len <- len
   else begin
     ensure n len;
@@ -176,7 +192,10 @@ let forget t i =
   let used = Hashtbl.fold (fun _ j u -> u || j = i) t.names false || Hashtbl.fold (fun _ j u -> u || j = i) t.dnames false
              || Hashtbl.fold (fun _ (j, _) u -> u || j = i) t.fds false
              || Hashtbl.fold (fun _ ops u -> u || List.exists (function Link (_, j) -> j = i | _ -> false) ops) t.pending false in
-  if not used then Hashtbl.remove t.inodes i
+  if not used then begin
+    (match Hashtbl.find_opt t.inodes i with Some n -> grow t (-n.cur_len) | None -> ());
+    Hashtbl.remove t.inodes i
+  end
 
 let rename t a b =
   match Hashtbl.find_opt t.names a with
@@ -340,6 +359,7 @@ let files t = List.sort compare (Hashtbl.fold (fun p _ acc -> p :: acc) t.names 
 let fail_fsync_at ?(crash_after = -1) t n = t.fail_in <- n; t.then_crash <- crash_after
 let fail_next_fsync t = fail_fsync_at t 0
 let failures t = t.failures
+let set_room t n = t.room <- n
 let advance t ms = t.clock <- t.clock + ms
 
 let crash_after t n = t.countdown <- n
