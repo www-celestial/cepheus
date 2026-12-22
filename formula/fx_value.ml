@@ -20,11 +20,20 @@ and arr = { rows : int; cols : int; cells : v array }
 and fn =
   | Closure of { params : string list; body : Expr.t; scope : scope }
   | Builtin of string  (* a library function named as a value (an argument of MAP, BYROW...) *)
+  | Shared of shared  (* no value of the language: in a closure's scope, what its body computes once (Fx_share) *)
 
-(* LET's and LAMBDA's names, innermost first, compared without case; [omitted]: a LAMBDA parameter not given *)
+(* the calls of a closure's body that depend on none of its parameters, each filled at its first use; [born]: the
+   evaluation's clock when the closure was made *)
+and shared = { born : int; kept : once option array }
+
+(* a value, or the error it raised, and the time of the latest volatile function it depends on *)
+and once = { result : (v, string) result; at : int }
+
+(* LET's and LAMBDA's names, innermost first, compared without case; [omitted]: a LAMBDA parameter not given; [made]:
+   the time of the latest volatile function the value depends on (0: none) *)
 and scope = (string * binding) list
 
-and binding = { value : v; omitted : bool }
+and binding = { value : v; omitted : bool; made : int }
 
 (* an evaluation: its environment, its steps and depth so far, and the evaluator (for the functions that evaluate
    their own arguments: IF, LET...) *)
@@ -32,8 +41,13 @@ type ctx = {
   env : Formula_hook.env;
   mutable steps : int;
   mutable depth : int;
+  mutable clock : int;  (* the volatile functions called so far *)
+  mutable latest : int;  (* the latest one that what is being evaluated depends on (the [clock] at its call; 0: none) *)
   eval : ctx -> scope -> Expr.t -> v;
 }
+
+(* an evaluation that starts *)
+let start env eval = { env; steps = 0; depth = 0; clock = 0; latest = 0; eval }
 
 (* a limit passed: the outcome is #CALC! *)
 exception Calc
@@ -112,7 +126,7 @@ let lookup c (sc : scope) n =
   in
   go 0 sc
 
-let bind n value (sc : scope) : scope = (key n, { value; omitted = false }) :: sc
+let bind ?(made = 0) n value (sc : scope) : scope = (key n, { value; omitted = false; made }) :: sc
 
 (* ---- numbers ---- *)
 

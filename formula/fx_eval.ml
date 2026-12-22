@@ -7,6 +7,19 @@
 
 open Fx_value
 
+(* a volatile function called now; a dependence on one called at [at] *)
+let volatile c = c.clock <- c.clock + 1; c.latest <- c.clock
+let depends c at = if at > c.latest then c.latest <- at
+
+(* [f ()], and the time of the latest volatile function it depends on *)
+let dated c f =
+  let before = c.latest in
+  c.latest <- 0;
+  let r = f () in
+  let at = c.latest in
+  depends c before;
+  r, at
+
 let rec eval c sc (e : Expr.t) =
   step c;
   match e with
@@ -17,27 +30,55 @@ let rec eval c sc (e : Expr.t) =
   | Var i -> (match c.env.var i with Some (Text s, _) -> text s | Some (v, t) -> Val (v, t) | None -> Blank)
   | Name n -> (
     match lookup c sc n with
-    | Some b -> b.value
+    | Some b -> depends c b.made; b.value
     | None -> (match Fx_lib.find n with Some (en, _) -> Fn (Builtin en.name) | None -> Err e_name))
-  | Lambda (params, body) -> Fn (Closure { params; body; scope = sc })
+  | Lambda _ ->
+    (* the outermost one: those inside it are made ready with it (Fx_share.closure) *)
+    let e, nodes = Fx_share.ready e in
+    steps c (nodes lsr 3);
+    eval c sc e
+  | Call (name, [ Lambda (params, body); Lit (Int depth, _); Lit (Int n, _) ]) when String.equal name Fx_share.closure ->
+    steps c (n lsr 4);
+    let scope =
+      if n = 0 then sc
+      else (Fx_share.home depth, { value = Fn (Shared { born = c.clock; kept = Array.make n None }); omitted = false; made = 0 }) :: sc
+    in
+    Fn (Closure { params; body; scope })
+  | Call (name, [ e; Lit (Int k, _) ]) when Fx_share.is_home name -> once c sc name e k
   | Call ("", f :: args) -> nest c (fun () -> let f = eval c sc f in charged c (apply c f (List.map (eval c sc) args)))
   | Call ("", []) -> Err e_value
   | Call (name, args) ->
     nest c (fun () ->
         match lookup c sc name with
-        | Some b -> apply c b.value (List.map (eval c sc) args)
+        | Some b -> depends c b.made; apply c b.value (List.map (eval c sc) args)
         | None -> (
           match Fx_lib.find name with
           | None -> Err e_name
           | Some (en, impl) -> (
             let n = List.length args in
             if n < en.min_args || n > en.max_args then Err e_value
-            else
+            else begin
+              if en.volatile then volatile c;
               match impl with
               | Special f -> f c sc args
               | Strict f -> let args = List.map (eval c sc) args in scan c args; charged c (f c args)
               | Own f -> let args = List.map (eval c sc) args in texts c args; charged c (f c args)
-              | Lifted f -> charged c (lift c (f c) (List.map (eval c sc) args)))))
+              | Lifted f -> charged c (lift c (f c) (List.map (eval c sc) args))
+            end)))
+
+(* a call that depends on none of the parameters of the LAMBDA whose closure keeps it under [name]: its value there, or
+   computed now and kept, unless it depends on a volatile function called since the closure was made *)
+and once c sc name e k =
+  match lookup c sc name with
+  | Some { value = Fn (Shared s); _ } -> (
+    let give = function Ok v -> v | Error code -> raise (E code) in
+    match s.kept.(k) with
+    | Some o -> depends c o.at; give o.result
+    | None ->
+      let result, at = dated c (fun () -> match eval c sc e with v -> Ok v | exception E code -> Error code) in
+      if at <= s.born then s.kept.(k) <- Some { result; at };
+      give result)
+  | _ -> eval c sc e
 
 and nest c f =
   c.depth <- c.depth + 1;
@@ -56,8 +97,8 @@ and apply c f args =
       steps c (given lsr 2);
       let rec bind_all sc ps xs =
         match ps, xs with
-        | p :: ps, x :: xs -> bind_all ((key p, { value = x; omitted = false }) :: sc) ps xs
-        | p :: ps, [] -> bind_all ((key p, { value = Blank; omitted = true }) :: sc) ps []
+        | p :: ps, x :: xs -> bind_all ((key p, { value = x; omitted = false; made = 0 }) :: sc) ps xs
+        | p :: ps, [] -> bind_all ((key p, { value = Blank; omitted = true; made = 0 }) :: sc) ps []
         | [], _ -> sc
       in
       nest c (fun () -> eval c (bind_all scope params args) body)
@@ -68,7 +109,8 @@ and apply c f args =
     | Some (en, impl) -> (
       let n = List.length args in
       if n < en.min_args || n > en.max_args then Err e_value
-      else
+      else begin
+        if en.volatile then volatile c;
         match impl with
         | Strict f -> scan c args; charged c (f c args)
         | Own f -> texts c args; charged c (f c args)
@@ -77,7 +119,8 @@ and apply c f args =
           (* its arguments are values already: given to it as names bound to them *)
           let names = List.mapi (fun i _ -> "\000" ^ string_of_int i) args in
           let sc = List.fold_left2 (fun sc n x -> bind n x sc) [] names args in
-          f c sc (List.map (fun n -> Expr.Name n) names)))
+          f c sc (List.map (fun n -> Expr.Name n) names)
+      end))
   | Err e -> Err e
   | _ -> Err e_value
 
@@ -156,7 +199,7 @@ let logic ~stop c sc args =
 let let_ c sc args =
   let rec go sc = function
     | [ body ] -> c.eval c sc body
-    | Expr.Name n :: v :: rest -> go (bind n (c.eval c sc v) sc) rest
+    | Expr.Name n :: v :: rest -> let value, made = dated c (fun () -> c.eval c sc v) in go (bind ~made n value sc) rest
     | _ -> Err e_value
   in
   if List.length args mod 2 = 0 then Err e_value else go sc args
@@ -223,7 +266,7 @@ let outcome = function
    is #CALC!; an error raised as an exception is that error; any other exception (an argument no function expected)
    is #VALUE! *)
 let run env f =
-  let c = { env; steps = 0; depth = 0; eval } in
+  let c = start env eval in
   match f c with
   | v -> (try outcome v with _ -> Formula_hook.Error e_value)
   | exception (Calc | Stack_overflow | Out_of_memory) -> Formula_hook.Error e_calc

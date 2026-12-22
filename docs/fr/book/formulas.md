@@ -350,6 +350,13 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 | Un taux trouvé par itération (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 pas de Newton (chacun suit la pente jusqu'à la racine) jusqu'à 1e-10, puis bissection (un intervalle qui tient la racine, coupé en deux) | `#NUM!` |
 | Les `Optional` d'une règle | 4 | refusé au `Define` |
 
+**Ce qu'un `LAMBDA` ne calcule qu'une fois.** La part de chaque ligne dans le total, `MAP(col, LAMBDA(x, x / SUM(col)))`,
+coûte un seul `SUM`, pas un par ligne : un appel dans un `LAMBDA` qui ne dépend d'aucun de ses paramètres est calculé au
+premier tour qui en a besoin, puis gardé pour les autres tours, si bien que 100 000 lignes passent dans la limite des pas
+par défaut. Dans un `LAMBDA` placé dans un autre, ce qui ne dépend que du paramètre de l'extérieur est calculé une fois
+par tour de l'extérieur. Un appel qui contient une fonction volatile (`RAND`, `RANDBETWEEN`, `RANDARRAY`, `NOW`), écrite
+là ou atteinte par un nom, est refait à chaque tour : `MAP(col, LAMBDA(x, RAND()))` donne un nombre différent par ligne.
+
 ## Catalogue
 
 387 fonctions. Après chaque nom, son nombre d'arguments (1-3 : de 1 à 3 ; 1+ : 1 ou plus, jusqu'à 255) ; une étoile, une fonction volatile, que Watch et Rule refusent.

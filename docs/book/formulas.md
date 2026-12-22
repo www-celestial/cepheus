@@ -340,6 +340,13 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 | A rate found by iteration (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 Newton steps (each follows the slope down to the root) to 1e-10, then bisection (an interval that holds the root, halved) | `#NUM!` |
 | `Optional`s in one rule | 4 | refused at `Define` |
 
+**What a `LAMBDA` computes once.** Each row's share of the total, `MAP(col, LAMBDA(x, x / SUM(col)))`, costs one `SUM`,
+not one a row: a call inside a `LAMBDA` that depends on none of its parameters is computed at the first turn that needs
+it, and kept for the other turns, so 100,000 rows pass within the default steps. In a `LAMBDA` inside another, what
+depends on the outer one's parameter alone is computed once a turn of the outer one. A call that holds a volatile
+function (`RAND`, `RANDBETWEEN`, `RANDARRAY`, `NOW`), written there or reached through a name, is made again at each turn:
+`MAP(col, LAMBDA(x, RAND()))` gives a different number a row.
+
 ## Catalog
 
 387 functions. After each name, its number of arguments (1-3: from 1 to 3; 1+: 1 or more, up to 255); a star, a volatile function, which Watch and Rule refuse.

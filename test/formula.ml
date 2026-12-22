@@ -138,6 +138,98 @@ let hostile () =
    | o -> C.check (o = Formula_hook.Error "#VALUE!") "AND(ARRAYROW(a thing, TRUE)) is #VALUE! (got %s)" (show o)
    | exception _ -> ())
 
+(* ---- a LAMBDA's subexpression that depends on none of its parameters is computed once ---- *)
+
+let shared () =
+  Printf.printf "- LAMBDA: what depends on none of its parameters is computed once an evaluation\n%!";
+  let src = Formula_cases.parse in
+  let is what s want =
+    let r, t, _ = measured env (src s) in
+    C.check (r = Ok want) "%s: %s (got %s)" what (show want) (match r with Ok o -> show o | Error m -> m);
+    C.check (t < 2.) "%s within 2 s (%.2f s)" what t
+  in
+  let int n = Formula_hook.Value (Int n, Tint) in
+  let near what s want =
+    let r, t, _ = measured env (src s) in
+    C.check (match r with Ok (Formula_hook.Value (Float x, _)) -> Float.abs (x -. want) < 1e-6 | Ok (Value (Int n, _)) -> float_of_int n = want | _ -> false)
+      "%s is %g (got %s)" what want (match r with Ok o -> show o | Error m -> m);
+    C.check (t < 2.) "%s within 2 s (%.2f s)" what t
+  in
+  (* each row's share of the total, over 100,000 rows: they sum to 1 *)
+  near "shares of a total, 100,000 rows" "LET(col,SEQUENCE(100000),SUM(MAP(col,LAMBDA(x,x/SUM(col)))))" 1.;
+  near "shares of a total, by a named function" "LET(col,SEQUENCE(50000),f,LAMBDA(x,x/SUM(col)),SUM(MAP(col,f)))" 1.;
+  near "shares of a filtered total, a LET in the LAMBDA" "LET(col,SEQUENCE(50000),SUM(MAP(col,LAMBDA(x,LET(big,FILTER(col,col>0),x/SUM(big))))))" 1.;
+  near "a total beside a RAND" "LET(col,SEQUENCE(50000),SUM(MAP(col,LAMBDA(x,x/SUM(col)+0*RAND()))))" 1.;
+  is "a REDUCE's" "LET(col,SEQUENCE(30000),REDUCE(0,col,LAMBDA(a,x,a+x-x+MAX(col)-MIN(col))))" (int (30_000 * 29_999));
+  (* a group's values, as an Over gives them *)
+  let cells = Array.init 50_000 (fun k -> Some (Value.Int (k + 1), Value.Tint)) in
+  (match Formula_hook.eval_over env cells (src "LAMBDA(xs,SUM(MAP(xs,LAMBDA(x,x/SUM(xs)))))") with
+   | Value (Float x, _) -> C.check (Float.abs (x -. 1.) < 1e-6) "over a group's values: %g" x
+   | o -> C.fail "over a group's values: %s" (show o));
+  (* two LAMBDAs, one in the other: the inner's constant computed once a turn of the outer *)
+  is "one in the other" "SUM(MAP({1,2,3},LAMBDA(x,SUM(MAP({1,2},LAMBDA(y,y*SUM(SEQUENCE(x))))))))" (int 30);
+  is "a parameter that hides a name" "LET(x,5,SUM(MAP({1,2,3},LAMBDA(x,x*2)))+x*2)" (int 22);
+  is "a LET's name that hides one" "LET(t,100,SUM(MAP({1,2,3},LAMBDA(x,LET(t,x,t+0)+t*0))))" (int 6);
+  (* only what is reached is evaluated, and an error is the same one *)
+  is "a branch not taken" "SUM(MAP({1,2},LAMBDA(x,IF(x>0,x,1/0))))" (int 3);
+  is "an error caught at each turn" "SUM(MAP(SEQUENCE(20000),LAMBDA(x,IFERROR(SUM(SEQUENCE(20000)/0),1))))" (int 20_000);
+  is "an error" "SUM(MAP({1,2},LAMBDA(x,x+1/0)))" (Error "#DIV/0!");
+  (* what a volatile function makes is made again at each turn, however it is called; what one made before is not *)
+  let distinct what s want =
+    match Formula_hook.eval env (src s) with
+    | Values l -> C.check (List.length (List.sort_uniq compare l) = want) "%s: %d values (got %d)" what want (List.length (List.sort_uniq compare l))
+    | o -> C.fail "%s: %s" what (show o)
+  in
+  distinct "RAND at each turn" "MAP(SEQUENCE(40),LAMBDA(x,RAND()))" 40;
+  distinct "RAND in a sum" "MAP(SEQUENCE(40),LAMBDA(x,SUM(RAND(),1)))" 40;
+  distinct "RAND behind a LAMBDA's name" "LET(f,LAMBDA(z,RAND()+z),MAP(SEQUENCE(40),LAMBDA(x,f(1))))" 40;
+  distinct "RAND behind its own name" "LET(f,RAND,MAP(SEQUENCE(40),LAMBDA(x,f()+1)))" 40;
+  distinct "RAND in a LET" "MAP(SEQUENCE(40),LAMBDA(x,LET(r,RAND(),r+1)))" 40;
+  distinct "RAND in a LET, behind a name" "LET(f,LAMBDA(z,RAND()),MAP(SEQUENCE(40),LAMBDA(x,LET(r,f(1),g,r+1,g*2))))" 40;
+  distinct "a function that holds a RAND" "MAP(SEQUENCE(40),LAMBDA(x,LET(f,LAMBDA(r,LAMBDA(y,y*r))(RAND()),f(2))))" 40;
+  distinct "RAND before the MAP" "LET(r,RAND(),MAP(SEQUENCE(40),LAMBDA(x,r+1)))" 1
+
+(* The value with what a LAMBDA keeps against the value with nothing kept (a closure born before the clock's start),
+   on random formulas of nested LAMBDAs and LETs whose names hide one another *)
+let kept_or_not () =
+  let module V = Cepheus_formula.Fx_value in
+  let module X = Cepheus_formula.Fx_eval in
+  let rng = Rng.make 23 in
+  let pick a = a.(Rng.int rng (Array.length a)) in
+  let names = [| "x"; "y"; "z"; "X" |] in
+  let i n = Expr.Lit (Int n, Tint) in
+  let rec num d : Expr.t =
+    if d = 0 then (match Rng.int rng 4 with 0 -> i (Rng.int rng 4) | _ -> Name (pick names))
+    else
+      match Rng.int rng 12 with
+      | 0 | 1 | 2 -> Call (pick [| "+"; "-"; "*"; "/" |], [ num (d - 1); num (d - 1) ])
+      | 3 | 4 -> Call ("LET", [ Name (pick names); num (d - 1); Name (pick names); num (d - 1); num (d - 1) ])
+      | 5 | 6 | 7 -> Call ("SUM", [ Call ("MAP", [ arr (d - 1); Lambda ([ pick names ], num (d - 1)) ]) ])
+      | 8 -> Call ("REDUCE", [ num (d - 1); arr (d - 1); Lambda ([ "x"; pick [| "y"; "z" |] ], num (d - 1)) ])
+      | 9 -> Call ("IFERROR", [ num (d - 1); num (d - 1) ])
+      | 10 -> Call ("", [ Lambda ([ "y"; "z" ], num (d - 1)); num (d - 1) ])
+      | _ -> Call ("IF", [ Call (">", [ num (d - 1); i 1 ]); num (d - 1); num (d - 1) ])
+  and arr d : Expr.t = if d = 0 || Rng.int rng 2 = 0 then Call ("SEQUENCE", [ i (1 + Rng.int rng 3) ]) else Call ("MAP", [ arr (d - 1); Lambda ([ pick names ], num (d - 1)) ]) in
+  let run clock e =
+    let c = V.start env X.eval in
+    c.clock <- clock;
+    let r = match X.eval c [] e with V.Val (v, _) -> Value.to_string v | V.Err m -> m | _ -> "another" | exception V.E m -> m | exception V.Calc -> "#CALC!" in
+    r, c.steps
+  in
+  let bad = ref 0 and less = ref 0 and errors = ref 0 in
+  for _ = 1 to 20_000 do
+    let e : Expr.t = Call ("LET", [ Name "x"; i 2; Name "y"; i 3; Name "z"; i 5; num 6 ]) in
+    let a, sa = run 0 e and b, sb = run (-1) e in
+    if sa < sb then incr less;
+    if a <> "" && a.[0] = '#' then incr errors;
+    if a <> b && b <> "#CALC!" then begin
+      incr bad;
+      if !bad <= 3 then Printf.printf "  %s: %s kept, %s not\n" (Expr.text e) a b
+    end
+  done;
+  C.check (!bad = 0) "20,000 random formulas: the same value kept or computed again (%d differ)" !bad;
+  C.check (!less > 1000 && !errors < 15_000) "random formulas: %d cost less, %d are errors" !less !errors
+
 (* ---- the work of every function is charged: its time bounded by its steps ---- *)
 
 (* The budget bounds an evaluation's time only if each step is worth a bounded time. Each function runs here on a column
@@ -156,7 +248,9 @@ let charged () =
   (* the processor time and the steps of [x], a LAMBDA over a column, with [left] steps left of its budget *)
   let once left cells x =
     let from = V.max_steps - left in
-    let c = { V.env = env; steps = from; depth = 0; eval = X.eval } in
+    let c = V.start env X.eval in
+    c.steps <- from;
+    c.clock <- -1;  (* nothing kept by a LAMBDA: each turn of a MAP does the work *)
     let n = Array.length cells in
     let col = V.Arr { rows = n; cols = 1; cells } in
     let t0 = Sys.time () in
@@ -295,7 +389,7 @@ let collation () =
   C.check (!n > 5000 && !bad = 0) "collation: %d pairs of CLDR's conformance file in order (%d not)" !n !bad;
   (* what plain beginnings decide, and the keys, against the full comparison *)
   let module V = Cepheus_formula.Fx_value in
-  let ctx = { V.env = env; steps = 0; depth = 0; eval = Cepheus_formula.Fx_eval.eval } in
+  let ctx = V.start env Cepheus_formula.Fx_eval.eval in
   let rng = Rng.make 11 in
   let bits = [| "a"; "A"; "b"; "e"; "l"; "L"; "z"; "1"; "2"; " "; "-"; "_"; "'"; "."; "~"; "\xC2\xB7"; "\xCC\x81"; "\xCC\xA3"; "\xC3\xA9"; "\xC5\x93"; "\xC3\x9F"; "\n"; "\xFF"; "\xEF\xBB\xBF" |] in
   let word () = String.concat "" (List.init (Rng.int rng 6) (fun _ -> bits.(Rng.int rng (Array.length bits)))) in
@@ -579,6 +673,8 @@ let () =
   C.check
     (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
     "RAND, RANDBETWEEN, RANDARRAY and NOW alone are volatile";
+  shared ();
+  kept_or_not ();
   hostile ();
   charged ();
   collation ();

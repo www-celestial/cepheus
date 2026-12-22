@@ -51,6 +51,8 @@ For Celestial's knowledge tool:
 - At a server, a dump in the functional syntax or OWL/XML and a module read 1,000,000 triples at most
   (`too_large` past them), a module without `data` reads no individual's facts, and the replies of a load and of
   `Loads` come in parts of about a MiB.
+- In a formula, what a `LAMBDA` computes from none of its parameters is computed once: `MAP(col, LAMBDA(x, x / SUM(col)))`
+  costs one `SUM`. What holds a volatile function is still made again at each turn.
 - `Migrate(..., from = ...)` is refused at a server below protocol 16, which would lose the converted values; every
   other change of the schema runs again at a server of 0.1.0 (its schema was read with a property it does not know).
 - `LOG` is exact on the powers of its base (`LOG(1000)` and `LOG(125, 5)` are 3), no formula gives `-0`, and `DAYS360` counts
