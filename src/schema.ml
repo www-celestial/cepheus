@@ -29,8 +29,11 @@ let first_thing = 65536
    cepheus/today day], the instant its local day started (TODAY in a rule reads it). *)
 let today_name = "cepheus/today"
 let locale_name = "cepheus/locale"
+let steps_name = "cepheus/steps"  (* the steps a formula may take (cepheus.FormulaSteps), a fact of the clock too *)
+let clock_names = [ today_name; locale_name; steps_name ]
 let today_prop = { name = today_name; typ = Value.Tdate; many = false; unique = false }
 let locale_prop = { name = locale_name; typ = Value.Ttext; many = false; unique = false }
+let steps_prop = { name = steps_name; typ = Value.Tint; many = false; unique = false }
 
 let last_thing = (1 lsl 31) - 1
 

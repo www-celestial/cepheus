@@ -226,7 +226,7 @@ fonction) est refusé par `Define`, qui nomme son chemin : un tel cycle pourrait
 
 **`Evaluate`, un aperçu.** `formula.Evaluate(expr, vars = {}, db = missing)` donne la valeur d'une formule ici, dans le
 programme : `vars` nomme les valeurs que lit un `Name`, `db` la base dont `TODAY()` et `TEXT` lisent le jour et la
-locale. Une erreur revient en `Ok({Error: code})`, un tableau en liste (ligne par ligne), une date en Float de secondes
+locale, et dont les pas la bornent. Une erreur revient en `Ok({Error: code})`, un tableau en liste (ligne par ligne), une date en Float de secondes
 depuis 1970.
 
 ## Un exemple par catégorie
@@ -337,8 +337,8 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 
 | Limite | Valeur | Au-delà |
 |---|---|---|
-| Pas d'une évaluation (chaque appel, chaque cellule lue ou construite, chaque tour de la boucle d'une fonction, chaque comparaison d'un tri, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte lu, construit ou comparé, chaque tranche de 8 octets d'un texte qu'une fonction découpe en caractères, chaque octet d'un texte mis dans l'ordre de la collation Unicode) | 1 000 000 | `#CALC!` |
-| Cellules que prend un tri (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, les tranches de `FREQUENCY`… : $n \log_2 n$ pas) | environ 50 000, dans la limite des pas | `#CALC!` |
+| Pas d'une évaluation (chaque appel, chaque cellule lue ou construite, chaque tour de la boucle d'une fonction, chaque comparaison d'un tri, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte lu, construit ou comparé, chaque tranche de 8 octets d'un texte qu'une fonction découpe en caractères, chaque octet d'un texte mis dans l'ordre de la collation Unicode) | 1 000 000 ; une base fixe le sien, de 1 à 10 000 000 (`cepheus.FormulaSteps(db, steps)`) | `#CALC!` |
+| Cellules que prend un tri (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, les tranches de `FREQUENCY`… : $n \log_2 n$ pas) | environ 50 000 dans les pas par défaut, 400 000 dans 10 000 000 | `#CALC!` |
 | Décimales de `FIXED` et `DOLLAR` ; caractères de `BASE` et de `DEC2BIN`, `DEC2HEX`, `DEC2OCT` ; un nombre romain lu par `ARABIC` | 127 ; 255 ; 255 (ceux d'Excel) | `#VALUE!` ou `#NUM!` |
 | Facteurs de `FACT` et `PERMUT`, `FACTDOUBLE` ; dénominateur de `DOLLARDE` et `DOLLARFR` | 170, 300 (au-delà, le plus grand Float) ; $10^{18}$ | `#NUM!` |
 | Cellules d'un tableau | 1 000 000 | `#CALC!` |
@@ -349,6 +349,14 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 | Le programme d'une expression régulière | 20 000 pas de la VM | `#VALUE!` |
 | Un taux trouvé par itération (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 pas de Newton (chacun suit la pente jusqu'à la racine) jusqu'à 1e-10, puis bissection (un intervalle qui tient la racine, coupé en deux) | `#NUM!` |
 | Les `Optional` d'une règle | 4 | refusé au `Define` |
+
+**Les pas, et comment en donner plus.** Les 1 000 000 de pas par défaut font au plus 3 secondes d'un processeur, et
+moins d'une seconde pour la plupart des formules : ils arrêtent une formule qui retiendrait longtemps une règle ou une
+question. Une formule sur une grande colonne peut en demander plus : `cepheus.FormulaSteps(db, 5000000)` fixe les pas de
+toutes les formules de la base, jusqu'à 10 000 000 (30 secondes et quelque 600 Mo de mémoire au plus). C'est un fait de
+la base, comme sa `Locale` (`[clock, cepheus/steps, 5000000]`), donc une règle donne le même fait, ou le même `#CALC!`,
+sur chaque serveur et dans chaque programme qui lit la base ; les règles qui calculent sont relancées quand il change.
+La formule de chaque ligne a ses propres pas.
 
 **Ce qu'un `LAMBDA` ne calcule qu'une fois.** La part de chaque ligne dans le total, `MAP(col, LAMBDA(x, x / SUM(col)))`,
 coûte un seul `SUM`, pas un par ligne : un appel dans un `LAMBDA` qui ne dépend d'aucun de ses paramètres est calculé au

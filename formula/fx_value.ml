@@ -39,6 +39,7 @@ and binding = { value : v; omitted : bool; made : int }
    their own arguments: IF, LET...) *)
 type ctx = {
   env : Formula_hook.env;
+  limit : int;  (* the steps it may take *)
   mutable steps : int;
   mutable depth : int;
   mutable clock : int;  (* the volatile functions called so far *)
@@ -47,7 +48,7 @@ type ctx = {
 }
 
 (* an evaluation that starts *)
-let start env eval = { env; steps = 0; depth = 0; clock = 0; latest = 0; eval }
+let start ?(limit = Formula_hook.default_steps) env eval = { env; limit; steps = 0; depth = 0; clock = 0; latest = 0; eval }
 
 (* a limit passed: the outcome is #CALC! *)
 exception Calc
@@ -55,7 +56,6 @@ exception Calc
 (* an error value raised inside a computation, the value it becomes *)
 exception E of string
 
-let max_steps = 1_000_000
 let max_cells = 1_000_000
 let max_depth = 256
 let max_text = 32_767
@@ -75,13 +75,13 @@ let e_calc = "#CALC!"
    budget stops at #CALC! before it costs more: a call's arguments by the evaluator ([scan], [texts]: no function
    charges the reading of its arguments but those registered Fx_lib.Own), what a function does beyond one reading of
    them by itself. test/formula.ml holds every function's time to its steps. *)
-let step c = c.steps <- c.steps + 1; if c.steps > max_steps then raise Calc
+let step c = c.steps <- c.steps + 1; if c.steps > c.limit then raise Calc
 
 (* [n] steps, refused when they pass the budget (a negative or huge [n] included: nothing wraps) *)
-let steps c n = if n < 0 || n > max_steps - c.steps then (c.steps <- max_steps + 1; raise Calc) else c.steps <- c.steps + n
+let steps c n = if n < 0 || n > c.limit - c.steps then (c.steps <- c.limit + 1; raise Calc) else c.steps <- c.steps + n
 
 (* [w] steps given as a float (a count computed from an argument): not finite, negative or past the budget is #CALC! *)
-let work c w = if not (w >= 0. && w <= float_of_int (max_steps - c.steps)) then steps c (-1) else steps c (int_of_float (Float.ceil w))
+let work c w = if not (w >= 0. && w <= float_of_int (c.limit - c.steps)) then steps c (-1) else steps c (int_of_float (Float.ceil w))
 
 (* [n] bytes of text built: a step every 64 *)
 let bytes c n = steps c (n lsr 6)

@@ -225,17 +225,30 @@ type env = { zone : string; language : string; today : int option }
 
 let default_env = { zone = "UTC"; language = "en"; today = None }
 
-let env_mark_of r (env : env) =
-  let text = env.zone ^ "|" ^ env.language ^ if uses_today r then "|" ^ (match env.today with Some d -> string_of_int d | None -> "") else "" in
+(* "zone|language", then "|day" for a rule that calls TODAY, then "|steps" for a budget of the database's own (the day
+   then empty for the others) *)
+let env_mark_of r (env : env) steps =
+  let own = steps <> Formula_hook.default_steps in
+  let day = if uses_today r then "|" ^ (match env.today with Some d -> string_of_int d | None -> "") else if own then "|" else "" in
+  let text = env.zone ^ "|" ^ env.language ^ day ^ if own then "|" ^ string_of_int steps else "" in
   { Query.e = Thing 0; p = env_mark; v = Val (Text text) }
 
 let env_of r =
   match List.find_opt (fun (q : Query.pattern) -> is_env_mark q.p) r.where with
   | Some { v = Query.Val (Value.Text t); _ } -> (
     match String.split_on_char '|' t with
-    | z :: l :: rest -> { zone = z; language = l; today = (match rest with [ d ] -> int_of_string_opt d | _ -> None) }
+    | z :: l :: rest -> { zone = z; language = l; today = (match rest with d :: _ -> int_of_string_opt d | [] -> None) }
     | _ -> default_env)
   | _ -> default_env
+
+(* the steps each evaluation of a variant's formulas may take *)
+let budget_of r =
+  match List.find_opt (fun (q : Query.pattern) -> is_env_mark q.p) r.where with
+  | Some { v = Query.Val (Value.Text t); _ } -> (
+    match String.split_on_char '|' t with
+    | [ _; _; _; n ] -> Option.value (int_of_string_opt n) ~default:Formula_hook.default_steps
+    | _ -> Formula_hook.default_steps)
+  | _ -> Formula_hook.default_steps
 
 (* ---- the canonical text ---- *)
 
@@ -881,7 +894,7 @@ let chain (opts : Query.pattern list) (o : Query.pattern) =
    property has an error link, that pattern read on the link, the code a row error; with Errors, one giving them
    that reads all the others read (so that the strata see who gives them, at the stratum of the highest of the
    others). All at the stratum of the highest of them (Reason). *)
-let over_variants ~(links : int -> int list) ~env r =
+let over_variants ~(links : int -> int list) ~env ~steps r =
   match r.head with
   | Never -> [ r ]
   | Give h ->
@@ -895,7 +908,7 @@ let over_variants ~(links : int -> int list) ~env r =
     let bound_in where y = List.exists (fun (q : Query.pattern) -> q.e = Query.Var y || q.v = Query.Var y) where in
     let in_nots y = List.exists (fun (q : Query.pattern) -> List.mem y (pattern_vars q)) nots in
     let ranges where = List.filter (fun (y, _, _) -> bound_in where y || in_nots y) r.ranges in
-    let main = { r with where = r.where @ [ env_mark_of r env; mark (-1) ] } in
+    let main = { r with where = r.where @ [ env_mark_of r env steps; mark (-1) ] } in
     let err =
       match errs with
       | None -> []
@@ -939,13 +952,13 @@ let over_variants ~(links : int -> int list) ~env r =
      of an error computes nothing). Skipped where the pattern's value variable is the only one to bind the head's
      thing or a Not's outer variable.
    Each variant that computes carries the environment of its formulas ([env_mark_of]: the clock's zone and language,
-   and its day where the rule calls TODAY). An Over rule runs as [over_variants]. The variants are a function of the
+   its day where the rule calls TODAY, and the steps they may take). An Over rule runs as [over_variants]. The variants are a function of the
    rule, the links and the clock: the same give the same variants (Reason compares the rules of two views by them, so
    that a new day is a change of the rules that call TODAY, a new locale of every rule that computes). A rule without
    expressions is itself. *)
-let variants ~(links : int -> int list) ?(env = default_env) r =
+let variants ~(links : int -> int list) ?(env = default_env) ?(steps = Formula_hook.default_steps) r =
   if not (has_exprs r) then [ r ]
-  else if is_over_rule r then over_variants ~links ~env r
+  else if is_over_rule r then over_variants ~links ~env ~steps r
   else begin
     let plain (q : Query.pattern) = not (is_absent q.p || is_expr q.p) in
     let pos = List.filter plain r.where in
@@ -953,7 +966,7 @@ let variants ~(links : int -> int list) ?(env = default_env) r =
     let opts = List.filter_map (fun (q : Query.pattern) -> if is_optional q.p then Some { q with p = optional_of q.p } else None) r.where in
     let comp = List.filter (fun (q : Query.pattern) -> is_bind q.p || is_test q.p) r.where in
     (* the formulas' environment beside them *)
-    let comp = if comp = [] then [] else comp @ [ env_mark_of r env ] in
+    let comp = if comp = [] then [] else comp @ [ env_mark_of r env steps ] in
     let errs = List.find_map (fun (q : Query.pattern) -> if is_errors q.p then Some (errors_of q.p) else None) r.where in
     let k0 = 1 + List.fold_left (fun m (q : Query.pattern) -> if is_absent q.p then max m (fst (absent_of q.p)) else m) (-1) r.where in
     let hv = match r.head with Give h -> Some h.v | Never -> None in

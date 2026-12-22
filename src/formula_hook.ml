@@ -24,11 +24,17 @@ type env = {
 (** A function of the library. [max_args] is 255 for "as many as given". *)
 type entry = { name : string; category : string; min_args : int; max_args : int; volatile : bool }
 
+(** The steps one evaluation may take (the cost model: Fx_value, formula/): 1,000,000 by default, at most 3 s of one
+    processor, under 1 s for most formulas; a database sets its own (cepheus.FormulaSteps, Formula_clock.steps), up to
+    10,000,000: at most 30 s, and some 600 MB of cells. *)
+let default_steps = 1_000_000
+let max_steps = 10_000_000
+
 (* what the plugin gives the core *)
 type impl = {
   check : Expr.t -> (unit, string) result;
-  eval : env -> Expr.t -> outcome;
-  eval_over : env -> (Value.t * Value.typ) option array -> Expr.t -> outcome;
+  eval : steps:int -> env -> Expr.t -> outcome;
+  eval_over : steps:int -> env -> (Value.t * Value.typ) option array -> Expr.t -> outcome;
   catalog : unit -> entry list;
 }
 
@@ -68,13 +74,13 @@ let get () =
     and their names in their places. *)
 let check e = (get ()).check e
 
-(** The outcome of an expression in an environment. Past 1,000,000 steps, 1,000,000 cells of an array or a depth of
+(** The outcome of an expression in an environment. Past [steps] (1,000,000), 1,000,000 cells of an array or a depth of
     256 the outcome is #CALC!; a text past 32,767 bytes is #VALUE!. *)
-let eval env e = (get ()).eval env e
+let eval ?(steps = default_steps) env e = (get ()).eval ~steps env e
 
 (** The outcome of a function (an expression whose value is one, as LAMBDA's) applied to a column array of values
     (None: a blank cell): a group's values, for an Over head. *)
-let eval_over env cells e = (get ()).eval_over env cells e
+let eval_over ?(steps = default_steps) env cells e = (get ()).eval_over ~steps env cells e
 
 (** Every function of the library. *)
 let catalog () = (get ()).catalog ()

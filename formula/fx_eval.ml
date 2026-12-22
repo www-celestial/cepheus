@@ -2,8 +2,9 @@
    sections 6.2 to 6.4), IF, IFS, SWITCH, AND, OR (each evaluates only what it needs: the branch not taken, the
    arguments after the answer is known), Excel's LET and LAMBDA, NA, and array constants (ARRAY, ARRAYROW).
 
-   Errors are values: an operator's leftmost error is its value, and an expression's error is its outcome. Past
-   1,000,000 steps, a depth of 256 calls or an array of 1,000,000 cells, the outcome is #CALC!. *)
+   Errors are values: an operator's leftmost error is its value, and an expression's error is its outcome. Past its
+   steps (1,000,000 unless its database says so), a depth of 256 calls or an array of 1,000,000 cells, the outcome is
+   #CALC!. *)
 
 open Fx_value
 
@@ -265,18 +266,18 @@ let outcome = function
 (* the run boundary: an error is a value, never an exception. Past a limit (steps, depth, cells, memory) the outcome
    is #CALC!; an error raised as an exception is that error; any other exception (an argument no function expected)
    is #VALUE! *)
-let run env f =
-  let c = start env eval in
+let run ~steps env f =
+  let c = start ~limit:steps env eval in
   match f c with
   | v -> (try outcome v with _ -> Formula_hook.Error e_value)
   | exception (Calc | Stack_overflow | Out_of_memory) -> Formula_hook.Error e_calc
   | exception E e -> Formula_hook.Error e
   | exception _ -> Formula_hook.Error e_value
 
-let eval_env env e = run env (fun c -> eval c [] e)
+let eval_env ~steps env e = run ~steps env (fun c -> eval c [] e)
 
-let eval_over env cells e =
-  run env (fun c ->
+let eval_over ~steps env cells e =
+  run ~steps env (fun c ->
       let col = make c (Array.length cells) 1 (Array.map (function Some (v, t) -> Val (v, t) | None -> Blank) cells) in
       apply c (eval c [] e) [ col ])
 

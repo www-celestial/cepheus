@@ -1170,7 +1170,8 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
               else None);
           today = fe.today; zone = Formula_clock.zone_of fe.zone; language = fe.language }
       in
-      let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused m -> refuse "rule %s: %s" name m in
+      let steps = Rules.budget_of src in
+      let eval e = match Formula_hook.eval ~steps fenv e with o -> o | exception Formula_hook.Refused m -> refuse "rule %s: %s" name m in
       (* the head the rule gives: its own, a twin's mark *)
       let mh = match twin, r.head with Some h, _ -> Some h | None, Give h -> Some h | None, Never -> None in
       let mdesc = match mh with Some h when h.p >= 0 -> Schema.find ctx.v.schema h.p | _ -> None in
@@ -1870,7 +1871,8 @@ let [@inline never] written (v : Store.view) =
   let computes = List.exists (fun (_, r) -> Rules.has_exprs r) parsed in
   let links = if computes then Rules.error_links (List.map snd parsed) else fun _ -> [] in
   let env = if computes then (let c = Formula_clock.read v in { Rules.zone = c.zone; language = c.language; today = c.today }) else Rules.default_env in
-  List.concat_map (fun (id, r) -> List.concat_map (fun r -> List.map (fun r -> id, r) (Rules.variants ~links ~env r)) (unfold_template v r)) parsed
+  let steps = if computes then Formula_clock.steps v else Formula_hook.default_steps in
+  List.concat_map (fun (id, r) -> List.concat_map (fun r -> List.map (fun r -> id, r) (Rules.variants ~links ~env ~steps r)) (unfold_template v r)) parsed
 
 (* a list's facts: (thing, value) words, sorted *)
 let [@inline never] list_of (v : Store.view) p =
@@ -1880,7 +1882,7 @@ let [@inline never] list_of (v : Store.view) p =
   Array.sort compare a;
   Array.concat (Array.to_list (Array.map (fun (e, w) -> [| e; w |]) a))
 
-(* the lists the templates of a view's rules read, and their facts; with rules that compute, the clock's two
+(* the lists the templates of a view's rules read, and their facts; with rules that compute, the clock's
    properties too (their variants read the clock: a write of it is a change of them) *)
 let [@inline never] list_facts (v : Store.view) =
   let computes = ref false in
@@ -1897,7 +1899,7 @@ let [@inline never] list_facts (v : Store.view) =
   in
   let ps =
     if not !computes then ps
-    else List.sort_uniq compare (ps @ List.filter_map (Schema.by_name v.schema) [ Schema.today_name; Schema.locale_name ])
+    else List.sort_uniq compare (ps @ List.filter_map (Schema.by_name v.schema) Schema.clock_names)
   in
   Array.of_list (List.map (fun p -> p, list_of v p) ps)
 
@@ -2376,7 +2378,7 @@ let [@inline never] programs (v : Store.view) =
     (not g.computes)
     || List.for_all
          (fun n -> match Schema.by_name v.schema n with Some p -> p < Bytes.length g.islist && Bytes.get g.islist p <> '\000' | None -> true)
-         [ Schema.today_name; Schema.locale_name ]
+         Schema.clock_names
   in
   let holds (en : entry) =
     size <= (2 * en.gen.size) + 1024 && (2 * size) + 1024 >= en.gen.size && Schema.count v.schema = en.gen.np && lists_hold en.gen v
@@ -4363,7 +4365,8 @@ let[@inline never] over_eval c m k =
   let fe = Rules.env_of r in
   let fenv = { Formula_hook.var = (fun i -> if i < 0 || i >= nv then None else env.(i)); today = fe.today; zone = Formula_clock.zone_of fe.zone; language = fe.language } in
   let name = rule_name c m in
-  let eval e = match Formula_hook.eval fenv e with o -> o | exception Formula_hook.Refused msg -> refuse "rule %s: %s" name msg in
+  let budget = Rules.budget_of r in
+  let eval e = match Formula_hook.eval ~steps:budget fenv e with o -> o | exception Formula_hook.Refused msg -> refuse "rule %s: %s" name msg in
   let cells = ref [] and codes = ref [] and n = ref 0 in
   let cell v =
     incr n;
@@ -4438,7 +4441,7 @@ let[@inline never] over_eval c m k =
     let hty = match Schema.find c.v.schema hp with Some d -> d.typ | None -> Value.Tint in
     let text v t = eval (Expr.Call ("TEXT", [ Expr.Lit (v, t); Expr.Lit (Value.Text "General", Value.Ttext) ])) in
     let one vt = match convert_value text hty vt with Some v -> Some v, [] | None -> fail "#VALUE!" in
-    match Formula_hook.eval_over fenv column f with
+    match Formula_hook.eval_over ~steps:budget fenv column f with
     | Value (v, t) | Values [ (v, t) ] -> one (v, t)
     | Blank | Values [] -> None, []
     | Values _ -> fail "#VALUE!"

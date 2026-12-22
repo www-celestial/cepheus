@@ -2860,6 +2860,46 @@ let locale ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* FormulaSteps: the steps a formula may take in a database (Formula_clock.steps), in one group (Resolve.steps_ops; at a
+   server read here or there) *)
+let steps_there ctx (s : Conn.t) (cdb : Client.db) p =
+  let q = { Query.vars = 2; where = [ { Query.e = Var 0; p; v = Var 1 } ]; ranges = [] } in
+  match Conn.read (park ctx) s (Wire.Find { db = cdb.handle; query = q; select = Wire.Give [| 0; 1 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
+  | Wire.Rows rw -> List.sort compare (List.filter_map (function [| Value.Link e; Value.Int n |] | [| Value.Int e; Value.Int n |] -> Some (e, n) | _ -> None) rw.rows)
+  | rep -> server_error rep "cepheus.FormulaSteps"
+
+let formula_steps ctx a =
+  let name = "cepheus.FormulaSteps" in
+  try
+    let d = db_of ctx name a.(0) in
+    not_view name d;
+    let n = match a.(1) with C.Int n -> n | v -> C.need ctx name "a number of steps" v in
+    (match Formula_clock.check_steps n with Error m -> refuse "invalid" "%s" m | Ok () -> ());
+    let rec go tries =
+      let ops =
+        match local_state d, d.src with
+        | Some v, _ -> (match Resolve.steps_ops v n with Ok ops -> ops | Error m -> refuse "invalid" "%s" m)
+        | None, Server s -> (
+          match Client.declare_via (conn_via ctx s.conn s.cdb) s.dbname [ Schema.steps_prop ] with
+          | Error e -> refuse e.code "%s" e.message
+          | Ok (cdb, ids) -> (
+            s.cdb <- cdb;
+            let p = List.hd ids in
+            match steps_there ctx s.conn cdb p with
+            | (_, m) :: _ when m = n -> []
+            | (e, _) :: _ -> [ Resolve.Add (e, p, Value.Int n) ]
+            | [] -> [ Resolve.Add (-1, p, Value.Int n) ]))
+        | None, Fork _ -> []
+      in
+      if ops <> [] then
+        match commit ctx d ~by:0 ~why:"cepheus: formula steps" ops with
+        | _ -> ()
+        | exception Refused ("conflict", _) when tries > 0 -> go (tries - 1)
+    in
+    go 8;
+    C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- the formula language: its functions, and a formula evaluated for a preview ---- *)
 
 let function_keys = C.keys [| "Name"; "Category"; "Min"; "Max"; "Volatile" |]
@@ -2892,6 +2932,16 @@ let clock_of ctx (d : db) =
     | _ -> Formula_clock.none)
   | None, Fork _ -> Formula_clock.none
 
+(* the steps a formula may take in a database *)
+let steps_of ctx (d : db) =
+  match local_state d, d.src with
+  | Some v, _ -> Formula_clock.steps v
+  | None, Server s -> (
+    match Client.prop s.cdb Schema.steps_name with
+    | Some p -> (match steps_there ctx s.conn s.cdb p with (_, n) :: _ -> max 1 (min Formula_hook.max_steps n) | [] -> Formula_hook.default_steps)
+    | None -> Formula_hook.default_steps)
+  | None, Fork _ -> Formula_hook.default_steps
+
 (* A formula evaluated here, a preview of a rule's column: [vars] the values of its names (formula.Name), as LET
    gives them; [db] the clock and the locale it reads (TODAY: its day; without a database, or a clock, TODAY is
    #N/A, the zone UTC, the language "en"). Ok of its value (a list for an array, missing for a blank), or of
@@ -2910,11 +2960,15 @@ let evaluate ctx a =
     in
     let f = if lets = [] then f else Expr.Call ("LET", lets @ [ f ]) in
     (match Formula_hook.check f with Ok () -> () | Error m -> refuse "invalid" "%s" m | exception Formula_hook.Refused m -> refuse "invalid" "%s" m);
-    let c = match a.(2) with C.Missing -> Formula_clock.none | v -> clock_of ctx (db_of ctx name v) in
+    let c, steps =
+      match a.(2) with
+      | C.Missing -> Formula_clock.none, Formula_hook.default_steps
+      | v -> let d = db_of ctx name v in clock_of ctx d, steps_of ctx d
+    in
     let env = { Formula_hook.var = (fun _ -> None); today = c.today; zone = Formula_clock.zone_of c.zone; language = c.language } in
     let out (x, ty) = to_cesia ty (Question.Ask.cell_of (x, ty)) in
     let r =
-      match Formula_hook.eval env f with
+      match Formula_hook.eval ~steps env f with
       | Value (x, ty) -> out (x, ty)
       | Values l -> C.list ctx (Array.of_list (List.map out l))
       | Blank -> C.Missing
@@ -3119,7 +3173,7 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
       "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
       "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump;

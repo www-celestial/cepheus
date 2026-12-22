@@ -349,6 +349,42 @@ let locale db ?zl now =
   | Ok ops -> ignore (ok (write db ops))
   | Error m -> failwith m
 
+(* ---- the steps a formula may take (Formula_clock.steps, Resolve.steps_ops: cepheus.FormulaSteps' operations) ---- *)
+
+let () =
+  section "exprules: steps: a database's own budget, for its rules and its questions";
+  let db = fork empty in
+  let ps = declare_all db [ prop "n" Tint; prop "sum" Tint; prop ~many:true "sum errs" Ttext; prop ~many:true "of" Tlink; prop "top" Tint; prop ~many:true "top errs" Ttext ] in
+  let n = ps.(0) and sum = ps.(1) and errs = ps.(2) in
+  let steps k = match Resolve.steps_ops (view db) k with Ok [] -> () | Ok ops -> ignore (ok (write db ops)) | Error m -> failwith m in
+  let x0 = thing (ok (write db [ Add (-1, n, Int 1000) ])) (-1) in
+  ignore (ok (define db [ rule "sum of" 3 [ pat (Var 0) n (Var 1); bind 2 (parse "(SUM (SEQUENCE ?1))"); errors_into errs ] (Give (pat (Var 0) sum (Var 2))) ]));
+  let computed () = values (view db) x0 sum = [ Int 500_500 ] && values (view db) x0 errs = []
+  and stopped () = values (view db) x0 sum = [] && values (view db) x0 errs = [ Text "#CALC!" ] in
+  let rows items = ok (Cepheus.ask (view db) { Question.vars = 2; items; give = [| 0; 1 |]; sort = []; limit = 0; after = None }) in
+  let asked () =
+    List.length (rows [ Question.Ask.Pattern (pat (Var 0) n (Var 1)); Test (parse "(> (SUM (SEQUENCE ?1)) i0)") ])
+  in
+  C.check (Formula_clock.steps (view db) = 1_000_000 && computed ()) "by default 1,000,000 steps";
+  steps 500;
+  C.check (Formula_clock.steps (view db) = 500 && stopped ()) "500 steps: the rule's fact goes, #CALC! in its Errors";
+  C.check (asked () = 0) "500 steps: a question's Test drops the row";
+  locale db ~zl:("Europe/Paris", "fr") (utc 2027 3 27 15);
+  C.check (Formula_clock.steps (view db) = 500 && stopped ()) "a Locale after it: the steps kept";
+  steps 10_000_000;
+  C.check (Formula_clock.steps (view db) = 10_000_000 && computed ()) "10,000,000 steps: the fact is back";
+  C.check (asked () = 1) "10,000,000 steps: the question's row is back";
+  C.check (Resolve.steps_ops (view db) 10_000_000 = Ok []) "the same number again: nothing to write";
+  ignore (ok (write db [ Add (x0, n, Int 1_000_000) ]));
+  C.check (values (view db) x0 sum = [ Int 500_000_500_000 ]) "a million cells, past the default steps";
+  steps 1_000_000;
+  C.check (stopped ()) "back at the default: #CALC!";
+  List.iter (fun k -> C.check (Result.is_error (Resolve.steps_ops (view db) k)) "%d steps refused" k) [ 0; -1; 10_000_001; max_int ];
+  let p = Option.get (property (view db) Schema.steps_name) in
+  let at = List.hd (List.filter_map (function [| Value.Link e; _ |] -> Some e | _ -> None) (rows [ Question.Ask.Pattern (pat (Var 0) p (Var 1)) ])) in
+  ignore (ok (write db [ Add (at, p, Int max_int) ]));
+  C.check (Formula_clock.steps (view db) = 10_000_000) "a fact out of bounds, written by hand: the bound"
+
 let () =
   section "exprules: clock: a fork's TODAY moves by a write";
   let db = fork empty in

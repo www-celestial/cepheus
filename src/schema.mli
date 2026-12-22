@@ -72,11 +72,21 @@ val locale_name : string
 (** ["cepheus/locale"]: the zone and language of a database's formulas, ["Europe/Paris|fr"] (a text, one value), on
     the same thing as {!today_name}: the clock. An ordinary property, declared on its first use. *)
 
+val steps_name : string
+(** ["cepheus/steps"]: the steps one evaluation of a formula may take in the database (an int, one value;
+    cepheus.FormulaSteps), {!Formula_hook.default_steps} without it. An ordinary property, declared on its first use. *)
+
+val clock_names : string list
+(** What the formulas of a database read of it: {!today_name}, {!locale_name}, {!steps_name}. *)
+
 val today_prop : prop
 (** {!today_name}'s declaration. *)
 
 val locale_prop : prop
 (** {!locale_name}'s declaration. *)
+
+val steps_prop : prop
+(** {!steps_name}'s declaration. *)
 
 val last_thing : int
 (** 2,147,483,647 (2{^31} - 1): the largest thing id of a narrow database, whose runs (format 11) a binary from

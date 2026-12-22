@@ -56,6 +56,23 @@ let read (v : Store.view) =
     { thing; zone; language; today }
   end
 
+(** The steps one evaluation of a formula may take in a database (cepheus.FormulaSteps): the value of cepheus/steps on the
+    thing that holds it (the smallest, should two), 1,000,000 without one. A value out of bounds, which only a program
+    that writes the fact itself gives, is read as the nearest bound. *)
+let steps (v : Store.view) =
+  match Schema.by_name v.schema Schema.steps_name with
+  | None -> Formula_hook.default_steps
+  | Some p ->
+    let at = ref (-1) and n = ref Formula_hook.default_steps in
+    Store.iter_prop v p (fun e w ->
+        if !at < 0 || e < !at then match Store.value v Value.Tint w with Value.Int k -> at := e; n := max 1 (min Formula_hook.max_steps k) | _ -> ());
+    !n
+
+(** Is a number of steps one a database takes. *)
+let check_steps n =
+  if n >= 1 && n <= Formula_hook.max_steps then Ok ()
+  else Error (Printf.sprintf "the steps of a formula are 1 to %d, not %d" Formula_hook.max_steps n)
+
 (** The zone of a name: UTC for one the system's zone database does not hold (a database moved to a machine without
     it). *)
 let zone_of name = match Zone.find name with z -> z | exception Zone.Bad _ -> Zone.utc

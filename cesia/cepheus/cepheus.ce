@@ -723,6 +723,20 @@ Schema(db) = schema(db)
       cepheus.Locale(db, "Europe/Paris", "fr")? *)
 Locale(db, zone, language) = locale(db, zone, language)
 
+(** The steps one evaluation of a formula may take in db, from 1 to 10,000,000: past them its value is the error
+    #CALC!. A step is a call, a cell read or built, a turn of a function's loop. Without this call it is 1,000,000: 3
+    seconds of a processor at most, under one for most formulas; 10,000,000 are 30 seconds and some 600 MB at most.
+    Raise it for a formula over a large column (a SORT takes 20 steps a cell), lower it where the formulas come from
+    people you don't know. It holds for the rules, whose facts are computed again, for the questions and for
+    formula.Evaluate given db, at every server and program that reads db.
+
+    Ok(nothing), or an Err of Code "invalid" for a number out of bounds. It is a fact of the clock:
+    [clock, "cepheus/steps", 5000000].
+
+      db = cepheus.Fork(cepheus.Empty)?
+      cepheus.FormulaSteps(db, 5000000)? *)
+FormulaSteps(db, steps) = formulaSteps(db, steps)
+
 (** A change of the schema: the field to (as Client.FullName) is the field that was named from (its former name in
     the kind, "Name", or a property's whole name, "person/Name"): its id and its values are kept, the old name stays
     its own (no field ever takes it again), and a program that declares the old name gets an Err that says what

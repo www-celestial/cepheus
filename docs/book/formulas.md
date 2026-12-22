@@ -219,8 +219,8 @@ through a `Bind` (a cycle through a function) is refused by `Define`, naming its
 forever.
 
 **`Evaluate`, a preview.** `formula.Evaluate(expr, vars = {}, db = missing)` gives a formula's value here, in the
-program: `vars` names the values a `Name` reads, `db` the database whose day and locale `TODAY()` and `TEXT` read. An
-error comes back as `Ok({Error: code})`, an array as a list (row by row), a date as a Float of seconds since 1970.
+program: `vars` names the values a `Name` reads, `db` the database whose day and locale `TODAY()` and `TEXT` read,
+and whose steps bound it. An error comes back as `Ok({Error: code})`, an array as a list (row by row), a date as a Float of seconds since 1970.
 
 ## One example a category
 
@@ -327,8 +327,8 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 
 | Limit | Value | Past it |
 |---|---|---|
-| Steps of one evaluation (each call, each cell read or built, each turn of a function's loop, each comparison of a sort, each step of a regex match, each 64 bytes of text read, built or compared, each 8 bytes of a text a function takes apart into characters, each byte of a text put in the order of the Unicode collation) | 1,000,000 | `#CALC!` |
-| Cells a sort takes (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, `FREQUENCY`'s bins…: $n \log_2 n$ steps) | about 50,000, within the steps | `#CALC!` |
+| Steps of one evaluation (each call, each cell read or built, each turn of a function's loop, each comparison of a sort, each step of a regex match, each 64 bytes of text read, built or compared, each 8 bytes of a text a function takes apart into characters, each byte of a text put in the order of the Unicode collation) | 1,000,000; a database sets its own, 1 to 10,000,000 (`cepheus.FormulaSteps(db, steps)`) | `#CALC!` |
+| Cells a sort takes (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, `FREQUENCY`'s bins…: $n \log_2 n$ steps) | about 50,000 within the default steps, 400,000 within 10,000,000 | `#CALC!` |
 | Decimals of `FIXED` and `DOLLAR`; characters of `BASE` and `DEC2BIN`, `DEC2HEX`, `DEC2OCT`; a Roman numeral read by `ARABIC` | 127; 255; 255 (Excel's) | `#VALUE!` or `#NUM!` |
 | `FACT` and `PERMUT`'s factors, `FACTDOUBLE`; `DOLLARDE` and `DOLLARFR`'s denominator | 170, 300 (past them the largest Float); $10^{18}$ | `#NUM!` |
 | Cells of one array | 1,000,000 | `#CALC!` |
@@ -339,6 +339,14 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 | A regular expression's program | 20,000 steps of the VM | `#VALUE!` |
 | A rate found by iteration (`RATE`, `IRR`, `XIRR`, `YIELD`) | 100 Newton steps (each follows the slope down to the root) to 1e-10, then bisection (an interval that holds the root, halved) | `#NUM!` |
 | `Optional`s in one rule | 4 | refused at `Define` |
+
+**The steps, and how to give more.** The 1,000,000 steps of the default are at most 3 seconds of one processor, and
+under one second for most formulas: they stop a formula that would hold a rule or a question for long. A formula over a
+large column may need more: `cepheus.FormulaSteps(db, 5000000)` sets the steps of every formula of the database, up to
+10,000,000 (30 seconds and some 600 MB of memory at most). It is a fact of the database, as its `Locale` is
+(`[clock, cepheus/steps, 5000000]`), so a rule gives the same fact, or the same `#CALC!`, at every server and in every
+program that reads the database; the rules that compute are run again when it changes. Each row's formula has its own
+steps.
 
 **What a `LAMBDA` computes once.** Each row's share of the total, `MAP(col, LAMBDA(x, x / SUM(col)))`, costs one `SUM`,
 not one a row: a call inside a `LAMBDA` that depends on none of its parameters is computed at the first turn that needs

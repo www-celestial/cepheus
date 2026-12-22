@@ -199,6 +199,12 @@ defn formulas()
   said = formula.Evaluate(formula.Call("TEXT", [1234.5, "#,##0.00"]), db = db)?
   day = formula.Evaluate(formula.Call("TODAY"), db = db)?
   c = check(said == "1 234,50" and value.IsFloat(day), "formulas: Evaluate with the server's locale and day", c)
+  long = formula.Call("SUM", [formula.Call("SEQUENCE", [1000])])
+  cepheus.FormulaSteps(db, 500)?
+  few = formula.Evaluate(long, db = db)?
+  cepheus.FormulaSteps(db, 5000000)?
+  c = check(value.Equal(few, {Error: "#CALC!"}) and formula.Evaluate(long, db = db)? == 500500, "formulas: FormulaSteps at a server", c)
+  c = check(result.IsErr(cepheus.FormulaSteps(db, 10000001)), "formulas: FormulaSteps past its bound refused", c)
   fs = formula.Functions()?
   c = check(value.Len(fs) > 300, "formulas: the catalog", c)
   cepheus.Close(db)

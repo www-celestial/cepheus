@@ -1487,6 +1487,22 @@ let clock_ops ?locale (v : Store.view) ~now =
       | [] -> Ok []
       | facts -> Ok (decl @ List.map (fun (e, p, x) -> Add (e, p, x)) facts))
 
+(* The operations that set the steps a formula may take in a database (Formula_clock.steps): on the thing that holds
+   them, else on its clock, else on a new thing; the property declared in the same group on its first use; [] when it
+   holds that number. Error: a number out of bounds. *)
+let steps_ops (v : Store.view) n =
+  match Formula_clock.check_steps n with
+  | Error m -> Error m
+  | Ok () -> (
+    match declare v [ Schema.steps_prop ] with
+    | Error m -> Error m
+    | Ok (ids, decl) ->
+      let p = List.hd ids in
+      let at = ref (-1) in
+      if Schema.by_name v.schema Schema.steps_name <> None then Store.iter_prop v p (fun e _ -> if !at < 0 || e < !at then at := e);
+      if !at >= 0 && Formula_clock.steps v = n then Ok []
+      else Ok (decl @ [ Add ((if !at >= 0 then !at else (Formula_clock.read v).thing), p, Value.Int n) ]))
+
 (* does a rule of the view call TODAY: by rule set (Schema.rules_key, a number no other rule set of the process has),
    read again when the rules change; the table emptied past 256 rule sets *)
 let today_rules : (int, bool) Hashtbl.t = Hashtbl.create 8

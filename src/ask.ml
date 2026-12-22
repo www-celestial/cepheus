@@ -754,6 +754,7 @@ let formula_rows (v : Store.view) (t : t) =
   let typs = typs_of t and m = t.vars in
   let c = Formula_clock.read v in
   let zone = Formula_clock.zone_of c.zone in
+  let steps = Formula_clock.steps v in
   let forms = Array.of_list t.forms in
   fun (b : int array) ->
     let cells : (Value.t * Value.typ) option array =
@@ -764,10 +765,10 @@ let formula_rows (v : Store.view) (t : t) =
       else begin
         let env = { Formula_hook.var = (fun i -> if i < 0 || i >= m then None else cells.(i)); today = c.today; zone; language = c.language } in
         match forms.(k) with
-        | Test f -> if truthy (Formula_hook.eval env f) then go (k + 1) cells acc else acc
+        | Test f -> if truthy (Formula_hook.eval ~steps env f) then go (k + 1) cells acc else acc
         | Bind (y, e, f) -> (
           let with_ y' e' = let a = Array.copy cells in a.(y) <- y'; (match e with Some e -> a.(e) <- e' | None -> ()); a in
-          match Formula_hook.eval env f with
+          match Formula_hook.eval ~steps env f with
           | Value (x, ty) -> go (k + 1) (with_ (Some (x, ty)) None) acc
           | Values l -> List.fold_left (fun acc c -> go (k + 1) (with_ (Some c) None) acc) acc (List.rev l)
           | Blank -> go (k + 1) (with_ None None) acc

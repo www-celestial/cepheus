@@ -211,11 +211,11 @@ let history src things ~limit ~before =
 (* ---- Revert and restore: operations a write makes, checked by Expect ---- *)
 
 (* what a revert keeps: the schema's facts and the rules' (a property thing, a rule thing), the system's other
-   facts (but Same), the clock and the locale of the formulas *)
+   facts (but Same), the clock, the locale and the steps of the formulas *)
 let is_kept (v : Store.view) (c : Group.change) =
   c.e < Schema.first_thing
   || (Schema.is_system c.p && c.p <> Schema.p_same)
-  || (match Schema.find v.schema c.p with Some d -> d.name = Schema.today_name || d.name = Schema.locale_name | None -> true)
+  || (match Schema.find v.schema c.p with Some d -> List.mem d.name Schema.clock_names | None -> true)
 
 (* the asserted values of (e, p) in a view *)
 let asserted (v : Store.view) e p =

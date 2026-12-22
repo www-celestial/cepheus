@@ -131,6 +131,17 @@ let hostile () =
   calc "REGEXEXTRACT(a x 32,000, (()()()...)* x 2,000 groups, 1)"
     (call "REGEXEXTRACT" [ txt 32_000; lit (Text ("(" ^ String.concat "" (List.init 2000 (fun _ -> "()")) ^ "a)*")) Ttext; i 1 ]);
   calc "REGEXREPLACE(x x 32,000, x(?:.*y)?, z)" (call "REGEXREPLACE" [ lit (Text (String.make 32_000 'x')) Ttext; lit (Text "x(?:.*y)?") Ttext; lit (Text "z") Ttext ]);
+  Printf.printf "- limits: the steps given to an evaluation, up to 10,000,000\n%!";
+  let sorted = call "ROWS" [ call "SORT" [ call "SEQUENCE" [ i 400_000 ] ] ] in
+  let int n = Formula_hook.Value (Int n, Tint) in
+  C.check (Formula_hook.eval env sorted = Error "#CALC!") "SORT of 400,000 cells: past the default steps";
+  let t0 = Sys.time () in
+  let got = Formula_hook.eval ~steps:Formula_hook.max_steps env sorted in
+  C.check (got = int 400_000) "SORT of 400,000 cells: within 10,000,000 steps (got %s)" (show got);
+  (* the whole budget spent: a loop of cheap turns, and the arrays held by a LET *)
+  let spent x = Formula_hook.eval ~steps:Formula_hook.max_steps env x in
+  C.check (spent (call "SUM" [ call "MAKEARRAY" [ i 1000; i 1000; Lambda ([ "r"; "c" ], call "SUM" [ call "SEQUENCE" [ Name "r" ] ]) ] ]) = Error "#CALC!") "10,000,000 steps spent: #CALC!";
+  C.check (Sys.time () -. t0 < 30.) "10,000,000 steps within 30 s (%.1f s)" (Sys.time () -. t0);
   Printf.printf "- limits: an error inside AND's array is a value\n%!";
   let x = call "AND" [ call "ARRAYROW" [ Var 1; lit (Bool true) Tbool ] ] in
   bounded env "AND(ARRAYROW(a thing, TRUE))" x;
@@ -247,7 +258,7 @@ let charged () =
   let rep n s = String.concat "" (List.init n (fun _ -> s)) in
   (* the processor time and the steps of [x], a LAMBDA over a column, with [left] steps left of its budget *)
   let once left cells x =
-    let from = V.max_steps - left in
+    let from = Formula_hook.default_steps - left in
     let c = V.start env X.eval in
     c.steps <- from;
     c.clock <- -1;  (* nothing kept by a LAMBDA: each turn of a MAP does the work *)
@@ -258,7 +269,7 @@ let charged () =
     ignore (Unix.alarm 3);
     (match X.apply c (X.eval c [] x) [ col ] with _ -> () | exception (V.Calc | V.E _ | Too_long | Not_found | Invalid_argument _ | Failure _ | Stack_overflow) -> ());
     ignore (Unix.alarm 0);
-    Sys.time () -. t0, min c.steps V.max_steps - from
+    Sys.time () -. t0, min c.steps Formula_hook.default_steps - from
   in
   Printf.printf "- limits: aggregates in a MAP, a long text against an array, runs of marks\n%!";
   let quick what x =

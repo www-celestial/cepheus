@@ -753,7 +753,7 @@ let keyed = Atomic.make 0
 let whole = Atomic.make 0
 
 (* the clock's properties in a view (Formula_clock), once declared: the formulas of a question read them *)
-let clock_props (v : Store.view) = List.filter_map (Schema.by_name v.schema) [ Schema.today_name; Schema.locale_name ]
+let clock_props (v : Store.view) = List.filter_map (Schema.by_name v.schema) Schema.clock_names
 
 (* the keys whose bindings a frame may change in a question with operators (each the values of some of its
    variables, which an In fixes), or all of them: a fact of a pattern with no variable of the question, or of the clock

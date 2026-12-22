@@ -31,7 +31,7 @@ let piece s a z = String.sub s.text s.offs.(a) (s.offs.(z) - s.offs.(a))
 (* the first match at or after [from], the engine's real work charged (a step a unit: threads, captures copied):
    a search that would pass the formula's budget stops there, #CALC! *)
 let search c r s from =
-  let room = max_steps - c.steps in
+  let room = c.limit - c.steps in
   let budget = ref room in
   match Regex.search ~budget r s.cps from with
   | m -> steps c (room - !budget); m

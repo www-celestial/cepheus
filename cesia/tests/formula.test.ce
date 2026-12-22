@@ -178,3 +178,20 @@ defn isBindRefusedInsideNot()
   r = cepheus.Find(2, (b, t) -> {Where: [[b, Bill.Total, t], cepheus.Not([b, Bill.Median, 1.0], formula.Test(formula.Call(">", [t, 1])))], Give: {B: b}}, u.Db)
   result.IsErr(r) and r.Error.Code == "invalid" and text.Contains("Bind and Test are at the top", r.Error.Message)
 end
+
+defn isFormulaStepsBoundsEvaluate()
+  (** a formula past the database's steps is #CALC!, and its value again once they are raised *)
+  u = bills()?
+  long = formula.Call("SUM", [formula.Call("SEQUENCE", [1000])])
+  cepheus.FormulaSteps(u.Db, 500)?
+  few = formula.Evaluate(long, db = u.Db)?
+  cepheus.FormulaSteps(u.Db, 5000000)?
+  enough = formula.Evaluate(long, db = u.Db)?
+  value.Equal(few, {Error: "#CALC!"}) and enough == 500500
+end
+
+defn isFormulaStepsRefusedOutOfBounds()
+  u = bills()?
+  bad = [cepheus.FormulaSteps(u.Db, n) for n in [0, 10000001]]
+  list.All([result.IsErr(e) and e.Error.Code == "invalid" for e in bad])
+end
