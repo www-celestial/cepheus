@@ -186,9 +186,10 @@ third argument not 0, `CEILING` rounds away from zero and `FLOOR` toward it: `CE
 
 **`Bind` and `Test` in a rule's `Where`.** `formula.Bind(v, expr)` gives the variable `v` the formula's value on each
 row; the variables `expr` reads are bound by patterns before it (or by an earlier `Bind`), and `v` is in no pattern.
-An array gives a row for each of its values (`SEQUENCE(3)`: three rows). `formula.Test(expr)` keeps the rows where the
-formula is true (a bool, or a number not 0); an error or a blank drops the row. A rule's `Errors` property, a text of
-many values, receives the code of each row's error; a rule without one drops those rows silently.
+An array gives a row for each of its values (`SEQUENCE(3)`: three rows); one that holds an error is that error, one
+row (its first error), and its blanks give no row. `formula.Test(expr)` keeps the rows where the formula is true (a
+bool, or a number not 0); an error or a blank drops the row. A rule's `Errors` property, a text of many values,
+receives the code of each row's error; a rule without one drops those rows silently.
 
 **`Optional` in a rule's `Where`.** `cepheus.Optional([thing, property, v])` binds `v` when the fact is there and
 leaves it blank when it is not, as SQL's `LEFT JOIN`: `IF(ISBLANK(discount), price, price*(1-discount))` then sees

@@ -191,7 +191,8 @@ et -2. Avec un troisième argument non nul, `CEILING` arrondit en s'éloignant d
 **`Bind` et `Test` dans le `Where` d'une règle.** `formula.Bind(v, expr)` donne à la variable `v` la valeur de la
 formule sur chaque ligne ; les variables que lit `expr` sont liées avant elle par des patterns (ou par un `Bind`
 précédent), et `v` n'est dans aucun pattern. Un tableau donne une ligne pour chacune de ses valeurs (`SEQUENCE(3)` :
-trois lignes). `formula.Test(expr)` garde les lignes où la formule est vraie (un bool, ou un nombre autre que 0) ; une
+trois lignes) ; un tableau qui contient une erreur est cette erreur, une ligne (sa première erreur), et ses blancs ne
+donnent pas de ligne. `formula.Test(expr)` garde les lignes où la formule est vraie (un bool, ou un nombre autre que 0) ; une
 erreur ou un blanc écarte la ligne. La propriété `Errors` d'une règle, un texte à plusieurs valeurs, reçoit le code de
 l'erreur de chaque ligne ; une règle sans elle écarte ces lignes sans rien dire.
 
