@@ -2102,6 +2102,23 @@ let view_budget () =
   Views.budget := budget;
   Engine.close e
 
+(* ---- RdfLoaded and Records in parts within a frame, joined back whole ---- *)
+let rdf_parts () =
+  let fits p = let b = Buffer.create 4096 in Wire.put_reply b p; Buffer.length b + 64 <= Wire.max_frame in
+  let decode p = let b = Buffer.create 4096 in Wire.put_reply b p; let k, f = (match p with Wire.Records _ -> Wire.k_rdf_loads | _ -> Wire.k_rdf_load), 0 in Wire.get_reply k f (Codec.reader (Buffer.to_bytes b) 0 (Buffer.length b)) in
+  let groups = List.init 3_000_000 (fun i -> (2 * i) + 1) in
+  let o = { Cepheus_rdf.Rdf_load.report = Cepheus_rdf.Rdf_load.new_report (); thing = 70_000; written = 3_000_000; skipped = 0; doc_groups = groups; outside = [ ("a list", 1, [ "x" ]) ] } in
+  let parts = Cepheus_server_rdf.Server_rdf.loaded_parts o in
+  check (List.length parts > 1 && List.for_all fits parts) "rdf parts: a load of 3,000,000 groups in %d parts, each in a frame" (List.length parts);
+  (match Client.join (List.map decode parts) with
+   | Wire.RdfLoaded l -> check (l.groups = groups && l.outside = o.outside && l.triples = 3_000_000) "rdf parts: the load's reply joined whole"
+   | _ -> check false "rdf parts: the load's parts join");
+  let record i n = { Wire.load = 70_000 + i; name = Some (Printf.sprintf "doc%d" i); ontology = None; version = None; imports = [ "https://e.org/i" ]; groups = List.init n (fun g -> (i * 10_000_000) + g); digest = "0123456789abcdef" } in
+  let rs = record 0 2_500_000 :: List.init 20_000 (fun i -> record (i + 1) 5) in
+  let parts = Cepheus_server_rdf.Server_rdf.records_parts rs in
+  check (List.length parts > 1 && List.for_all fits parts) "rdf parts: 20,001 records, one of 2,500,000 groups, in %d parts, each in a frame" (List.length parts);
+  check (match Client.join (List.map decode parts) with Wire.Records l -> l = rs | _ -> false) "rdf parts: the records joined back whole"
+
 (* ---- one Hello a connection, and no path of the server in an error (the review's F10, F11) ---- *)
 
 let hello_once () =
@@ -2466,6 +2483,7 @@ let () =
   timeouts ();
   reply_bounds ();
   view_budget ();
+  rdf_parts ();
   hello_once ();
   pieces ();
   (* last: its questions spawn domains, after which no test may fork *)

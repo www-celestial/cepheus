@@ -73,6 +73,54 @@ let load_err c ~id ~kind = function
   | Refused e -> engine_err c ~id ~kind e
   | Failed m -> Core.err c ~id ~kind "invalid" "%s" m
 
+(* a reply in parts, each a frame, all but the last with the flag more (the client joins them, Client.join) *)
+let send_parts c ~id ~kind parts =
+  let rec go = function
+    | [] -> ()
+    | p :: rest ->
+      let b = Buffer.create 4096 in
+      Wire.put_reply b p;
+      Core.send_body c ~id ~kind ~flags:(if rest = [] then 0 else Wire.f_more) b;
+      go rest
+  in
+  go parts
+
+(* a list cut into pieces of about [bytes] (each item's [size] counted), none empty but when the list is *)
+let pieces ~bytes ~size l =
+  let rec go acc cur n = function
+    | [] -> List.rev (if cur = [] && acc <> [] then acc else List.rev cur :: acc)
+    | x :: rest -> let k = size x in if cur <> [] && n + k > bytes then go (List.rev cur :: acc) [ x ] k rest else go acc (x :: cur) (n + k) rest
+  in
+  go [] [] 0 l
+
+(* RdfLoaded's reply: its groups in parts of about a MiB (a load of small groups has many) *)
+let loaded_parts (o : Rdf_load.outcome) =
+  match pieces ~bytes:Core.chunk ~size:(fun _ -> 10) o.doc_groups with
+  | [] | [ _ ] -> [ Wire.RdfLoaded { load = o.thing; triples = o.written; skipped = o.skipped; groups = o.doc_groups; outside = o.outside } ]
+  | first :: rest ->
+    Wire.RdfLoaded { load = o.thing; triples = o.written; skipped = o.skipped; groups = first; outside = o.outside }
+    :: List.map (fun gs -> Wire.RdfLoaded { load = o.thing; triples = o.written; skipped = o.skipped; groups = gs; outside = [] }) rest
+
+let send_loaded c ~id ~kind o = send_parts c ~id ~kind (loaded_parts o)
+
+(* Records' reply in parts of about a MiB: a record of many groups cut into several of the same load, the client
+   joins them back *)
+let records_parts (rs : Wire.rdf_record list) =
+  let opt = function Some s -> String.length s | None -> 0 in
+  let cut (r : Wire.rdf_record) =
+    match pieces ~bytes:(Core.chunk / 2) ~size:(fun _ -> 10) r.groups with
+    | [] | [ _ ] -> [ r ]
+    | first :: rest -> { r with groups = first } :: List.map (fun gs -> { r with groups = gs; imports = [] }) rest
+  in
+  let size (r : Wire.rdf_record) =
+    64 + opt r.name + opt r.ontology + opt r.version + String.length r.digest + List.fold_left (fun n s -> n + 8 + String.length s) 0 r.imports + (10 * List.length r.groups)
+  in
+  match pieces ~bytes:Core.chunk ~size (List.concat_map cut rs) with
+  | [] | [ _ ] -> [ Wire.Records rs ]
+  | parts -> List.map (fun l -> Wire.Records l) parts
+
+let send_records c ~id rs = send_parts c ~id ~kind:Wire.k_rdf_loads (records_parts rs)
+
 (* RdfLoad's first frame: checked, then the load run until it has read every byte come (its first piece), the rest
    fed by the Pieces (Core's feeds) *)
 (* The loads running, by their database (or a connection's view) and digest, with the connection that runs each: a
@@ -210,9 +258,7 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
                       leave key;
                       match mismatch (), r with
                       | Some m, _ -> Core.err c ~id ~kind "invalid" "%s" m
-                      | None, Ok (o : Rdf_load.outcome) ->
-                        Core.reply c ~id ~kind
-                          (Wire.RdfLoaded { load = o.thing; triples = o.written; skipped = o.skipped; groups = o.doc_groups; outside = o.outside })
+                      | None, Ok (o : Rdf_load.outcome) -> send_loaded c ~id ~kind o
                       | None, Error (e, _) -> load_err c ~id ~kind e);
                   exnc =
                     (fun e ->
@@ -303,12 +349,13 @@ let extract c ~id (t : Core.rdf_target) (r : Wire.request) =
         | Some e -> Core.err c ~id ~kind "invalid" "thing %d has no IRI" e
         | None -> (
           match
-            let m = Rdf_module.module_of v vo ~signature:(r.signature @ List.filter_map iri r.things) ~data:r.data in
+            let m = Rdf_module.module_of ~max:Rdf_out.max_owl_triples v vo ~signature:(r.signature @ List.filter_map iri r.things) ~data:r.data in
             { Wire.signature = m.signature; axioms = Rdf_module.axiom_texts m; rules = m.rules; text = Option.map (Rdf_module.text m) syntax }
           with
           | x -> send_module c ~id x
           | exception Owl_struct.Unprintable m -> Core.err c ~id ~kind "invalid" "%s" m
           | exception Rdf_out.Unwritable m -> Core.err c ~id ~kind "invalid" "%s" m
+          | exception Rdf_out.Too_large m -> Core.err c ~id ~kind "too_large" "%s" m
           | exception Pages.Unreadable m -> Core.err c ~id ~kind "damaged" "%s" m))))
   | _ -> ()
 
@@ -321,12 +368,11 @@ let dump c ~id (t : Core.rdf_target) (req : Wire.request) =
   | Wire.RdfLoads _ ->
     let v = match t.tview with Some h -> Core.view_state h | None -> t.tdb.view () in
     let rs = match Rdf_map.vocab_of v with Some vo -> Rdf_load.records v vo | None -> [] in
-    Core.reply c ~id ~kind:Wire.k_rdf_loads
-      (Wire.Records
-         (List.map
-            (fun (r : Rdf_load.record) ->
-              { Wire.load = r.load; name = r.name; ontology = r.ontology; version = r.version; imports = r.imports; groups = r.groups; digest = r.digest })
-            rs))
+    send_records c ~id
+      (List.map
+         (fun (r : Rdf_load.record) ->
+           { Wire.load = r.load; name = r.name; ontology = r.ontology; version = r.version; imports = r.imports; groups = r.groups; digest = r.digest })
+         rs)
   | Wire.RdfDump r -> (
     match Rdf.syntax_of_name r.syntax with
     | None -> Core.err c ~id ~kind "invalid" "no RDF syntax %S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl" r.syntax
@@ -346,10 +392,11 @@ let dump c ~id (t : Core.rdf_target) (req : Wire.request) =
           end
         in
         let header = Rdf_load.document_header v vo in
-        match Rdf_dump.dump ~derived:r.derived ?things:(if r.things = [] then None else Some r.things) v vo (Rdf_out.writer ?header syntax out) with
+        match Rdf_dump.dump ~derived:r.derived ?things:(if r.things = [] then None else Some r.things) v vo (Rdf_out.writer ~max:Rdf_out.max_owl_triples ?header syntax out) with
         | _ -> Core.send_body c ~id ~kind ~flags:0 b
         | exception Exit -> ()
         | exception Rdf_out.Unwritable m -> Core.err c ~id ~kind "invalid" "%s" m
+        | exception Rdf_out.Too_large m -> Core.err c ~id ~kind "too_large" "%s" m
         | exception Pages.Unreadable m -> Core.err c ~id ~kind "damaged" "%s" m)))
   | _ -> ()
 

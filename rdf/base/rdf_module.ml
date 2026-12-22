@@ -139,14 +139,15 @@ let annotation_axiom (ax : O.axiom) =
 let library name = List.exists (fun p -> String.starts_with ~prefix:p name) [ "owl/"; "rdf/"; "dl/"; "cepheus/" ]
 
 (** The ⊥-module of [signature] in view [v]: [signature] holds IRIs, and the names of properties in the schema (a
-    predicate's, "rdf/IRI…", stands for its IRI); [data] keeps the assertions about individuals in play *)
-let module_of (v : view) (vo : Rdf_kinds.vocab) ~signature ~data =
+    predicate's, "rdf/IRI…", stands for its IRI); [data] keeps the assertions about individuals in play, read only
+    then; [max]: the triples read, Rdf_out.Too_large past them *)
+let module_of ?max (v : view) (vo : Rdf_kinds.vocab) ~signature ~data =
   let sigma = Hashtbl.create 64 and fresh = Queue.create () in
   let add s = if not (O.reserved s || Hashtbl.mem sigma s) then (Hashtbl.replace sigma s (); Queue.push s fresh) in
   let inside s = O.reserved s || library s || Hashtbl.mem sigma s in
   List.iter (fun s -> add (match Rdf_kinds.parse_name s with Some (pred, _) -> pred | None -> s)) signature;
   (* the axioms, those in play indexed by the entities they name *)
-  let all = Array.of_list (Rdf_axioms.axioms v vo) in
+  let all = Array.of_list (Rdf_axioms.axioms ?max ~tbox:(not data) v vo) in
   let n = Array.length all in
   let in_play = Array.map (fun ((a : O.axiom), _) -> not (annotation_axiom a) && (data || not (assertion a))) all in
   let ents = Array.map (fun (a, _) -> entities a) all in

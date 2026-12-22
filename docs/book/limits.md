@@ -246,7 +246,8 @@ defaults, and the cache's size (`set_cache`).
 | a load at a server | groups of 1 to 1,000,000 triples (0: the server's 250,000); one load a database at a time, two a connection; its digest 16 lowercase hexadecimal digits, checked against the bytes the server hashes (a document that does not give it is refused, what it wrote taken back) | `Server_rdf.max_group`, `max_loads` |
 | a new version (`replaces`) | 1,000,000 triples, read whole to find the difference | `Rdf_load.max_replace` |
 | nesting of the functional syntax's and OWL/XML's expressions | 256 | `Rdf_ofn.read ~max_depth` |
-| a dump in the functional syntax or OWL/XML, a module | the whole graph's triples in memory | `Rdf_axioms.axioms` |
+| a dump in the functional syntax or OWL/XML, a module | the whole graph's triples in memory: at a server 1,000,000 at most (`too_large` past them: dump Turtle or N-Quads, which stream); a module without `data` reads no individual's facts | `Rdf_out.max_owl_triples`, `Rdf_axioms.axioms` |
+| the replies of a load (its groups) and of `Loads` (the records) | parts of about a MiB, joined by the client | `Server_rdf.loaded_parts`, `records_parts` |
 
 ## Formulas, the history and the knowledge tool
 

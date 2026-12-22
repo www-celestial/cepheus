@@ -46,6 +46,9 @@ For Celestial's knowledge tool:
   1,000,000 triples, two loads a connection at a server; a load's digest is checked against the bytes the server
   hashes (a document that does not give it is refused, what it wrote taken back); an error's column no longer reads
   a long line again at each element.
+- At a server, a dump in the functional syntax or OWL/XML and a module read 1,000,000 triples at most
+  (`too_large` past them), a module without `data` reads no individual's facts, and the replies of a load and of
+  `Loads` come in parts of about a MiB.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

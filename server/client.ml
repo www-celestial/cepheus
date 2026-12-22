@@ -263,7 +263,8 @@ let rec frames c id =
     frames c id
 
 (* a reply in several frames joined: the rows of a Find, the bytes of a Load, the facts of a Get and the properties of
-   an Open too long for one frame (a server of an earlier version sends those in one), the parts of a Module's *)
+   an Open too long for one frame (a server of an earlier version sends those in one), the parts of a Module's, of an
+   RdfLoaded's groups and of the Records *)
 let join parts =
   let two () = raise (Broken "a reply in parts of two kinds") in
   match List.find_opt (function Wire.Err _ -> true | _ -> false) parts with
@@ -273,6 +274,20 @@ let join parts =
     | Wire.Data _ :: _ -> Wire.Data (String.concat "" (List.map (function Wire.Data s -> s | _ -> two ()) parts))
     | Wire.Facts f :: _ -> Wire.Facts { f with facts = List.concat_map (function Wire.Facts x -> x.facts | _ -> two ()) parts }
     | Wire.Opened o :: _ -> Wire.Opened { o with props = List.concat_map (function Wire.Opened x -> x.props | _ -> two ()) parts }
+    | Wire.RdfLoaded l :: _ ->
+      (* a load's groups in parts: the first part's counts, every part's groups and what no rule reasons on *)
+      let groups = List.concat_map (function Wire.RdfLoaded x -> x.groups | _ -> two ()) parts
+      and outside = List.concat_map (function Wire.RdfLoaded x -> x.outside | _ -> two ()) parts in
+      Wire.RdfLoaded { l with groups; outside }
+    | Wire.Records _ :: _ ->
+      (* the records in parts, a record of many groups cut into several of the same load: joined back *)
+      let rs = List.concat_map (function Wire.Records l -> l | _ -> two ()) parts in
+      let rec merge = function
+        | (a : Wire.rdf_record) :: (b : Wire.rdf_record) :: rest when a.load = b.load -> merge ({ a with groups = a.groups @ b.groups; imports = a.imports @ b.imports } :: rest)
+        | a :: rest -> a :: merge rest
+        | [] -> []
+      in
+      Wire.Records (merge rs)
     | Wire.Extracted _ :: _ ->
       let xs = List.map (function Wire.Extracted x -> x | _ -> two ()) parts in
       let all f = List.concat_map f xs in

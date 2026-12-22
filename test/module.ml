@@ -115,6 +115,14 @@ let () =
   let md_ = module_of v vo ~signature:[ laptop ] ~data:true in
   check "module: data = true keeps the assertion" (List.mem "ClassAssertion(:Laptop :lea-screen)" (printed md_) && not (List.mem "ClassAssertion(:Laptop :lea-screen)" (printed m)));
   check "module: data = true, the bought fact joins, and with it warranty" (md_.rules = [ "warranty" ]);
+  print_endline "- module: without data the individuals are not read; past their bound, a module and an OWL dump stop";
+  let assertion (a, _) = let t = O.print_axiom px a in String.starts_with ~prefix:"ClassAssertion(" t || String.starts_with ~prefix:"DataPropertyAssertion(" t in
+  check "module: data = false reads no individual's fact, data = true reads them"
+    ((not (List.exists assertion (axioms ~tbox:true v vo))) && List.exists assertion (axioms v vo));
+  check "module: past its bound of triples, Too_large" (match module_of ~max:5 v vo ~signature:[ laptop ] ~data:false with _ -> false | exception Rdf_out.Too_large _ -> true);
+  check "dump: the functional syntax past its bound, Too_large"
+    (match Rdf_dump.dump v vo (Rdf_out.writer ~max:5 Rdf.Functional ignore) with _ -> false | exception Rdf_out.Too_large _ -> true);
+  check "dump: the functional syntax within it, written" (match Rdf_dump.dump v vo (Rdf_out.writer ~max:10_000 Rdf.Functional ignore) with _ -> true | exception Rdf_out.Too_large _ -> false);
   print_endline "- module: locality, case by case";
   let inside s = List.mem s [ "http://e/A"; "http://e/r"; "http://e/d" ] in
   let ax text = List.hd (Rdf_ofn.document (Rdf_src.of_string ("Prefix(:=<http://e/>)\nOntology(" ^ text ^ ")"))).axioms in

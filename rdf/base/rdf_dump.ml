@@ -6,7 +6,7 @@
 
    [things]: these things' triples only, and those of the blank nodes they reach, and so on: their Concise Bounded
    Descriptions (W3C Member Submission, CBD, 2005), without the reifications. A class with its restrictions, a
-   thing with its anonymous values, comes out whole. *)
+   thing with its anonymous values, comes out whole. [keep]: the subjects dumped (every one by default). *)
 
 open Rdf_kinds
 
@@ -17,7 +17,7 @@ module M = Rdf_kinds
 
 type stats = { mutable quads : int; mutable subjects : int }
 
-let dump ?(derived = false) ?things (v : view) (vo : M.vocab) (w : Rdf_out.t) =
+let dump ?(derived = false) ?things ?(keep = fun _ -> true) (v : view) (vo : M.vocab) (w : Rdf_out.t) =
   let what = M.triple_props v vo in
   let n = Array.length what in
   (* a thing's IRI: the one written (a class of equal things holds its members' IRIs too, derived) *)
@@ -49,7 +49,7 @@ let dump ?(derived = false) ?things (v : view) (vo : M.vocab) (w : Rdf_out.t) =
   let subject e =
     let facts = ref [] in
     Store.iter_facts v e (fun p w -> if p < n && what.(p) <> None then facts := (p, w) :: !facts);
-    if !facts <> [] && not (skip e) then begin
+    if !facts <> [] && (not (skip e)) && keep e then begin
       let s = term_of e in
       let props = List.sort_uniq compare (List.map fst !facts) in
       let by_graph = Hashtbl.create 4 in

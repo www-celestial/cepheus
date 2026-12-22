@@ -11,6 +11,14 @@ open Rdf_term
 
 exception Unwritable of string
 
+(* a dump or a module whose triples, which OWL's two syntaxes read whole, pass the bound their caller gives *)
+exception Too_large of string
+
+(* the triples OWL's syntaxes and a module read whole at a server or from Cesia: 1,000,000 *)
+let max_owl_triples = 1_000_000
+
+let too_large what n = raise (Too_large (Printf.sprintf "%s reads the graph whole: past %d triples, dump Turtle or N-Quads, which stream" what n))
+
 type t = { quad : quad -> unit; finish : unit -> unit }
 
 let known_prefixes =
@@ -341,10 +349,12 @@ let owl_prefixes (o : Owl_struct.ontology) =
    their prefixes: the header the graph holds, or [header] (the database's one loaded document) when it holds none.
    Triples that make no axiom make it Unwritable, with their count and the first, before anything is written; so does
    a named graph, which neither OWL syntax holds. *)
-let owl ~syntax ?header write =
-  let qs = ref [] in
+let owl ?(max = max_int) ~syntax ?header write =
+  let qs = ref [] and n = ref 0 in
   let quad (q : quad) =
     if q.g <> None then raise (Unwritable (Printf.sprintf "%s holds no named graph: write TriG or N-Quads" syntax));
+    incr n;
+    if !n > max then too_large syntax max;
     qs := q :: !qs
   in
   let finish () =
@@ -369,8 +379,8 @@ let owl ~syntax ?header write =
   { quad; finish }
 
 (* the functional syntax: the declarations first, then the axioms, each group in the order of its text *)
-let functional ?header out =
-  owl ~syntax:"the functional syntax" ?header (fun px doc ->
+let functional ?max ?header out =
+  owl ?max ~syntax:"the functional syntax" ?header (fun px doc ->
       let lines =
         List.map (fun (a : Owl_struct.axiom) -> (match a.kind with Declaration _ -> 0 | _ -> 1), Owl_struct.print_axiom px a) doc.axioms
         |> List.sort compare
@@ -382,11 +392,12 @@ let functional ?header out =
       flush ())
 
 (* OWL/XML (Rdf_owx_out): the declarations first, then the axioms in the order the mapping read them *)
-let owlxml ?header out = owl ~syntax:"OWL/XML" ?header (fun px doc -> Rdf_owx_out.write ~out px doc)
+let owlxml ?max ?header out = owl ?max ~syntax:"OWL/XML" ?header (fun px doc -> Rdf_owx_out.write ~out px doc)
 
 (** A writer of [syntax] through [out]. [header]: the header of the document a dump covers (Rdf_load.document_header),
-    which the functional syntax and OWL/XML write when the quads hold none *)
-let writer ?header (syntax : Rdf.syntax) out =
+    which the functional syntax and OWL/XML write when the quads hold none; [max]: the triples those two read whole,
+    Too_large past them (no bound by default) *)
+let writer ?max ?header (syntax : Rdf.syntax) out =
   match syntax with
   | Ntriples -> ntriples ~quads:false out
   | Nquads -> ntriples ~quads:true out
@@ -394,5 +405,5 @@ let writer ?header (syntax : Rdf.syntax) out =
   | Trig -> turtle ~trig:true out
   | Rdfxml -> rdfxml out
   | Jsonld -> jsonld out
-  | Functional -> functional ?header out
-  | Owlxml -> owlxml ?header out
+  | Functional -> functional ?max ?header out
+  | Owlxml -> owlxml ?max ?header out

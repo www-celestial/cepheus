@@ -733,8 +733,10 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
     match !rp with
     | None -> []
     | Some rp ->
-      let have = if l < 0 then [] else values v l rp.rgroups in
-      List.filter_map (fun g -> if List.mem (Value.Int g) have then None else Some (Add (l, rp.rgroups, Int g))) (groups ())
+      (* a table of those it has: linear in the groups *)
+      let have = Hashtbl.create 64 in
+      if l >= 0 then List.iter (function Value.Int g -> Hashtbl.replace have g () | _ -> ()) (values v l rp.rgroups);
+      List.filter_map (fun g -> if Hashtbl.mem have g then None else Some (Add (l, rp.rgroups, Int g))) (groups ())
   in
   (* the record's last write: the groups not in it yet (not counted: no fact of the document) *)
   let close_record () =

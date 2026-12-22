@@ -246,7 +246,8 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | un chargement sur un serveur | des groupes de 1 à 1 000 000 triples (0 : les 250 000 du serveur) ; un chargement à la fois par base, deux par connexion ; son digest 16 chiffres hexadécimaux en minuscules, vérifié contre les octets que le serveur hache (un document qui ne le donne pas est refusé, ce qu'il a écrit repris) | `Server_rdf.max_group`, `max_loads` |
 | une nouvelle version (`replaces`) | 1 000 000 triples, lus en entier pour trouver la différence | `Rdf_load.max_replace` |
 | imbrication des expressions de la syntaxe fonctionnelle et d'OWL/XML | 256 | `Rdf_ofn.read ~max_depth` |
-| un dump en syntaxe fonctionnelle ou en OWL/XML, un module | les triples du graphe entier en mémoire | `Rdf_axioms.axioms` |
+| un dump en syntaxe fonctionnelle ou en OWL/XML, un module | les triples du graphe entier en mémoire : sur un serveur 1 000 000 au plus (`too_large` au-delà : un dump en Turtle ou en N-Quads, qui coulent en flux) ; un module sans `data` ne lit aucun fait des individus | `Rdf_out.max_owl_triples`, `Rdf_axioms.axioms` |
+| les réponses d'un chargement (ses groupes) et de `Loads` (les enregistrements) | des parties d'environ un Mio, jointes par le client | `Server_rdf.loaded_parts`, `records_parts` |
 
 ## Formules, historique et outil de connaissances
 
