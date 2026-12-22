@@ -1902,7 +1902,8 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   « que donnerait cette règle ? ».
 - **Sur un serveur**, une vue de `At` ou de `Suppose` est tenue par la connexion : fermez-la avec `Close` une fois
   finie. Elle est fermée après 600 s sans usage, et une connexion en tient 16 au plus (un `Err` de Code `"too_large"`
-  au-delà).
+  au-delà). Une vue `Suppose` tient 1 000 000 de changements au plus, et toutes les vues d'un serveur 4 000 000
+  (`"too_large"` jusqu'à ce qu'une se ferme).
 - **Revert** défait les faits que les groupes ont affirmés, chacun gardé par un `Expect` de la valeur que le groupe a
   laissée : un fait qu'un groupe plus récent a changé encore est un `Err` de Code `"conflict"` qui nomme ce groupe, et
   rien n'est écrit ; avec `partial = true` il est laissé et listé dans `Skipped`. Les faits des règles suivent par les
@@ -1910,6 +1911,9 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   `Restore(things, group, db)` donne aux choses les faits qu'elles avaient après `group`, en une écriture.
 - Lire l'historique demande le droit de lire les kinds des changements : un token avec des
   [droits par kind](server.md#les-droits-g16) voit les changements des kinds qu'il lit, et aucun groupe qui n'en a pas.
+  Il ne défait que des groupes dont il peut lire chaque changement, et ne restaure que des choses dont il peut lire
+  chaque fait, maintenant et alors : sinon un `Err` de Code `"denied"` qui nomme le groupe ou la chose, avant tout
+  calcul, pour qu'aucune valeur d'un autre kind ne lui parvienne.
 
 ## Les documents RDF : Load, Loads et Dump
 
