@@ -1650,6 +1650,11 @@ its properties by predicates. A program writes the same facts with three calls:
   `owl.Vocabulary`'s fields (`owl.Type`, `owl.SubClassOf`...): `Predicate` refuses them and names the field to use.
 - `cepheus.Thing(iri, db)` is the thing of an IRI, made when the database has none: the same IRI, the same thing.
 - `cepheus.IriOf(thing, db)` is its IRI, or missing for a thing no IRI names.
+- All three work on every database: a fork, a database read here (on the server's machine), and one read at the
+  server (a Raft cluster, a program on another machine, a token with rights per kind), where each of their reads is a
+  question to the server. When `Declare` or `Connect` names a predicate, RDF's vocabulary is set up first: a token
+  that may not add to `rdf` and `owl` is refused before any kind is declared, and a `Connect` refused closes its
+  connection.
 
 ```cesia norun
 label = result.Unwrap(cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr"))

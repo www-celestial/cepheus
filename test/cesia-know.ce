@@ -17,6 +17,8 @@ use std/value
 
 url = sys.Env("CEPHEUS_KNOW")
 token = sys.Env("CEPHEUS_TOKEN")
+kinds = sys.Env("CEPHEUS_KNOW_KINDS")
+nordf = sys.Env("CEPHEUS_KNOW_NORDF")
 Client = cepheus.Kind("client", {Name: cepheus.Text()})
 Computer = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Date()})
 
@@ -59,6 +61,41 @@ defn rdf()
   floats = cepheus.Find(1, (v) -> {Where: [[lea, priceF, v]], Give: {V: v}, Sort: [v]}, db)?
   c = check(value.Equal(floats, [{V: 2.0}, {V: 3.0}]), "rdf: an attribute's type changed into another property", c)
   cepheus.Close(db)
+  result.Ok(c)
+end
+
+defn rdfserver()
+  (** Predicate, Thing, IriOf and Declare where the database is not read here (a token of rights per kind is never
+      followed): each read a question to the server. *)
+  c = []
+  ex = "https://celestial.app/o/know#"
+  note = cepheus.Predicate("$(ex)note", cepheus.Text())?
+  size = cepheus.Predicate("$(ex)size", cepheus.Int())?
+  db = cepheus.Connect(url, [Client, note], token = kinds)?
+  bob = cepheus.Thing("$(ex)bob", db)?
+  c = check(cepheus.Thing("$(ex)bob", db)? == bob, "rdf at the server: one thing an IRI", c)
+  c = check(cepheus.IriOf(bob, db)? == "$(ex)bob", "rdf at the server: the IRI back", c)
+  ann = cepheus.Insert(Client, {Name: "Ann"}, db)?
+  c = check(cepheus.IriOf(ann, db)? == missing, "rdf at the server: no IRI for a thing no RDF names", c)
+  cepheus.Write([cepheus.Add(bob, note, "hello")], db)?
+  cepheus.Declare([size], db)?
+  cepheus.Write([cepheus.Add(bob, size, 3)], db)?
+  rows = cepheus.Find(1, (x) -> {Where: [[x, size, 3]], Give: {X: x}}, db)?
+  c = check(value.Equal(rows, [{X: bob}]), "rdf at the server: a predicate declared later, described", c)
+  here = cepheus.Connect(url, [note], token = token)?
+  c = check(cepheus.Thing("$(ex)bob", here)? == bob, "rdf at the server: the same thing for a program that reads here", c)
+  cepheus.Close(here)
+  cepheus.Close(db)
+  (* a token that may not add OWL's kind: Connect with a predicate is refused, and Declare declares nothing *)
+  got = cepheus.Connect(url, [Client, note], token = nordf)
+  c = check(result.IsErr(got) and got.Error.Code == "denied", "rdf at the server: no right to RDF's vocabulary, Connect refused", c)
+  plain = cepheus.Connect(url, [Client], token = nordf)?
+  s0 = cepheus.Schema(plain)?
+  later = cepheus.Predicate("$(ex)later", cepheus.Int())?
+  got = cepheus.Declare([later], plain)
+  s1 = cepheus.Schema(plain)?
+  c = check(result.IsErr(got) and s1.Properties == s0.Properties, "rdf at the server: Declare refused before it declares", c)
+  cepheus.Close(plain)
   result.Ok(c)
 end
 
@@ -299,7 +336,7 @@ end
 
 passed = 0
 failed = 0
-for step in [declare, rdf, el, why, locale, formulas, history, load, modules]
+for step in [declare, rdf, rdfserver, el, why, locale, formulas, history, load, modules]
   r = step()
   if result.IsErr(r)
     failed += 1

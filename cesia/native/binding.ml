@@ -439,9 +439,32 @@ let commit ctx d ~by ~why ?(expire = []) ops =
     | Wire.Receipt r -> r.group, r.things
     | rep -> server_error rep "Write")
 
+(* the program's shared connection as Client.declare_via's transport (the calling fiber parked at each round trip) *)
+let conn_via ctx (conn : Conn.t) (cdb : Client.db) : Client.via =
+  let read req = Conn.read (park ctx) conn req in
+  let fail what = function
+    | Wire.Err e -> Error { Client.code = e.code; message = e.message }
+    | _ -> Error { Client.code = "protocol"; message = "an unexpected reply to " ^ what }
+  in
+  { vcall = read;
+    vfind =
+      (fun (db : Client.db) extra order query ->
+        match read (Wire.Find { db = db.handle; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
+        | Wire.Rows r -> Ok r.rows
+        | r -> fail "Find" r);
+    vwrite =
+      (fun (db : Client.db) ~why ops -> match Conn.write (park ctx) conn ~db:db.handle ~by:0 ~why ops with Wire.Receipt _ -> Ok () | r -> fail "Write" r);
+    vopen =
+      (fun ~local:_ name ->
+        match read (Wire.Open name) with
+        | Wire.Opened o -> Ok { cdb with handle = o.db; group = o.group; props = o.props }
+        | r -> fail "Open" r);
+    vspoken = (fun () -> conn.cl.spoken) }
+
 (* ---- RDF from Cesia: predicates (Predicate), things by IRI (Thing, IriOf), on the mapping of rdf/base/rdf_kinds.ml.
-   A database's RDF vocabulary is set up once (setup_via: idempotent), where the database is read here: a fork, or a
-   server's database on its machine; elsewhere Code "remote", as Sparql. *)
+   A database's RDF vocabulary is set up once (setup_at: idempotent), read where the database is read here (a fork,
+   or a server's database followed on its machine), else by questions to the server (Find, Open): a Raft cluster, a
+   program on another host, a token of rights per kind. *)
 
 (* an error of the RDF library as a message (Cepheus.message would link the engine's writer) *)
 let rdf_message : Cepheus_rdf_base.Rdf_kinds.error_ -> string = function
@@ -468,11 +491,53 @@ let rdf_backend ctx name d : Cepheus_rdf_base.Rdf_kinds.backend =
   in
   { view; write; declare; define = (fun _ -> Error (Invalid "no rules here")) }
 
+(* a thing's number in a Find's row *)
+let thing_cell = function Value.Link e | Value.Int e -> Some e | _ -> None
+
+(* the RDF reads of a database read at the server: each a Find of one pattern, the properties by name from an Open
+   (once a [reads ()], when asked) *)
+let rdf_server_reads ctx name d conn cdb dbname () : Cepheus_rdf_base.Rdf_kinds.reads =
+  let find q =
+    match Conn.read (park ctx) conn (Wire.Find { db = target d.src; query = q; select = Wire.Give [| 0 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
+    | Wire.Rows r -> r.rows
+    | rep -> server_error rep name
+  in
+  let props =
+    lazy
+      (match (conn_via ctx conn cdb).vopen ~local:false dbname with
+       | Ok db -> db.props
+       | Error e -> refuse e.code "%s: %s" name e.message)
+  in
+  { things_with = (fun p x -> List.filter_map (fun r -> thing_cell r.(0)) (find { Query.vars = 1; where = [ { e = Var 0; p; v = Val x } ]; ranges = [] }));
+    values_of = (fun e p -> List.map (fun r -> r.(0)) (find { Query.vars = 1; where = [ { e = Thing e; p; v = Var 0 } ]; ranges = [] }));
+    property_named = (fun n -> List.find_map (fun (p, (q : Schema.prop)) -> if q.name = n then Some p else None) (Lazy.force props)) }
+
+(* the reads, writes and declarations of RDF's vocabulary, a predicate's description and Thing: the state here, or
+   the server's. A view declares nothing: its database's vocabulary, or an Error. *)
+let rdf_remote ctx name d : Cepheus_rdf_base.Rdf_kinds.remote =
+  match local_state d, d.src with
+  | Some _, _ | None, Fork _ -> Cepheus_rdf_base.Rdf_kinds.remote_of (rdf_backend ctx name d)
+  | None, Server s ->
+    let b = rdf_backend ctx name d in
+    let reads () = rdf_server_reads ctx name d s.conn s.cdb s.dbname () in
+    let declare props =
+      if s.vid > 0 then
+        let r = reads () in
+        match List.find_opt (fun (q : Schema.prop) -> r.property_named q.name = None) props with
+        | Some q -> Error (Cepheus_rdf_base.Rdf_kinds.Invalid (Printf.sprintf "%s: a view declares nothing, and its database has no %s: declare it there" name q.name))
+        | None -> Ok (List.map (fun (q : Schema.prop) -> Option.get (r.property_named q.name)) props)
+      else
+        match Client.declare_via (conn_via ctx s.conn s.cdb) s.dbname props with
+        | Ok (cdb, ids) -> s.cdb <- cdb; d.resolved <- [||]; Ok ids
+        | Error e -> Error (match e.code with "conflict" -> Cepheus_rdf_base.Rdf_kinds.Conflict e.message | _ -> Invalid e.message)
+    in
+    { reads; rwrite = b.write; rdeclare = declare }
+
 let rdf_vocab ctx name d =
   match d.vocab with
   | Some vo -> vo
   | None -> (
-    match Cepheus_rdf_base.Rdf_kinds.setup_via (rdf_backend ctx name d) with
+    match Cepheus_rdf_base.Rdf_kinds.setup_at (rdf_remote ctx name d) with
     | Ok vo -> d.vocab <- Some vo; vo
     | Error e -> refuse "invalid" "%s: RDF's vocabulary: %s" name (rdf_message e))
 
@@ -484,7 +549,7 @@ let rdf_describe ctx name d (ks : kind array) =
       (fun k ->
         match k.iri with
         | Some (pred, suffix) -> (
-          match Cepheus_rdf_base.Rdf_kinds.describe_via (rdf_backend ctx name d) vo ~pred ~suffix with
+          match Cepheus_rdf_base.Rdf_kinds.describe_at (rdf_remote ctx name d) vo ~pred ~suffix with
           | Ok () -> ()
           | Error e -> refuse "invalid" "%s: %s" name (rdf_message e))
         | None -> ())
@@ -640,10 +705,15 @@ let connect ctx a =
   in
   match off_domain ctx made ~drop:(fun (cl, _) -> Client.close cl) with
   | cl, cdb -> (
-    let h = new_handle (Server { conn = Conn.start cl; cdb; dbname; vid = 0; vro = false }) in
+    let conn = Conn.start cl in
+    let h = new_handle (Server { conn; cdb; dbname; vid = 0; vro = false }) in
     match rdf_describe ctx name (db_of ctx name h) ks with
     | () -> C.ok ctx h
-    | exception Refused (code, m) -> failure ctx code m)
+    | exception e ->
+      (* what Connect opened is closed: the program gets no handle to close *)
+      (match h with C.Handle (_, i) -> dbs.items.(i) <- None | _ -> ());
+      Conn.close conn;
+      (match e with Refused (code, m) -> failure ctx code m | e -> raise e))
   | exception Refused (code, m) -> failure ctx code m
 
 (* ---- Get ---- *)
@@ -1762,30 +1832,10 @@ let fork_declare_ops ctx name (from : Store.view) (ks : kind array) ~outside =
           in
           ops @ lops @ wops @ sops @ kops @ oops)))
 
-(* the program's shared connection as Client.declare_via's transport (the calling fiber parked at each round trip) *)
-let conn_via ctx (conn : Conn.t) (cdb : Client.db) : Client.via =
-  let read req = Conn.read (park ctx) conn req in
-  let fail what = function
-    | Wire.Err e -> Error { Client.code = e.code; message = e.message }
-    | _ -> Error { Client.code = "protocol"; message = "an unexpected reply to " ^ what }
-  in
-  { vcall = read;
-    vfind =
-      (fun (db : Client.db) extra order query ->
-        match read (Wire.Find { db = db.handle; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
-        | Wire.Rows r -> Ok r.rows
-        | r -> fail "Find" r);
-    vwrite =
-      (fun (db : Client.db) ~why ops -> match Conn.write (park ctx) conn ~db:db.handle ~by:0 ~why ops with Wire.Receipt _ -> Ok () | r -> fail "Write" r);
-    vopen =
-      (fun ~local:_ name ->
-        match read (Wire.Open name) with
-        | Wire.Opened o -> Ok { cdb with handle = o.db; group = o.group; props = o.props }
-        | r -> fail "Open" r);
-    vspoken = (fun () -> conn.cl.spoken) }
-
-(* kinds declared in database [d], a fork or a server's: the same declarations Connect and Fork make *)
+(* kinds declared in database [d], a fork or a server's: the same declarations Connect and Fork make; RDF's vocabulary
+   first when a predicate is among them, so that what refuses it refuses before any kind is declared *)
 let declare_items ctx name d (ks : kind array) ~outside =
+  if Array.exists (fun k -> k.iri <> None) ks then ignore (rdf_vocab ctx name d);
   (match d.src with
    | Fork f -> (
      match fork_declare_ops ctx name f.fv ks ~outside with
@@ -2333,11 +2383,12 @@ let thing_iri ctx a =
     let iri = text ctx name a.(0) in
     let d = db_of ctx name a.(1) in
     let vo = rdf_vocab ctx name d in
-    match Cepheus_rdf_base.Rdf_kinds.thing_of (rdf_view name d) vo iri with
+    let r = rdf_remote ctx name d in
+    match Cepheus_rdf_base.Rdf_kinds.thing_in (r.reads ()) vo iri with
     | Some t -> C.ok ctx (Int t)
     | None -> (
       ignore (commit ctx d ~by:0 ~why:"cepheus: thing" [ Resolve.Add (-1, vo.iri, Text iri) ]);
-      match Cepheus_rdf_base.Rdf_kinds.thing_of (rdf_view name d) vo iri with
+      match Cepheus_rdf_base.Rdf_kinds.thing_in (r.reads ()) vo iri with
       | Some t -> C.ok ctx (Int t)
       | None -> refuse "conflict" "%s: the thing of %s was made and is not read back" name iri)
   with Refused (code, m) -> failure ctx code m
@@ -2348,15 +2399,22 @@ let iri_of ctx a =
   try
     let e = int ctx name a.(0) in
     let d = db_of ctx name a.(1) in
-    let v = rdf_view name d in
-    match Schema.by_name v.schema "rdf/iri" with
-    | None -> C.ok ctx C.Missing
-    | Some p -> (
-      let r = ref None in
-      Store.iter_values_st v e p (fun x st -> if st = 1 || !r = None then r := Some x);
-      match Option.map (fun x -> Store.value v Value.Ttext x) !r with
-      | Some (Text s) when not (String.length s > 2 && s.[0] = '_' && s.[1] = ':') -> C.ok ctx (Text s)
-      | _ -> C.ok ctx C.Missing)
+    let named = function Some (Value.Text s) when not (String.length s > 2 && s.[0] = '_' && s.[1] = ':') -> C.ok ctx (Text s) | _ -> C.ok ctx C.Missing in
+    match local_state d, d.src with
+    | Some v, _ -> (
+      match Schema.by_name v.schema "rdf/iri" with
+      | None -> C.ok ctx C.Missing
+      | Some p ->
+        let r = ref None in
+        Store.iter_values_st v e p (fun x st -> if st = 1 || !r = None then r := Some x);
+        named (Option.map (fun x -> Store.value v Value.Ttext x) !r))
+    | None, Fork _ -> C.ok ctx C.Missing
+    | None, Server s -> (
+      (* at the server: its IRIs, the first one (a thing made one with another holds both) *)
+      let r = rdf_server_reads ctx name d s.conn s.cdb s.dbname () in
+      match r.property_named "rdf/iri" with
+      | None -> C.ok ctx C.Missing
+      | Some p -> named (match r.values_of e p with x :: _ -> Some x | [] -> None))
   with Refused (code, m) -> failure ctx code m
 
 (* ---- Change: the schema's changes (Migrate, src/migrate.ml), a step a call: the program's function converts the

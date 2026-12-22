@@ -118,6 +118,11 @@ printf 'files: read whole: true true\nfiles: a range: 5678901\nfiles: the end: 1
 
 # Celestial's knowledge tool: its calls made at a server (test/cesia-know.ce), each check a line, the last one the count
 cp "$root/test/cesia-know.ce" src/know.ce
+# two tokens of rights per kind (their reads at the server): one for RDF's kinds, one without OWL's
+CEPHEUS_KNOW_KINDS=$($B token add knowkinds --database "know=read:client,rdf,owl;add:client,rdf,owl" --config "$cfg" 2>/dev/null)
+CEPHEUS_KNOW_NORDF=$($B token add knownordf --database "know=read:client,rdf;add:client,rdf" --config "$cfg" 2>/dev/null)
+export CEPHEUS_KNOW_KINDS CEPHEUS_KNOW_NORDF
+sleep 1.5
 CEPHEUS_KNOW="cepheus://localhost:$port/know?socket=$tmp/s/r" timeout 120 cesia run --allow native=cepheus,env,read src/know.ce < /dev/null > "$tmp/know.out" 2>&1 || { cat "$tmp/know.out"; exit 1; }
 grep -q '^know: [0-9]* checks passed, 0 failed$' "$tmp/know.out" || { echo "cesia know: a check failed"; cat "$tmp/know.out"; exit 1; }
 echo "cesia know: $(sed -n 's/^know: \([0-9]*\) checks passed, 0 failed$/\1/p' "$tmp/know.out") checks of the knowledge tool's calls at a server"

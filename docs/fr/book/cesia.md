@@ -1776,6 +1776,11 @@ des IRI et ses propriétés par des prédicats. Un programme écrit les mêmes f
   les refuse et nomme le champ à prendre.
 - `cepheus.Thing(iri, db)` est la chose d'une IRI, créée quand la base n'en a pas : la même IRI, la même chose.
 - `cepheus.IriOf(thing, db)` est son IRI, ou missing pour une chose qu'aucune IRI ne nomme.
+- Les trois marchent sur toute base : un fork, une base lue ici (sur la machine du serveur), et une base lue au
+  serveur (un cluster Raft, un programme sur une autre machine, un token aux droits par kind), où chacune de leurs
+  lectures est une question au serveur. Quand `Declare` ou `Connect` nomme un prédicat, le vocabulaire de RDF est mis
+  en place d'abord : un token qui ne peut pas ajouter à `rdf` et à `owl` est refusé avant qu'aucun kind ne soit
+  déclaré, et un `Connect` refusé ferme sa connexion.
 
 ```cesia norun
 label = result.Unwrap(cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr"))

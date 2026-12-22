@@ -485,17 +485,40 @@ type backend = {
   define : rule list -> (unit, error) result;
 }
 
-(* Cepheus.Owl.setup over a backend: the vocabulary declared, owl:Thing and owl:Nothing made, once *)
-let rec owl_setup (b : backend) =
-  let* ids = b.declare (List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) Cepheus__Owl.vocabulary) in
+(** The reads of the vocabulary's setup, of a predicate's description and of a thing by its IRI: a view's
+    ([reads_of]), or a server's, each a question over the wire, for a program that does not read the database where
+    it runs. *)
+type reads = {
+  things_with : int -> Value.t -> int list;  (** [things_with p x]: the things that have the value [x] of [p] *)
+  values_of : int -> int -> Value.t list;  (** [values_of e p]: a thing's values of [p] *)
+  property_named : string -> int option;  (** a property by its name *)
+}
+
+(** A view's reads. *)
+let reads_of (v : view) = { things_with = things v; values_of = values v; property_named = property v }
+
+(** What the setup and a description take: [reads ()] reads the newest state (again after each write), [write] and
+    [declare] as a backend's. *)
+type remote = {
+  reads : unit -> reads;
+  rwrite : why:string -> op list -> (receipt, error) result;
+  rdeclare : prop list -> (int list, error) result;
+}
+
+(** A backend's view as a [remote]. *)
+let remote_of (b : backend) = { reads = (fun () -> reads_of (b.view ())); rwrite = b.write; rdeclare = b.declare }
+
+(* Cepheus.Owl.setup over a remote: the vocabulary declared, owl:Thing and owl:Nothing made, once *)
+let rec owl_setup (b : remote) =
+  let* ids = b.rdeclare (List.map (fun (n, typ, many, unique) -> prop ~many ~unique n typ) Cepheus__Owl.vocabulary) in
   let builtin = List.nth ids (List.length ids - 1) in
-  let v = b.view () in
-  let find s = match things v builtin (Text s) with t :: _ -> Some t | [] -> None in
+  let r = b.reads () in
+  let find s = match r.things_with builtin (Text s) with t :: _ -> Some t | [] -> None in
   match find "Thing", find "Nothing" with
   | Some thing, Some nothing -> Ok (Cepheus__Owl.make ids ~thing ~nothing)
   | t, n -> (
     let ops = (match t with None -> [ Add (-1, builtin, Text "Thing") ] | Some _ -> []) @ (match n with None -> [ Add (-2, builtin, Text "Nothing") ] | Some _ -> []) in
-    match b.write ~why:"cepheus: owl" ops with
+    match b.rwrite ~why:"cepheus: owl" ops with
     | Ok _ | Error (Not_unique _) -> owl_setup b
     | Error e -> Error e)
 
@@ -522,29 +545,37 @@ let rule_members =
 (* the thing of an IRI in a view, if it has one. rdf/iri is many-valued and not unique: OWL's equality makes two
    things one, and the representative holds both IRIs (the engine's rewriting); the load keeps the table one thing an
    IRI. *)
-let thing_of (v : view) (vo : vocab) iri = match things v vo.iri (Text iri) with t :: _ -> Some t | [] -> None
+(** The thing of an IRI in these reads (a view's, or a server's over the wire), if it has one. *)
+let thing_in (r : reads) (vo : vocab) iri = match r.things_with vo.iri (Text iri) with t :: _ -> Some t | [] -> None
+
+let thing_of (v : view) (vo : vocab) iri = thing_in (reads_of v) vo iri
 
 (* the property of a predicate's kind: a mapped one of the library, or "rdf/P suffix" *)
-let property_of (v : view) (vo : vocab) ~pred ~suffix =
-  if suffix = "" then match List.assoc_opt pred (mapped vo.o) with Some p -> Some p | None -> property v (name_of ~pred ~suffix)
-  else property v (name_of ~pred ~suffix)
+let property_in (r : reads) (vo : vocab) ~pred ~suffix =
+  if suffix = "" then match List.assoc_opt pred (mapped vo.o) with Some p -> Some p | None -> r.property_named (name_of ~pred ~suffix)
+  else r.property_named (name_of ~pred ~suffix)
+
+let property_of (v : view) (vo : vocab) ~pred ~suffix = property_in (reads_of v) vo ~pred ~suffix
 
 (* the member thing of a property (its description with rdf/predicate), if it has one *)
-let member_of (v : view) (vo : vocab) p = List.find_opt (fun m -> values v m vo.predicate <> []) (things v vo.o.property (Link p))
+let member_in (r : reads) (vo : vocab) p = List.find_opt (fun m -> r.values_of m vo.predicate <> []) (r.things_with vo.o.property (Link p))
+
+let member_of (v : view) (vo : vocab) p = member_in (reads_of v) vo p
 
 (* the operations that describe the property of (pred, suffix) with its member, when it is declared and has none:
    [thing] gives a predicate's thing (made in the group when missing), [next] the last new thing's number *)
-let member_ops (v : view) (vo : vocab) ~thing ~next ~add ~pred ~suffix =
-  match property_of v vo ~pred ~suffix with
-  | Some p when member_of v vo p = None ->
+let member_ops (r : reads) (vo : vocab) ~thing ~next ~add ~pred ~suffix =
+  match property_in r vo ~pred ~suffix with
+  | Some p when member_in r vo p = None ->
     let t = thing pred in
     decr next;
     let m = !next in
     add (Add (m, vo.predicate, Link t)); add (Add (m, vo.kind, Text suffix)); add (Add (m, vo.o.property, Link p))
   | _ -> ()
 
-let setup_via (b : backend) : (vocab, error) result =
-  let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
+(** The RDF vocabulary set up through a remote (a server's, over the wire), as [setup_via] does through a backend. *)
+let setup_at (b : remote) : (vocab, error) result =
+  let declare _ props = b.rdeclare props and write _ ~why ops = b.rwrite ~why ops in
   let db = () in
   let* o = owl_setup b in
   let* ids = declare db rdf_vocabulary in
@@ -556,20 +587,20 @@ let setup_via (b : backend) : (vocab, error) result =
   in
   (* the rules' members: properties first *)
   let* _ = declare db (List.map (fun (pred, suffix) -> let k, _ = split_suffix suffix in prop ~many:true (name_of ~pred ~suffix) (typ_of k)) rule_members) in
-  let v = view db in
+  let v = b.reads () in
   let ops = ref [] and next = ref 0 in
   let add op = ops := op :: !ops in
   let named = Hashtbl.create 16 in
   (* an IRI's thing, made in this group when missing *)
   let thing iri =
-    match thing_of v vo iri with
+    match thing_in v vo iri with
     | Some t -> t
     | None -> (
       match Hashtbl.find_opt named iri with
       | Some k -> k
       | None -> decr next; let k = !next in Hashtbl.replace named iri k; add (Add (k, vo.iri, Text iri)); k)
   in
-  let name_builtin t iri = if values v t vo.iri = [] && thing_of v vo iri = None then add (Add (t, vo.iri, Text iri)) in
+  let name_builtin t iri = if v.values_of t vo.iri = [] && thing_in v vo iri = None then add (Add (t, vo.iri, Text iri)) in
   name_builtin o.thing (T.owl ^ "Thing");
   name_builtin o.nothing (T.owl ^ "Nothing");
   List.iter (fun (c, _) -> ignore (thing (T.owl ^ c))) characteristic_classes;
@@ -580,6 +611,8 @@ let setup_via (b : backend) : (vocab, error) result =
   else
     let* _ = write db ~why:"rdf: setup" (List.rev !ops) in
     Ok vo
+
+let setup_via (b : backend) : (vocab, error) result = setup_at (remote_of b)
 
 (* the vocabulary of a view that setup_via set up, read only (a dump, a past view): None when it was never set up (the
    database holds no RDF) *)
@@ -601,18 +634,20 @@ let vocab_of (v : view) : vocab option =
 (* The member description of a program's predicate (cepheus.Predicate): [m rdf/predicate t] [m rdf/kind suffix]
    [m owl/Property p], written once in a group of its own, the predicate's thing made when missing; nothing when the
    property is not declared or has its member already. *)
-let rec describe_via (b : backend) (vo : vocab) ~pred ~suffix : (unit, error) result =
-  let v = b.view () in
+let rec describe_at (b : remote) (vo : vocab) ~pred ~suffix : (unit, error) result =
+  let v = b.reads () in
   let ops = ref [] and next = ref 0 in
   let add op = ops := op :: !ops in
-  let thing iri = match thing_of v vo iri with Some t -> t | None -> decr next; let k = !next in add (Add (k, vo.iri, Text iri)); k in
+  let thing iri = match thing_in v vo iri with Some t -> t | None -> decr next; let k = !next in add (Add (k, vo.iri, Text iri)); k in
   member_ops v vo ~thing ~next ~add ~pred ~suffix;
   if !ops = [] then Ok ()
   else
-    match b.write ~why:"rdf: describe" (List.rev !ops) with
+    match b.rwrite ~why:"rdf: describe" (List.rev !ops) with
     | Ok _ -> Ok ()
-    | Error (Conflict _ | Not_unique _) -> describe_via b vo ~pred ~suffix (* another writer described it meanwhile: read again *)
+    | Error (Conflict _ | Not_unique _) -> describe_at b vo ~pred ~suffix (* another writer described it meanwhile: read again *)
     | Error e -> Error e
+
+let describe_via (b : backend) vo ~pred ~suffix = describe_at (remote_of b) vo ~pred ~suffix
 
 
 (* by property id: what its facts are as RDF (predicate, the object's kind, the graph, the value's type), or None for

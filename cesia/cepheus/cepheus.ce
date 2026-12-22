@@ -532,7 +532,9 @@ Predicate(iri, field, lang = missing, datatype = missing) = predicate(iri, field
     The same IRI gives the same thing, as an RDF load gives it. *)
 Thing(iri, db) = thingOf(iri, db)
 
-(** The IRI of a thing: an Ok of a Text, or of missing for a thing no IRI names. *)
+(** The IRI of a thing: an Ok of a Text, or of missing for a thing no IRI names. Predicate, Thing and IriOf work on
+    every database: read here, or at the server (a Raft cluster, another machine, a token of rights per kind), each
+    read then a question to the server. *)
 IriOf(thing, db) = iriOf(thing, db)
 
 (** The proof of a fact: why it holds. fact is [thing, field, value], or a list of them for one proof each. An Ok of
