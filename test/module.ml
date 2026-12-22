@@ -123,6 +123,22 @@ let () =
   check "dump: the functional syntax past its bound, Too_large"
     (match Rdf_dump.dump v vo (Rdf_out.writer ~max:5 Rdf.Functional ignore) with _ -> false | exception Rdf_out.Too_large _ -> true);
   check "dump: the functional syntax within it, written" (match Rdf_dump.dump v vo (Rdf_out.writer ~max:10_000 Rdf.Functional ignore) with _ -> true | exception Rdf_out.Too_large _ -> false);
+  print_endline "- module: a property that is an individual of the ontology's own classes keeps its axioms without the data";
+  (let doc =
+     "@prefix : <" ^ ns ^ "> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+     ^ ":hasPart a owl:ObjectProperty, :CoreRelation ; rdfs:subPropertyOf :related . :related a owl:ObjectProperty .\n"
+     ^ ":partOf a :CoreRelation ; owl:inverseOf :hasPart .\n"
+     ^ ":Engine a owl:Class ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasPart ; owl:someValuesFrom :Bolt ] .\n"
+     ^ ":v8 a :Engine ; rdfs:label \"V8\" ; :hasPart :b1 .\n"
+   in
+   let db, vo, _ = db_of Rdf.Turtle doc in
+   let m = printed (module_of (view db) vo ~signature:[ ns ^ "Engine" ] ~data:false) in
+   if not (List.mem "SubObjectPropertyOf(:hasPart :related)" m) then List.iter print_endline m;
+   check "module: hasPart typed by CoreRelation keeps its superproperty" (List.mem "SubObjectPropertyOf(:hasPart :related)" m);
+   let all = List.map (fun (a, _) -> O.print_axiom px a) (axioms ~tbox:true (view db) vo) in
+   check "axioms: partOf, typed by CoreRelation alone, keeps its inverse"
+     (List.exists (fun a -> String.starts_with ~prefix:"InverseObjectProperties(" a) all);
+   check "axioms: without data, v8's assertions are left out" (not (List.exists (fun a -> Rdf_util.find_sub a ":v8" <> None) all)));
   print_endline "- module: locality, case by case";
   let inside s = List.mem s [ "http://e/A"; "http://e/r"; "http://e/d" ] in
   let ax text = List.hd (Rdf_ofn.document (Rdf_src.of_string ("Prefix(:=<http://e/>)\nOntology(" ^ text ^ ")"))).axioms in
