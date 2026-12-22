@@ -4,8 +4,8 @@
    <!ENTITY owl "http://www.w3.org/2002/07/owl#">), at most 1,000 of them, their expansions at most 16 MiB in all: an
    entity defined by others (the "billion laughs"), a parameter entity, an external entity (SYSTEM, PUBLIC: a file or
    URL read, XXE) are refused. Elements nest at most [max_depth] deep. A reader reads its root's start tag, then its
-   children one at a time, each read whole as a tree: of max_node bytes at most, and each text, name or attribute's
-   value of Rdf_lex.max_term bytes. *)
+   children one at a time, each read whole as a tree: of the source's limit at most (Rdf_src.limit), as each text, name or
+   attribute's value. *)
 
 module S = Rdf_src
 
@@ -25,9 +25,6 @@ type xml = {
   max_depth : int;
   mutable start : int;  (* the offset where the root's child being read starts *)
 }
-
-(* the bytes of one child of the root, all it holds: 16 MiB, so that the tree a reader holds stays bounded *)
-let max_node = 16 lsl 20
 
 let room x b = Rdf_lex.room x.s b
 
@@ -251,8 +248,8 @@ let rec element x scope depth =
   else begin
     let kids = ref [] in
     let rec content () =
-      if x.s.base + x.s.pos - x.start > max_node then
-        fail x.s "XML: a child of the root of more than %d bytes (a limit): write its content in several" max_node;
+      if x.s.base + x.s.pos - x.start > x.s.limit then
+        fail x.s "XML: a child of the root of more than %d bytes (a limit): write its content in several" x.s.limit;
       if looking x "</" then begin
         expect x "</";
         let en = name x in

@@ -201,9 +201,9 @@ let parse ?(base = "") ?(max_depth = 256) (s : S.t) ~(quad : quad -> unit) ~(bou
         (fun n -> ignore (node_element c base lang n); boundary ())
   end
   else begin
-    (* one node element as the root: read its content as element would, max_node bytes in all *)
+    (* one node element as the root: read its content as element would, the source's limit in all *)
     let kids = ref [] and start = s.base + s.pos in
-    let within () = if s.base + s.pos - start > max_node then fail s "RDF/XML: a root node element of more than %d bytes (a limit): put its nodes in rdf:RDF" max_node in
+    let within () = if s.base + s.pos - start > s.limit then fail s "RDF/XML: a root node element of more than %d bytes (a limit): put its nodes in rdf:RDF" s.limit in
     if not t.empty then root_children x t ~text:(fun t -> within (); kids := Text t :: !kids) (fun n -> within (); kids := n :: !kids);
     ignore
       (node_element c base ""

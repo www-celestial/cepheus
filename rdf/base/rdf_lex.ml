@@ -111,11 +111,9 @@ let[@inline] fast_span (s : S.t) stop bad =
     Some r
   end
 
-(* a term of a document (an IRI, a literal, a name, a blank node's label, an XML text): 16 MiB at most, a frame's size,
-   so that one term cannot hold a reader's memory; [room] fails past it *)
-let max_term = 16 lsl 20
-
-let room s b = if Buffer.length b > max_term then fail s "a term of more than %d bytes (a limit of the readers)" max_term
+(* a term of a document (an IRI, a literal, a name, a blank node's label, an XML text) holds the source's limit at most
+   (Rdf_src.served on a server), so that one term cannot hold a reader's memory; [room] fails past it *)
+let room (s : S.t) b = if Buffer.length b > s.limit then fail s "a term of more than %d bytes (a limit of the readers)" s.limit
 
 let iri_bad c = c <= ' ' || c = '<' || c = '"' || c = '{' || c = '}' || c = '|' || c = '^' || c = '`'
 

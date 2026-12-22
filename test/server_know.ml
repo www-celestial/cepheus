@@ -525,6 +525,10 @@ let () =
      | Ok r -> r.triples = 2 && C.contains (ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ())) "<https://e.org/x/Laptop> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://e.org/x/Computer> ."
      | Error _ -> false)
     "OWL/XML loaded as owl: its 2 triples";
+  C.check
+    (match Client.rdf_load w rdf2 ~syntax:"nt" ~name:"long" ("<https://e.org/x> <https://e.org/p> \"" ^ String.make ((16 lsl 20) + 2) 'a' ^ "\" .\n") with
+     | Error { code = "syntax"; message } -> C.contains message "a term of more than" | _ -> false)
+    "a term of more than 16 MiB: refused by the server";
   C.check (match Client.rdf_load w rdf2 ~syntax:"owx" ~name:"bad" "<Ontology/>" with Error { code = "syntax"; _ } -> true | _ -> false) "OWL/XML outside the OWL namespace: a syntax error";
   Printf.printf "- load: into a Suppose view, the database untouched\n%!";
   let sv = ok "suppose" (Client.view w rdf2 ()) in

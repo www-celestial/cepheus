@@ -13,19 +13,24 @@ type t = {
   mutable line : int;
   mutable line_start : int;  (* the offset of the current line's first byte *)
   mutable eof : bool;
+  limit : int;  (* the bytes a term, or a child of an XML root, may hold: past it the readers stop (max_int: no limit) *)
 }
 
 let size = 1 lsl 20
 
-let of_fill fill = { fill; buf = Bytes.create size; pos = 0; len = 0; base = 0; line = 1; line_start = 0; eof = false }
+(* the limit a server reads documents under: 16 MiB, its frame's size, so that no document it is sent makes it hold more
+   (a file read by the command or the library, its owner's, has none) *)
+let served = 16 lsl 20
+
+let of_fill ?(limit = max_int) fill = { fill; limit; buf = Bytes.create size; pos = 0; len = 0; base = 0; line = 1; line_start = 0; eof = false }
 
 let of_fd fd = of_fill (fun b o n -> Unix.read fd b o n)
 
 let of_channel ic = of_fill (fun b o n -> input ic b o n)
 
-let of_string s =
+let of_string ?limit s =
   let off = ref 0 in
-  of_fill (fun b o n ->
+  of_fill ?limit (fun b o n ->
       let k = min n (String.length s - !off) in
       Bytes.blit_string s !off b o k;
       off := !off + k;

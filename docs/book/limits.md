@@ -232,8 +232,8 @@ defaults, and the cache's size (`set_cache`).
 | what | limit or default | where |
 |---|---|---|
 | triples a group of a load | 250,000 (`--group N`, 1,000 at least); a statement cut inside past 4 times that, 1,000,000 at most (or the group's own size) | `Rdf_load.default` |
-| a term of a document (an IRI, a literal, a name, a blank node's label, an XML text or attribute's value) | 16 MiB, then the load stops with a syntax error | `Rdf_lex.max_term` |
-| a child of an RDF/XML or OWL/XML root, all it holds (and a root node element that is not `rdf:RDF`) | 16 MiB, then the load stops with a syntax error | `Rdf_xmllex.max_node` |
+| a term of a document (an IRI, a literal, a name, a blank node's label, an XML text or attribute's value) | at a server 16 MiB, then the load stops with a syntax error; none for the command and the OCaml library | `Rdf_src.served` |
+| a child of an RDF/XML or OWL/XML root, all it holds (and a root node element that is not `rdf:RDF`) | at a server 16 MiB, then the load stops with a syntax error; none for the command and the OCaml library (it is held whole in memory) | `Rdf_src.served` |
 | IRIs a load keeps in memory | two generations of 1,000,000 names | `Rdf_load.options.cache` |
 | nesting of Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON | 256 | `max_depth` |
 | a JSON-LD document | 256 MiB (read whole) | `Rdf_load.options.max_json` |

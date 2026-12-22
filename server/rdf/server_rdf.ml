@@ -220,7 +220,7 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
                more of it), so that every byte is hashed: the digest is the server's, the client's a name to find
                the record by *)
             let run () =
-              let r = Rdf_load.load_document_via b vo opt ?name:l.name ?replaces ~digest:l.digest ~size:l.size (Rdf_src.of_fill fill) in
+              let r = Rdf_load.load_document_via b vo opt ?name:l.name ?replaces ~digest:l.digest ~size:l.size (Rdf_src.of_fill ~limit:Rdf_src.served fill) in
               let buf = Bytes.create 65536 in
               while fill buf 0 65536 > 0 do () done;
               r

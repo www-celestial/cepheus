@@ -205,13 +205,18 @@ let () =
    | _ -> check "an IRI with a space is refused" false
    | exception Rdf.Error { line; col; _ } -> check (Printf.sprintf "an IRI with a space is refused at %d:%d" line col) (line = 1 && col = 17))
 
-(* ---- a term of more than 16 MiB, in each syntax, and an RDF/XML node of more than 16 MiB: refused as they are read,
-   the reader's memory bounded ---- *)
+(* ---- a term of more than 16 MiB, in each syntax, and an RDF/XML node of more than 16 MiB: refused as they are read
+   under a server's limit, the reader's memory bounded; read by the library and the command, whose files are their owner's
+   (v0.1.0 read them) ---- *)
 let () =
   let big = String.make ((16 lsl 20) + 2) 'a' in
   let refused name syntax doc frag =
-    match Rdf.parse_string syntax doc with
-    | _ -> check (name ^ ": refused") false
+    let quads = ref 0 in
+    (match Rdf.parse syntax (Rdf_src.of_string doc) ~quad:(fun _ -> incr quads) ~boundary:ignore with
+     | () -> check (Printf.sprintf "%s: read without a limit (%d quads)" name !quads) (!quads > 0)
+     | exception Rdf.Error { msg; _ } -> check (Printf.sprintf "%s: read without a limit (refused: %s)" name msg) false);
+    match Rdf.parse syntax (Rdf_src.of_string ~limit:Rdf_src.served doc) ~quad:ignore ~boundary:ignore with
+    | () -> check (name ^ ": refused") false
     | exception Rdf.Error { msg; _ } -> check (Printf.sprintf "%s: refused (%s)" name msg) (Rdf_util.find_sub msg frag <> None)
   in
   let term = "a term of more than" in
@@ -232,7 +237,11 @@ let () =
   Buffer.add_string b {|<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/"><rdf:Description rdf:about="http://ex.org/s">|};
   for _ = 1 to n do Buffer.add_string b prop done;
   Buffer.add_string b "</rdf:Description></rdf:RDF>";
-  refused "RDF/XML: a node of 20 MiB" Rdf.Rdfxml (Buffer.contents b) "a child of the root of more than"
+  refused "RDF/XML: a node of 20 MiB" Rdf.Rdfxml (Buffer.contents b) "a child of the root of more than";
+  refused "RDF/XML: a root node of 20 MiB" Rdf.Rdfxml
+    ({|<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/" rdf:about="http://ex.org/s">|}
+     ^ String.concat "" (List.init n (fun _ -> prop)) ^ "</rdf:Description>")
+    "a root node element of more than"
 
 (* ---- threats of RDF/XML and JSON-LD ---- *)
 let () =

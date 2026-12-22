@@ -42,7 +42,8 @@ For Celestial's knowledge tool:
 - `Revert` and `Restore` at a server refuse (`denied`) a token with rights per kind whose groups or things hold a
   fact it may not read, before anything is computed; the views of a server hold 4,000,000 changes in all and a
   `Suppose` view 1,000,000 (`too_large` past them).
-- RDF loads are bounded: a term at 16 MiB, a child of an XML root at 16 MiB, a statement cut inside flushed at
+- RDF loads are bounded: at a server a term at 16 MiB and a child of an XML root at 16 MiB (the command and the
+  OCaml library read them whatever their size, as 0.1.0 did), a statement cut inside flushed at
   1,000,000 triples, two loads a connection at a server; a load's digest is checked against the bytes the server
   hashes (a document that does not give it is refused, what it wrote taken back); an error's column no longer reads
   a long line again at each element.

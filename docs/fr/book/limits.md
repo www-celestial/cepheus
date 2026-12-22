@@ -232,8 +232,8 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | quoi | limite ou défaut | où |
 |---|---|---|
 | triples par groupe d'un chargement | 250 000 (`--group N`, 1 000 au moins) ; une déclaration coupée au-delà de 4 fois cela, 1 000 000 au plus (ou la taille du groupe lui-même) | `Rdf_load.default` |
-| un terme d'un document (une IRI, un littéral, un nom, l'étiquette d'un nœud blanc, un texte XML ou la valeur d'un attribut) | 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe | `Rdf_lex.max_term` |
-| un enfant de la racine d'un RDF/XML ou d'un OWL/XML, tout ce qu'il tient (et un élément nœud racine qui n'est pas `rdf:RDF`) | 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe | `Rdf_xmllex.max_node` |
+| un terme d'un document (une IRI, un littéral, un nom, l'étiquette d'un nœud blanc, un texte XML ou la valeur d'un attribut) | sur un serveur 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe ; aucune limite pour la commande et la bibliothèque OCaml | `Rdf_src.served` |
+| un enfant de la racine d'un RDF/XML ou d'un OWL/XML, tout ce qu'il tient (et un élément nœud racine qui n'est pas `rdf:RDF`) | sur un serveur 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe ; aucune limite pour la commande et la bibliothèque OCaml (il est tenu entier en mémoire) | `Rdf_src.served` |
 | IRI qu'un chargement garde en mémoire | deux générations de 1 000 000 noms | `Rdf_load.options.cache` |
 | imbrication des `[ ]` et `( )` de Turtle, des éléments de RDF/XML, du JSON | 256 | `max_depth` |
 | un document JSON-LD | 256 Mio (lu en entier) | `Rdf_load.options.max_json` |
