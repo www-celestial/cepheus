@@ -221,13 +221,15 @@ let positions (l : plist) =
     let r = Codec.reader l.src (max 0 l.at) (if l.at < 0 then 0 else Bytes.length l.src - l.at) in
     let p = if l.at < 0 then 0 else Codec.get_varint r in
     if p > Pack.most (r.stop - r.pos) then raise Codec.Short;
-    let ps = Array.make (l.n + 1) 0 in
+    let ps = Array.make (l.n + 1) 0 and sum = ref 0 and bits = ref 0 in
     for i = 0 to l.n - 1 do
       let tf = l.tf.(i) in
-      if tf < 0 || tf > p - ps.(i) then raise Codec.Short;
-      ps.(i + 1) <- ps.(i) + tf
+      bits := !bits lor tf;
+      sum := !sum + tf;
+      Array.unsafe_set ps (i + 1) !sum
     done;
-    if ps.(l.n) <> p then raise Codec.Short;
+    (* one test for them all: none is negative nor past 2^31, so their sum did not wrap, and each place is within p *)
+    if !bits lsr 31 <> 0 || !sum <> p then raise Codec.Short;
     let pos = Array.make p 0 in
     if p > 0 then begin
       Pack.get_ints r p pos 0;
