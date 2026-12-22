@@ -41,8 +41,9 @@ let tolerance x = 1e-10 *. Float.max 1. (Float.abs x)
 (* the points where the bisection looks for a change of sign, for a rate above -1 *)
 let grid = [| -0.999999; -0.99; -0.9; -0.75; -0.5; -0.25; -0.1; -0.01; 0.; 0.01; 0.05; 0.1; 0.2; 0.5; 1.; 2.; 5.; 10.; 100.; 1000.; 10000. |]
 
-(* the root of [f], a rate above -1, near [guess] *)
-let solve f guess =
+(* the root of [f], a rate above -1, near [guess]: a step each time f is computed, and [cost], the terms f sums *)
+let solve c ?(cost = 0) f guess =
+  let f x = steps c (1 + cost); f x in
   let ok x = x > -1. && Float.is_finite x in
   let rec newton x i =
     if i >= max_iter || not (ok x) then None
@@ -249,7 +250,7 @@ let round3 x = Float.round (x *. 1000.) /. 1000.
 (* ---- arguments of sequences ---- *)
 
 let values_of v = Array.of_list (floats [ v ])
-let cells_num v = Array.map fnum (cells_of v)
+let cells_num c v = Array.map (fun x -> texts c [ x ]; fnum x) (cells_of v)
 let signs vs = need (Array.exists (fun x -> x > 0.) vs && Array.exists (fun x -> x < 0.) vs)
 
 let () =
@@ -264,10 +265,10 @@ let () =
       let r = nth args 0 and p = nth args 1 and v = nth args 2 and f = num args 3 0. and t = pay_type args 4 in
       if r = 0. then result (-.(v +. f) /. p)
       else result (Float.log (((p *. (1. +. (r *. t))) -. (f *. r)) /. ((p *. (1. +. (r *. t))) +. (v *. r))) /. Float.log1p r));
-  lifted "RATE" ~min:3 ~max:6 (fun _ args ->
+  lifted "RATE" ~min:3 ~max:6 (fun c args ->
       let n = nth args 0 and p = nth args 1 and v = nth args 2 and f = num args 3 0. and t = pay_type args 4 in
       need (n > 0.);
-      result (solve (fun r -> (v *. grow r n) +. (p *. (1. +. (r *. t)) *. annuity r n) +. f) (num args 5 0.1)));
+      result (solve c (fun r -> (v *. grow r n) +. (p *. (1. +. (r *. t)) *. annuity r n) +. f) (num args 5 0.1)));
   lifted "IPMT" ~min:4 ~max:6 (fun _ args -> result (ipmt (nth args 0) (nth args 1) (nth args 2) (nth args 3) (num args 4 0.) (pay_type args 5)));
   lifted "PPMT" ~min:4 ~max:6 (fun _ args -> result (ppmt (nth args 0) (nth args 1) (nth args 2) (nth args 3) (num args 4 0.) (pay_type args 5)));
   lifted "ISPMT" ~min:4 ~max:4 (fun _ args ->
@@ -324,11 +325,11 @@ let () =
       else
         let vs = floats (List.tl args) in
         result (fst (List.fold_left (fun (s, k) v -> s +. (v /. grow r (float_of_int k)), k + 1) (0., 1) vs)));
-  strict "IRR" ~min:1 ~max:2 (fun _ args ->
+  strict "IRR" ~min:1 ~max:2 (fun c args ->
       let vs = values_of (List.hd args) in
       signs vs;
       let npv r = let s = ref 0. in Array.iteri (fun i v -> s := !s +. (v /. grow r (float_of_int i))) vs; !s in
-      result (solve npv (num args 1 0.1)));
+      result (solve c ~cost:(Array.length vs) npv (num args 1 0.1)));
   strict "MIRR" ~min:3 ~max:3 (fun _ args ->
       let vs = values_of (List.hd args) in
       let fr = nth args 1 and rr = nth args 2 in
@@ -341,7 +342,7 @@ let () =
         vs;
       if !neg = 0. || !pos = 0. || n < 2 then Err e_div0 else result (((!pos /. -. !neg) ** (1. /. float_of_int (n - 1))) -. 1.));
   let dated c args =
-    let vs = cells_num (List.nth args 1) in
+    let vs = cells_num c (List.nth args 1) in
     let ds = Array.map (day c) (cells_of (List.nth args 2)) in
     need (Array.length vs = Array.length ds && Array.length vs > 0);
     Array.iter (fun d -> need (d >= ds.(0))) ds;
@@ -360,7 +361,7 @@ let () =
   strict "XIRR" ~min:2 ~max:3 (fun c args ->
       let vs, ds = dated c (Blank :: args) in
       signs vs;
-      result (solve (xnpv vs ds) (num args 2 0.1)));
+      result (solve c ~cost:(Array.length vs) (xnpv vs ds) (num args 2 0.1)));
   strict "FVSCHEDULE" ~min:2 ~max:2 (fun _ args -> result (List.fold_left (fun p s -> p *. (1. +. s)) (nth args 0) (floats [ List.nth args 1 ])));
   (* depreciation *)
   lifted "SLN" ~min:3 ~max:3 (fun _ args -> let life = nth args 2 in if life = 0. then Err e_div0 else result ((nth args 0 -. nth args 1) /. life));
@@ -494,7 +495,7 @@ let () =
       if cp.n <= 1 then
         let paid = (pr /. 100.) +. (cp.a /. cp.e *. rate /. f) in
         result (((redemption /. 100.) +. (rate /. f) -. paid) /. paid *. f *. cp.e /. cp.dsc)
-      else result (f *. solve (fun r -> price c cp ~rate ~redemption ~freq (r *. f) -. pr) (Float.max 0.01 rate /. f)));
+      else result (f *. solve c (fun r -> price c cp ~rate ~redemption ~freq (r *. f) -. pr) (Float.max 0.01 rate /. f)));
   let durations name ~modified =
     lifted name ~min:5 ~max:6 (fun c args ->
         let settle = day c (List.nth args 0) and maturity = day c (List.nth args 1) in
@@ -518,7 +519,7 @@ let () =
       let (settle, maturity, issue, first), rate, pr, redemption, freq, basis = odd_first_args c args in
       need (rate >= 0. && pr > 0. && redemption > 0.);
       let f = float_of_int freq in
-      result (f *. solve (fun r -> odd_first c ~settle ~maturity ~issue ~first ~rate ~redemption ~freq ~basis (r *. f) -. pr) (Float.max 0.01 rate /. f)));
+      result (f *. solve c (fun r -> odd_first c ~settle ~maturity ~issue ~first ~rate ~redemption ~freq ~basis (r *. f) -. pr) (Float.max 0.01 rate /. f)));
   let odd_last_args c args =
     let d i = day c (List.nth args i) in
     let freq = freq_of (List.nth args 6) and basis = basis args 7 in

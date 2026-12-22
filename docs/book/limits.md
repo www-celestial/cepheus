@@ -254,7 +254,7 @@ defaults, and the cache's size (`set_cache`).
 
 | what | limit or default | where |
 |---|---|---|
-| the steps of one formula's evaluation (each call, each cell, each turn of a function's loop, each step of a regex match, each 64 bytes of text built or compared) | 1,000,000, then `#CALC!` | `Fx_value.max_steps` |
+| the steps of one formula's evaluation (each call, each cell read or built, each turn of a function's loop, each comparison of a sort, each step of a regex match, each 64 bytes of text read, built or compared, each 8 bytes of a text a function takes apart into characters, each byte of a text put in the order of the Unicode collation) | 1,000,000, then `#CALC!` | `Fx_value.max_steps` |
 | decimals of `FIXED`, `DOLLAR`; characters of `BASE`, `DEC2BIN`/`HEX`/`OCT`, of a Roman numeral; `FACT`, `PERMUT`'s factors, `FACTDOUBLE`; `DOLLARDE`'s denominator | 127; 255; 255; 170, 300; $10^{18}$ (Excel's where it has one), then `#VALUE!` or `#NUM!` | `Fx_text.max_decimals`, `Fx_math.max_places` |
 | the patterns the regular expressions keep compiled | 256, and 1,000,000 units of their programs; past either, all are dropped and compiled again when met | `Regex.max_cache_units` |
 | the cells of one array | 1,000,000, then `#CALC!` | `Fx_value.max_cells` |

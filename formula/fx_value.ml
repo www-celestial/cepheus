@@ -55,9 +55,12 @@ let e_num = "#NUM!"
 let e_na = "#N/A"
 let e_calc = "#CALC!"
 
-(* The one cost model: a step is a call, a cell, an iteration of a function's loop, or 64 bytes of text built. Every
-   function charges its work before it allocates or loops, so that a formula past the budget stops at #CALC! before
-   it costs more. *)
+(* The one cost model: a step is a call, a cell read or built, an iteration of a function's loop, a comparison of a
+   sort, 64 bytes of text read or built, 8 bytes of text taken apart into characters, or a byte of text put in the
+   order of the Unicode collation. Every function's work is charged before it is done, so that a formula past the
+   budget stops at #CALC! before it costs more: a call's arguments by the evaluator ([scan], [texts]: no function
+   charges the reading of its arguments but those registered Fx_lib.Own), what a function does beyond one reading of
+   them by itself. test/formula.ml holds every function's time to its steps. *)
 let step c = c.steps <- c.steps + 1; if c.steps > max_steps then raise Calc
 
 (* [n] steps, refused when they pass the budget (a negative or huge [n] included: nothing wraps) *)
@@ -68,6 +71,18 @@ let work c w = if not (w >= 0. && w <= float_of_int (max_steps - c.steps)) then 
 
 (* [n] bytes of text built: a step every 64 *)
 let bytes c n = steps c (n lsr 6)
+
+(* [n] bytes of text taken apart into characters, folded or read as a format: a step every 8 *)
+let letters c n = steps c (n lsr 3)
+
+(* a sort of [n] things: n log2 n steps *)
+let sorting c n = let rec bits k = if k = 0 then 0 else 1 + bits (k lsr 1) in work c (float_of_int n *. float_of_int (bits n))
+
+(* the texts among a call's scalar arguments: their bytes *)
+let texts c args = List.iter (function Val (Text s, _) -> bytes c (String.length s) | _ -> ()) args
+
+(* a call's arguments read once: every array's cells, every text's bytes *)
+let scan c args = List.iter (function Arr a -> steps c (Array.length a.cells) | Val (Text s, _) -> bytes c (String.length s) | _ -> ()) args
 
 (* a cell read by a comparison: a step, and a step per 64 bytes of its text *)
 let read c v = match v with Val (Text s, _) -> steps c (1 + (String.length s lsr 6)) | _ -> step c
@@ -86,7 +101,17 @@ let is_err = function Err _ -> true | _ -> false
 let is_arr = function Arr _ -> true | _ -> false
 
 let key n = String.lowercase_ascii n
-let lookup (sc : scope) n = let k = key n in List.assoc_opt k sc
+
+(* a name's binding, the names before it walked: a step every 16 *)
+let lookup c (sc : scope) n =
+  bytes c (String.length n);
+  let k = key n in
+  let rec go i = function
+    | [] -> steps c (i lsr 4); None
+    | (k', b) :: rest -> if String.equal k k' then (steps c (i lsr 4); Some b) else go (i + 1) rest
+  in
+  go 0 sc
+
 let bind n value (sc : scope) : scope = (key n, { value; omitted = false }) :: sc
 
 (* ---- numbers ---- *)
@@ -337,25 +362,58 @@ let to_bool = function
 (* ---- comparisons (section 6.4): numbers < texts < logicals; blank as the other side's zero ---- *)
 
 (* two texts in the order of the root collation of CLDR (Fx_collate), without case (each in its lower case): "écran"
-   before "zoo", "a" = "A", "é" <> "e" *)
-let compare_text x y = if String.equal x y then 0 else Fx_collate.compare (fold x) (fold y)
+   before "zoo", "a" = "A", "é" <> "e". Their plain ASCII beginnings decide most (Fx_collate.quick: their bytes
+   charged); else both are collated whole, a step a byte. *)
+let compare_text c x y =
+  let nx = String.length x and ny = String.length y in
+  bytes c (min nx ny);
+  if String.equal x y then 0
+  else match Fx_collate.quick x y with 2 -> steps c (nx + ny); Fx_collate.compare (fold x) (fold y) | r -> r
 
-(* a text's key for a table of equal texts: equal when compare_text finds them equal *)
-let text_key s = Fx_collate.key (fold s)
+(* a text's key: keys are equal when compare_text finds the texts equal, and their order is the texts' *)
+let text_key c s =
+  let n = String.length s in
+  bytes c n;
+  if Fx_collate.is_plain s then (letters c n; Fx_collate.key s) else (steps c n; Fx_collate.key (fold s))
 
 let rank = function Val ((Int _ | Float _ | Money _ | Date _), _) -> 0 | Val (Text _, _) -> 1 | Val (Bool _, _) -> 2 | Val (Link _, _) -> 3 | _ -> 4
 
-let compare_v a b =
+let compare_v c a b =
   let zero_like = function Val (Text _, _) -> Val (Text "", Ttext) | Val (Bool _, _) -> Val (Bool false, Tbool) | _ -> int 0 in
   let a, b = match a, b with Blank, Blank -> int 0, int 0 | Blank, _ -> zero_like b, b | _, Blank -> a, zero_like a | _ -> a, b in
   match a, b with
   | Err e, _ | _, Err e -> raise (E e)
   | (Arr _ | Fn _), _ | _, (Arr _ | Fn _) -> raise (E e_value)
-  | Val (Text x, _), Val (Text y, _) -> compare_text x y
+  | Val (Text x, _), Val (Text y, _) -> compare_text c x y
   | Val (Bool x, _), Val (Bool y, _) -> compare x y
   | Val (Link x, _), Val (Link y, _) -> compare x y
   | _ when rank a <> rank b -> compare (rank a) (rank b)
   | _ -> compare_num (to_num a) (to_num b)
+
+(* a cell compared with many others: its text's key is made once, at the first comparison that needs it *)
+type probe = { cell : v; mutable sort_key : string option }
+
+let probe cell = { cell; sort_key = None }
+
+(* compare_v of two probes *)
+let compare_probes c p q =
+  match p.cell, q.cell with
+  | Val (Text x, _), Val (Text y, _) -> (
+    bytes c (min (String.length x) (String.length y));
+    if String.equal x y then 0
+    else
+      match Fx_collate.quick x y with
+      | 2 ->
+        let key p s = match p.sort_key with Some k -> k | None -> let k = text_key c s in p.sort_key <- Some k; k in
+        let a = key p x in
+        let b = key q y in
+        bytes c (min (String.length a) (String.length b));
+        compare (String.compare a b) 0
+      | r -> r)
+  | a, b -> compare_v c a b
+
+(* a value as a truth, a text's bytes charged (for the functions that evaluate their own arguments) *)
+let truth c v = texts c [ v ]; to_bool v
 
 (* ---- arrays: Excel's broadcasting ---- *)
 
@@ -391,12 +449,15 @@ let scalar f args =
 
 (* [one] lifted over arrays: one result a cell of the broadcast shape *)
 let lift_with c one args =
+  let one args = texts c args; one args in
   if not (List.exists is_arr args) then one args
   else
     let rows = List.fold_left (fun m v -> match v with Arr a -> max m a.rows | _ -> m) 1 args in
     let cols = List.fold_left (fun m v -> match v with Arr a -> max m a.cols | _ -> m) 1 args in
     let rows = if List.exists (function Arr a -> a.rows = 0 | _ -> false) args then 0 else rows in
     room c rows cols;
+    (* many arguments are many cells read for one built: a step every 4 *)
+    work c (float_of_int (rows * cols) *. float_of_int (List.length args / 4));
     let cells =
       Array.init (rows * cols) (fun i ->
           match one (List.map (fun a -> pick a (i / cols) (i mod cols)) args) with
@@ -445,6 +506,9 @@ let int_of v =
   | n ->
     let f = Float.trunc (to_float n) in
     if Float.abs f < 4.6e18 then int_of_float f else raise (E e_num)
+
+(* the same, a text's bytes charged (for the functions that evaluate their own arguments) *)
+let whole_of c v = texts c [ v ]; int_of v
 
 let fnum v = to_float (to_num v)
 

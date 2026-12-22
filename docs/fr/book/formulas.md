@@ -337,7 +337,8 @@ Chaque limite arrête une formule qui coûterait trop, avec `#CALC!` (la ligne n
 
 | Limite | Valeur | Au-delà |
 |---|---|---|
-| Pas d'une évaluation (chaque appel, chaque cellule d'un tableau, chaque tour de la boucle d'une fonction, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte construit ou comparé) | 1 000 000 | `#CALC!` |
+| Pas d'une évaluation (chaque appel, chaque cellule lue ou construite, chaque tour de la boucle d'une fonction, chaque comparaison d'un tri, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte lu, construit ou comparé, chaque tranche de 8 octets d'un texte qu'une fonction découpe en caractères, chaque octet d'un texte mis dans l'ordre de la collation Unicode) | 1 000 000 | `#CALC!` |
+| Cellules que prend un tri (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, les tranches de `FREQUENCY`… : $n \log_2 n$ pas) | environ 50 000, dans la limite des pas | `#CALC!` |
 | Décimales de `FIXED` et `DOLLAR` ; caractères de `BASE` et de `DEC2BIN`, `DEC2HEX`, `DEC2OCT` ; un nombre romain lu par `ARABIC` | 127 ; 255 ; 255 (ceux d'Excel) | `#VALUE!` ou `#NUM!` |
 | Facteurs de `FACT` et `PERMUT`, `FACTDOUBLE` ; dénominateur de `DOLLARDE` et `DOLLARFR` | 170, 300 (au-delà, le plus grand Float) ; $10^{18}$ | `#NUM!` |
 | Cellules d'un tableau | 1 000 000 | `#CALC!` |

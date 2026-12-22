@@ -77,7 +77,7 @@ For Celestial's knowledge tool:
   twice by mistake loads otherwise than before.
 - Dates in formulas: `DATE`, `EDATE` and `EOMONTH` give `#NUM!` past the year 9999; `EUROCONVERT` knows `BGN`.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
-  step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
+  step, a regex's threads, the cells its functions read, a sort's comparisons, a collation's bytes): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never
   refuse a write; recursion through a function is refused with its path.
 - `Over(x, lambda)` in a rule's Then: any formula of a group's values (median, rollups).

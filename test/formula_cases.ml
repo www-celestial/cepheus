@@ -187,6 +187,9 @@ let cases =
     "info", "COUNTBLANK({1,\"\",2})", I 1;
     "info", "COUNTIF({\"apples\",\"oranges\",\"peaches\",\"apples\"},\"apples\")", I 2;
     "info", "COUNTIF({32,54,75,86},\">55\")", I 2;
+    "info", "COUNTIF({\"\xC3\xA9cran\",\"e\xCC\x81cran\",\"ecran\"},\"=\xC3\x89CRAN\")", I 2;
+    "info", "COUNTIF({\"\xC3\xA9cran\",\"e\xCC\x81cran\",\"ecran\",1},\"<>\xC3\xA9cran\")", I 2;
+    "info", "COUNTIF({\"a*\",\"ab\"},\"a~*\")", I 1;
     "info", "COUNTIF({32,54,75,86},\"<>75\")", I 3;
     "info", "COUNTIF({\"apples\",\"oranges\"},\"*es\")", I 2;
     "info", "COUNTIF({\"apples\",\"oranges\"},\"?????es\")", I 1;

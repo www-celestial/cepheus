@@ -65,10 +65,10 @@ let var ~pop a =
   let m = mean a in
   Array.fold_left (fun s x -> s +. ((x -. m) *. (x -. m))) 0. a /. float_of_int d
 
-let sorted a = let a = Array.copy a in Array.sort Float.compare a; a
+let sorted c a = sorting c (Array.length a); let a = Array.copy a in Array.sort Float.compare a; a
 
 (* the numbers of a sample with their types kept (MAX, LARGE... give a Money or a Date back) *)
-let typed args = let l = Array.of_list (numbers args) in Array.stable_sort compare_num l; l
+let typed c args = let l = Array.of_list (numbers args) in sorting c (Array.length l); Array.stable_sort compare_num l; l
 
 (* the pairs (x, y) where both are numbers, of two arrays of one count (#N/A otherwise) *)
 let pairs ys xs = Fx_math.paired xs ys
@@ -249,9 +249,9 @@ let binom_pmf cx k n p =
   else if p = 0. then (if k = 0 then 1. else 0.)
   else if p = 1. then (if k = n then 1. else 0.)
   else begin
-    steps cx (1 + min k (n - k));
-    let c = Fx_math.combin n k in
-    if Float.is_finite c && c < 1e300 then c *. (p ** float_of_int k) *. ((1. -. p) ** float_of_int (n - k))
+    step cx;
+    let ways = Fx_math.combin cx n k in
+    if Float.is_finite ways && ways < 1e300 then ways *. (p ** float_of_int k) *. ((1. -. p) ** float_of_int (n - k))
     else exp (lncomb (float_of_int n) (float_of_int k) +. (float_of_int k *. log p) +. (float_of_int (n - k) *. Float.log1p (-.p)))
   end
 
@@ -441,10 +441,8 @@ let percentile_of s p =
   let i = int_of_float (Float.floor r) in
   if i >= n - 1 then s.(n - 1) else s.(i) +. ((r -. float_of_int i) *. (s.(i + 1) -. s.(i)))
 
-let percentile a p = percentile_of (sorted a) p
-
-let percentrank a x sig_ =
-  let s = sorted a in
+let percentrank c a x sig_ =
+  let s = sorted c a in
   let n = Array.length s in
   if n = 0 || sig_ < 1 then fail ();
   if x < s.(0) || x > s.(n - 1) then raise (E e_na);
@@ -463,7 +461,7 @@ let percentrank a x sig_ =
 
 (* the cell of a number array that a k-th function picks: k an array gives an array *)
 let kth c args pick =
-  let data = typed [ List.hd args ] in
+  let data = typed c [ List.hd args ] in
   let n = Array.length data in
   let one k = let k = int_of_float (Float.ceil (fnum k)) in if k < 1 || k > n then Err e_num else of_num (pick data n k) in
   match List.nth args 1 with
@@ -533,9 +531,9 @@ let () =
   strict "HARMEAN" ~min:1 ~max:Fx_lib.many (fun _ args ->
       let a = sample args in
       if a = [||] || Array.exists (fun x -> x <= 0.) a then fail () else float (float_of_int (Array.length a) /. sum (Array.map (fun x -> 1. /. x) a)));
-  strict "MEDIAN" ~min:1 ~max:Fx_lib.many (fun _ args -> let a = sample args in if a = [||] then fail () else float (percentile a 0.5));
-  strict "MODE" ~min:1 ~max:Fx_lib.many (fun _ args ->
-      let s = sorted (sample args) in
+  strict "MEDIAN" ~min:1 ~max:Fx_lib.many (fun c args -> let a = sample args in if a = [||] then fail () else float (percentile_of (sorted c a) 0.5));
+  strict "MODE" ~min:1 ~max:Fx_lib.many (fun c args ->
+      let s = sorted c (sample args) in
       (* the smallest of the most frequent values (OpenFormula) *)
       let best = ref nan and best_n = ref 1 and i = ref 0 in
       let n = Array.length s in
@@ -546,8 +544,8 @@ let () =
         i := !j
       done;
       if Float.is_nan !best then Err e_na else float !best);
-  strict "TRIMMEAN" ~min:2 ~max:2 (fun _ args ->
-      let s = sorted (sample [ List.hd args ]) in
+  strict "TRIMMEAN" ~min:2 ~max:2 (fun c args ->
+      let s = sorted c (sample [ List.hd args ]) in
       let frac = fnum (List.nth args 1) in
       if frac < 0. || frac >= 1. then fail ();
       let n = Array.length s in
@@ -597,15 +595,15 @@ let () =
   strict "SMALL" ~min:2 ~max:2 (fun c args -> kth c args (fun d _ k -> d.(k - 1)));
   strict "PERCENTILE" ~min:2 ~max:2 (fun c args ->
       (* sorted once, whatever the number of percentiles asked *)
-      let s = sorted (sample [ List.hd args ]) in
+      let s = sorted c (sample [ List.hd args ]) in
       lift c (function [ p ] -> float (percentile_of s (fnum p)) | _ -> Err e_value) [ List.nth args 1 ]);
   strict "QUARTILE" ~min:2 ~max:2 (fun c args ->
-      let s = sorted (sample [ List.hd args ]) in
+      let s = sorted c (sample [ List.hd args ]) in
       lift c (function [ q ] -> let q = int_of q in if q < 0 || q > 4 then Err e_num else float (percentile_of s (float_of_int q /. 4.)) | _ -> Err e_value) [ List.nth args 1 ]);
-  strict "PERCENTRANK" ~min:2 ~max:3 (fun _ args ->
+  strict "PERCENTRANK" ~min:2 ~max:3 (fun c args ->
       let a = sample [ List.hd args ] in
       let x = fnum (List.nth args 1) and s = match arg_opt args 2 with Some v -> int_of v | None -> 3 in
-      float (percentrank a x s));
+      float (percentrank c a x s));
   strict "RANK" ~min:2 ~max:3 (fun _ args ->
       let v = fnum (List.hd args) in
       let a = sample [ List.nth args 1 ] in
@@ -615,13 +613,18 @@ let () =
   strict "FREQUENCY" ~min:2 ~max:2 (fun c args ->
       let data = sample [ List.hd args ] and bins = sample [ List.nth args 1 ] in
       let nb = Array.length bins in
+      (* the bins sorted, then each datum's found by halves *)
+      sorting c nb;
+      work c (float_of_int (Array.length data) *. Float.ceil (Float.log2 (float_of_int (nb + 1))));
       let order = Array.init nb Fun.id in
       Array.stable_sort (fun i j -> Float.compare bins.(i) bins.(j)) order;
       let counts = Array.make (nb + 1) 0 in
       Array.iter
         (fun x ->
-          let rec find k = if k >= nb then nb else if x <= bins.(order.(k)) then order.(k) else find (k + 1) in
-          let slot = find 0 in
+          (* the first bin at or above x, in [lo, hi] *)
+          let rec find lo hi = if lo = hi then lo else let m = (lo + hi) / 2 in if x <= bins.(order.(m)) then find lo m else find (m + 1) hi in
+          let k = find 0 nb in
+          let slot = if k = nb then nb else order.(k) in
           counts.(slot) <- counts.(slot) + 1)
         data;
       make c (nb + 1) 1 (Array.map int counts));
@@ -841,13 +844,13 @@ let () =
   lifted "POISSON" ~min:2 ~max:3 (fun c args ->
       let x = ia (List.hd args) and l = fnum (List.nth args 1) in
       if x < 0 || l < 0. then Err e_num else float (if flag args 2 true then poisson_cdf c x l else poisson_pmf x l));
-  lifted "PERMUT" ~min:2 ~max:2 (fun _ -> function
+  lifted "PERMUT" ~min:2 ~max:2 (fun c -> function
     | [ n; k ] ->
       let n = ia n in
       let k = ia k in
       (* a product of k factors at least 1, 2, ..., k: past 170 it passes the largest Float *)
       if n < 0 || k < 0 || k > n || k > 170 then Err e_num
-      else (let r = ref 1. in for i = n - k + 1 to n do r := !r *. float_of_int i done; float (check_num !r))
+      else (steps c k; let r = ref 1. in for i = n - k + 1 to n do r := !r *. float_of_int i done; float (check_num !r))
     | _ -> Err e_value);
   lifted "PERMUTATIONA" ~min:2 ~max:2 (fun _ -> function
     | [ n; k ] -> let n = ia n in let k = ia k in if n < 0 || k < 0 then Err e_num else float (check_num (float_of_int n ** float_of_int k))

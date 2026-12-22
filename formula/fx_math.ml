@@ -55,7 +55,7 @@ let paired a b =
     ca;
   List.rev !l
 
-let sumproduct c args =
+let sumproduct args =
   match args with
   | [] -> Err e_value
   | first :: _ -> (
@@ -65,7 +65,6 @@ let sumproduct c args =
       let cols = List.map cells_of args in
       let total = ref (I 0) in
       for i = 0 to (r * k) - 1 do
-        step c;
         let p =
           List.fold_left
             (fun acc col ->
@@ -141,29 +140,34 @@ let rec gammaln x =
 
 let rec gcd a b = if b = 0 then a else gcd b (a mod b)
 
-let fact n =
+let fact c n =
   if n < 0 then raise (E e_num)
   else if n > 170 then raise (E e_num)
-  else
+  else begin
+    steps c n;
     let r = ref 1. in
     for i = 2 to n do r := !r *. float_of_int i done;
     !r
+  end
 
 (* n!! for n up to 300; 301!! passes the largest Float *)
-let factdouble n =
+let factdouble c n =
   if n < 0 || n > 300 then raise (E e_num)
-  else
+  else begin
+    steps c (n / 2);
     let r = ref 1. and i = ref n in
     while !i > 1 do r := !r *. float_of_int !i; i := !i - 2 done;
     if Float.is_finite !r then !r else raise (E e_num)
+  end
 
 (* past 1,100 on the smaller side the binomial passes the largest Float: its logarithm, then #NUM! *)
-let combin n k =
+let combin c n k =
   if n < 0 || k < 0 || k > n then raise (E e_num)
   else if min k (n - k) > 1_100 then
     exp (gammaln (float_of_int n +. 1.) -. gammaln (float_of_int k +. 1.) -. gammaln (float_of_int (n - k) +. 1.))
   else
     let k = min k (n - k) in
+    steps c k;
     let r = ref 1. in
     for i = 1 to k do r := !r *. float_of_int (n - k + i) /. float_of_int i done;
     if !r < 9e15 then Float.round !r else !r
@@ -183,7 +187,7 @@ let points x n = let m = 64 + (2 * (int_of_float (Float.abs x) + n)) in if m > 4
 let bessel_series c sign x n =
   let q = sign *. x *. x /. 4. in
   let ax = Float.abs x in
-  let lead = if n <= 20 then Float.pow (ax /. 2.) (float_of_int n) /. fact n else exp ((float_of_int n *. log (ax /. 2.)) -. gammaln (float_of_int (n + 1))) in
+  let lead = if n <= 20 then Float.pow (ax /. 2.) (float_of_int n) /. fact c n else exp ((float_of_int n *. log (ax /. 2.)) -. gammaln (float_of_int (n + 1))) in
   let lead = if x < 0. && n land 1 = 1 then -.lead else lead in
   let t = ref lead in
   let s = ref !t in
@@ -436,13 +440,12 @@ let arabic s =
   let neg = String.length s > 0 && s.[0] = '-' in
   let s = if neg then String.sub s 1 (String.length s - 1) else s in
   let value = function 'M' -> 1000 | 'D' -> 500 | 'C' -> 100 | 'L' -> 50 | 'X' -> 10 | 'V' -> 5 | 'I' -> 1 | _ -> raise (E e_value) in
-  let n = String.length s in
-  let total = ref 0 in
-  for i = 0 to n - 1 do
+  (* from the right: a numeral before a larger one, wherever it is, is taken off *)
+  let total = ref 0 and largest = ref 0 in
+  for i = String.length s - 1 downto 0 do
     let v = value s.[i] in
-    let larger = ref false in
-    for j = i + 1 to n - 1 do if value s.[j] > v then larger := true done;
-    if !larger then total := !total - v else total := !total + v
+    if !largest > v then total := !total - v else total := !total + v;
+    largest := max v !largest
   done;
   if neg then - !total else !total
 
@@ -519,9 +522,13 @@ let binary_prefixes = [ "Yi", 2. ** 80.; "Zi", 2. ** 70.; "Ei", 2. ** 60.; "Pi",
 
 let temperatures = [ "C"; "cel"; "F"; "fah"; "K"; "kel"; "Rank"; "Reau" ]
 
+(* the units by name *)
+let units_by_name = lazy (let t = Hashtbl.create 256 in List.iter (fun ((u, _, _, _, _) as x) -> if not (Hashtbl.mem t u) then Hashtbl.add t u x) units; t)
+
 (* a unit: its group and factor; an unprefixed name first *)
 let unit_of name =
-  match List.find_opt (fun (u, _, _, _, _) -> u = name) units with
+  let units = Lazy.force units_by_name in
+  match Hashtbl.find_opt units name with
   | Some (_, g, f, _, _) -> Some (g, f)
   | None ->
     let with_prefixes prefixes level =
@@ -530,9 +537,9 @@ let unit_of name =
           let lp = String.length p in
           if String.length name > lp && String.sub name 0 lp = p then
             let rest = String.sub name lp (String.length name - lp) in
-            match List.find_opt (fun (u, _, _, al, _) -> u = rest && al >= level) units with
-            | Some (_, g, f, _, pow) -> Some (g, f *. (pv ** float_of_int pow))
-            | None -> None
+            match Hashtbl.find_opt units rest with
+            | Some (_, g, f, al, pow) when al >= level -> Some (g, f *. (pv ** float_of_int pow))
+            | _ -> None
           else None)
         prefixes
     in
@@ -609,12 +616,13 @@ let () =
   bessel "BESSELJ" bessel_j;
   bessel "BESSELK" bessel_k;
   bessel "BESSELY" bessel_y;
-  lifted "COMBIN" ~min:2 ~max:2 (fun _ -> function [ n; k ] -> let n = int_of n in let k = int_of k in whole (combin n k) | _ -> Err e_value);
-  lifted "COMBINA" ~min:2 ~max:2 (fun _ -> function
-    | [ n; k ] -> let n = int_of n in let k = int_of k in if n < 0 || k < 0 then Err e_num else if n = 0 && k = 0 then int 1 else whole (combin (n + k - 1) k)
+  lifted "COMBIN" ~min:2 ~max:2 (fun c -> function [ n; k ] -> let n = int_of n in let k = int_of k in whole (combin c n k) | _ -> Err e_value);
+  lifted "COMBINA" ~min:2 ~max:2 (fun c -> function
+    | [ n; k ] -> let n = int_of n in let k = int_of k in if n < 0 || k < 0 then Err e_num else if n = 0 && k = 0 then int 1 else whole (combin c (n + k - 1) k)
     | _ -> Err e_value);
   lifted "CONVERT" ~min:3 ~max:3 (fun c -> function
-    | [ x; f; t ] -> let n = fnum x in let f = to_text c.env.zone f in let t = to_text c.env.zone t in float (convert n f t)
+    (* a unit is looked up with each of the prefixes *)
+    | [ x; f; t ] -> steps c 6; let n = fnum x in let f = to_text c.env.zone f in let t = to_text c.env.zone t in float (convert n f t)
     | _ -> Err e_value);
   f1 "COS" cos;
   f1 "COSH" cosh;
@@ -632,8 +640,8 @@ let () =
   even_odd "EVEN" false;
   even_odd "ODD" true;
   f1 "EXP" exp;
-  lifted "FACT" ~min:1 ~max:1 (fun _ -> function [ n ] -> whole (fact (int_of n)) | _ -> Err e_value);
-  lifted "FACTDOUBLE" ~min:1 ~max:1 (fun _ -> function [ n ] -> whole (factdouble (int_of n)) | _ -> Err e_value);
+  lifted "FACT" ~min:1 ~max:1 (fun c -> function [ n ] -> whole (fact c (int_of n)) | _ -> Err e_value);
+  lifted "FACTDOUBLE" ~min:1 ~max:1 (fun c -> function [ n ] -> whole (factdouble c (int_of n)) | _ -> Err e_value);
   f1 "GAMMA" gamma;
   f1 "GAMMALN" gammaln;
   reg "GCD" ~min:1 ~max:Fx_lib.many
@@ -677,11 +685,11 @@ let () =
         float (x -. (y *. Float.floor (snap (x /. y)))))
     | _ -> Err e_value);
   reg "MULTINOMIAL" ~min:1 ~max:Fx_lib.many
-    (Strict (fun _ args ->
+    (Strict (fun c args ->
          try
            let l = List.map (fun n -> let f = Float.trunc (to_float n) in if f < 0. || f > 1e15 then raise (E e_num) else int_of_float f) (numbers args) in
            let total = ref 0 and r = ref 1. in
-           List.iter (fun k -> total := !total + k; if !total > 1_000_000_000_000_000 then raise (E e_num); r := !r *. combin !total k; if not (Float.is_finite !r) then raise (E e_num)) l;
+           List.iter (fun k -> total := !total + k; if !total > 1_000_000_000_000_000 then raise (E e_num); r := !r *. combin c !total k; if not (Float.is_finite !r) then raise (E e_num)) l;
            whole !r
          with E e -> Err e));
   reg "PI" ~min:0 ~max:0 (Strict (fun _ _ -> float pi));
@@ -740,7 +748,7 @@ let () =
                of_num !t)
          with E e -> Err e)
        | [] -> Err e_value));
-  reg "SUMPRODUCT" ~min:1 ~max:Fx_lib.many (Strict sumproduct);
+  reg "SUMPRODUCT" ~min:1 ~max:Fx_lib.many (Strict (fun _ args -> sumproduct args));
   reg "SUMSQ" ~min:1 ~max:Fx_lib.many
     (Strict (fun _ args -> try of_num (List.fold_left (fun s n -> add s (mul n n)) (I 0) (numbers args)) with E e -> Err e));
   let pairs name f =

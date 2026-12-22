@@ -15,6 +15,9 @@ open Fx_value
 let reg ?volatile ?(category = "lookup") name ~min ~max impl = Fx_lib.register ?volatile name ~category ~min ~max impl
 let strict ?volatile ?category name ~min ~max f = reg ?volatile ?category name ~min ~max (Strict (fun c args -> try f c args with E e -> Err e))
 
+(* a function that charges the cells it reads itself (Fx_lib.Own) *)
+let own ?volatile ?category name ~min ~max f = reg ?volatile ?category name ~min ~max (Own (fun c args -> try f c args with E e -> Err e))
+
 let arg_opt args i = match List.nth_opt args i with Some Blank | None -> None | v -> v
 let int_arg args i default = match arg_opt args i with Some v -> int_of v | None -> default
 
@@ -32,34 +35,41 @@ let vector v =
 (* ---- matching ---- *)
 
 (* the order of two cells of a kind (None when their kinds differ, as a lookup skips them) *)
-let order a b =
-  match a, b with
+let order c (a : probe) (b : probe) =
+  match a.cell, b.cell with
   | (Err _ | Blank | Arr _ | Fn _), _ | _, (Err _ | Blank | Arr _ | Fn _) -> None
-  | _ -> if rank a <> rank b then None else Some (compare_v a b)
+  | x, y -> if rank x <> rank y then None else Some (compare_probes c a b)
 
-let wild_of v = match v with Val (Text s, _) when String.exists (fun ch -> ch = '*' || ch = '?' || ch = '~') s -> Some (Fx_criteria.pattern s) | _ -> None
+let wild_of c v =
+  texts c [ v ];
+  match v with
+  | Val (Text s, _) when String.exists (fun ch -> ch = '*' || ch = '?' || ch = '~') s -> Some (Fx_criteria.pattern c s)
+  | _ -> None
 
-(* whether a cell equals the value looked up, wildcards read when [wild] *)
-let equals ~wild x v =
-  match (if wild then wild_of x else None), v with
-  | Some p, Val (Text s, _) -> Fx_criteria.wild p s
-  | Some _, _ -> false
-  | None, _ -> order v x = Some 0
+(* the cells a lookup reads: how many, and the k-th; no copy of a table's column is made for each value looked up *)
+type keys = int * (int -> v)
+
+let keys_of cells : keys = Array.length cells, Array.get cells
 
 (* the position of the value in cells, by mode: 0 exact, -1 exact or the next smaller, 1 exact or the next larger, 2
-   exact with wildcards; from the first or from the last *)
-let find c cells x ~mode ~from_last =
-  let n = Array.length cells in
+   exact with wildcards; from the first or from the last. Each cell read is a step, and its comparison charged (the
+   value looked up is a probe: its text is collated once). *)
+let find c ((n, get) : keys) x ~mode ~from_last =
   let idx k = if from_last then n - 1 - k else k in
-  (* a cell compared: a step and its text's bytes, its text times the pattern's length against a pattern *)
-  let pat = if mode = 2 then wild_of x else None in
-  let charge v = match pat, v with Some p, Val (Text s, _) -> work c (1. +. (float_of_int (String.length s) *. float_of_int (Array.length p + 1) /. 64.)) | _ -> read c v in
+  let pat = if mode = 2 then wild_of c x else None in
+  let x = probe x in
+  let equals v =
+    match pat, v with
+    | Some p, Val (Text s, _) -> Fx_criteria.charge_wild c p s; Fx_criteria.wild p s
+    | Some _, _ -> false
+    | None, _ -> order c (probe v) x = Some 0
+  in
   let exact = ref None in
   let k = ref 0 in
   while !exact = None && !k < n do
     let i = idx !k in
-    charge cells.(i);
-    if equals ~wild:(mode = 2) x cells.(i) then exact := Some i;
+    step c;
+    if equals (get i) then exact := Some i;
     incr k
   done;
   match !exact with
@@ -69,24 +79,25 @@ let find c cells x ~mode ~from_last =
     let best = ref None in
     for k = 0 to n - 1 do
       let i = idx k in
-      read c cells.(i);
-      match order cells.(i) x with
+      step c;
+      let v = probe (get i) in
+      match order c v x with
       | Some r when (mode = -1 && r < 0) || (mode = 1 && r > 0) -> (
         match !best with
-        | None -> best := Some i
-        | Some j -> (match order cells.(i) cells.(j) with Some r' when (mode = -1 && r' > 0) || (mode = 1 && r' < 0) -> best := Some i | _ -> ()))
+        | None -> best := Some (i, v)
+        | Some (_, w) -> (match order c v w with Some r' when (mode = -1 && r' > 0) || (mode = 1 && r' < 0) -> best := Some (i, v) | _ -> ()))
       | _ -> ()
     done;
-    !best
+    Option.map fst !best
 
 (* the approximate match of sorted cells (MATCH 1 and -1, VLOOKUP and HLOOKUP TRUE, LOOKUP): the last cell not past
    the value, scanning until one is past it *)
-let approximate c cells x ~descending =
-  let n = Array.length cells in
+let approximate c ((n, get) : keys) x ~descending =
+  let x = probe x in
   let last = ref None and stop = ref false and i = ref 0 in
   while (not !stop) && !i < n do
-    read c cells.(!i);
-    (match order cells.(!i) x with
+    step c;
+    (match order c (probe (get !i)) x with
      | Some r -> if (if descending then r >= 0 else r <= 0) then last := Some !i else stop := true
      | None -> ());
     incr i
@@ -101,10 +112,10 @@ let search_mode v = match v with None -> 1 | Some v -> (match int_of v with (1 |
 (* a total order for SORT: numbers, texts, logicals, errors; blanks last *)
 let sort_rank = function Val ((Int _ | Float _ | Money _ | Date _), _) -> 0 | Val (Text _, _) -> 1 | Val (Bool _, _) -> 2 | Err _ -> 3 | _ -> 4
 
-let sort_cmp a b =
-  let ra = sort_rank a and rb = sort_rank b in
+let sort_cmp c (a : probe) (b : probe) =
+  let ra = sort_rank a.cell and rb = sort_rank b.cell in
   if ra <> rb then compare ra rb
-  else match a, b with Err _, Err _ -> 0 | Blank, _ -> 0 | _ -> (try compare_v a b with E _ -> 0)
+  else match a.cell, b.cell with Err _, Err _ -> 0 | Blank, _ -> 0 | _ -> (try compare_probes c a b with E _ -> 0)
 
 (* the rows (or columns) of an array, as arrays of cells *)
 let lines (a : arr) ~by_col = if by_col then Array.init a.cols (fun k -> Array.init a.rows (fun r -> at a r k)) else Array.init a.rows (fun r -> Array.sub a.cells (r * a.cols) a.cols)
@@ -113,24 +124,26 @@ let of_lines c ls ~by_col ~width =
   let n = Array.length ls in
   if by_col then build c width n (fun r k -> ls.(k).(r)) else build c n width (fun r k -> ls.(r).(k))
 
-(* sorted by keys, each comparison charged as a cell read of both *)
+(* sorted by keys: a comparison is a step, and its texts' (each cell's text collated once at most) *)
 let sort_lines c ls keys =
-  let ls = Array.mapi (fun i l -> i, l) ls in
-  let cmp (_, x) (_, y) =
+  let n = Array.length ls in
+  steps c (n * List.length keys);
+  let columns = List.map (fun (key, desc) -> Array.map (fun l -> probe (key l)) ls, desc) keys in
+  let cmp i j =
     let rec go = function
       | [] -> 0
-      | (key, desc) :: rest -> (
-        let a = key x and b = key y in
-        read c a;
-        read c b;
-        let r = sort_cmp a b in
-        let r = if desc && sort_rank a < 4 && sort_rank b < 4 then -r else r in
+      | (col, desc) :: rest -> (
+        step c;
+        let a = col.(i) and b = col.(j) in
+        let r = sort_cmp c a b in
+        let r = if desc && sort_rank a.cell < 4 && sort_rank b.cell < 4 then -r else r in
         match r with 0 -> go rest | r -> r)
     in
-    go keys
+    go columns
   in
-  Array.stable_sort cmp ls;
-  Array.map snd ls
+  let places = Array.init n Fun.id in
+  Array.stable_sort cmp places;
+  Array.map (fun i -> ls.(i)) places
 
 (* ---- LAMBDA's helpers ---- *)
 
@@ -139,7 +152,7 @@ let fn_last args = match List.rev args with f :: rest -> f, List.rev rest | [] -
 
 let () =
   (* ---- OpenFormula's lookups ---- *)
-  strict "ADDRESS" ~min:2 ~max:5 (fun c args ->
+  own "ADDRESS" ~min:2 ~max:5 (fun c args ->
       let row = int_of (List.hd args) and col = int_of (List.nth args 1) in
       let abs_ = int_arg args 2 1 in
       let a1 = match arg_opt args 3 with Some v -> to_bool v | None -> true in
@@ -166,19 +179,20 @@ let () =
            match c.eval c sc i with
            | Err e -> Err e
            | Arr a ->
+             steps c (Array.length a.cells);
              let vs = List.map (c.eval c sc) values in
              lift c (function [ k ] -> let k = int_of k in if k < 1 || k > n then Err e_value else cell_of (List.nth vs (k - 1)) | _ -> Err e_value) [ Arr a ]
-           | v -> (match int_of v with k -> pick k | exception E e -> Err e))
+           | v -> (match whole_of c v with k -> pick k | exception E e -> Err e))
          | [] -> Err e_value));
   let table_lookup name ~vertical =
-    strict name ~min:3 ~max:4 (fun c args ->
+    own name ~min:3 ~max:4 (fun c args ->
         let t = as_arr (List.nth args 1) in
         let approx = match arg_opt args 3 with Some v -> to_bool v | None -> true in
         lift c
           (function
             | [ x; k ] ->
               let k = int_of k in
-              let keys = if vertical then Array.init t.rows (fun r -> at t r 0) else Array.init t.cols (fun j -> at t 0 j) in
+              let keys = if vertical then t.rows, fun r -> at t r 0 else t.cols, fun j -> at t 0 j in
               if k < 1 then Err e_value
               else if k > (if vertical then t.cols else t.rows) then Err e_ref
               else (
@@ -190,7 +204,7 @@ let () =
   in
   table_lookup "VLOOKUP" ~vertical:true;
   table_lookup "HLOOKUP" ~vertical:false;
-  strict "INDEX" ~min:1 ~max:4 (fun c args ->
+  own "INDEX" ~min:1 ~max:4 (fun c args ->
       let a = as_arr (List.hd args) in
       let r = int_arg args 1 0 and k = int_arg args 2 0 in
       if int_arg args 3 1 <> 1 then raise (E e_ref);
@@ -201,22 +215,22 @@ let () =
       else if r = 0 then build c a.rows 1 (fun i _ -> at a i (k - 1))
       else if k = 0 then build c 1 a.cols (fun _ j -> at a (r - 1) j)
       else at a (r - 1) (k - 1));
-  strict "LOOKUP" ~min:2 ~max:3 (fun c args ->
+  own "LOOKUP" ~min:2 ~max:3 (fun c args ->
       let s = as_arr (List.nth args 1) in
-      let keys, results =
+      let keys, (results, result) =
         match arg_opt args 2 with
-        | Some r -> fst (vector (Arr s)), fst (vector r)
+        | Some r -> keys_of (fst (vector (Arr s))), keys_of (fst (vector r))
         | None ->
-          if s.cols > s.rows then Array.init s.cols (fun j -> at s 0 j), Array.init s.cols (fun j -> at s (s.rows - 1) j)
-          else Array.init s.rows (fun i -> at s i 0), Array.init s.rows (fun i -> at s i (s.cols - 1))
+          if s.cols > s.rows then (s.cols, fun j -> at s 0 j), (s.cols, fun j -> at s (s.rows - 1) j)
+          else (s.rows, fun i -> at s i 0), (s.rows, fun i -> at s i (s.cols - 1))
       in
       lift c
         (function
-          | [ x ] -> (match approximate c keys x ~descending:false with Some i when i < Array.length results -> results.(i) | Some _ -> Err e_na | None -> Err e_na)
+          | [ x ] -> (match approximate c keys x ~descending:false with Some i when i < results -> result i | Some _ -> Err e_na | None -> Err e_na)
           | _ -> Err e_value)
         [ List.hd args ]);
-  strict "MATCH" ~min:2 ~max:3 (fun c args ->
-      let cells, _ = vector (List.nth args 1) in
+  own "MATCH" ~min:2 ~max:3 (fun c args ->
+      let cells = keys_of (fst (vector (List.nth args 1))) in
       let t = match arg_opt args 2 with Some v -> (let f = fnum v in if f > 0. then 1 else if f < 0. then -1 else 0) | None -> 1 in
       lift c
         (function
@@ -226,9 +240,9 @@ let () =
             | None -> Err e_na)
           | _ -> Err e_value)
         [ List.hd args ]);
-  strict "TRANSPOSE" ~min:1 ~max:1 (fun c -> function [ v ] -> let a = as_arr v in build c a.cols a.rows (fun r k -> at a k r) | _ -> Err e_value);
+  own "TRANSPOSE" ~min:1 ~max:1 (fun c -> function [ v ] -> let a = as_arr v in build c a.cols a.rows (fun r k -> at a k r) | _ -> Err e_value);
   (* ---- XLOOKUP and XMATCH ---- *)
-  strict "XLOOKUP" ~min:3 ~max:6 (fun c args ->
+  own "XLOOKUP" ~min:3 ~max:6 (fun c args ->
       let keys, is_row = vector (List.nth args 1) in
       let ret = as_arr (List.nth args 2) in
       let n = Array.length keys in
@@ -236,7 +250,7 @@ let () =
       let mode = xmatch_mode (arg_opt args 4) and sm = search_mode (arg_opt args 5) in
       let not_found = match List.nth_opt args 3 with Some Blank | None -> None | Some v -> Some v in
       let one x =
-        match find c keys x ~mode ~from_last:(sm = -1) with
+        match find c (keys_of keys) x ~mode ~from_last:(sm = -1) with
         | Some i ->
           if is_row then (if ret.rows = 1 then at ret 0 i else build c ret.rows 1 (fun r _ -> at ret r i))
           else if ret.cols = 1 then at ret i 0
@@ -246,15 +260,15 @@ let () =
       match List.hd args with
       | Arr a -> make c a.rows a.cols (Array.map (fun x -> cell_of (try one x with E e -> Err e)) a.cells)
       | x -> one x);
-  strict "XMATCH" ~min:2 ~max:4 (fun c args ->
-      let keys, _ = vector (List.nth args 1) in
+  own "XMATCH" ~min:2 ~max:4 (fun c args ->
+      let keys = keys_of (fst (vector (List.nth args 1))) in
       let mode = xmatch_mode (arg_opt args 2) and sm = search_mode (arg_opt args 3) in
       lift c (function [ x ] -> (match find c keys x ~mode ~from_last:(sm = -1) with Some i -> int (i + 1) | None -> Err e_na) | _ -> Err e_value) [ List.hd args ]);
   (* ---- dynamic arrays ---- *)
   strict "FILTER" ~min:2 ~max:3 (fun c args ->
       let a = as_arr (List.hd args) in
       let inc = as_arr (List.nth args 1) in
-      let keep x = match x with Err e -> raise (E e) | Blank -> false | x -> to_bool x in
+      let keep x = match x with Err e -> raise (E e) | Blank -> false | x -> truth c x in
       (* a column of a test a row keeps rows; a row of a test a column keeps columns *)
       let by_col = if inc.cols = 1 && inc.rows = a.rows then false else if inc.rows = 1 && inc.cols = a.cols then true else raise (E e_value) in
       let ls = lines a ~by_col in
@@ -265,8 +279,8 @@ let () =
   strict "SORT" ~min:1 ~max:4 (fun c args ->
       let a = as_arr (List.hd args) in
       let by_col = match arg_opt args 3 with Some v -> to_bool v | None -> false in
-      let idx = match arg_opt args 1 with Some v -> Array.to_list (Array.map int_of (cells_of v)) | None -> [ 1 ] in
-      let ord = match arg_opt args 2 with Some v -> Array.to_list (Array.map int_of (cells_of v)) | None -> [ 1 ] in
+      let idx = match arg_opt args 1 with Some v -> Array.to_list (Array.map (whole_of c) (cells_of v)) | None -> [ 1 ] in
+      let ord = match arg_opt args 2 with Some v -> Array.to_list (Array.map (whole_of c) (cells_of v)) | None -> [ 1 ] in
       let width = if by_col then a.rows else a.cols in
       let keys =
         List.mapi
@@ -313,36 +327,38 @@ let () =
              (Array.map
                 (function
                   | Val ((Int _ | Float _ | Money _ | Date _), _) as v -> "n" ^ Printf.sprintf "%h" (fnum v)
-                  | Val (Text s, _) -> "t" ^ text_key s
+                  | Val (Text s, _) -> "t" ^ text_key c s
                   | Val (Bool b, _) -> if b then "b1" else "b0"
                   | Err e -> "e" ^ e
                   | _ -> "_")
                 l))
       in
       let n = Array.length ls in
-      steps c n;
+      let keys = Array.map key ls in
       let counts = Hashtbl.create (max 16 n) and firsts = ref [] in
-      Array.iteri (fun i l -> let k = key l in match Hashtbl.find_opt counts k with Some m -> Hashtbl.replace counts k (m + 1) | None -> Hashtbl.replace counts k 1; firsts := i :: !firsts) ls;
+      Array.iteri (fun i k -> match Hashtbl.find_opt counts k with Some m -> Hashtbl.replace counts k (m + 1) | None -> Hashtbl.replace counts k 1; firsts := i :: !firsts) keys;
       let firsts = List.rev !firsts in
-      let kept = if once then List.filter (fun i -> Hashtbl.find counts (key ls.(i)) = 1) firsts else firsts in
+      let kept = if once then List.filter (fun i -> Hashtbl.find counts keys.(i) = 1) firsts else firsts in
       match kept with
       | [] -> Err e_calc
       | ks -> of_lines c (Array.of_list (List.map (fun i -> ls.(i)) ks)) ~by_col ~width:(if by_col then a.rows else a.cols));
-  strict "CHOOSECOLS" ~min:2 ~max:Fx_lib.many (fun c args ->
+  own "CHOOSECOLS" ~min:2 ~max:Fx_lib.many (fun c args ->
       let a = as_arr (List.hd args) in
-      let ks = List.concat_map (fun v -> Array.to_list (Array.map int_of (cells_of v))) (List.tl args) in
+      scan c (List.tl args);
+      let ks = List.concat_map (fun v -> Array.to_list (Array.map (whole_of c) (cells_of v))) (List.tl args) in
       let ks = List.map (fun k -> if k = 0 || abs k > a.cols then raise (E e_value) else if k > 0 then k - 1 else a.cols + k) ks in
       let ks = Array.of_list ks in
       build c a.rows (Array.length ks) (fun r j -> at a r ks.(j)));
-  strict "CHOOSEROWS" ~min:2 ~max:Fx_lib.many (fun c args ->
+  own "CHOOSEROWS" ~min:2 ~max:Fx_lib.many (fun c args ->
       let a = as_arr (List.hd args) in
-      let ks = List.concat_map (fun v -> Array.to_list (Array.map int_of (cells_of v))) (List.tl args) in
+      scan c (List.tl args);
+      let ks = List.concat_map (fun v -> Array.to_list (Array.map (whole_of c) (cells_of v))) (List.tl args) in
       let ks = Array.of_list (List.map (fun k -> if k = 0 || abs k > a.rows then raise (E e_value) else if k > 0 then k - 1 else a.rows + k) ks) in
       build c (Array.length ks) a.cols (fun i k -> at a ks.(i) k));
   (* TAKE keeps n rows (from the end when negative), DROP leaves them out *)
   let span ~take total n = match n with None -> 0, total | Some n -> let m = min (abs n) total in if take then (if n >= 0 then 0, m else total - m, m) else if n >= 0 then m, total - m else 0, total - m in
   let take_drop name ~take =
-    strict name ~min:2 ~max:3 (fun c args ->
+    own name ~min:2 ~max:3 (fun c args ->
         let a = as_arr (List.hd args) in
         let rn = Option.map int_of (arg_opt args 1) and kn = Option.map int_of (arg_opt args 2) in
         if take && (rn = Some 0 || kn = Some 0) then raise (E e_calc);
@@ -376,7 +392,7 @@ let () =
   flatten "TOCOL" ~col:true;
   flatten "TOROW" ~col:false;
   let wrap name ~rows =
-    strict name ~min:2 ~max:3 (fun c args ->
+    own name ~min:2 ~max:3 (fun c args ->
         let cells, _ = vector (List.hd args) in
         let w = int_of (List.nth args 1) in
         if w < 1 then raise (E e_num);
@@ -388,20 +404,20 @@ let () =
   in
   wrap "WRAPROWS" ~rows:true;
   wrap "WRAPCOLS" ~rows:false;
-  strict "EXPAND" ~min:2 ~max:4 (fun c args ->
+  own "EXPAND" ~min:2 ~max:4 (fun c args ->
       let a = as_arr (List.hd args) in
       let rows = int_arg args 1 a.rows and cols = int_arg args 2 a.cols in
       if rows < a.rows || cols < a.cols then raise (E e_value);
       let pad = match List.nth_opt args 3 with Some Blank | None -> Err e_na | Some v -> v in
       build c rows cols (fun r k -> if r < a.rows && k < a.cols then at a r k else pad));
   (* ---- numbers in arrays ---- *)
-  strict ~category:"math" "SEQUENCE" ~min:1 ~max:4 (fun c args ->
+  own ~category:"math" "SEQUENCE" ~min:1 ~max:4 (fun c args ->
       let rows = int_arg args 0 1 and cols = int_arg args 1 1 in
       let start = match arg_opt args 2 with Some v -> to_num v | None -> I 1 in
       let st = match arg_opt args 3 with Some v -> to_num v | None -> I 1 in
       if rows < 1 || cols < 1 then Err e_calc
       else build c rows cols (fun r k -> of_num (add start (mul st (I ((r * cols) + k))))));
-  strict ~volatile:true ~category:"math" "RANDARRAY" ~min:0 ~max:5 (fun c args ->
+  own ~volatile:true ~category:"math" "RANDARRAY" ~min:0 ~max:5 (fun c args ->
       let rows = int_arg args 0 1 and cols = int_arg args 1 1 in
       let lo = match arg_opt args 2 with Some v -> fnum v | None -> 0. and hi = match arg_opt args 3 with Some v -> fnum v | None -> 1. in
       let whole = match arg_opt args 4 with Some v -> to_bool v | None -> false in
@@ -415,7 +431,7 @@ let () =
           if lo > hi then Err e_value else build c rows cols (fun _ _ -> float (lo +. Float.floor (Random.State.float st (hi -. lo +. 1.)))))
         else build c rows cols (fun _ _ -> float (lo +. Random.State.float st (hi -. lo))));
   (* ---- LAMBDA's helpers ---- *)
-  strict ~category:"logic" "MAP" ~min:2 ~max:Fx_lib.many (fun c args ->
+  own ~category:"logic" "MAP" ~min:2 ~max:Fx_lib.many (fun c args ->
       let f, arrays = fn_last args in
       let arrs = List.map as_arr arrays in
       let a0 = List.hd arrs in
@@ -432,18 +448,19 @@ let () =
       let acc = ref init in
       make c a.rows a.cols (Array.map (fun x -> acc := apply c f [ !acc; x ]; cell_of !acc) a.cells));
   let by name ~by_col =
-    strict ~category:"logic" name ~min:2 ~max:2 (fun c -> function
+    own ~category:"logic" name ~min:2 ~max:2 (fun c -> function
       | [ a; f ] ->
         let a = as_arr a in
+        steps c (Array.length a.cells);
         let ls = lines a ~by_col in
-        let one l = cell_of (apply c f [ (if by_col then make c (Array.length l) 1 l else make c 1 (Array.length l) l) ]) in
+        let one l = cell_of (apply c f [ (if by_col then Arr { rows = Array.length l; cols = 1; cells = l } else Arr { rows = 1; cols = Array.length l; cells = l }) ]) in
         let out = Array.map one ls in
         if by_col then make c 1 (Array.length out) out else make c (Array.length out) 1 out
       | _ -> Err e_value)
   in
   by "BYROW" ~by_col:false;
   by "BYCOL" ~by_col:true;
-  strict ~category:"logic" "MAKEARRAY" ~min:3 ~max:3 (fun c -> function
+  own ~category:"logic" "MAKEARRAY" ~min:3 ~max:3 (fun c -> function
     | [ r; k; f ] ->
       let r = int_of r in
       let k = int_of k in

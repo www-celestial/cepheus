@@ -254,7 +254,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 
 | quoi | limite ou défaut | où |
 |---|---|---|
-| les pas de l'évaluation d'une formule (chaque appel, chaque cellule, chaque tour de la boucle d'une fonction, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte construit ou comparé) | 1 000 000, puis `#CALC!` | `Fx_value.max_steps` |
+| les pas de l'évaluation d'une formule (chaque appel, chaque cellule lue ou construite, chaque tour de la boucle d'une fonction, chaque comparaison d'un tri, chaque pas d'une correspondance de regex, chaque tranche de 64 octets de texte lu, construit ou comparé, chaque tranche de 8 octets d'un texte qu'une fonction découpe en caractères, chaque octet d'un texte mis dans l'ordre de la collation Unicode) | 1 000 000, puis `#CALC!` | `Fx_value.max_steps` |
 | décimales de `FIXED`, `DOLLAR` ; caractères de `BASE`, `DEC2BIN`/`HEX`/`OCT`, d'un nombre romain ; facteurs de `FACT`, `PERMUT`, `FACTDOUBLE` ; dénominateur de `DOLLARDE` | 127 ; 255 ; 255 ; 170, 300 ; $10^{18}$ (ceux d'Excel là où il en a), puis `#VALUE!` ou `#NUM!` | `Fx_text.max_decimals`, `Fx_math.max_places` |
 | les motifs que les expressions régulières gardent compilés | 256, et 1 000 000 d'unités de leurs programmes ; au-delà de l'un ou l'autre, tous sont lâchés et compilés à nouveau quand on les rencontre | `Regex.max_cache_units` |
 | les cellules d'un tableau | 1 000 000, puis `#CALC!` | `Fx_value.max_cells` |

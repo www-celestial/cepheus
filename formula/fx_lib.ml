@@ -1,7 +1,9 @@
 (* The function library: each function by its canonical name (OpenFormula's English upper case, or an operator), its
    category, how many arguments it takes and whether it is volatile, and how it is called:
    - Special: it evaluates its own arguments (IF, LET, AND...: the branch not taken is never evaluated);
-   - Strict: its arguments evaluated, arrays as they are (SUM, ARRAY...);
+   - Strict: its arguments evaluated, arrays as they are (SUM, MEDIAN...), every cell of them charged by the evaluator;
+   - Own: as Strict, but the function charges the cells it reads itself: those that need not read their arrays whole
+     (INDEX, ROWS, a lookup that stops at its match), that lift over them (ISERROR) or build what they read (TAKE);
    - Lifted: on scalars, arrays broadcast cell by cell as Excel does, the leftmost error of a cell's arguments its
      value (the operators, most of maths and text). *)
 
@@ -10,6 +12,7 @@ open Fx_value
 type impl =
   | Special of (ctx -> scope -> Expr.t list -> v)
   | Strict of (ctx -> v list -> v)
+  | Own of (ctx -> v list -> v)
   | Lifted of (ctx -> v list -> v)
 
 (* "as many as given": Excel's 255 *)

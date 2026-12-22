@@ -10,7 +10,7 @@ let reg ?volatile name ~min ~max impl = Fx_lib.register ?volatile name ~category
 let is_number = function Val ((Int _ | Float _ | Money _ | Date _), _) -> true | _ -> false
 
 (* an IS function: its argument any value, errors included, arrays cell by cell *)
-let is name f = reg name ~min:1 ~max:1 (Strict (fun c args -> lift_any c (function [ x ] -> bool (f x) | _ -> Err e_value) args))
+let is name f = reg name ~min:1 ~max:1 (Own (fun c args -> lift_any c (function [ x ] -> bool (f x) | _ -> Err e_value) args))
 
 (* the cells of the arguments, an array's cells each, a value given alone one cell (flagged) *)
 let each_cell args f = List.iter (function Arr a -> Array.iter (fun x -> f false x) a.cells | v -> f true v) args
@@ -99,14 +99,14 @@ let () =
   parity "ISEVEN" false;
   parity "ISODD" true;
   reg "ERROR.TYPE" ~min:1 ~max:1
-    (Strict (fun c args -> lift_any c (function [ Err e ] -> int (error_code e) | _ -> Err e_na) args));
+    (Own (fun c args -> lift_any c (function [ Err e ] -> int (error_code e) | _ -> Err e_na) args));
   reg "TYPE" ~min:1 ~max:1
-    (Strict
+    (Own
        (fun _ -> function
          | [ x ] -> int (match x with Val ((Int _ | Float _ | Money _ | Date _), _) | Blank -> 1 | Val (Text _, _) -> 2 | Val (Bool _, _) -> 4 | Err _ -> 16 | Arr _ -> 64 | Fn _ | Val (Link _, _) -> 128)
          | _ -> Err e_value));
   reg "N" ~min:1 ~max:1
-    (Strict
+    (Own
        (fun _ -> function
          | [ x ] -> (
            let x = match x with Arr a when Array.length a.cells > 0 -> a.cells.(0) | x -> x in
@@ -124,11 +124,11 @@ let () =
          | [ Blank ] -> int 0
          | _ -> Err e_value));
   reg "NUMBERVALUE" ~min:1 ~max:3 (Lifted numbervalue);
-  reg "ROWS" ~min:1 ~max:1 (Strict (fun _ -> function [ x ] -> int (fst (shape x)) | _ -> Err e_value));
-  reg "COLUMNS" ~min:1 ~max:1 (Strict (fun _ -> function [ x ] -> int (snd (shape x)) | _ -> Err e_value));
+  reg "ROWS" ~min:1 ~max:1 (Own (fun _ -> function [ x ] -> int (fst (shape x)) | _ -> Err e_value));
+  reg "COLUMNS" ~min:1 ~max:1 (Own (fun _ -> function [ x ] -> int (snd (shape x)) | _ -> Err e_value));
   (* whether a LAMBDA's parameter was left out of its call *)
   reg "ISOMITTED" ~min:1 ~max:1
     (Special
-       (fun _ sc -> function
-         | [ Expr.Name n ] -> (match lookup sc n with Some b -> bool b.omitted | None -> Err e_name)
+       (fun c sc -> function
+         | [ Expr.Name n ] -> (match lookup c sc n with Some b -> bool b.omitted | None -> Err e_name)
          | _ -> bool false))

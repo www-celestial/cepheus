@@ -12,7 +12,7 @@ open Fx_value
 let reg name ~min ~max f = Fx_lib.register name ~category:"text" ~min ~max (Lifted f)
 
 let arg_opt args i = match List.nth_opt args i with Some Blank | None -> None | v -> v
-let str c v = let s = to_text c.env.zone v in bytes c (String.length s); s
+let str c v = let s = to_text c.env.zone v in letters c (String.length s); s
 
 let folds = function None -> false | Some v -> (match int_of v with 0 -> false | 1 -> true | _ -> raise (E e_value))
 

@@ -23,7 +23,7 @@ let days_of y m d =
   let y' = Zone.fdiv tm 12 and m' = Zone.fmod tm 12 + 1 in
   Zone.days_from_civil y' m' 1 + (d - 1)
 
-let day_of c v = fst (day_time c.env.zone v)
+let day_of c v = texts c [ v ]; fst (day_time c.env.zone v)
 
 (* 0 for Sunday ... 6 for Saturday *)
 let dow days = Zone.fmod (days + 4) 7
@@ -111,7 +111,7 @@ let holidays c week = function
   | None -> [||]
   | Some v ->
     let cs = cells_of v in
-    steps c (Array.length cs);
+    sorting c (Array.length cs);
     let l = List.filter_map (function Blank -> None | x -> let d = day_of c x in if week.(dow d) then Some d else None) (Array.to_list cs) in
     Array.of_list (List.sort_uniq compare l)
 

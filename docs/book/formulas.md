@@ -327,7 +327,8 @@ Each limit stops a formula that would cost too much, with `#CALC!` (the row give
 
 | Limit | Value | Past it |
 |---|---|---|
-| Steps of one evaluation (each call, each cell of an array, each turn of a function's loop, each step of a regex match, each 64 bytes of text built or compared) | 1,000,000 | `#CALC!` |
+| Steps of one evaluation (each call, each cell read or built, each turn of a function's loop, each comparison of a sort, each step of a regex match, each 64 bytes of text read, built or compared, each 8 bytes of a text a function takes apart into characters, each byte of a text put in the order of the Unicode collation) | 1,000,000 | `#CALC!` |
+| Cells a sort takes (`SORT`, `MEDIAN`, `PERCENTILE`, `LARGE`, `FREQUENCY`'s bins…: $n \log_2 n$ steps) | about 50,000, within the steps | `#CALC!` |
 | Decimals of `FIXED` and `DOLLAR`; characters of `BASE` and `DEC2BIN`, `DEC2HEX`, `DEC2OCT`; a Roman numeral read by `ARABIC` | 127; 255; 255 (Excel's) | `#VALUE!` or `#NUM!` |
 | `FACT` and `PERMUT`'s factors, `FACTDOUBLE`; `DOLLARDE` and `DOLLARFR`'s denominator | 170, 300 (past them the largest Float); $10^{18}$ | `#NUM!` |
 | Cells of one array | 1,000,000 | `#CALC!` |

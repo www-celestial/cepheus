@@ -27,6 +27,6 @@ let () =
   reg "XOR" ~min:1 ~max:Fx_lib.many (Strict xor_);
   (* the value, or the alternative where it is an error (any error; IFNA: #N/A alone), cell by cell *)
   reg "IFERROR" ~min:2 ~max:2
-    (Strict (fun c args -> lift_any c (function [ Err _; alt ] -> alt | [ v; _ ] -> v | _ -> Err e_value) args));
+    (Own (fun c args -> lift_any c (function [ Err _; alt ] -> alt | [ v; _ ] -> v | _ -> Err e_value) args));
   reg "IFNA" ~min:2 ~max:2
-    (Strict (fun c args -> lift_any c (function [ Err e; alt ] when e = e_na -> alt | [ v; _ ] -> v | _ -> Err e_value) args))
+    (Own (fun c args -> lift_any c (function [ Err e; alt ] when e = e_na -> alt | [ v; _ ] -> v | _ -> Err e_value) args))

@@ -16,7 +16,7 @@ type t =
   | Num of op * num
   | Logical of op * bool
   | Code of op * string
-  | Txt of op * string  (** an ordering of texts, the operand folded *)
+  | Txt of op * probe  (** the order of texts; = and <> of a text without wildcards: the comparison's equality *)
   | Wild of bool * tok array  (** = (false) or <> (true) a pattern *)
   | Empty  (** blank or "" *)
   | Filled  (** not blank *)
@@ -27,7 +27,9 @@ let errors = [ e_null; e_div0; e_value; e_ref; e_name; e_num; e_na; e_calc ]
 
 let test op r = match op with Eq -> r = 0 | Ne -> r <> 0 | Lt -> r < 0 | Le -> r <= 0 | Gt -> r > 0 | Ge -> r >= 0
 
-let pattern s =
+(* a pattern read, its characters taken apart, folded and kept: three times the charge of a text's *)
+let pattern c s =
+  letters c (3 * String.length s);
   let cs = chars (fold s) in
   let n = Array.length cs in
   let l = ref [] in
@@ -57,7 +59,8 @@ let wild p s =
   done;
   if !ok then (while !j < m && p.(!j) = Star do incr j done; !j = m) else false
 
-let of_text s =
+let of_text c s =
+  letters c (String.length s);
   let n = String.length s in
   let op, rest =
     if n >= 2 && String.sub s 0 2 = "<=" then Le, String.sub s 2 (n - 2)
@@ -68,7 +71,7 @@ let of_text s =
     else if n >= 1 && s.[0] = '=' then Eq, String.sub s 1 (n - 1)
     else Eq, s
   in
-  if rest = "" then (match op with Eq -> Empty | Ne -> Filled | _ -> Txt (op, ""))
+  if rest = "" then (match op with Eq -> Empty | Ne -> Filled | _ -> Txt (op, probe (Val (Text "", Ttext))))
   else
     match num_of_text rest with
     | Some x -> Num (op, x)
@@ -78,27 +81,41 @@ let of_text s =
       | "TRUE" -> Logical (op, true)
       | "FALSE" -> Logical (op, false)
       | _ when List.mem u errors -> Code (op, u)
-      | _ -> (match op with Eq -> Wild (false, pattern rest) | Ne -> Wild (true, pattern rest) | _ -> Txt (op, rest)))
+      | _ ->
+        let literal s = Txt (op, probe (Val (Text s, Ttext))) in
+        let wildcards neg =
+          if not (String.exists (function '*' | '?' | '~' -> true | _ -> false) rest) then literal rest
+          else
+            let p = pattern c rest in
+            if Array.exists (function Star | One -> true | Ch _ -> false) p then Wild (neg, p)
+            else literal (String.concat "" (Array.to_list (Array.map (function Ch s -> s | Star | One -> "") p)))
+        in
+        (match op with Eq -> wildcards false | Ne -> wildcards true | _ -> literal rest))
 
 (** The criterion a value gives. *)
-let of_value = function
+let of_value c = function
   | Err e -> raise (E e)
   | Blank -> Num (Eq, I 0)
   | Val ((Int _ | Float _ | Money _ | Date _), _) as v -> Num (Eq, to_num v)
   | Val (Bool b, _) -> Logical (Eq, b)
-  | Val (Text s, _) -> of_text s
+  | Val (Text s, _) -> of_text c s
   | Val (Link _, _) | Arr _ | Fn _ -> raise (E e_value)
 
-(** Whether a cell meets a criterion. *)
-let matches cr cell =
+(* a text against a pattern: its characters, and its text times the pattern (the two pointers' bound) *)
+let charge_wild c p s = let n = float_of_int (String.length s) in work c (n *. float_of_int (Array.length p + 8) /. 64.)
+
+(** Whether a cell meets a criterion, the work charged: a step, and its text's (against another by their comparison,
+    against a pattern by {!charge_wild}). *)
+let matches c cr cell =
+  step c;
   match cr, cell with
   | Empty, (Blank | Val (Text "", _)) -> true
   | Empty, _ -> false
   | Filled, Blank -> false
   | Filled, _ -> true
   | Num (op, x), Val ((Int _ | Float _ | Money _ | Date _), _) -> test op (compare_num (to_num cell) x)
-  | Num (Eq, x), Val (Text s, _) -> (match num_of_text s with Some y -> compare_num y x = 0 | None -> false)
-  | Num (Ne, x), Val (Text s, _) -> (match num_of_text s with Some y -> compare_num y x <> 0 | None -> true)
+  | Num (Eq, x), Val (Text s, _) -> bytes c (String.length s); (match num_of_text s with Some y -> compare_num y x = 0 | None -> false)
+  | Num (Ne, x), Val (Text s, _) -> bytes c (String.length s); (match num_of_text s with Some y -> compare_num y x <> 0 | None -> true)
   | Num (Ne, _), _ -> true
   | Num _, _ -> false
   | Logical (op, b), Val (Bool x, _) -> test op (compare x b)
@@ -107,9 +124,10 @@ let matches cr cell =
   | Code (op, e), Err x -> test op (compare x e)
   | Code (Ne, _), _ -> true
   | Code _, _ -> false
-  | Txt (op, t), Val (Text s, _) -> test op (compare_text s t)
+  | Txt (op, t), Val (Text _, _) -> test op (compare_probes c (probe cell) t)
+  | Txt (Ne, _), _ -> true
   | Txt _, _ -> false
-  | Wild (neg, p), Val (Text s, _) -> wild p s <> neg
+  | Wild (neg, p), Val (Text s, _) -> charge_wild c p s; wild p s <> neg
   | Wild (neg, _), _ -> neg
 
 (* ---- the functions that take ranges and criteria ---- *)
@@ -122,15 +140,8 @@ let same_shape first others =
 (* [f] of a criterion; a criterion array gives an array of the same shape, one result a criterion *)
 let each c crit f =
   match crit with
-  | Arr a -> make c a.rows a.cols (Array.map (fun x -> try f (of_value x) with E e -> Err e) a.cells)
-  | v -> (try f (of_value v) with E e -> Err e)
-
-(* a cell's test charged: a step and its text's bytes; a pattern's, its text times the pattern (the two pointers'
-   bound) *)
-let charge c cr x =
-  match cr, x with
-  | Wild (_, p), Val (Text s, _) -> work c (1. +. (float_of_int (String.length s) *. float_of_int (Array.length p + 1) /. 64.))
-  | _ -> read c x
+  | Arr a -> make c a.rows a.cols (Array.map (fun x -> try f (of_value c x) with E e -> Err e) a.cells)
+  | v -> (try f (of_value c v) with E e -> Err e)
 
 (* the positions of the cells that meet every (range, criterion) pair *)
 let hits c pairs =
@@ -143,7 +154,7 @@ let hits c pairs =
     List.iter
       (fun (range, cr) ->
         let cs = cells_of range in
-        Array.iteri (fun i x -> if ok.(i) then (charge c cr x; if not (matches cr x) then ok.(i) <- false)) cs)
+        Array.iteri (fun i x -> if ok.(i) && not (matches c cr x) then ok.(i) <- false) cs)
       pairs;
     ok
 
@@ -158,5 +169,5 @@ let with_criteria c ps f =
   match ps with
   | [] -> raise (E e_value)
   | (r0, c0) :: rest ->
-    let rest = List.map (fun (r, x) -> r, of_value x) rest in
+    let rest = List.map (fun (r, x) -> r, of_value c x) rest in
     each c c0 (fun cr0 -> f (hits c ((r0, cr0) :: rest)))

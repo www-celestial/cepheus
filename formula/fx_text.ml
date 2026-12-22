@@ -14,8 +14,8 @@ let reg ?volatile name ~min ~max impl = Fx_lib.register ?volatile name ~category
 let lifted name ~min ~max f = reg name ~min ~max (Lifted f)
 
 let arg_opt args i = match List.nth_opt args i with Some Blank | None -> None | v -> v
-(* an argument as text, its bytes charged: a text function's work is linear in the texts it reads *)
-let str c v = let s = to_text c.env.zone v in bytes c (String.length s); s
+(* an argument as text, to be taken apart into characters: a text function's work is linear in the texts it reads *)
+let str c v = let s = to_text c.env.zone v in letters c (String.length s); s
 
 let sub_chars cs i n = String.concat "" (Array.to_list (Array.sub cs i n))
 
@@ -480,7 +480,9 @@ let () =
       let from = match arg_opt args 2 with Some v -> int_of v | None -> 1 in
       if from < 1 then Err e_value else match find_chars c pat cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
   lifted "SEARCH" ~min:2 ~max:3 (fun c args ->
-      let toks = Fx_criteria.pattern (str c (List.hd args)) and cs = Array.map fold (chars (str c (List.nth args 1))) in
+      let toks = Fx_criteria.pattern c (str c (List.hd args)) and s = str c (List.nth args 1) in
+      letters c (2 * String.length s);
+      let cs = Array.map fold (chars s) in
       let from = match arg_opt args 2 with Some v -> int_of v | None -> 1 in
       if from < 1 then Err e_value else match search_chars c toks cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
   lifted "FIXED" ~min:1 ~max:3 (fun c args ->

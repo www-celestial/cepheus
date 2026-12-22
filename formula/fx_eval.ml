@@ -16,7 +16,7 @@ let rec eval c sc (e : Expr.t) =
   | Blank -> Blank
   | Var i -> (match c.env.var i with Some (Text s, _) -> text s | Some (v, t) -> Val (v, t) | None -> Blank)
   | Name n -> (
-    match lookup sc n with
+    match lookup c sc n with
     | Some b -> b.value
     | None -> (match Fx_lib.find n with Some (en, _) -> Fn (Builtin en.name) | None -> Err e_name))
   | Lambda (params, body) -> Fn (Closure { params; body; scope = sc })
@@ -24,7 +24,7 @@ let rec eval c sc (e : Expr.t) =
   | Call ("", []) -> Err e_value
   | Call (name, args) ->
     nest c (fun () ->
-        match lookup sc name with
+        match lookup c sc name with
         | Some b -> apply c b.value (List.map (eval c sc) args)
         | None -> (
           match Fx_lib.find name with
@@ -35,7 +35,8 @@ let rec eval c sc (e : Expr.t) =
             else
               match impl with
               | Special f -> f c sc args
-              | Strict f -> charged c (f c (List.map (eval c sc) args))
+              | Strict f -> let args = List.map (eval c sc) args in scan c args; charged c (f c args)
+              | Own f -> let args = List.map (eval c sc) args in texts c args; charged c (f c args)
               | Lifted f -> charged c (lift c (f c) (List.map (eval c sc) args)))))
 
 and nest c f =
@@ -49,8 +50,10 @@ and nest c f =
 and apply c f args =
   match f with
   | Fn (Closure { params; body; scope }) ->
-    if List.length args > List.length params then Err e_value
-    else
+    let given = List.length params in
+    if List.length args > given then Err e_value
+    else begin
+      steps c (given lsr 2);
       let rec bind_all sc ps xs =
         match ps, xs with
         | p :: ps, x :: xs -> bind_all ((key p, { value = x; omitted = false }) :: sc) ps xs
@@ -58,6 +61,7 @@ and apply c f args =
         | [], _ -> sc
       in
       nest c (fun () -> eval c (bind_all scope params args) body)
+    end
   | Fn (Builtin name) -> (
     match Fx_lib.find name with
     | None -> Err e_name
@@ -66,7 +70,8 @@ and apply c f args =
       if n < en.min_args || n > en.max_args then Err e_value
       else
         match impl with
-        | Strict f -> charged c (f c args)
+        | Strict f -> scan c args; charged c (f c args)
+        | Own f -> texts c args; charged c (f c args)
         | Lifted f -> charged c (lift c (f c) args)
         | Special f ->
           (* its arguments are values already: given to it as names bound to them *)
@@ -88,7 +93,7 @@ let if_ c sc = function
       let y = c.eval c sc yes and n = match no with Some n -> c.eval c sc n | None -> bool false in
       lift c (function [ k; y; n ] -> if to_bool k then y else n | _ -> Err e_value) [ a; y; n ]
     | v -> (
-      match to_bool v with
+      match truth c v with
       | true -> c.eval c sc yes
       | false -> (match no with Some n -> c.eval c sc n | None -> bool false)
       | exception E e -> Err e))
@@ -99,7 +104,7 @@ let ifs c sc args =
     | cond :: value :: rest -> (
       match c.eval c sc cond with
       | Err e -> Err e
-      | v -> (match to_bool v with true -> c.eval c sc value | false -> go rest | exception E e -> Err e))
+      | v -> (match truth c v with true -> c.eval c sc value | false -> go rest | exception E e -> Err e))
     | [] -> Err e_na
     | [ _ ] -> Err e_value
   in
@@ -115,7 +120,7 @@ let switch c sc = function
         | v :: r :: rest -> (
           match c.eval c sc v with
           | Err e -> Err e
-          | v -> (match compare_v x v = 0 && rank x = rank v with true -> c.eval c sc r | false -> go rest | exception E e -> Err e))
+          | v -> (match compare_v c x v = 0 && rank x = rank v with true -> c.eval c sc r | false -> go rest | exception E e -> Err e))
         | [] -> Err e_na
       in
       go cases)
@@ -125,7 +130,7 @@ let switch c sc = function
    no value at all is #VALUE! *)
 let logic ~stop c sc args =
   let seen = ref false in
-  let one v = match to_bool v with b -> seen := true; b = stop | exception E e -> raise (E e) in
+  let one v = match truth c v with b -> seen := true; b = stop | exception E e -> raise (E e) in
   let rec go = function
     | [] -> if !seen then bool (not stop) else Err e_value
     | a :: rest -> (
@@ -133,6 +138,7 @@ let logic ~stop c sc args =
       | Err e -> Err e
       | Blank -> go rest
       | Arr arr -> (
+        steps c (Array.length arr.cells);
         let hit = ref None in
         Array.iter
           (fun x ->
@@ -170,9 +176,10 @@ let array c args =
 (* arguments converted left to right: the leftmost that is no number is the error *)
 let num2 f = function [ a; b ] -> let x = to_num a in let y = to_num b in of_num (f x y) | _ -> Err e_value
 let num1 f = function [ a ] -> of_num (f (to_num a)) | _ -> Err e_value
-let cmp f = function [ a; b ] -> bool (f (compare_v a b)) | _ -> Err e_value
+let cmp f c = function [ a; b ] -> bool (f (compare_v c a b)) | _ -> Err e_value
 
 let () =
+  let compared name f = Fx_lib.register name ~category:"operator" ~min:2 ~max:2 (Lifted (cmp f)) in
   let op name f = Fx_lib.register name ~category:"operator" ~min:2 ~max:2 (Lifted (fun _ -> f)) in
   op "+" (num2 add);
   op "-" (num2 sub);
@@ -181,12 +188,12 @@ let () =
   op "^" (num2 pow);
   Fx_lib.register "&" ~category:"operator" ~min:2 ~max:2
     (Lifted (fun c -> function [ a; b ] -> let x = to_text c.env.zone a in let y = to_text c.env.zone b in text (x ^ y) | _ -> Err e_value));
-  op "=" (cmp (fun r -> r = 0));
-  op "<>" (cmp (fun r -> r <> 0));
-  op "<" (cmp (fun r -> r < 0));
-  op "<=" (cmp (fun r -> r <= 0));
-  op ">" (cmp (fun r -> r > 0));
-  op ">=" (cmp (fun r -> r >= 0));
+  compared "=" (fun r -> r = 0);
+  compared "<>" (fun r -> r <> 0);
+  compared "<" (fun r -> r < 0);
+  compared "<=" (fun r -> r <= 0);
+  compared ">" (fun r -> r > 0);
+  compared ">=" (fun r -> r >= 0);
   Fx_lib.register "NEG" ~category:"operator" ~min:1 ~max:1 (Lifted (fun _ -> num1 neg));
   Fx_lib.register "%" ~category:"operator" ~min:1 ~max:1 (Lifted (fun _ -> num1 percent));
   Fx_lib.register "IF" ~category:"logic" ~min:2 ~max:3 (Special if_);
@@ -196,8 +203,8 @@ let () =
   Fx_lib.register "OR" ~category:"logic" ~min:1 ~max:Fx_lib.many (Special (logic ~stop:true));
   Fx_lib.register "LET" ~category:"logic" ~min:3 ~max:Fx_lib.many (Special let_);
   Fx_lib.register "NA" ~category:"info" ~min:0 ~max:0 (Strict (fun _ _ -> Err e_na));
-  Fx_lib.register "ARRAY" ~category:"array" ~min:1 ~max:Fx_lib.many (Strict array);
-  Fx_lib.register "ARRAYROW" ~category:"array" ~min:1 ~max:Fx_lib.many (Strict arrayrow)
+  Fx_lib.register "ARRAY" ~category:"array" ~min:1 ~max:Fx_lib.many (Own array);
+  Fx_lib.register "ARRAYROW" ~category:"array" ~min:1 ~max:Fx_lib.many (Own arrayrow)
 
 (* ---- outcomes ---- *)
 
