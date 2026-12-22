@@ -115,6 +115,41 @@ defn isRevertAnImport()
   value.Len(cepheus.Loads(db)?) == 0
 end
 
+defn has(db, iri)
+  (** Whether db holds the triple naming iri a class. *)
+  q = "ASK { <$(iri)> a <http://www.w3.org/2002/07/owl#Class> }"
+  cepheus.Sparql(q, db)
+end
+
+defn doc(classes)
+  (** A Turtle document declaring these classes of ex:. *)
+  text.Join("\n", list.Concat(["@prefix owl: <http://www.w3.org/2002/07/owl#> ."], ["<https://e.org/$c> a owl:Class ." for c in classes]))
+end
+
+defn isSharedFactStaysWhileADocumentStatesIt()
+  (** Person stated by a and b: a's new version without it, or a's revert, keeps it while b states it. *)
+  db = cepheus.Fork(cepheus.Empty)?
+  a = cepheus.Load(doc(["Person", "A"]), "ttl", db, name = "a")?
+  b = cepheus.Load(doc(["Person", "B"]), "ttl", db, name = "b")?
+  a2 = cepheus.Load(doc(["A"]), "ttl", db, replaces = a.Load)?
+  bug.Assert(has(db, "https://e.org/Person")?, "b still states Person: kept")
+  cepheus.Load(doc(["B"]), "ttl", db, replaces = b.Load)?
+  bug.Assert(not has(db, "https://e.org/Person")?, "no document states Person: retracted")
+  bug.Assert(has(db, "https://e.org/A")? and has(db, "https://e.org/B")?, "the others kept")
+  (* a revert of an import keeps what another document states, and the last one's takes it away *)
+  c = cepheus.Load(doc(["Shared", "C"]), "ttl", db, name = "c")?
+  d = cepheus.Load(doc(["Shared", "D"]), "ttl", db, name = "d")?
+  cepheus.Revert(c.Groups, db, why = "c away")?
+  bug.Assert(has(db, "https://e.org/Shared")? and not has(db, "https://e.org/C")?, "d still states Shared: kept")
+  cepheus.Revert(d.Groups, db, why = "d away")?
+  bug.Assert(not has(db, "https://e.org/Shared")?, "no document states Shared: retracted")
+  (* a fact a program wrote, then a document stated: the document's new version without it keeps it *)
+  e = cepheus.Load(doc(["E"]), "ttl", db, name = "e")?
+  f = cepheus.Load(doc(["E", "F"]), "ttl", db, name = "f")?
+  cepheus.Load(doc(["F"]), "ttl", db, replaces = f.Load)?
+  has(db, "https://e.org/E")?
+end
+
 defn isLoadFunctional()
   db = cepheus.Fork(cepheus.Empty)?
   doc = text.Join("\n", [

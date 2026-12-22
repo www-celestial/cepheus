@@ -278,6 +278,15 @@ defn load()
   c = check(text.Contains("\"\\u00C9cran\"", nt) or text.Contains("\"Écran\"", nt), "load: a thing's dump at the server", c)
   cepheus.Revert(r.Groups, db, why = "take it away")?
   c = check(cepheus.Dump("nt", db, things = laptop)? == "", "load: its groups reverted, nothing of it left", c)
+  (* a class two documents declare: the first's revert keeps it, the second's takes it *)
+  decl = (c2) -> "<https://celestial.app/o/server#Shared> a <http://www.w3.org/2002/07/owl#Class> .\n<https://celestial.app/o/server#$c2> a <http://www.w3.org/2002/07/owl#Class> .\n"
+  ask = "ASK { <https://celestial.app/o/server#Shared> a <http://www.w3.org/2002/07/owl#Class> }"
+  a = cepheus.Load(decl("A"), "ttl", db, name = "a")?
+  b = cepheus.Load(decl("B"), "ttl", db, name = "b")?
+  cepheus.Revert(a.Groups, db, why = "a away")?
+  c = check(cepheus.Sparql(ask, db)?, "load: a class another document declares stays when the first is reverted", c)
+  cepheus.Revert(b.Groups, db, why = "b away")?
+  c = check(not cepheus.Sparql(ask, db)?, "load: and goes with the last", c)
   cepheus.Close(db)
   result.Ok(c)
 end

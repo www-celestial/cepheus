@@ -324,6 +324,12 @@ ses `owl:imports`. Ainsi :
 - **Les imports sont gardés, jamais suivis** : un programme charge ce qu'un document importe, depuis où il le choisit ;
   un chargement n'atteint jamais le réseau.
 - **Un chargement se défait** en défaisant ses groupes ([l'historique](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)).
+- **Un fait que plusieurs documents énoncent** reste tant que l'un d'eux l'énonce encore : la déclaration d'une classe
+  que deux documents partagent, par exemple. Un registre note les faits que son document a trouvés déjà là en arrivant
+  (`rdf/also`), et ceux que ses groupes ont écrits et qu'il n'énonce plus quand un autre document les énonce
+  (`rdf/gave`) ; une nouvelle version sans le fait, ou le revert des groupes d'un chargement, ne l'enlève que quand plus
+  aucun document chargé ne l'énonce. Un fait qu'un programme a écrit avant qu'un document l'énonce reste quand ce
+  document cesse de l'énoncer.
 
 Les axiomes d'une base, relus depuis ses triples, donnent aussi ses **modules** : le morceau des axiomes et des règles
 dont un ensemble de classes a besoin ([Module](cesia.md#module--le-morceau-dont-un-modèle-a-besoin)), pour un modèle.

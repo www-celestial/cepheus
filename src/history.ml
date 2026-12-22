@@ -392,6 +392,11 @@ let later_than (src : source) (gs : Group.t list) =
 
 (* the operations that revert the groups of these numbers, and what they do (revert_ops); [readable] the properties
    the asker may read: a group with a change of another is Denied before anything is computed *)
+(* The operations of a revert, as a library above the engine adjusts them before they are written, given the view now
+   and the groups reverted: RDF's loads keep a fact another loaded document states (Rdf_load sets it). As they are,
+   unless one is set *)
+let revert_adjust : (Store.view -> Group.t list -> Resolve.op list -> Resolve.op list) ref = ref (fun _ _ ops -> ops)
+
 let revert ?(readable = fun _ -> true) (src : source) ns ~partial =
   if ns = [] then Error (Failed (Invalid "a revert of no group"))
   else
@@ -400,7 +405,9 @@ let revert ?(readable = fun _ -> true) (src : source) ns ~partial =
     | Ok gs -> (
       match List.find_opt (fun (g : Group.t) -> Array.exists (fun (c : Group.change) -> not (readable c.p)) g.changes) gs with
       | Some g -> Error (Refused ("denied", Printf.sprintf "group %d changed facts this token may not read: a token that reads them reverts it" g.n))
-      | None -> Result.map_error (fun e -> Failed e) (revert_ops src.newest gs ~later:(later_than src gs) ~partial))
+      | None ->
+        Result.map_error (fun e -> Failed e) (revert_ops src.newest gs ~later:(later_than src gs) ~partial)
+        |> Result.map (fun (ops, report) -> !revert_adjust src.newest gs ops, report))
 
 (* the operations that give these things the facts they had after group [n]; [readable] as for revert: a thing with
    a fact of another property, now or then, is Denied before the operations are computed *)

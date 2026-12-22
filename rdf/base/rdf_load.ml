@@ -76,16 +76,62 @@ let start : ((unit -> unit) -> unit -> unit) ref = ref (fun f -> f (); fun () ->
 
 let record_vocabulary =
   [ prop "rdf/name" Ttext; prop "rdf/ontology" Ttext; prop "rdf/version" Ttext; prop ~many:true "rdf/imports" Ttext;
-    prop ~many:true "rdf/groups" Tint ]
+    prop ~many:true "rdf/groups" Tint; prop ~many:true "rdf/also" Ttext; prop ~many:true "rdf/gave" Ttext ]
 
-(* the record's properties, by name *)
-type record_props = { rname : int; rontology : int; rversion : int; rimports : int; rgroups : int }
+(* the record's properties, by name; [ralso] the facts the document states that the database held when it came (each
+   by its key, fact_key), [rgave] those its groups wrote and it no longer states while another document does *)
+type record_props = { rname : int; rontology : int; rversion : int; rimports : int; rgroups : int; ralso : int; rgave : int }
 
 let record_props (b : backend) =
   match b.declare record_vocabulary with
-  | Ok [ rname; rontology; rversion; rimports; rgroups ] -> { rname; rontology; rversion; rimports; rgroups }
+  | Ok [ rname; rontology; rversion; rimports; rgroups; ralso; rgave ] -> { rname; rontology; rversion; rimports; rgroups; ralso; rgave }
   | Ok _ -> raise (Stop (Failed "the load record's properties: not declared"))
   | Error e -> raise (Stop (Refused e))
+
+(* A fact's key, a text: its thing, its property and its value, the value's type a letter before it; a text of more
+   than 256 bytes by its BLAKE2b digest (the value then found among the thing's values of the property) *)
+let fact_key (e, p, x) =
+  let w =
+    match x with
+    | Link n -> "L" ^ string_of_int n
+    | Int n -> "I" ^ string_of_int n
+    | Date n -> "D" ^ string_of_int n
+    | Money n -> "M" ^ string_of_int n
+    | Bool b -> if b then "B1" else "B0"
+    | Float f -> Printf.sprintf "F%h" f
+    | Text s when String.length s <= 256 -> "T" ^ s
+    | Text s -> "H" ^ Digest.BLAKE128.to_hex (Digest.BLAKE128.string s)
+  in
+  Printf.sprintf "%d %d %s" e p w
+
+(* whether the view asserts (e p x) *)
+let asserted (v : view) e p x = match Store.word v x with Some w -> Store.state v e p w = 1 | None -> false
+
+(* the fact a key names, when the view asserts it *)
+let held_fact (v : view) k =
+  let int s = int_of_string_opt s in
+  match String.split_on_char ' ' k with
+  | es :: ps :: _ -> (
+    match int es, int ps with
+    | Some e, Some p -> (
+      let at = String.length es + String.length ps + 2 in
+      let w = if at < String.length k then String.sub k at (String.length k - at) else "" in
+      let rest = if w = "" then "" else String.sub w 1 (String.length w - 1) in
+      let x =
+        match if w = "" then ' ' else w.[0] with
+        | 'L' -> Option.map (fun n -> Link n) (int rest)
+        | 'I' -> Option.map (fun n -> Int n) (int rest)
+        | 'D' -> Option.map (fun n -> Date n) (int rest)
+        | 'M' -> Option.map (fun n -> Money n) (int rest)
+        | 'B' -> Some (Bool (rest = "1"))
+        | 'F' -> Option.map (fun f -> Float f) (float_of_string_opt rest)
+        | 'T' -> Some (Text rest)
+        | 'H' -> List.find_opt (fun x -> fact_key (e, p, x) = k) (match typ_of_prop v p with Some Ttext -> (let l = ref [] in Store.iter_values v e p (fun w -> l := Store.value v Ttext w :: !l); !l) | _ -> [])
+        | _ -> None
+      in
+      match x with Some x when asserted v e p x -> Some (e, p, x) | _ -> None)
+    | _ -> None)
+  | _ -> None
 
 (* A load's record, as Loads lists it: its thing, its name, its owl:Ontology IRI and version IRI, its owl:imports, the
    groups that wrote its facts (oldest first) and its digest (the scope of its blank nodes) *)
@@ -186,7 +232,7 @@ let graph_of (opt : options) ~scope (g : T.t option) =
    the record's thing when not found by the scope; [ops_at l]: the operations a group that records the offset adds
    ([l], the record's thing or its new number); [close l]: those of the last group *)
 let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~resume ~skip ?(known = Hashtbl.create 1) ?(first = [])
-    ?load ?(ops_at = fun _ -> []) ?(close = fun _ -> []) ?(skipped = ref 0) ?header (rep : report) =
+    ?load ?(ops_at = fun _ -> []) ?(close = fun _ -> []) ?(skipped = ref 0) ?header ?also (rep : report) =
   let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
   let db = () in
   let v0 = view db in
@@ -233,6 +279,17 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
   let fresh () = decr next; !next - (if !parity = 1 then 1 lsl 40 else 0) in
   let add op = ops := op :: !ops in
   let view_now = ref v0 in
+  (* [also]: the facts this document states that the view held already (another document's, a program's), their
+     keys written to the record (its property [also]) with its next group *)
+  let also_seen = Hashtbl.create 64 and also_keys = ref [] in
+  let note_also s p x =
+    match also with
+    | Some _ when s >= 0 && p < provisional && (match x with Link t -> t >= 0 | _ -> true) && asserted !view_now s p x ->
+      let k = fact_key (s, p, x) in
+      if not (Hashtbl.mem also_seen k) then begin Hashtbl.replace also_seen k (); also_keys := k :: !also_keys end
+    | _ -> ()
+  in
+  let also_ops l = match also with Some a -> let ks = !also_keys in also_keys := []; List.rev_map (fun k -> Add (l, a, Text k)) ks | None -> [] in
   (* a name's thing: the cache holds this group's new names too (their -k until the group is written), so that the
      usual case is one lookup; the last name asked is kept (a subject's triples come together) *)
   let last_name = ref "" and last_id = ref 0 in
@@ -438,10 +495,12 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
            with M.Bad_tag l -> raise (Stop (Failed (Printf.sprintf "the language tag %S is not BCP 47's letters, digits and '-'" l)))
          in
          let p = property_k q.p kind g typ in
+         note_also s p value;
          add (Add (s, p, value))
        | o ->
          let x = node o in
          let p = property_k q.p M.Link g Tlink in
+         note_also s p (Link x);
          add (Add (s, p, Link x)));
       incr count
     end
@@ -477,9 +536,9 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
       let ops_now = schema_first prev_id in
       let ops_now =
         match at with
-        | None -> ops_now
+        | None -> (match !load_thing with Some l -> also_ops l @ ops_now | None -> ops_now)
         | Some off -> (
-          let mine l = ops_at l @ (if last then close l else []) in
+          let mine l = ops_at l @ also_ops l @ (if last then close l else []) in
           match !load_thing with
           | Some l -> (Add (l, vo.loaded, Int off) :: mine l) @ ops_now
           | None -> let k = fresh () in (Add (k, vo.source, Text scope) :: Add (k, vo.loaded, Int off) :: mine k) @ ops_now)
@@ -638,7 +697,7 @@ let resolve_message : Cepheus.Resolve.error -> string = function Conflict m | In
 
 (* the facts the groups [gs] added (of triples' properties) that hold asserted in [v]: (quad, fact), the quad's blank
    nodes "b" and the thing's number *)
-let old_triples (v : view) (vo : vocab) (gs : Cepheus.Group.t list) =
+let old_triples ?(gave = Hashtbl.create 1) ?(also = []) (v : view) (vo : vocab) (gs : Cepheus.Group.t list) =
   let what = triple_props v vo in
   let n = Array.length what in
   let added = Hashtbl.create 1024 in
@@ -647,19 +706,16 @@ let old_triples (v : view) (vo : vocab) (gs : Cepheus.Group.t list) =
       Array.iter
         (fun (c : Cepheus.Group.change) ->
           match c.kind with
-          | Added | Now_asserted when c.p < n && what.(c.p) <> None -> Hashtbl.replace added (c.e, c.p, c.v) ()
+          | (Added | Now_asserted) when c.p < n && what.(c.p) <> None && (Hashtbl.length gave = 0 || not (Hashtbl.mem gave (fact_key (c.e, c.p, c.v)))) ->
+            Hashtbl.replace added (c.e, c.p, c.v) ()
           | _ -> ())
         g.changes)
     gs;
-  let asserted e p x typ =
-    let r = ref false in
-    Store.iter_values_st v e p (fun w st -> if st = 1 && Store.value v typ w = x then r := true);
-    !r
-  in
+  List.iter (fun ((_, p, _) as f) -> if p < n && what.(p) <> None then Hashtbl.replace added f ()) also;
   Hashtbl.fold
     (fun (e, p, x) () acc ->
       match what.(p) with
-      | Some (pred, kind, g, typ) when asserted e p x typ ->
+      | Some (pred, kind, g, _) when asserted v e p x ->
         let o = match kind, x with M.Link, Link t -> term_of_thing v vo t | k, x -> to_literal k x in
         ({ T.s = term_of_thing v vo e; p = pred; o; g = Option.map (fun g -> T.Iri g) g }, (e, p, x)) :: acc
       | _ -> acc)
@@ -705,6 +761,77 @@ let difference (opt : options) ~scope old (news : T.quad list) =
   let known = Hashtbl.create 64 in
   Hashtbl.iter (fun nl ol -> Hashtbl.replace known (String.sub nl 1 (String.length nl - 1)) (int_of_string (String.sub ol 1 (String.length ol - 1)))) map;
   List.sort compare retracts, adds, known, !same
+
+(* The retractions of a document's old facts ([l]'s record, [own] those its groups wrote), as the documents still
+   loaded state them: a fact [l] wrote that another document states (rdf/also) stays, [l] noting it gave it up
+   (rdf/gave); a fact [l] found held when it came goes when no other document states it and the document that wrote it
+   gave it up (a program's fact stays). The keys of a fact that goes are taken from every record *)
+let shared_retracts (v : view) (r : record_props) l ~own retracts =
+  List.concat_map
+    (function
+      | Retract (e, p, x) as op ->
+        let k = fact_key (e, p, x) in
+        let stating = things v r.ralso (Text k) in
+        let others = List.filter (fun t -> t <> l) stating and givers = things v r.rgave (Text k) in
+        let tidy = List.map (fun t -> Retract (t, r.rgave, Text k)) givers @ List.map (fun t -> Retract (t, r.ralso, Text k)) stating in
+        let mine = if List.mem l stating then [ Retract (l, r.ralso, Text k) ] else [] in
+        if own (e, p, x) then if others <> [] then Add (l, r.rgave, Text k) :: mine else op :: tidy
+        else if others = [] && givers <> [] then op :: tidy
+        else mine
+      | op -> [ op ])
+    retracts
+
+(* A revert of loads' groups as the documents still loaded state their facts (History.revert_adjust): a fact a reverted
+   load wrote that another document states stays, the load noting it gave it up (rdf/gave); a fact a reverted load
+   found held (its rdf/also, reverted with its groups) goes when no other document states it and the document that
+   wrote it gave it up. A database with no load's record: the operations as they are *)
+let shared_revert (v : view) (gs : Cepheus.Group.t list) ops =
+  match property v "rdf/also", property v "rdf/gave", property v "rdf/groups", property v "rdf/iri" with
+  | Some ralso, Some rgave, Some rgroups, Some riri ->
+    let writer = Hashtbl.create 1024 in
+    List.iter
+      (fun (g : Cepheus.Group.t) ->
+        match things v rgroups (Int g.n) with
+        | l :: _ ->
+          Array.iter (fun (c : Cepheus.Group.change) -> match c.kind with Added | Now_asserted -> Hashtbl.replace writer (c.e, c.p, c.v) l | _ -> ()) g.changes
+        | [] -> ())
+      gs;
+    (* the keys this revert takes from records *)
+    let leaving = Hashtbl.create 16 in
+    List.iter (function Retract (t, p, Text k) when p = ralso || p = rgave -> Hashtbl.replace leaving (t, p, k) () | _ -> ()) ops;
+    let holders p k = List.filter (fun t -> not (Hashtbl.mem leaving (t, p, k))) (things v p (Text k)) in
+    let ungive k = List.map (fun t -> Retract (t, rgave, Text k)) (holders rgave k) in
+    (* the things of the facts that stay keep their names *)
+    let named = Hashtbl.create 16 in
+    let adjusted =
+      List.concat_map
+        (function
+          | Retract (e, p, x) as op when p <> riri && p <> ralso && p <> rgave && Hashtbl.mem writer (e, p, x) ->
+            let l = Hashtbl.find writer (e, p, x) and k = fact_key (e, p, x) in
+            if List.exists (fun t -> t <> l) (holders ralso k) then begin
+              Hashtbl.replace named e ();
+              (match x with Link t -> Hashtbl.replace named t () | _ -> ());
+              [ Add (l, rgave, Text k) ]
+            end
+            else op :: ungive k
+          | Retract (t, p, Text k) as op when p = ralso -> (
+            match held_fact v k with
+            | Some (e, q, x) when (not (Hashtbl.mem writer (e, q, x))) && List.for_all (fun u -> u = t) (holders ralso k) && holders rgave k <> [] ->
+              op :: Retract (e, q, x) :: ungive k
+            | _ -> [ op ])
+          | op -> [ op ])
+        ops
+    in
+    let seen = Hashtbl.create 64 in
+    List.filter
+      (fun op ->
+        match op with
+        | Retract (t, p, _) when p = riri && Hashtbl.mem named t -> false
+        | op -> if Hashtbl.mem seen op then false else (Hashtbl.replace seen op (); true))
+      adjusted
+  | _ -> ops
+
+let () = Cepheus.History.revert_adjust := shared_revert
 
 (* Load a document whole ([src] from its first byte; [digest], the scope of its blank nodes: Rdf_load's digest of its
    bytes; [size] its bytes), its record kept: Ok of what it did. A document loaded whole already is not read again
@@ -769,7 +896,7 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
         rep.resumed <- resume;
         let skipped = ref 0 in
         run b vo opt ~scope:digest ~feed:(parse opt src) ~offset:(fun () -> Rdf_src.offset src) ~resume ~skip:(resume > 0) ~ops_at
-          ~close:(record_ops r h) ~skipped ~header:h rep;
+          ~close:(record_ops r h) ~skipped ~header:h ?also:(if opt.again then None else Some r.ralso) rep;
         rep.triples, !skipped
       end
     | Some (l, history) ->
@@ -785,7 +912,22 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
         | Error (Failed e) -> raise (Stop (Failed (resolve_message e)))
         | Error (Refused (_, m)) -> raise (Stop (Failed m))
       in
-      let old = old_triples v vo gs in
+      (* its old facts: those its groups wrote, but those it gave up, and those it found held *)
+      let key_set p = let h = Hashtbl.create 16 in List.iter (function Text k -> Hashtbl.replace h k () | _ -> ()) (values v l p); h in
+      let gave = key_set r.rgave in
+      let also = Hashtbl.fold (fun k () acc -> match held_fact v k with Some f -> f :: acc | None -> acc) (key_set r.ralso) [] in
+      let old = old_triples ~gave ~also v vo gs in
+      (* those its groups wrote and it did not give up: it is their writer *)
+      let own = Hashtbl.create 1024 in
+      List.iter
+        (fun (g : Cepheus.Group.t) ->
+          Array.iter
+            (fun (c : Cepheus.Group.change) ->
+              match c.kind with
+              | (Added | Now_asserted) when Hashtbl.length gave = 0 || not (Hashtbl.mem gave (fact_key (c.e, c.p, c.v))) -> Hashtbl.replace own (c.e, c.p, c.v) ()
+              | _ -> ())
+            g.changes)
+        gs;
       let news = ref [] and count = ref 0 in
       parse opt src
         ~quad:(fun q ->
@@ -795,6 +937,7 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
           news := q :: !news)
         ~boundary:ignore;
       let retracts, adds, known, same = difference opt ~scope:digest old (List.rev !news) in
+      let retracts = shared_retracts v r l ~own:(Hashtbl.mem own) retracts in
       (* the record now this document's: its digest, its offset, what it says *)
       let close l =
         let v = b0.view () in
@@ -803,8 +946,9 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
         @ record_ops r h l
       in
       run b vo opt ~scope:digest ~feed:(fun ~quad ~boundary:_ -> List.iter quad adds) ~offset:(fun () -> size) ~resume:0 ~skip:false ~known
-        ~first:retracts ~load:l ~ops_at ~close rep;
-      rep.triples + List.length retracts, same
+        ~first:retracts ~load:l ~ops_at ~close ~also:r.ralso rep;
+      let facts = List.filter (function Retract (_, p, _) -> p <> r.ralso && p <> r.rgave | _ -> false) retracts in
+      rep.triples + List.length facts, same
   in
   let finish r = rep.seconds <- Unix.gettimeofday () -. t0; r in
   let closing () = try close_record () with _ -> () in
