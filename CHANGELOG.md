@@ -36,6 +36,9 @@ For Celestial's knowledge tool:
 - Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
 - The pairs of `owl:AllDifferent`, `owl:AllDisjointClasses` and `owl:AllDisjointProperties` are written in groups of
   100,000 and counted against 1,000,000 a load (from Cesia or at the server); an axiom past it is named, not reasoned.
+- `Why` stops its proof at `limit` nodes and 8 MiB of facts (the premises left one `{More: n}`), proves a fact met
+  twice once, hides equalities from a token that may not read `cepheus/same`, and is refused on a server below
+  protocol 16 from Cesia too.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

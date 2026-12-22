@@ -1702,9 +1702,11 @@ Ok(missing)
 
 - `fact` is `[thing, field, value]`, or a list of them for one proof each. A fact that does not hold gives `Ok(missing)`.
 - A node is `{Fact, Given: true}` (written by a program), `{Fact, Rule, From}` (a rule's, from the facts of `From`;
-  `"dl/el"` for the EL reasoner's, from its axioms), `{Fact, More: true}` (past `limit` nodes in all: its own proof
-  is not given; `limit` is 1 to 100,000) or `{Hidden: true}`: a fact the token may not read, of which nothing is
-  said, not even its property.
+  `"dl/el"` for the EL reasoner's, from its axioms), `{More: n}` (in place of the `n` premises past `limit` nodes in
+  all or past 8 MiB of facts; `n` is 0 when they were not counted; `limit` is 1 to 100,000) or `{Hidden: true}`: a
+  fact the token may not read, of which nothing is said, not even its property. A token that may not read
+  `cepheus/same` gets `{Hidden: true}` for a fact asked of a thing another stands for, and for the rewriting of an
+  equality: it learns no equality.
 - A rule with `Not` proves its fact by the facts it read; what is absent is not a fact, and has no proof.
 - At a server `Why` is asked there (protocol 16); `At` and `Suppose` give the proof that held then, or would hold.
 

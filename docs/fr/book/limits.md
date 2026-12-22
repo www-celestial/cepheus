@@ -259,7 +259,8 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | les séries et les fractions continues des distributions | 100 000 termes | `Fx_stat.max_iter` |
 | les `Optional` d'une règle | 4 (16 variantes) | `Rules.max_optionals` |
 | le fuseau et la langue d'une formule sans `Locale` | UTC, `en` ; `TODAY()` vaut `#N/A` | `Rules.default_env` |
-| les nœuds d'un `Why` | de 1 à 100 000 (1 000 par défaut) | `Wire.why_limit` |
+| les nœuds d'un `Why` | de 1 à 100 000 (1 000 par défaut) : le prover s'arrête là, les prémisses restantes en un `{More: n}` ; un fait rencontré deux fois est prouvé une fois | `Wire.why_limit`, `Reason.why_within` |
+| les faits de la réponse d'un `Why` | 8 Mio, les prémisses au-delà en un `{More: n}` | `Wire.max_proof_bytes` |
 | les changements défaits pour une vue passée (`At`) | 1 000 000, au-delà `too_old` nomme le plus ancien groupe atteint | `History.cap` |
 | les groupes d'un appel `Groups` ou `History` | de 1 à 1 000 (50 par défaut) ; 1 000 changements par groupe au plus sur un serveur | `Wire.max_groups`, `max_changes` |
 | les vues que tient une connexion (`At`, `Suppose`) | 16 ; une vue sans usage pendant 600 s est fermée | `Wire.max_views`, `Views.idle` |

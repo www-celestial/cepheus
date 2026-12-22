@@ -5382,71 +5382,115 @@ type proof =
    its proof says so, a leaf of the rule cepheus/erased, instead of failing *)
 let erased_rule = "cepheus/erased"
 
-(* a proof of (e p w) in view v, or None when it is not a fact: by the rules as written *)
-let [@inline never] rec why (v : Store.view) e p w =
-  match S.state v e p w with
-  | 0 -> None
-  | 1 -> Some (Given { e; p; v = value_of v p w })
-  | _ when El_hook.is_output v p ->
-    (* the reasoner's: its justification, each fact of it proved in turn (none is the reasoner's); its plugin
-       missing: Failure, saying why *)
-    let impl = match El_hook.get () with i -> i | exception El_hook.Refused m -> failwith m in
-    let from =
-      List.map
-        (fun (e', p', w') ->
-          match why v e' p' w' with
-          | Some pr -> pr
-          | None when v.erased -> By { rule = erased_rule; e = e'; p = p'; v = value_of v p' w'; from = [] }
-          | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e' p' w')))
-        (impl.justification v e p w)
-    in
-    Some (By { rule = "dl/el"; e; p; v = value_of v p w; from })
-  | _ ->
-    with_ctx ~prog:(program v) v (fun c ->
-        let ws = c.ws in
-        c.why_mode <- true;
-        let x = add ws e p w 2 in
-        check c 0 x;
-        let rec tree x =
-          let e = fe ws x and p = fp ws x and w = fw ws x in
-          if base ws x = 1 then Given { e; p; v = value_of v p w }
-          else
-            match rule ws x, by ws x with
-            | ri, _ when ri >= 0 && c.prog.aggs.(ri) <> None ->
-              (* an aggregate's fact: the facts of every answer of its group, each proved; an Over's (or its Errors'),
-                 those of all its parts (its Optionals' values and the error codes it read too) *)
-              let facts = ref [] and seen = Hashtbl.create 16 in
-              let parts = if c.prog.over.(ri) >= 0 then List.filter (fun r -> c.prog.orole.(r) <> -2) c.prog.over_parts.(c.prog.over.(ri)) else [ ri ] in
-              List.iter
-                (fun ri ->
-                  let nb = List.length c.prog.rules.(ri).where in
-                  c.xk <- (fun pl ->
-                      for j = 0 to nb - 1 do
-                        let y = intern c pl.be.(j) pl.bp.(j) pl.bw.(j) in
-                        if not (Hashtbl.mem seen y) then (Hashtbl.replace seen y (); facts := y :: !facts)
-                      done);
-                  c.round <- max_int;
-                  (xplan c ri (-3) State State Now).run e (agg_head c ri) 0)
-                parts;
-              let ys = List.rev !facts in
-              List.iter (fun y -> check c 0 y) ys;
-              By { rule = rule_name c ri; e; p; v = value_of v p w; from = List.map tree ys }
-            | ri, ids when ri >= 0 ->
-              By { rule = rule_name c ri; e; p; v = value_of v p w; from = Array.to_list (Array.map tree ids) }
-            | (-2 | -3), ids ->
-              (* the rewriting of an equality: the asserted fact of a member, and the facts of the classes *)
-              By { rule = "cepheus/same"; e; p; v = value_of v p w; from = Array.to_list (Array.map tree ids) }
-            | -4, _ -> (
-              (* the reasoner's fact: its own proof *)
-              match why v e p w with
-              | Some pr -> pr
-              | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e p w)))
-            | _ when v.erased -> By { rule = erased_rule; e; p; v = value_of v p w; from = [] }
-            | _ -> failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w))
-        in
-        if has ws x 2 then Some (tree x)
-        else if v.erased then Some (By { rule = erased_rule; e; p; v = value_of v p w; from = [] })
-        else failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w)))
+(* the premises a bounded proof leaves out: a node of this rule, its [e] their count (0: some, not counted) *)
+let more_rule = "cepheus/more"
+
+exception Enough
+
+(* a proof of (e p w) in view v, or None when it is not a fact: by the rules as written. At most [limit] nodes are
+   built: past it, a node's premises left are one node of the rule more_rule. A fact met twice is proved once (the
+   proof shared), so that a derivation of many paths costs its facts, not its paths. *)
+let [@inline never] why_within ~limit (v : Store.view) e p w =
+  let built = ref 0 and memo = Hashtbl.create 64 in
+  let more n = By { rule = more_rule; e = n; p = -1; v = Int n; from = [] } in
+  (* the premises' proofs, in order, those past the budget one more_rule node *)
+  let rec premises f = function
+    | [] -> []
+    | y :: rest -> if !built >= limit then [ more (1 + List.length rest) ] else let t = f y in t :: premises f rest
+  in
+  let rec why v e p w =
+    match Hashtbl.find_opt memo (e, p, w) with
+    | Some pr -> Some pr
+    | None ->
+      let r = prove v e p w in
+      (match r with Some pr -> Hashtbl.replace memo (e, p, w) pr | None -> ());
+      r
+  and prove v e p w =
+    match S.state v e p w with
+    | 0 -> None
+    | 1 -> incr built; Some (Given { e; p; v = value_of v p w })
+    | _ when El_hook.is_output v p ->
+      (* the reasoner's: its justification, each fact of it proved in turn (none is the reasoner's); its plugin
+         missing: Failure, saying why *)
+      incr built;
+      let impl = match El_hook.get () with i -> i | exception El_hook.Refused m -> failwith m in
+      let from =
+        premises
+          (fun (e', p', w') ->
+            match why v e' p' w' with
+            | Some pr -> pr
+            | None when v.erased -> By { rule = erased_rule; e = e'; p = p'; v = value_of v p' w'; from = [] }
+            | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e' p' w')))
+          (impl.justification v e p w)
+      in
+      Some (By { rule = "dl/el"; e; p; v = value_of v p w; from })
+    | _ ->
+      with_ctx ~prog:(program v) v (fun c ->
+          let ws = c.ws in
+          c.why_mode <- true;
+          let x = add ws e p w 2 in
+          check c 0 x;
+          let rec tree x =
+            let e = fe ws x and p = fp ws x and w = fw ws x in
+            match Hashtbl.find_opt memo (e, p, w) with
+            | Some pr -> pr
+            | None ->
+              incr built;
+              let pr = node x e p w in
+              Hashtbl.replace memo (e, p, w) pr;
+              pr
+          and node x e p w =
+            if base ws x = 1 then Given { e; p; v = value_of v p w }
+            else
+              match rule ws x, by ws x with
+              | ri, _ when ri >= 0 && c.prog.aggs.(ri) <> None ->
+                (* an aggregate's fact: the facts of every answer of its group, each proved; an Over's (or its
+                   Errors'), those of all its parts (its Optionals' values and the error codes it read too). The
+                   answers are read up to the budget left: past it, one more_rule node, not counted *)
+                let facts = ref [] and seen = Hashtbl.create 16 and room = limit - !built and cut = ref false in
+                let parts = if c.prog.over.(ri) >= 0 then List.filter (fun r -> c.prog.orole.(r) <> -2) c.prog.over_parts.(c.prog.over.(ri)) else [ ri ] in
+                (try
+                   List.iter
+                     (fun ri ->
+                       let nb = List.length c.prog.rules.(ri).where in
+                       c.xk <- (fun pl ->
+                           for j = 0 to nb - 1 do
+                             let y = intern c pl.be.(j) pl.bp.(j) pl.bw.(j) in
+                             if not (Hashtbl.mem seen y) then (
+                               if Hashtbl.length seen >= room then (cut := true; raise Enough);
+                               Hashtbl.replace seen y ();
+                               facts := y :: !facts)
+                           done);
+                       c.round <- max_int;
+                       (xplan c ri (-3) State State Now).run e (agg_head c ri) 0)
+                     parts
+                 with Enough -> ());
+                let ys = List.rev !facts in
+                List.iter (fun y -> check c 0 y) ys;
+                let from = premises tree ys in
+                By { rule = rule_name c ri; e; p; v = value_of v p w; from = (if !cut then from @ [ more 0 ] else from) }
+              | ri, ids when ri >= 0 ->
+                By { rule = rule_name c ri; e; p; v = value_of v p w; from = premises tree (Array.to_list ids) }
+              | (-2 | -3), ids ->
+                (* the rewriting of an equality: the asserted fact of a member, and the facts of the classes *)
+                By { rule = "cepheus/same"; e; p; v = value_of v p w; from = premises tree (Array.to_list ids) }
+              | -4, _ -> (
+                (* the reasoner's fact: its own proof *)
+                decr built;
+                match prove v e p w with
+                | Some pr -> pr
+                | None -> failwith (Printf.sprintf "Reason.why: %s is not a fact" (fact_text v e p w)))
+              | _ when v.erased -> By { rule = erased_rule; e; p; v = value_of v p w; from = [] }
+              | _ -> failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w))
+          in
+          if has ws x 2 then Some (tree x)
+          else if v.erased then (incr built; Some (By { rule = erased_rule; e; p; v = value_of v p w; from = [] }))
+          else failwith (Printf.sprintf "Reason.why: %s has no proof: the materialisation is wrong" (fact_text v e p w)))
+  in
+  why v e p w
+
+(* a proof of (e p w) in view v, or None when it is not a fact, whole: by the rules as written *)
+let why v e p w = why_within ~limit:max_int v e p w
 
 (* the message of a retraction of a fact only derived (choice 10.4 of the design) *)
 let [@inline never] derived_message (v : Store.view) e p w =

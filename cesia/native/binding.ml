@@ -1842,11 +1842,12 @@ let fact_of ctx (prop : int -> Schema.prop option) e p (x : Value.t) =
 let given_keys = C.keys [| "Fact"; "Given" |]
 let by_keys = C.keys [| "Fact"; "Rule"; "From" |]
 let hidden_keys = C.keys [| "Hidden" |]
-let more_keys = C.keys [| "Fact"; "More" |]
+let more_keys = C.keys [| "More" |]
 
 (* Why(fact, db, limit): the proof of a fact [thing, property, value], or of each of a list of them: a map a node,
    {Fact, Given: true} an asserted fact, {Fact, Rule, From} a fact a rule gave from the proofs of From, {Hidden: true}
-   one the token may not read, {Fact, More: true} one past the limit; a Fact's property is its name. Where the
+   one the token may not read, {More: n} in place of the n premises past the limit (0: some, not counted); a Fact's
+   property is its name. Where the
    database is read here (a fork, a server's database on its machine) by Reason.why, else at the server
    (protocol 16) *)
 let why ctx a =
@@ -1882,6 +1883,7 @@ let why ctx a =
         match d.src with
         | Fork _ -> assert false
         | Server s -> (
+          if s.conn.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_why s.conn.cl.spoken);
           match Conn.read (park ctx) s.conn (Wire.Why { db = target d.src; view = 0; facts; limit }) with
           | Wire.Proofs l -> l, fun p -> List.assoc_opt p s.cdb.props
           | rep -> server_error rep "Why"))
@@ -1891,7 +1893,7 @@ let why ctx a =
       | Given g -> C.record ctx given_keys [| fact g.e g.p g.v; Bool true |]
       | By y -> C.record ctx by_keys [| fact y.e y.p y.v; Text y.rule; C.list ctx (Array.of_list (List.map node y.from)) |]
       | Hidden -> C.record ctx hidden_keys [| Bool true |]
-      | Cut c -> C.record ctx more_keys [| fact c.e c.p c.v; Bool true |]
+      | Cut c -> C.record ctx more_keys [| Int c.more |]
     in
     let one = function Some pr -> node pr | None -> C.Missing in
     C.ok ctx (if many then C.list ctx (Array.of_list (List.map one proofs)) else one (List.hd proofs))

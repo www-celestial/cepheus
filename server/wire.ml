@@ -225,12 +225,13 @@ type request =
           IRIs; the assertions about individuals too with [data]; its triples written in [syntax] when given *)
 
 (* a node of a proof as the wire carries it (version 16): an asserted fact, a fact a rule derived from its premises, a
-   node the token may not read (nothing of it said), and a fact past the answer's limit (its proof not given) *)
+   node the token may not read (nothing of it said), and the premises left past the answer's limit: their number (0:
+   some, not counted), in one node in place of them *)
 type proof =
   | Given of { e : int; p : int; v : Value.t }
   | By of { rule : string; e : int; p : int; v : Value.t; from : proof list }
   | Hidden
-  | Cut of { e : int; p : int; v : Value.t }
+  | Cut of { more : int }
 
 (** A ⊥-module (Module's reply, Rdf_module.module_): its final signature, its axioms in the functional syntax, its
     rules' names, its triples in the syntax asked (none when none was) *)
@@ -954,15 +955,16 @@ and put_group b (g : Group.t) n =
   Codec.put_varint b (Array.length g.changes);
   Array.iter (fun (c : Group.change) -> Buffer.add_char b (Char.chr (Group.code c.kind)); Codec.put_varint b c.e; Codec.put_varint b c.p; Value.encode b c.v) g.changes
 
-(* a proof in preorder: a tag (0 Given, 1 By, 2 Hidden, 3 Cut), then the fact (thing, property, value) but for
-   Hidden, then for By the rule's name and the number of its premises, each coded after it *)
+(* a proof in preorder: a tag (0 Given, 1 By, 2 Hidden, 3 Cut), then the fact (thing, property, value) for Given and
+   By, then for By the rule's name and the number of its premises, each coded after it; for Cut the number of the
+   premises it stands for *)
 and put_proof b = function
   | Given g -> Buffer.add_char b '\000'; Codec.put_varint b g.e; Codec.put_varint b g.p; Value.encode b g.v
   | By y ->
     Buffer.add_char b '\001'; Codec.put_varint b y.e; Codec.put_varint b y.p; Value.encode b y.v; Codec.put_string b y.rule;
     Codec.put_varint b (List.length y.from); List.iter (put_proof b) y.from
   | Hidden -> Buffer.add_char b '\002'
-  | Cut c -> Buffer.add_char b '\003'; Codec.put_varint b c.e; Codec.put_varint b c.p; Value.encode b c.v
+  | Cut c -> Buffer.add_char b '\003'; Codec.put_varint b c.more
 
 (* an error that names where to ask instead (a Raft cluster's not_leader): the address after the message, which
    [get_reply] skips (as every decoder since protocol 1 does: none checks an error's end); [moved] reads it *)
@@ -1054,37 +1056,56 @@ let rec get_proof depth (r : Codec.reader) =
     let from = List.init (count r) (fun _ -> get_proof (depth + 1) r) in
     By { rule; e; p; v; from }
   | 2 -> Hidden
-  | 3 -> let e, p, v = fact () in Cut { e; p; v }
+  | 3 -> Cut { more = Codec.get_varint r }
   | _ -> raise Codec.Short
 
 (* ---- Why: the proofs of facts of a view, as the wire carries them ---- *)
 
 let why_limit = 100_000
 
-(* the proofs of [facts] in [v] (Reason.why: a thing, and a thing as the value, read as its class's representative),
-   at most [limit] nodes in all, in preorder: the nodes past it Cut; a node whose property [hidden] says is not to be
-   read Hidden, and nothing below it *)
+(* the bytes of the facts of one Proofs reply: 8 MiB, half a frame *)
+let max_proof_bytes = 8 lsl 20
+
+(* the proofs of [facts] in [v] (Reason.why_within: a thing, and a thing as the value, read as its class's
+   representative), at most [limit] nodes and max_proof_bytes of facts in all, in preorder: a node's premises past
+   either, one Cut of their number; a node whose property [hidden] says is not to be read Hidden, and nothing below
+   it. A token that may not read cepheus/same learns no equality: a fact asked of a thing (or a value) that another
+   stands for, and a rewriting by an equality (cepheus/same), are Hidden. *)
 let proofs ?(hidden = fun _ -> false) (v : Store.view) ~limit (facts : (int * int * Value.t) list) =
-  let left = ref limit in
+  let left = ref limit and bytes = ref max_proof_bytes in
+  let same = not (hidden Schema.p_same) in
+  let size (x : Value.t) = 24 + match x with Text s -> String.length s | _ -> 8 in
+  (* the premises of a list: a bounded proof's own more_rule node counts as its number; 0 when one is not counted *)
+  let count l =
+    let unknown = ref false in
+    let n = List.fold_left (fun n (pr : Reason.proof) -> match pr with By { rule; e; _ } when rule = Reason.more_rule -> (if e = 0 then unknown := true); n + e | _ -> n + 1) 0 l in
+    if !unknown then 0 else n
+  in
   let rec node (pr : Reason.proof) =
-    let e, p, x = match pr with Given g -> g.e, g.p, g.v | By y -> y.e, y.p, y.v in
-    if hidden p then (decr left; Hidden)
-    else if !left <= 0 then Cut { e; p; v = x }
-    else begin
-      decr left;
-      match pr with
-      | Given _ -> Given { e; p; v = x }
-      | By y -> let from = List.map node y.from in By { rule = y.rule; e; p; v = x; from }
-    end
+    match pr with
+    | By { rule; e; _ } when rule = Reason.more_rule -> Some (Cut { more = e })
+    | Given { p; _ } | By { p; _ } when hidden p -> if !left <= 0 then None else (decr left; Some Hidden)
+    | By { rule = "cepheus/same"; _ } when not same -> if !left <= 0 then None else (decr left; Some Hidden)
+    | Given g -> if !left <= 0 || !bytes < size g.v then None else (decr left; bytes := !bytes - size g.v; Some (Given { e = g.e; p = g.p; v = g.v }))
+    | By y ->
+      let n = size y.v + String.length y.rule in
+      if !left <= 0 || !bytes < n then None
+      else (decr left; bytes := !bytes - n; Some (By { rule = y.rule; e = y.e; p = y.p; v = y.v; from = premises y.from }))
+  and premises = function
+    | [] -> []
+    | pr :: rest as l -> (match node pr with Some x -> x :: premises rest | None -> [ Cut { more = count l } ])
   in
   List.map
     (fun (e, p, x) ->
-      if hidden p then (decr left; Some Hidden)
+      let re = Query.rep v e and rx = match x with Value.Link t -> Value.Link (Query.rep v t) | x -> x in
+      if hidden p || ((not same) && (re <> e || rx <> x)) then (decr left; Some Hidden)
       else
-        let e = Query.rep v e and x = match x with Value.Link t -> Value.Link (Query.rep v t) | x -> x in
-        match Store.word v x with
+        match Store.word v rx with
         | None -> None
-        | Some w -> Option.map node (Reason.why v e p w))
+        | Some w -> (
+          match Reason.why_within ~limit:(max 1 !left) v re p w with
+          | None -> None
+          | Some pr -> (match node pr with Some n -> Some n | None -> Some (Cut { more = 1 }))))
     facts
 
 (* a group of Grouped, as put_group codes it *)

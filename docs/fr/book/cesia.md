@@ -1827,9 +1827,11 @@ Ok(missing)
 - `fact` est `[thing, field, value]`, ou une liste de ceux-ci pour une preuve chacun. Un fait qui ne tient pas donne
   `Ok(missing)`.
 - Un nœud est `{Fact, Given: true}` (écrit par un programme), `{Fact, Rule, From}` (celui d'une règle, depuis les faits
-  de `From` ; `"dl/el"` pour ceux du reasoner EL, depuis ses axiomes), `{Fact, More: true}` (au-delà de `limit` nœuds
-  en tout : sa propre preuve n'est pas donnée ; `limit` va de 1 à 100 000) ou `{Hidden: true}` : un fait que le token
-  ne peut pas lire, dont rien n'est dit, pas même sa propriété.
+  de `From` ; `"dl/el"` pour ceux du reasoner EL, depuis ses axiomes), `{More: n}` (à la place des `n` prémisses
+  au-delà de `limit` nœuds en tout ou de 8 Mio de faits ; `n` vaut 0 quand elles n'ont pas été comptées ; `limit` va de
+  1 à 100 000) ou `{Hidden: true}` : un fait que le token ne peut pas lire, dont rien n'est dit, pas même sa
+  propriété. Un token qui ne peut pas lire `cepheus/same` reçoit `{Hidden: true}` pour un fait demandé d'une chose
+  qu'une autre représente, et pour la réécriture d'une égalité : il n'apprend aucune égalité.
 - Une règle avec `Not` prouve son fait par les faits qu'elle a lus ; ce qui est absent n'est pas un fait, et n'a pas de
   preuve.
 - Sur un serveur, `Why` y est demandé (protocole 16) ; `At` et `Suppose` donnent la preuve qui tenait alors, ou qui

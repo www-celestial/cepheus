@@ -41,7 +41,7 @@ end
 defn isWhyMore()
   u = shop()?
   p = cepheus.Why([u.A, Gear.Deal, true], u.Db, limit = 3)?
-  p.From[1].From[1].Given and p.From[2].More and value.Equal(p.From[2].Fact, [u.A, "gear/Name", "x"])
+  p.From[1].From[1].Given and p.From[2].More == 1 and value.Len(p.From) == 2
 end
 
 defn isWhyNotAFact()

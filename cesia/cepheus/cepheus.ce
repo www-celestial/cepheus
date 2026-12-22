@@ -540,10 +540,11 @@ IriOf(thing, db) = iriOf(thing, db)
       {Fact: [thing, "client/Name", "Ada"], Given: true}    a fact a program wrote
       {Fact: [...], Rule: "warranty", From: [proof, ...]}    a fact a rule gave, from the facts of From
       {Hidden: true}                                         one this token may not read (nothing of it is said)
-      {Fact: [...], More: true}                              one past limit nodes: its own proof is not given
+      {More: 3}                                              in place of 3 premises past the limit (0: some, not counted)
 
     A Fact's property is its name. limit is 1 to 100,000 nodes in all (1000 by default), an Err of Code "invalid"
-    past it. A fact the EL reasoner gave has the Rule "dl/el", From the axioms it follows from.
+    past it; a proof also stops at 8 MiB of facts. A fact the same as another thing's, asked by a token that may not
+    read cepheus/same, is Hidden. A fact the EL reasoner gave has the Rule "dl/el", From the axioms it follows from.
 
       p = cepheus.Why([lea, Care.Warranty, true], db)?
       p.Rule --> "warranty" *)

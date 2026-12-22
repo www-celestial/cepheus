@@ -854,7 +854,8 @@ let ping c s = match read_call c (Wire.Ping s) with Wire.Pong p -> Ok p | r -> E
 let no_why v = Printf.sprintf "Why needs protocol 16: this server speaks %d" v
 
 (* [why c db facts]: the proofs of facts of the database ([view] 0: as it is now), at most [limit] nodes in all (1 to
-   100,000), those past it Cut; a fact that does not hold, None. Read where the database is read: here when this
+   100,000) and Wire.max_proof_bytes of facts, the premises past them one Cut of their number; a fact that does not
+   hold, None. Read where the database is read: here when this
    program follows it (Reason.why on the local view), else at the server, which hides what the token may not read *)
 let why c db ?(view = 0) ?(limit = 1000) facts =
   if limit < 1 || limit > Wire.why_limit then Error { code = "invalid"; message = Printf.sprintf "Why's limit is 1 to 100,000 nodes, not %d" limit }

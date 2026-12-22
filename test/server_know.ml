@@ -138,7 +138,7 @@ let () =
   C.check (Client.why w at [ (a, price, Int 11); (a, deal, Bool true) ] |> function Ok [ None; Some _ ] -> true | _ -> false) "None, then a proof";
   Printf.printf "- why: limit 3 cuts with Cut nodes\n%!";
   (match Client.why w at ~limit:3 [ (a, deal, Bool true) ] with
-   | Ok [ Some (Wire.By { from = [ Wire.By { from = [ Wire.Given _ ]; _ }; Wire.Cut c ]; _ }) ] -> C.check (c.p = name) "the fourth node Cut"
+   | Ok [ Some (Wire.By { from = [ Wire.By { from = [ Wire.Given _ ]; _ }; Wire.Cut c ]; _ }) ] -> C.check (c.more = 1) "the fourth node a Cut of 1"
    | Ok _ -> C.fail "why limit 3: another shape"
    | Error e -> C.fail "why limit 3: %s %s" e.code e.message);
   C.check (match Client.why w at ~limit:0 [ (a, deal, Bool true) ] with Error { code = "invalid"; _ } -> true | _ -> false) "limit 0 refused";
@@ -498,4 +498,64 @@ let () =
   C.check (match Client.view w at () with Error { code = "invalid"; message } -> message = Client.no_history 15 | _ -> false) "a program of 15: View refused before it is sent";
   Client.close k;
   Client.close w;
+  (* ---- Why's bounds, on forks: the prover's work, the reply's size, equalities a token may not read ---- *)
+  let size l = let b = Buffer.create 64 in List.iter (function None -> () | Some n -> Wire.put_proof b n) l; Buffer.length b in
+  let rec nodes = function Wire.By y -> 1 + List.fold_left (fun n x -> n + nodes x) 0 y.from | _ -> 1 in
+  Printf.printf "- why: a derivation of 2^30 paths, limit 10: the prover stops at its limit\n%!";
+  let f = fork empty in
+  let n = 30 in
+  let ids = Array.of_list (Result.get_ok (declare f (List.init ((2 * n) + 1) (fun i -> prop ~many:true (Printf.sprintf "x/p%d" i) Tbool)))) in
+  let a i = ids.(i) and b i = ids.(n + i) in
+  let yes = Query.Val (Bool true) in
+  ignore
+    (Result.get_ok
+       (Cepheus.define f
+          (List.concat
+             (List.init n (fun k ->
+                  let i = k + 1 in
+                  [ rule (Printf.sprintf "x/b%d" i) 1 [ pat (Var 0) (a (i - 1)) yes ] (pat (Var 0) (b i) yes);
+                    rule (Printf.sprintf "x/a%d" i) 1 [ pat (Var 0) (a (i - 1)) yes; pat (Var 0) (b i) yes ] (pat (Var 0) (a i) yes) ])))));
+  let x = List.assoc (-1) (Result.get_ok (Cepheus.write f [ Resolve.Add (-1, a 0, Bool true) ])).things in
+  let t0 = Unix.gettimeofday () in
+  let l = Wire.proofs (Cepheus.view f) ~limit:10 [ (x, a n, Bool true) ] in
+  let dt = Unix.gettimeofday () -. t0 in
+  C.check (dt < 1.) "within a second (%.3f s)" dt;
+  (match l with
+   | [ Some (Wire.By _ as r) ] -> C.check (nodes r <= 25) "10 nodes and their Cuts (%d)" (nodes r)
+   | _ -> C.fail "a proof of a30");
+  Printf.printf "- why: a Count of 200,000 lines, limit 1000: one Cut in place of the rest, a reply of kilobytes\n%!";
+  let f = fork empty in
+  let line, count = match declare f [ prop ~many:true "x/line" Tint; prop "x/count" Tint ] with Ok [ l; c ] -> l, c | _ -> assert false in
+  ignore (Result.get_ok (Cepheus.define f [ rule "x/count-of" 2 [ pat (Var 0) line (Var 1) ] (pat (Var 0) (Rules.aggregate `Count count) (Val (Int 0))) ]));
+  let o = List.assoc (-1) (Result.get_ok (Cepheus.write f (List.init 200_000 (fun i -> Resolve.Add (-1, line, Int i))))).things in
+  let t0 = Unix.gettimeofday () in
+  let l = Wire.proofs (Cepheus.view f) ~limit:1000 [ (o, count, Int 200_000) ] in
+  let dt = Unix.gettimeofday () -. t0 in
+  C.check (dt < 2.) "within 2 s (%.3f s)" dt;
+  C.check (size l < 65_536) "under 64 KiB (%d bytes)" (size l);
+  (match l with
+   | [ Some (Wire.By { from; _ }) ] -> C.check (List.exists (function Wire.Cut _ -> true | _ -> false) from) "a Cut among its premises"
+   | _ -> C.fail "a proof of the count");
+  Printf.printf "- why: texts of 1 MiB, limit 1000: the reply stops at 8 MiB of facts\n%!";
+  let f = fork empty in
+  let note, seen = match declare f [ prop ~many:true "x/note" Ttext; prop ~many:true "x/seen" Tbool ] with Ok [ a; b ] -> a, b | _ -> assert false in
+  ignore (Result.get_ok (Cepheus.define f [ rule "x/seen-of" 2 [ pat (Var 0) note (Var 1) ] (pat (Var 0) seen yes) ]));
+  let big = List.init 20 (fun i -> Resolve.Add (-1, note, Text (String.make (1 lsl 20) (Char.chr (97 + i))))) in
+  let o = List.assoc (-1) (Result.get_ok (Cepheus.write f big)).things in
+  let l = Wire.proofs (Cepheus.view f) ~limit:1000 [ (o, seen, Bool true) ] in
+  C.check (size l <= Wire.max_proof_bytes + 4096) "at most 8 MiB (%d bytes)" (size l);
+  Printf.printf "- why: a token that may not read cepheus/same learns no equality\n%!";
+  let f = fork empty in
+  let tag, key = match declare f [ prop ~many:true "t/tag" Ttext; prop "t/key" Ttext ] with Ok [ t; k ] -> t, k | _ -> assert false in
+  ignore (Result.get_ok (Cepheus.define f [ rule "t/same-key" 3 [ pat (Var 0) key (Var 2); pat (Var 1) key (Var 2) ] (pat (Var 0) Schema.p_same (Var 1)) ]));
+  let r = Result.get_ok (Cepheus.write f [ Resolve.Add (-1, tag, Text "a"); Add (-1, key, Text "k"); Add (-2, tag, Text "b"); Add (-2, key, Text "k") ]) in
+  let e1 = List.assoc (-1) r.things and e2 = List.assoc (-2) r.things in
+  let v = Cepheus.view f in
+  let member, rep = if Query.rep v e1 = e1 then e2, e1 else e1, e2 in
+  ignore rep;
+  let blind p = p = Schema.p_same in
+  (match Wire.proofs ~hidden:blind v ~limit:100 [ (member, tag, Text (if member = e1 then "a" else "b")) ] with
+   | [ Some Wire.Hidden ] -> ()
+   | [ Some _ ] -> C.fail "a member's fact asked by a token blind to cepheus/same: told"
+   | _ -> C.fail "a member's fact: no answer");
   C.finish "server know"

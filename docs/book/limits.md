@@ -259,7 +259,8 @@ defaults, and the cache's size (`set_cache`).
 | the series and continued fractions of the distributions | 100,000 terms | `Fx_stat.max_iter` |
 | `Optional`s in a rule | 4 (16 variants) | `Rules.max_optionals` |
 | a formula's zone and language without `Locale` | UTC, `en`; `TODAY()` is `#N/A` | `Rules.default_env` |
-| the nodes of a `Why` | 1 to 100,000 (1,000 by default) | `Wire.why_limit` |
+| the nodes of a `Why` | 1 to 100,000 (1,000 by default): the prover stops there, the premises left one `{More: n}`; a fact met twice is proved once | `Wire.why_limit`, `Reason.why_within` |
+| the facts of one `Why`'s answer | 8 MiB, the premises past it one `{More: n}` | `Wire.max_proof_bytes` |
 | changes undone for one past view (`At`) | 1,000,000, past which `too_old` names the oldest group reached | `History.cap` |
 | the groups of one `Groups` or `History` call | 1 to 1,000 (50 by default); at most 1,000 changes a group at a server | `Wire.max_groups`, `max_changes` |
 | the views a connection holds (`At`, `Suppose`) | 16; one unused for 600 s is closed | `Wire.max_views`, `Views.idle` |
