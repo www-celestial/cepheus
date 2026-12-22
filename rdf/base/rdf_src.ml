@@ -34,10 +34,12 @@ let of_string s =
 (* the offset of the next byte *)
 let[@inline] offset s = s.base + s.pos
 
-(* the column (from 1) of the next byte, in characters when the line's start is still in the buffer, else in bytes *)
+(* the column (from 1) of the next byte, in characters when the line's start is still in the buffer and at most 4 KiB
+   back (the bytes refill keeps), else in bytes: a column costs at most 4 KiB read, so that a reader asking it at each
+   element of a long line stays linear *)
 let col s =
   let ls = s.line_start - s.base in
-  if ls >= 0 && ls <= s.pos then begin
+  if ls >= 0 && ls <= s.pos && s.pos - ls <= 4096 then begin
     let c = ref 1 in
     for i = ls to s.pos - 1 do if Char.code (Bytes.unsafe_get s.buf i) land 0xC0 <> 0x80 then incr c done;
     !c

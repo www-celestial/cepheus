@@ -21,7 +21,28 @@ exception Cut
 (* a load stopped by what its pieces say (code, message) *)
 exception Refused_now of string * string
 
+(* BLAKE2b of 128 bits read piece by piece, as the document's bytes come: the runtime's own functions, those of
+   Digest.BLAKE128, which the standard library gives only for a whole string *)
+module Blake = struct
+  type state
+
+  external create : int -> string -> state = "caml_blake2_create"
+  external update : state -> bytes -> int -> int -> unit = "caml_blake2_update"
+  external final : state -> int -> string = "caml_blake2_final"
+
+  let add st s = update st (Bytes.unsafe_of_string s) 0 (String.length s)
+
+  (* Client.rdf_digest's form: the first 16 hexadecimal digits *)
+  let digest st = String.sub (Digest.BLAKE128.to_hex (final st 16)) 0 16
+end
+
+(* a digest as a client gives it: 16 lowercase hexadecimal digits *)
+let digest_ok d = String.length d = 16 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) d
+
 let max_group = 1_000_000
+
+(* the loads a connection runs at once (their pieces still coming) *)
+let max_loads = 2
 
 (* where a load or a dump reads and writes: the database (its writes through its writer, waited for) or a view *)
 let backend c (t : Core.rdf_target) : Rdf_map.backend =
@@ -89,7 +110,8 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
       let opt = Rdf_load.default syntax in
       if Origin.has_marker l.why then refuse "invalid" "a why may not start with the server's marker"
       else if l.group < 0 || l.group > max_group then refuse "invalid" "a group of %d triples: 1 to %d (0: the server's 250,000)" l.group max_group
-      else if String.length l.digest < 8 || String.length l.digest > 64 then refuse "invalid" "a document's digest has 8 to 64 characters"
+      else if more && Hashtbl.length c.feeds >= max_loads then refuse "too_large" "a connection runs %d loads at once at most: wait for one to end" max_loads
+      else if not (digest_ok l.digest) then refuse "invalid" "a document's digest is 16 lowercase hexadecimal digits (BLAKE2b's first, Client.rdf_digest)"
       else if String.length l.data > l.size then refuse "invalid" "more bytes than the document's size (%d)" l.size
       else if syntax = Rdf.Jsonld && l.size > opt.max_json then
         refuse "too_large" "a JSON-LD document of %d bytes, past the %d it may hold (it is read whole): N-Quads or Turtle load in bounded memory" l.size opt.max_json
@@ -107,7 +129,12 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
         | Error m, _ -> refuse "invalid" "%s" m
         | Ok _, Error m -> refuse "busy" "%s" m
         | Ok replaces, Ok () -> (
-          let b = backend c t in
+          (* the groups this run writes, for a document whose bytes do not give its digest *)
+          let mine = ref [] in
+          let b0 = backend c t in
+          let b = { b0 with write = (fun ~why ops -> let r = b0.write ~why ops in (match r with Ok rc -> mine := rc.group :: !mine | Error _ -> ()); r) } in
+          let hash = Blake.create 16 "" in
+          Blake.add hash l.data;
           match Rdf_map.setup_via b with
           | Error e -> leave key; engine_err c ~id ~kind e
           | Ok vo ->
@@ -129,11 +156,38 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
                 | Some s -> cur := s; pos := 0; fill buf o n
                 | None -> if !last then 0 else (Effect.perform Starved; fill buf o n)
             in
-            let run () = Rdf_load.load_document_via b vo opt ?name:l.name ?replaces ~digest:l.digest ~size:l.size (Rdf_src.of_fill fill) in
+            (* the load, then the rest of the document read to its end (a load done already, or refused, reads no
+               more of it), so that every byte is hashed: the digest is the server's, the client's a name to find
+               the record by *)
+            let run () =
+              let r = Rdf_load.load_document_via b vo opt ?name:l.name ?replaces ~digest:l.digest ~size:l.size (Rdf_src.of_fill fill) in
+              let buf = Bytes.create 65536 in
+              while fill buf 0 65536 > 0 do () done;
+              r
+            in
+            (* a document whose bytes give another digest: refused, what this run wrote taken back *)
+            let mismatch () =
+              let d = Blake.digest hash in
+              if d = l.digest then None
+              else begin
+                let back =
+                  match !mine, t.tview, Core.history_source t.tdb with
+                  | [], _, _ -> "nothing was written"
+                  | _ :: _, Some _, _ -> "what it wrote stays in the view: close it"
+                  | gs, None, Some src -> (
+                    match History.revert src gs ~partial:true with
+                    | Ok (ops, _) -> (match Core.write_wait c t.tdb ~why:(l.why ^ ": taken back") ops with Ok _ -> "its groups were taken back" | Error _ -> "its groups could not be taken back: revert them")
+                    | Error _ -> "its groups could not be taken back: revert them")
+                  | gs, None, None -> Printf.sprintf "its %d groups stay: revert them" (List.length gs)
+                in
+                Some (Printf.sprintf "the document's bytes give the digest %s, not %s: %s" d l.digest back)
+              end
+            in
             let resume f = match !k with Some kk -> k := None; f kk | None -> () in
             let push data ~more =
               resume (fun kk ->
                   got := !got + String.length data;
+                  Blake.add hash data;
                   (* G16 at each piece: a token whose right to write went meanwhile ends its load (answered there) *)
                   if Core.rdf_target c ~id ~kind l.db ~write:true = None then Effect.Deep.discontinue kk Cut
                   else if !got > l.size then Effect.Deep.discontinue kk (Refused_now ("invalid", Printf.sprintf "more bytes than the document's size (%d)" l.size))
@@ -154,11 +208,12 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
                     (fun r ->
                       Hashtbl.remove c.feeds id;
                       leave key;
-                      match r with
-                      | Ok (o : Rdf_load.outcome) ->
+                      match mismatch (), r with
+                      | Some m, _ -> Core.err c ~id ~kind "invalid" "%s" m
+                      | None, Ok (o : Rdf_load.outcome) ->
                         Core.reply c ~id ~kind
                           (Wire.RdfLoaded { load = o.thing; triples = o.written; skipped = o.skipped; groups = o.doc_groups; outside = o.outside })
-                      | Error (e, _) -> load_err c ~id ~kind e);
+                      | None, Error (e, _) -> load_err c ~id ~kind e);
                   exnc =
                     (fun e ->
                       Hashtbl.remove c.feeds id;

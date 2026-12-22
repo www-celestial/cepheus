@@ -54,6 +54,7 @@ let pname_ns st =
   else if L.pn_chars_base cp then begin
     L.skip_n st.s k; L.add_cp b cp;
     let rec go () =
+      L.room st.s b;
       let cp, k = L.peek_cp st.s in
       if L.pn_chars cp then (L.skip_n st.s k; L.add_cp b cp; go ())
       else if cp = 46 then begin
@@ -85,6 +86,7 @@ let pn_local st =
   in
   let first = ref true in
   let rec go () =
+    L.room st.s b;
     let cp, k = L.peek_cp st.s in
     if cp = 92 then (esc (); first := false; go ())
     else if cp = 37 then (pct (); first := false; go ())
@@ -119,7 +121,7 @@ let blank_label st = skip st; skip st; Blank (L.blank_label st.s st.b ~nt:false)
 (* a number, its sign included: INTEGER, DECIMAL or DOUBLE *)
 let number st =
   let b = Buffer.create 16 in
-  let digits () = let n = ref 0 in while (let c = peek st in c >= 48 && c <= 57) do Buffer.add_char b (Char.chr (peek st)); skip st; incr n done; !n in
+  let digits () = let n = ref 0 in while (let c = peek st in c >= 48 && c <= 57) do L.room st.s b; Buffer.add_char b (Char.chr (peek st)); skip st; incr n done; !n in
   (match peek st with 43 | 45 -> Buffer.add_char b (Char.chr (peek st)); skip st | _ -> ());
   let i = digits () in
   let exp_at k = let c = at st k in (c = 101 || c = 69) && (let d = at st (k + 1) in (d >= 48 && d <= 57) || ((d = 43 || d = 45) && (let e = at st (k + 2) in e >= 48 && e <= 57))) in

@@ -111,6 +111,12 @@ let[@inline] fast_span (s : S.t) stop bad =
     Some r
   end
 
+(* a term of a document (an IRI, a literal, a name, a blank node's label, an XML text): 16 MiB at most, a frame's size,
+   so that one term cannot hold a reader's memory; [room] fails past it *)
+let max_term = 16 lsl 20
+
+let room s b = if Buffer.length b > max_term then fail s "a term of more than %d bytes (a limit of the readers)" max_term
+
 let iri_bad c = c <= ' ' || c = '<' || c = '"' || c = '{' || c = '}' || c = '|' || c = '^' || c = '`'
 
 (* IRIREF, the '<' consumed: its characters, escapes decoded (an escape may not give a character IRIREF refuses) *)
@@ -118,6 +124,7 @@ let iriref s b =
   match fast_span s '>' iri_bad with Some r -> r | None ->
   Buffer.clear b;
   let rec go () =
+    room s b;
     let c = S.peek s in
     if c < 0 then fail s "an IRI not closed by '>'"
     else if c = 62 then S.skip s
@@ -161,6 +168,7 @@ let string s b ~q ~long =
   match if long then None else fast_span s (Char.chr q) (fun _ -> false) with Some r -> r | None ->
   Buffer.clear b;
   let rec go () =
+    room s b;
     let c = S.peek s in
     if c < 0 then fail s "a string not closed"
     else if c = q then begin
@@ -210,6 +218,7 @@ let blank_label s b ~nt =
   add_cp b cp;
   (* PN_CHARS and '.', not ending with '.' *)
   let rec go () =
+    room s b;
     let cp, k = peek_cp s in
     if pn_chars cp || false then (skip_n s k; add_cp b cp; go ())
     else if cp = 46 then begin

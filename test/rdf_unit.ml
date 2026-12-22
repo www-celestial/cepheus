@@ -205,6 +205,35 @@ let () =
    | _ -> check "an IRI with a space is refused" false
    | exception Rdf.Error { line; col; _ } -> check (Printf.sprintf "an IRI with a space is refused at %d:%d" line col) (line = 1 && col = 17))
 
+(* ---- a term of more than 16 MiB, in each syntax, and an RDF/XML node of more than 16 MiB: refused as they are read,
+   the reader's memory bounded ---- *)
+let () =
+  let big = String.make ((16 lsl 20) + 2) 'a' in
+  let refused name syntax doc frag =
+    match Rdf.parse_string syntax doc with
+    | _ -> check (name ^ ": refused") false
+    | exception Rdf.Error { msg; _ } -> check (Printf.sprintf "%s: refused (%s)" name msg) (Rdf_util.find_sub msg frag <> None)
+  in
+  let term = "a term of more than" in
+  refused "Turtle: a literal of 16 MiB and 2 bytes" Rdf.Turtle ("<http://ex.org/s> <http://ex.org/p> \"\"\"" ^ big ^ "\"\"\" .") term;
+  refused "N-Triples: a literal past it" Rdf.Ntriples ("<http://ex.org/s> <http://ex.org/p> \"" ^ big ^ "\" .\n") term;
+  refused "N-Triples: an IRI past it" Rdf.Ntriples ("<http://ex.org/s> <http://ex.org/p> <http://ex.org/" ^ big ^ "> .\n") term;
+  refused "Turtle: a local name past it" Rdf.Turtle ("@prefix e: <http://ex.org/> . e:s e:p e:" ^ big ^ " .") term;
+  refused "Turtle: a number past it" Rdf.Turtle ("<http://ex.org/s> <http://ex.org/p> 1" ^ String.make ((16 lsl 20) + 2) '0' ^ " .") term;
+  refused "functional syntax: a string past it" Rdf.Functional ("Ontology( Declaration(Class(<http://ex.org/C>)) AnnotationAssertion(<http://www.w3.org/2000/01/rdf-schema#label> <http://ex.org/C> \"" ^ big ^ "\") )") term;
+  refused "RDF/XML: a text past it" Rdf.Rdfxml
+    ({|<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/"><rdf:Description rdf:about="http://ex.org/s"><e:p>|} ^ big ^ "</e:p></rdf:Description></rdf:RDF>") term;
+  refused "RDF/XML: an attribute's value past it" Rdf.Rdfxml
+    ({|<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/"><rdf:Description rdf:about="http://ex.org/s" e:p="|} ^ big ^ {|"/></rdf:RDF>|}) term;
+  (* a node of 20 MiB of small properties: refused at 16 MiB, not held whole *)
+  let prop = {|<e:p>x</e:p>|} in
+  let n = (20 lsl 20) / String.length prop in
+  let b = Buffer.create (20 lsl 20 + 512) in
+  Buffer.add_string b {|<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex.org/"><rdf:Description rdf:about="http://ex.org/s">|};
+  for _ = 1 to n do Buffer.add_string b prop done;
+  Buffer.add_string b "</rdf:Description></rdf:RDF>";
+  refused "RDF/XML: a node of 20 MiB" Rdf.Rdfxml (Buffer.contents b) "a child of the root of more than"
+
 (* ---- threats of RDF/XML and JSON-LD ---- *)
 let () =
   let refused name syntax doc frag =

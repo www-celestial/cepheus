@@ -60,6 +60,7 @@ let quoted st =
   let b = st.b in
   Buffer.clear b;
   let rec go () =
+    L.room st.s b;
     let c = S.peek st.s in
     if c < 0 then S.fail st.s "a string not closed by '\"'"
     else if c = 34 then S.skip st.s
@@ -102,7 +103,7 @@ let lex st =
     | _ ->
       let b = st.b in
       Buffer.clear b;
-      let rec go () = let c = S.peek st.s in if not (word_end c) then (Buffer.add_char b (Char.unsafe_chr c); S.skip st.s; go ()) in
+      let rec go () = L.room st.s b; let c = S.peek st.s in if not (word_end c) then (Buffer.add_char b (Char.unsafe_chr c); S.skip st.s; go ()) in
       go ();
       let w = Buffer.contents b in
       if S.peek st.s = 34 then fail_at st "%s runs into a string" w;

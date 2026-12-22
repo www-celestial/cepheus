@@ -4,7 +4,8 @@
    <!ENTITY owl "http://www.w3.org/2002/07/owl#">), at most 1,000 of them, their expansions at most 16 MiB in all: an
    entity defined by others (the "billion laughs"), a parameter entity, an external entity (SYSTEM, PUBLIC: a file or
    URL read, XXE) are refused. Elements nest at most [max_depth] deep. A reader reads its root's start tag, then its
-   children one at a time, each read whole as a tree. *)
+   children one at a time, each read whole as a tree: of max_node bytes at most, and each text, name or attribute's
+   value of Rdf_lex.max_term bytes. *)
 
 module S = Rdf_src
 
@@ -22,7 +23,13 @@ type xml = {
   entities : (string, string) Hashtbl.t;
   mutable expanded : int;
   max_depth : int;
+  mutable start : int;  (* the offset where the root's child being read starts *)
 }
+
+(* the bytes of one child of the root, all it holds: 16 MiB, so that the tree a reader holds stays bounded *)
+let max_node = 16 lsl 20
+
+let room x b = Rdf_lex.room x.s b
 
 let xml_ns = "http://www.w3.org/XML/1998/namespace"
 
@@ -42,7 +49,7 @@ let expect x w = if looking x w then for _ = 1 to String.length w do skip x done
 let name x =
   let b = Buffer.create 16 in
   if not (is_name_start (peek x)) then fail x.s "XML: a name was expected";
-  while is_name_char (peek x) do Buffer.add_char b (Char.chr (peek x)); skip x done;
+  while is_name_char (peek x) do room x b; Buffer.add_char b (Char.chr (peek x)); skip x done;
   Buffer.contents b
 
 (* a reference after '&': a character's UTF-8, or an entity's text *)
@@ -88,6 +95,7 @@ let reference x b =
 let char_data x =
   let b = Buffer.create 64 in
   let rec go () =
+    room x b;
     match peek x with
     | -1 | 60 -> ()
     | 38 -> reference x b; go ()
@@ -107,6 +115,7 @@ let attr_value x =
   skip x;
   let b = Buffer.create 32 in
   let rec go () =
+    room x b;
     match peek x with
     | -1 -> fail x.s "XML: an attribute's value not closed"
     | c when c = q -> skip x
@@ -148,6 +157,7 @@ let doctype x =
         skip x;
         let b = Buffer.create 64 in
         while peek x <> q do
+          room x b;
           let c = peek x in
           if c < 0 then fail x.s "XML: an entity's value not closed";
           if c = 38 && at x 1 = 35 then reference x b
@@ -241,6 +251,8 @@ let rec element x scope depth =
   else begin
     let kids = ref [] in
     let rec content () =
+      if x.s.base + x.s.pos - x.start > max_node then
+        fail x.s "XML: a child of the root of more than %d bytes (a limit): write its content in several" max_node;
       if looking x "</" then begin
         expect x "</";
         let en = name x in
@@ -253,6 +265,7 @@ let rec element x scope depth =
         expect x "<![CDATA[";
         let b = Buffer.create 64 in
         while not (looking x "]]>") do
+          room x b;
           let c = peek x in
           if c < 0 then fail x.s "XML: a CDATA section not closed";
           if c < 0x80 then (Buffer.add_char b (Char.chr c); skip x) else (skip x; Rdf_term.add_utf8 b (Rdf_lex.utf8_rest x.s c))
@@ -280,7 +293,7 @@ let prolog x =
     if looking x "<?xml " || looking x "<?xml?" then begin
       (* the encoding, if named, must be UTF-8 (or its subset ASCII) *)
       let b = Buffer.create 64 in
-      while not (looking x "?>") do if peek x < 0 then fail x.s "XML: the declaration not closed"; Buffer.add_char b (Char.chr (peek x land 0xFF)); skip x done;
+      while not (looking x "?>") do if peek x < 0 then fail x.s "XML: the declaration not closed"; room x b; Buffer.add_char b (Char.chr (peek x land 0xFF)); skip x done;
       expect x "?>";
       let d = String.lowercase_ascii (Buffer.contents b) in
       (match Rdf_util.find_sub d "encoding" with
@@ -307,7 +320,7 @@ let root_children x t ~text f =
     end
     else if looking x "<!--" then (skip_comment x; go ())
     else if looking x "<?" then (skip_pi x; go ())
-    else if peek x = 60 then (f (element x t.tscope 1); go ())
+    else if peek x = 60 then (x.start <- x.s.base + x.s.pos; f (element x t.tscope 1); go ())
     else if peek x < 0 then fail x.s "XML: <%s> not closed" t.tqname
     else (text (char_data x); go ())
   in
@@ -324,7 +337,7 @@ let after_root x =
   go ()
 
 (** The reader of a source, elements nested at most [max_depth] deep *)
-let make ~max_depth s = { s; b = Buffer.create 64; entities = Hashtbl.create 16; expanded = 0; max_depth }
+let make ~max_depth s = { s; b = Buffer.create 64; entities = Hashtbl.create 16; expanded = 0; max_depth; start = 0 }
 
 let only_space s = String.for_all (function ' ' | '\t' | '\n' | '\r' -> true | _ -> false) s
 

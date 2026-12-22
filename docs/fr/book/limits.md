@@ -231,7 +231,9 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 
 | quoi | limite ou défaut | où |
 |---|---|---|
-| triples par groupe d'un chargement | 250 000 (`--group N`, 1 000 au moins) ; une déclaration coupée au-delà de 4 fois cela | `Rdf_load.default` |
+| triples par groupe d'un chargement | 250 000 (`--group N`, 1 000 au moins) ; une déclaration coupée au-delà de 4 fois cela, 1 000 000 au plus (ou la taille du groupe lui-même) | `Rdf_load.default` |
+| un terme d'un document (une IRI, un littéral, un nom, l'étiquette d'un nœud blanc, un texte XML ou la valeur d'un attribut) | 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe | `Rdf_lex.max_term` |
+| un enfant de la racine d'un RDF/XML ou d'un OWL/XML, tout ce qu'il tient (et un élément nœud racine qui n'est pas `rdf:RDF`) | 16 Mio, puis le chargement s'arrête sur une erreur de syntaxe | `Rdf_xmllex.max_node` |
 | IRI qu'un chargement garde en mémoire | deux générations de 1 000 000 noms | `Rdf_load.options.cache` |
 | imbrication des `[ ]` et `( )` de Turtle, des éléments de RDF/XML, du JSON | 256 | `max_depth` |
 | un document JSON-LD | 256 Mio (lu en entier) | `Rdf_load.options.max_json` |
@@ -239,8 +241,9 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | un contexte JSON-LD distant | aucun sans loader ; le `--fetch-contexts` de la commande : HTTPS, 1 Mio, 10 s, pas de redirection | `bin/rdf_cmd.ml` |
 | contextes distants en chaîne | 32 | `Rdf_json.max_remote` |
 | une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
+| les paires de `AllDifferent`, `AllDisjointClasses`, `AllDisjointProperties` | 1 000 000 par chargement depuis Cesia ou sur un serveur (sans borne depuis la commande), écrites par groupes de 100 000 ; un axiome au-delà est nommé, pas raisonné | `Rdf_owl.max_pairs` |
 | prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
-| un chargement sur un serveur | des groupes de 1 à 1 000 000 triples (0 : les 250 000 du serveur) ; un chargement à la fois par base | `Server_rdf.max_group` |
+| un chargement sur un serveur | des groupes de 1 à 1 000 000 triples (0 : les 250 000 du serveur) ; un chargement à la fois par base, deux par connexion ; son digest 16 chiffres hexadécimaux en minuscules, vérifié contre les octets que le serveur hache (un document qui ne le donne pas est refusé, ce qu'il a écrit repris) | `Server_rdf.max_group`, `max_loads` |
 | une nouvelle version (`replaces`) | 1 000 000 triples, lus en entier pour trouver la différence | `Rdf_load.max_replace` |
 | imbrication des expressions de la syntaxe fonctionnelle et d'OWL/XML | 256 | `Rdf_ofn.read ~max_depth` |
 | un dump en syntaxe fonctionnelle ou en OWL/XML, un module | les triples du graphe entier en mémoire | `Rdf_axioms.axioms` |

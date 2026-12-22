@@ -504,7 +504,10 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
     if (not skip) || offset () > resume then
       if !count >= opt.group then flush ~at:(Some (offset ())) ~last:false
   in
-  let quad q = quad q; if !count >= 4 * opt.group then flush ~at:None ~last:false in
+  (* a document without a boundary for long: a group flushed at 4 groups' triples, 1,000,000 at most (the group's own
+     size when larger), so that the triples held stay bounded *)
+  let most = min (4 * opt.group) (max opt.group 1_000_000) in
+  let quad q = quad q; if !count >= most then flush ~at:None ~last:false in
   match
     feed ~quad ~boundary;
     flush ~at:(Some (offset ())) ~last:true

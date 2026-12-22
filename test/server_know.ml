@@ -456,6 +456,23 @@ let () =
   let lines = List.filter (fun l -> l <> "") (String.split_on_char '\n' (ok "dump rdf2" (Client.rdf_dump w rdf2 ~syntax:"nt" ()))) in
   C.check (List.length lines = 120 && List.length (List.sort_uniq compare lines) = 120) "each triple once (%d)" (List.length lines);
   C.check (match Client.rdf_loads w rdf2 with Ok [ r ] -> r.digest = digest && r.name = Some "cut" | _ -> false) "one load in the record";
+  Printf.printf "- load: the server hashes the bytes; a digest that is not theirs is refused, what was written taken back\n%!";
+  let forged = "<https://e.org/x> <https://e.org/p> \"forged\" .\n<https://e.org/y> <https://e.org/p> _:f .\n" in
+  let send_as d doc =
+    let i = fresh_id w in
+    send_pieces w ~id:i (Wire.RdfLoad { db = rdf2.handle; syntax = "nt"; base = ""; graphs = "keep"; why = "forged"; name = None; digest = d; size = String.length doc; replaces = None; group = 1; data = "" }) doc ~n:2 ~upto:2;
+    Client.recv w i
+  in
+  let refused what frag = function
+    | Wire.Err { code = "invalid"; message } -> C.check (C.contains message frag) "%s: %s" what message
+    | r -> C.fail "%s: %s" what (match Client.result r with Error e -> e.code ^ " " ^ e.message | Ok _ -> "loaded")
+  in
+  refused "another document under the digest of one loaded whole" "give the digest" (send_as digest forged);
+  refused "under a digest no document has" "taken back" (send_as "0123456789abcdef" forged);
+  refused "a digest of other characters" "16 lowercase" (send_as "0123456789ABCDE:" forged);
+  let dumped = ok "dump rdf2 again" (Client.rdf_dump w rdf2 ~syntax:"nt" ()) in
+  C.check (not (C.contains dumped "forged") && List.length (List.filter (fun l -> l <> "") (String.split_on_char '\n' dumped)) = 120) "the forged triples are not there";
+  C.check (match Client.rdf_loads w rdf2 with Ok [ _ ] -> true | _ -> false) "no record of the forged loads";
   Printf.printf "- load: owl:imports kept in the record, not followed\n%!";
   let onto v extra =
     String.concat "\n"

@@ -231,7 +231,9 @@ defaults, and the cache's size (`set_cache`).
 
 | what | limit or default | where |
 |---|---|---|
-| triples a group of a load | 250,000 (`--group N`, 1,000 at least); a statement cut inside past 4 times that | `Rdf_load.default` |
+| triples a group of a load | 250,000 (`--group N`, 1,000 at least); a statement cut inside past 4 times that, 1,000,000 at most (or the group's own size) | `Rdf_load.default` |
+| a term of a document (an IRI, a literal, a name, a blank node's label, an XML text or attribute's value) | 16 MiB, then the load stops with a syntax error | `Rdf_lex.max_term` |
+| a child of an RDF/XML or OWL/XML root, all it holds (and a root node element that is not `rdf:RDF`) | 16 MiB, then the load stops with a syntax error | `Rdf_xmllex.max_node` |
 | IRIs a load keeps in memory | two generations of 1,000,000 names | `Rdf_load.options.cache` |
 | nesting of Turtle's `[ ]` and `( )`, RDF/XML's elements, JSON | 256 | `max_depth` |
 | a JSON-LD document | 256 MiB (read whole) | `Rdf_load.options.max_json` |
@@ -239,8 +241,9 @@ defaults, and the cache's size (`set_cache`).
 | a remote JSON-LD context | none without a loader; the command's `--fetch-contexts`: HTTPS, 1 MiB, 10 s, no redirect | `bin/rdf_cmd.ml` |
 | remote contexts in a chain | 32 | `Rdf_json.max_remote` |
 | a list (the last step) | 100,000 members | `Rdf_owl` |
+| the pairs of `AllDifferent`, `AllDisjointClasses`, `AllDisjointProperties` | 1,000,000 a load from Cesia or at a server (unbounded from the command), written in groups of 100,000; an axiom past them is named, not reasoned | `Rdf_owl.max_pairs` |
 | predicates times kinds | the 65,520 property ids, shared with rules | `Schema` |
-| a load at a server | groups of 1 to 1,000,000 triples (0: the server's 250,000); one load a database at a time | `Server_rdf.max_group` |
+| a load at a server | groups of 1 to 1,000,000 triples (0: the server's 250,000); one load a database at a time, two a connection; its digest 16 lowercase hexadecimal digits, checked against the bytes the server hashes (a document that does not give it is refused, what it wrote taken back) | `Server_rdf.max_group`, `max_loads` |
 | a new version (`replaces`) | 1,000,000 triples, read whole to find the difference | `Rdf_load.max_replace` |
 | nesting of the functional syntax's and OWL/XML's expressions | 256 | `Rdf_ofn.read ~max_depth` |
 | a dump in the functional syntax or OWL/XML, a module | the whole graph's triples in memory | `Rdf_axioms.axioms` |
