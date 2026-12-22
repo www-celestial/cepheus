@@ -149,16 +149,18 @@ let fact n =
     for i = 2 to n do r := !r *. float_of_int i done;
     !r
 
+(* n!! for n up to 300; 301!! passes the largest Float *)
 let factdouble n =
-  if n < 0 then raise (E e_num)
+  if n < 0 || n > 300 then raise (E e_num)
   else
     let r = ref 1. and i = ref n in
     while !i > 1 do r := !r *. float_of_int !i; i := !i - 2 done;
     if Float.is_finite !r then !r else raise (E e_num)
 
+(* past 1,100 on the smaller side the binomial passes the largest Float: its logarithm, then #NUM! *)
 let combin n k =
   if n < 0 || k < 0 || k > n then raise (E e_num)
-  else if min k (n - k) > 10_000 then
+  else if min k (n - k) > 1_100 then
     exp (gammaln (float_of_int n +. 1.) -. gammaln (float_of_int k +. 1.) -. gammaln (float_of_int (n - k) +. 1.))
   else
     let k = min k (n - k) in
@@ -169,7 +171,8 @@ let combin n k =
 (* ---- Bessel functions ---- *)
 
 (* the trapezoidal rule on m points of a function of period 2 pi: its integral over a period divided by 2 pi *)
-let periodic_mean m f =
+let periodic_mean c m f =
+  steps c m;
   let s = ref 0. in
   for i = 0 to m - 1 do s := !s +. f (2. *. pi *. float_of_int i /. float_of_int m) done;
   !s /. float_of_int m
@@ -177,7 +180,7 @@ let periodic_mean m f =
 let points x n = let m = 64 + (2 * (int_of_float (Float.abs x) + n)) in if m > 4_000_000 then raise (E e_num) else m
 
 (* the power series of J (sign -1) or I (sign 1): (x/2)^n sum (s x^2/4)^k / (k! (n+k)!) *)
-let bessel_series sign x n =
+let bessel_series c sign x n =
   let q = sign *. x *. x /. 4. in
   let ax = Float.abs x in
   let lead = if n <= 20 then Float.pow (ax /. 2.) (float_of_int n) /. fact n else exp ((float_of_int n *. log (ax /. 2.)) -. gammaln (float_of_int (n + 1))) in
@@ -190,19 +193,22 @@ let bessel_series sign x n =
     s := !s +. !t;
     incr k
   done;
+  steps c !k;
   !s
 
-let bessel_j x n =
+let bessel_j c x n =
   if n < 0 then raise (E e_num)
-  else if x *. x /. 4. <= float_of_int (n + 1) then bessel_series (-1.) x n
+  else if x *. x /. 4. <= float_of_int (n + 1) then bessel_series c (-1.) x n
   else
     (* J(n, -x) = (-1)^n J(n, x); the mean of the periodic integrand needs no sign *)
-    periodic_mean (points x n) (fun t -> cos ((float_of_int n *. t) -. (x *. sin t)))
+    periodic_mean c (points x n) (fun t -> cos ((float_of_int n *. t) -. (x *. sin t)))
 
-let bessel_i x n = if n < 0 then raise (E e_num) else bessel_series 1. x n
+let bessel_i c x n = if n < 0 then raise (E e_num) else bessel_series c 1. x n
 
 (* integral over [0, infinity) of a doubly decaying analytic integrand, by the trapezoidal rule of step h *)
-let decaying ?(h = 0.02) f =
+let decaying c ?(h = 0.02) f =
+  (* at most 50 / h points *)
+  steps c (int_of_float (50. /. h) + 1);
   let s = ref (f 0. /. 2.) in
   let t = ref h and peak = ref (Float.abs (f 0.)) and go = ref true in
   while !go do
@@ -214,9 +220,9 @@ let decaying ?(h = 0.02) f =
   done;
   !s *. h
 
-let bessel_k x n =
+let bessel_k c x n =
   if n < 0 || x <= 0. then raise (E e_num)
-  else decaying (fun t -> exp (-.(x *. cosh t)) *. cosh (float_of_int n *. t))
+  else decaying c (fun t -> exp (-.(x *. cosh t)) *. cosh (float_of_int n *. t))
 
 (* Gauss-Legendre nodes and weights on [-1, 1], by Newton's method on the Legendre polynomial *)
 let gauss_legendre n =
@@ -242,7 +248,8 @@ let gauss_legendre n =
 let gl20 = lazy (gauss_legendre 20)
 
 (* the integral of f over [a, b], on p panels of 20-point Gauss-Legendre *)
-let panels p a b f =
+let panels c p a b f =
+  steps c (20 * p);
   let xs, ws = Lazy.force gl20 in
   let w = (b -. a) /. float_of_int p in
   let s = ref 0. in
@@ -252,19 +259,19 @@ let panels p a b f =
   done;
   !s *. w /. 2.
 
-let bessel_y x n =
+let bessel_y c x n =
   if n < 0 || x <= 0. then raise (E e_num)
   else
     let nf = float_of_int n in
     let p = 4 + ((int_of_float x + n) / 2) in
     if p > 200_000 then raise (E e_num);
-    let first = panels p 0. pi (fun t -> sin ((x *. sin t) -. (nf *. t))) /. pi in
+    let first = panels c p 0. pi (fun t -> sin ((x *. sin t) -. (nf *. t))) /. pi in
     let sign = if n land 1 = 0 then 1. else -1. in
     let g t = (exp (nf *. t) +. (sign *. exp (-.nf *. t))) *. exp (-.(x *. sinh t)) in
     (* not even in t: Gauss-Legendre panels up to where it is negligible, not the trapezoidal rule *)
     let rec reach t peak = let v = Float.abs (g t) in if (v < 1e-18 *. peak && t > 1.) || t > 50. then t else reach (t +. 0.5) (Float.max peak v) in
     let top = reach 0. (Float.abs (g 0.)) in
-    let second = panels (int_of_float (Float.ceil (top /. 0.25))) 0. top g /. pi in
+    let second = panels c (int_of_float (Float.ceil (top /. 0.25))) 0. top g /. pi in
     first -. second
 
 (* ---- rounding ---- *)
@@ -363,7 +370,10 @@ let of_base s radix =
       v)
     0. s
 
-let pad s places = match places with None -> s | Some p -> if p < 0 || String.length s > p then raise (E e_num) else String.make (p - String.length s) '0' ^ s
+(* the most characters a base conversion writes, as Excel's BASE (255): more places are #NUM! *)
+let max_places = 255
+
+let pad s places = match places with None -> s | Some p -> if p < 0 || p > max_places || String.length s > p then raise (E e_num) else String.make (p - String.length s) '0' ^ s
 
 (* the engineering bases: binary 10 bits, octal 30, hexadecimal 40, a negative number in two's complement on ten digits *)
 let bits_of = function 2 -> 10 | 8 -> 30 | _ -> 40
@@ -419,8 +429,10 @@ let roman n form =
     done;
     Buffer.contents b
 
+(* a Roman numeral of 255 characters at most, as Excel's *)
 let arabic s =
   let s = String.uppercase_ascii (String.trim s) in
+  if String.length s > 255 then raise (E e_value);
   let neg = String.length s > 0 && s.[0] = '-' in
   let s = if neg then String.sub s 1 (String.length s - 1) else s in
   let value = function 'M' -> 1000 | 'D' -> 500 | 'C' -> 100 | 'L' -> 50 | 'X' -> 10 | 'V' -> 5 | 'I' -> 1 | _ -> raise (E e_value) in
@@ -591,7 +603,7 @@ let () =
   f2 "ATAN2" (fun x y -> if x = 0. && y = 0. then raise (E e_div0) else Float.atan2 y x);
   f1 "ATANH" (fun x -> if Float.abs x >= 1. then nan else Float.atanh x);
   let bessel name f =
-    lifted name ~min:2 ~max:2 (fun _ -> function [ x; n ] -> let x = fnum x in let n = int_of n in float (f x n) | _ -> Err e_value)
+    lifted name ~min:2 ~max:2 (fun c -> function [ x; n ] -> let x = fnum x in let n = int_of n in float (f c x n) | _ -> Err e_value)
   in
   bessel "BESSELI" bessel_i;
   bessel "BESSELJ" bessel_j;
@@ -664,9 +676,9 @@ let () =
   reg "MULTINOMIAL" ~min:1 ~max:Fx_lib.many
     (Strict (fun _ args ->
          try
-           let l = List.map (fun n -> let f = Float.trunc (to_float n) in if f < 0. then raise (E e_num) else int_of_float f) (numbers args) in
+           let l = List.map (fun n -> let f = Float.trunc (to_float n) in if f < 0. || f > 1e15 then raise (E e_num) else int_of_float f) (numbers args) in
            let total = ref 0 and r = ref 1. in
-           List.iter (fun k -> total := !total + k; r := !r *. combin !total k) l;
+           List.iter (fun k -> total := !total + k; if !total > 1_000_000_000_000_000 then raise (E e_num); r := !r *. combin !total k; if not (Float.is_finite !r) then raise (E e_num)) l;
            whole !r
          with E e -> Err e));
   reg "PI" ~min:0 ~max:0 (Strict (fun _ _ -> float pi));
@@ -759,7 +771,7 @@ let () =
   lifted "BASE" ~min:2 ~max:3 (fun _ args ->
       let x = int_of (List.hd args) and r = int_of (List.nth args 1) in
       let minlen = match arg_opt args 2 Blank with Blank -> None | v -> Some (int_of v) in
-      if x < 0 || r < 2 || r > 36 then Err e_num
+      if x < 0 || r < 2 || r > 36 || (match minlen with Some m -> m < 0 || m > max_places | None -> false) then Err e_num
       else let s = to_base x r in text (match minlen with Some m when m > String.length s -> String.make (m - String.length s) '0' ^ s | _ -> s));
   lifted "DECIMAL" ~min:2 ~max:2 (fun c -> function
     | [ s; r ] -> let s = to_text c.env.zone s in let r = int_of r in if r < 2 || r > 36 then Err e_num else whole (of_base s r)

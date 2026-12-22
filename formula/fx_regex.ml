@@ -12,11 +12,15 @@ open Fx_value
 let reg name ~min ~max f = Fx_lib.register name ~category:"text" ~min ~max (Lifted f)
 
 let arg_opt args i = match List.nth_opt args i with Some Blank | None -> None | v -> v
-let str c v = to_text c.env.zone v
+let str c v = let s = to_text c.env.zone v in bytes c (String.length s); s
 
 let folds = function None -> false | Some v -> (match int_of v with 0 -> false | 1 -> true | _ -> raise (E e_value))
 
-let compile pattern icase = try Regex.make ~flags:(if icase then "i" else "") pattern with Regex.Bad _ -> raise (E e_value)
+(* a pattern compiled (or found compiled), its program charged a step an instruction *)
+let compile c pattern icase =
+  match Regex.make ~flags:(if icase then "i" else "") pattern with
+  | r -> steps c (Array.length r.prog); r
+  | exception Regex.Bad _ -> raise (E e_value)
 
 (* a text's code points and the byte offset of each (and of its end) *)
 type subject = { text : string; cps : int array; offs : int array }
@@ -24,12 +28,14 @@ type subject = { text : string; cps : int array; offs : int array }
 let subject t = let cps, offs = Regex.decode t in { text = t; cps; offs }
 let piece s a z = String.sub s.text s.offs.(a) (s.offs.(z) - s.offs.(a))
 
-(* the first match at or after [from], its steps counted *)
+(* the first match at or after [from], the engine's real work charged (a step a unit: threads, captures copied):
+   a search that would pass the formula's budget stops there, #CALC! *)
 let search c r s from =
-  let n = Array.length s.cps in
-  match Regex.search r s.cps from with
-  | Some (a, z, caps) -> steps c (z - from + 1); Some (a, z, caps)
-  | None -> steps c (n - from + 1); None
+  let room = max_steps - c.steps in
+  let budget = ref room in
+  match Regex.search ~budget r s.cps from with
+  | m -> steps c (room - !budget); m
+  | exception Regex.Budget -> raise Calc
 
 (* every match, left to right; after an empty match the next is looked for one character on (as PCRE2 and Perl) *)
 let all c r s =
@@ -65,13 +71,13 @@ let () =
   reg "REGEXTEST" ~min:2 ~max:3 (fun c args ->
       let t = str c (List.hd args) in
       let p = str c (List.nth args 1) in
-      let r = compile p (folds (arg_opt args 2)) in
+      let r = compile c p (folds (arg_opt args 2)) in
       bool (search c r (subject t) 0 <> None));
   reg "REGEXEXTRACT" ~min:2 ~max:4 (fun c args ->
       let t = str c (List.hd args) in
       let p = str c (List.nth args 1) in
       let mode = match arg_opt args 2 with Some v -> int_of v | None -> 0 in
-      let r = compile p (folds (arg_opt args 3)) in
+      let r = compile c p (folds (arg_opt args 3)) in
       let s = subject t in
       match mode with
       | 0 -> (match search c r s 0 with Some (a, z, _) -> text (piece s a z) | None -> Err e_na)
@@ -89,7 +95,7 @@ let () =
       let p = str c (List.nth args 1) in
       let repl = str c (List.nth args 2) in
       let occ = match arg_opt args 3 with Some v -> int_of v | None -> 0 in
-      let r = compile p (folds (arg_opt args 4)) in
+      let r = compile c p (folds (arg_opt args 4)) in
       let s = subject t in
       let ms = Array.of_list (all c r s) in
       let k = Array.length ms in
@@ -102,6 +108,7 @@ let () =
           if only = None || only = Some i then (
             Buffer.add_string b (piece s !last a);
             expand s r a z caps repl b;
+            if Buffer.length b > max_text then raise (E e_value);
             last := z))
         ms;
       Buffer.add_string b (piece s !last (Array.length s.cps));

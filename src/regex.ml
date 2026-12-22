@@ -373,7 +373,11 @@ let flags_of s =
     s;
   { dot_all = !dot_all; multi = !multi; icase = !icase }, !x, !q
 
+(* the compiled patterns, at most 256 and 1,000,000 units (a unit an instruction or a code point of a pattern):
+   emptied when either passes *)
 let cache : (string * string, t) Hashtbl.t = Hashtbl.create 16
+let cache_units = ref 0
+let max_cache_units = 1_000_000
 let cache_lock = Mutex.create ()
 
 let make ?(flags = "") pattern =
@@ -401,17 +405,29 @@ let make ?(flags = "") pattern =
         { prog = compile node; ngroups = ng; multi = fl.multi; literal = None; icase = fl.icase }
       end
     in
-    Mutex.protect cache_lock (fun () -> if Hashtbl.length cache > 256 then Hashtbl.reset cache; Hashtbl.replace cache (pattern, flags) r);
+    let units = Array.length r.prog + Array.length cps + (match r.literal with Some l -> Array.length l | None -> 0) in
+    Mutex.protect cache_lock (fun () ->
+        if Hashtbl.length cache >= 256 || !cache_units + units > max_cache_units then (Hashtbl.reset cache; cache_units := 0);
+        if not (Hashtbl.mem cache (pattern, flags)) then (Hashtbl.replace cache (pattern, flags) r; cache_units := !cache_units + units));
     r
 
+exception Budget
+
+(* the work of a search, in units: a thread added or stepped is one, a capture array copied its length, a code point
+   compared one. A search given a budget (units left) raises Budget past it. *)
+
 (* the first match at or after [from] in the code points [s]: Some (start, end, captures (2 per group, -1 if none)) *)
-let search (r : t) (s : int array) from =
+let search ?budget (r : t) (s : int array) from =
   let n = Array.length s in
+  let left = match budget with Some b -> b | None -> ref max_int in
+  let spend k = left := !left - k; if !left < 0 then raise Budget in
   match r.literal with
   | Some lit ->
     let m = Array.length lit in
     let eq a b = if r.icase then lower a = lower b else a = b in
-    let rec at k = if k + m > n then None else if (let ok = ref true in for j = 0 to m - 1 do if !ok && not (eq s.(k + j) lit.(j)) then ok := false done; !ok) then Some (k, k + m, [||]) else at (k + 1) in
+    (* the first mismatch ends a start *)
+    let same k = let j = ref 0 in while !j < m && eq s.(k + !j) lit.(!j) do incr j done; spend (!j + 1); !j = m in
+    let rec at k = if k + m > n then None else if same k then Some (k, k + m, [||]) else at (k + 1) in
     at from
   | None ->
     let prog = r.prog in
@@ -424,10 +440,12 @@ let search (r : t) (s : int array) from =
     let rec add list step pc caps =
       if mark.(pc) <> step then begin
         mark.(pc) <- step;
+        spend 1;
         match prog.(pc) with
         | Jmp t -> add list step t caps
         | Split (a, b) -> add list step a caps; add list step b caps
         | Save k ->
+          spend nsave;
           let c = Array.copy caps in
           if k < nsave then c.(k) <- step;
           add list step (pc + 1) c
@@ -450,6 +468,7 @@ let search (r : t) (s : int array) from =
       (* mark for the next step: positions are distinct per step *)
       List.iter
         (fun (pc, caps) ->
+          spend 1;
           if not !cut then
             match prog.(pc) with
             | Match ->

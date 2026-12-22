@@ -120,7 +120,7 @@ let tiny = 1e-300
 let max_iter = 100_000
 
 (* P(a, x) by its series, for x < a + 1 *)
-let gamma_series a x =
+let gamma_series cx a x =
   let ap = ref a and s = ref (1. /. a) in
   let del = ref !s and i = ref 0 in
   while Float.abs !del > Float.abs !s *. eps && !i < max_iter do
@@ -129,10 +129,11 @@ let gamma_series a x =
     s := !s +. !del;
     incr i
   done;
+  steps cx !i;
   !s *. exp (-.x +. (a *. log x) -. gammaln a)
 
 (* Q(a, x) by Legendre's continued fraction (Lentz), for x >= a + 1 *)
-let gamma_fraction a x =
+let gamma_fraction cx a x =
   let b = ref (x +. 1. -. a) in
   let c = ref (1. /. tiny) and d = ref (1. /. !b) in
   let h = ref !d and i = ref 1 and fin = ref false in
@@ -149,13 +150,14 @@ let gamma_fraction a x =
     if Float.abs (del -. 1.) < eps then fin := true;
     incr i
   done;
+  steps cx !i;
   exp (-.x +. (a *. log x) -. gammaln a) *. !h
 
-let gamma_p a x = if x <= 0. then 0. else if x < a +. 1. then gamma_series a x else 1. -. gamma_fraction a x
-let gamma_q a x = if x <= 0. then 1. else if x < a +. 1. then 1. -. gamma_series a x else gamma_fraction a x
+let gamma_p cx a x = if x <= 0. then 0. else if x < a +. 1. then gamma_series cx a x else 1. -. gamma_fraction cx a x
+let gamma_q cx a x = if x <= 0. then 1. else if x < a +. 1. then 1. -. gamma_series cx a x else gamma_fraction cx a x
 
 (* the continued fraction of I_x(a, b) (Lentz) *)
-let beta_fraction a b x =
+let beta_fraction cx a b x =
   let qab = a +. b and qap = a +. 1. and qam = a -. 1. in
   let c = ref 1. and d = ref (1. -. (qab *. x /. qap)) in
   if Float.abs !d < tiny then d := tiny;
@@ -182,26 +184,27 @@ let beta_fraction a b x =
     if Float.abs (del -. 1.) < eps then fin := true;
     incr m
   done;
+  steps cx !m;
   !h
 
 (* I_x(a, b), and its complement 1 - I_x(a, b) computed without cancellation *)
-let beta_both x a b =
+let beta_both cx x a b =
   if x <= 0. then 0., 1.
   else if x >= 1. then 1., 0.
   else
     let front = exp (gammaln (a +. b) -. gammaln a -. gammaln b +. (a *. log x) +. (b *. Float.log1p (-.x))) in
-    if x < (a +. 1.) /. (a +. b +. 2.) then let v = front *. beta_fraction a b x /. a in v, 1. -. v
-    else let w = front *. beta_fraction b a (1. -. x) /. b in 1. -. w, w
+    if x < (a +. 1.) /. (a +. b +. 2.) then let v = front *. beta_fraction cx a b x /. a in v, 1. -. v
+    else let w = front *. beta_fraction cx b a (1. -. x) /. b in 1. -. w, w
 
-let beta_reg x a b = fst (beta_both x a b)
+let beta_reg cx x a b = fst (beta_both cx x a b)
 
 (* ---- distributions ---- *)
 
-let t_right t df = let x = df /. (df +. (t *. t)) in let tail = 0.5 *. beta_reg x (df /. 2.) 0.5 in if t >= 0. then tail else 1. -. tail
+let t_right cx t df = let x = df /. (df +. (t *. t)) in let tail = 0.5 *. beta_reg cx x (df /. 2.) 0.5 in if t >= 0. then tail else 1. -. tail
 let t_pdf t df = exp (gammaln ((df +. 1.) /. 2.) -. gammaln (df /. 2.)) /. Float.sqrt (df *. pi) *. ((1. +. (t *. t /. df)) ** (-.(df +. 1.) /. 2.))
 
-let f_left x d1 d2 = if x <= 0. then 0. else beta_reg (d1 *. x /. ((d1 *. x) +. d2)) (d1 /. 2.) (d2 /. 2.)
-let f_right x d1 d2 = if x <= 0. then 1. else beta_reg (d2 /. (d2 +. (d1 *. x))) (d2 /. 2.) (d1 /. 2.)
+let f_left cx x d1 d2 = if x <= 0. then 0. else beta_reg cx (d1 *. x /. ((d1 *. x) +. d2)) (d1 /. 2.) (d2 /. 2.)
+let f_right cx x d1 d2 = if x <= 0. then 1. else beta_reg cx (d2 /. (d2 +. (d1 *. x))) (d2 /. 2.) (d1 /. 2.)
 
 let f_pdf x d1 d2 =
   if x < 0. then 0.
@@ -220,18 +223,19 @@ let beta_pdf x a b =
 
 (* the x where an increasing [f] (a distribution) reaches p, between lo and hi (hi doubled while f stays below p, when
    the support has no end), by bisection to the last bits *)
-let invert ?(lo = 0.) ?hi f p =
+let invert cx ?(lo = 0.) ?hi f p =
   let hi =
     match hi with
     | Some h -> h
     | None ->
       let h = ref (Float.max 1. (lo +. 1.)) in
-      while f !h < p do h := !h *. 2.; if !h > 1e300 then fail () done;
+      while f !h < p do step cx; h := !h *. 2.; if !h > 1e300 then fail () done;
       !h
   in
   let lo = ref lo and hi = ref hi and i = ref 0 in
   while !i < 2200 && (let m = !lo +. ((!hi -. !lo) /. 2.) in m > !lo && m < !hi) do
     let m = !lo +. ((!hi -. !lo) /. 2.) in
+    step cx;
     if f m < p then lo := m else hi := m;
     incr i
   done;
@@ -240,19 +244,21 @@ let invert ?(lo = 0.) ?hi f p =
 let lncomb n k = gammaln (n +. 1.) -. gammaln (k +. 1.) -. gammaln (n -. k +. 1.)
 
 (* a binomial probability: exact counts where they fit a float *)
-let binom_pmf k n p =
+let binom_pmf cx k n p =
   if k < 0 || k > n then 0.
   else if p = 0. then (if k = 0 then 1. else 0.)
   else if p = 1. then (if k = n then 1. else 0.)
-  else
+  else begin
+    steps cx (1 + min k (n - k));
     let c = Fx_math.combin n k in
     if Float.is_finite c && c < 1e300 then c *. (p ** float_of_int k) *. ((1. -. p) ** float_of_int (n - k))
     else exp (lncomb (float_of_int n) (float_of_int k) +. (float_of_int k *. log p) +. (float_of_int (n - k) *. Float.log1p (-.p)))
+  end
 
-let binom_cdf k n p = if k < 0 then 0. else if k >= n then 1. else if n <= 1000 then (let s = ref 0. in for i = 0 to k do s := !s +. binom_pmf i n p done; Float.min 1. !s) else beta_reg (1. -. p) (float_of_int (n - k)) (float_of_int (k + 1))
+let binom_cdf cx k n p = if k < 0 then 0. else if k >= n then 1. else if n <= 1000 then (let s = ref 0. in for i = 0 to k do s := !s +. binom_pmf cx i n p done; Float.min 1. !s) else beta_reg cx (1. -. p) (float_of_int (n - k)) (float_of_int (k + 1))
 
 let poisson_pmf k l = if k < 0 then 0. else if l = 0. then (if k = 0 then 1. else 0.) else exp ((float_of_int k *. log l) -. l -. gammaln (float_of_int k +. 1.))
-let poisson_cdf k l = if k < 0 then 0. else if l = 0. then 1. else gamma_q (float_of_int k +. 1.) l
+let poisson_cdf cx k l = if k < 0 then 0. else if l = 0. then 1. else gamma_q cx (float_of_int k +. 1.) l
 
 let hyp_pmf x n m nn = if x < max 0 (n - nn + m) || x > min n m then 0. else exp (lncomb (float_of_int m) (float_of_int x) +. lncomb (float_of_int (nn - m)) (float_of_int (n - x)) -. lncomb (float_of_int nn) (float_of_int n))
 
@@ -337,9 +343,11 @@ let design ys xs =
 (* least squares: the coefficients (one a variable, then the constant) and the statistics of Excel's LINEST *)
 type fit = { coef : float array; b : float; se : float array; se_b : float; r2 : float; se_y : float; f : float; df : int; ssreg : float; ssresid : float }
 
-let fit y vars const =
+let fit c y vars const =
   let n = Array.length y and k = Array.length vars in
   let p = k + if const then 1 else 0 in
+  (* the normal equations, n p^2, their inverse, p^3, and the residuals, n p *)
+  work c ((float_of_int n *. float_of_int p *. float_of_int (p + 1)) +. (float_of_int p ** 3.));
   let row i = Array.init p (fun j -> if j < k then vars.(j).(i) else 1.) in
   let xtx = Array.make_matrix p p 0. and xty = Array.make p 0. in
   for i = 0 to n - 1 do
@@ -384,7 +392,7 @@ let linest c ~log_y args =
   let const = flag args 2 true and stats = flag args 3 false in
   let y, vars, _ = design ys xs in
   let y = if log_y then Array.map (fun v -> if v <= 0. then raise (E e_num) else log v) y else y in
-  let r = fit y vars const in
+  let r = fit c y vars const in
   let k = Array.length vars in
   let out x = if log_y then exp x else x in
   let first = Array.init (k + 1) (fun j -> if j < k then out r.coef.(k - 1 - j) else out r.b) in
@@ -407,7 +415,7 @@ let trend c ~log_y args =
   let const = flag args 3 true in
   let y, vars, by_row = design ys xs in
   let y = if log_y then Array.map (fun v -> if v <= 0. then raise (E e_num) else log v) y else y in
-  let r = fit y vars const in
+  let r = fit c y vars const in
   let k = Array.length vars in
   let at point = let v = r.b +. Array.fold_left ( +. ) 0. (Array.mapi (fun j x -> x *. r.coef.(j)) point) in float (if log_y then exp v else v) in
   match arg_opt args 2 with
@@ -425,13 +433,15 @@ let trend c ~log_y args =
 
 (* ---- ranks and percentiles ---- *)
 
-let percentile a p =
-  let s = sorted a in
+(* the p-th percentile of the sorted s *)
+let percentile_of s p =
   let n = Array.length s in
   if n = 0 || p < 0. || p > 1. then fail ();
   let r = p *. float_of_int (n - 1) in
   let i = int_of_float (Float.floor r) in
   if i >= n - 1 then s.(n - 1) else s.(i) +. ((r -. float_of_int i) *. (s.(i + 1) -. s.(i)))
+
+let percentile a p = percentile_of (sorted a) p
 
 let percentrank a x sig_ =
   let s = sorted a in
@@ -475,7 +485,7 @@ let extreme ~max l = match l with [] -> int 0 | x :: r -> of_num (List.fold_left
 
 (* ---- the t-test ---- *)
 
-let ttest xs ys tails typ =
+let ttest c xs ys tails typ =
   if tails <> 1 && tails <> 2 then fail ();
   let p =
     match typ with
@@ -485,7 +495,7 @@ let ttest xs ys tails typ =
       let n = float_of_int (Array.length d) in
       if n < 2. then raise (E e_div0);
       let t = mean d /. Float.sqrt (var ~pop:false d /. n) in
-      t_right (Float.abs t) (n -. 1.)
+      t_right c (Float.abs t) (n -. 1.)
     | 2 | 3 ->
       let a = sample [ xs ] and b = sample [ ys ] in
       let n1 = float_of_int (Array.length a) and n2 = float_of_int (Array.length b) in
@@ -499,7 +509,7 @@ let ttest xs ys tails typ =
           let s1 = v1 /. n1 and s2 = v2 /. n2 in
           (mean a -. mean b) /. Float.sqrt (s1 +. s2), ((s1 +. s2) ** 2.) /. (((s1 ** 2.) /. (n1 -. 1.)) +. ((s2 ** 2.) /. (n2 -. 1.)))
       in
-      t_right (Float.abs t) df
+      t_right c (Float.abs t) df
     | _ -> fail ()
   in
   float (if tails = 2 then Float.min 1. (2. *. p) else p)
@@ -586,11 +596,12 @@ let () =
   strict "LARGE" ~min:2 ~max:2 (fun c args -> kth c args (fun d n k -> d.(n - k)));
   strict "SMALL" ~min:2 ~max:2 (fun c args -> kth c args (fun d _ k -> d.(k - 1)));
   strict "PERCENTILE" ~min:2 ~max:2 (fun c args ->
-      let a = sample [ List.hd args ] in
-      lift c (function [ p ] -> float (percentile a (fnum p)) | _ -> Err e_value) [ List.nth args 1 ]);
+      (* sorted once, whatever the number of percentiles asked *)
+      let s = sorted (sample [ List.hd args ]) in
+      lift c (function [ p ] -> float (percentile_of s (fnum p)) | _ -> Err e_value) [ List.nth args 1 ]);
   strict "QUARTILE" ~min:2 ~max:2 (fun c args ->
-      let a = sample [ List.hd args ] in
-      lift c (function [ q ] -> let q = int_of q in if q < 0 || q > 4 then Err e_num else float (percentile a (float_of_int q /. 4.)) | _ -> Err e_value) [ List.nth args 1 ]);
+      let s = sorted (sample [ List.hd args ]) in
+      lift c (function [ q ] -> let q = int_of q in if q < 0 || q > 4 then Err e_num else float (percentile_of s (float_of_int q /. 4.)) | _ -> Err e_value) [ List.nth args 1 ]);
   strict "PERCENTRANK" ~min:2 ~max:3 (fun _ args ->
       let a = sample [ List.hd args ] in
       let x = fnum (List.nth args 1) and s = match arg_opt args 2 with Some v -> int_of v | None -> 3 in
@@ -638,7 +649,7 @@ let () =
   strict "TREND" ~min:1 ~max:4 (fun c args -> trend c ~log_y:false args);
   strict "GROWTH" ~min:1 ~max:4 (fun c args -> trend c ~log_y:true args);
   (* ---- tests ---- *)
-  strict "LEGACY.CHITEST" ~min:2 ~max:2 (fun _ -> function
+  strict "LEGACY.CHITEST" ~min:2 ~max:2 (fun c -> function
     | [ a; e ] ->
       let ra, ka = shape a and re, ke = shape e in
       if (ra, ka) <> (re, ke) then raise (E e_na);
@@ -646,9 +657,9 @@ let () =
       let chi = List.fold_left (fun s (o, x) -> if x <= 0. then raise (E e_div0) else s +. (((o -. x) ** 2.) /. x)) 0. ps in
       let df = if ra > 1 && ka > 1 then (ra - 1) * (ka - 1) else (ra * ka) - 1 in
       if df < 1 then fail ();
-      float (gamma_q (float_of_int df /. 2.) (chi /. 2.))
+      float (gamma_q c (float_of_int df /. 2.) (chi /. 2.))
     | _ -> Err e_value);
-  strict "FTEST" ~min:2 ~max:2 (fun _ -> function
+  strict "FTEST" ~min:2 ~max:2 (fun c -> function
     | [ a; b ] ->
       let a = sample [ a ] and b = sample [ b ] in
       if Array.length a < 2 || Array.length b < 2 then raise (E e_div0);
@@ -656,9 +667,9 @@ let () =
       if v1 = 0. || v2 = 0. then raise (E e_div0);
       let d1 = float_of_int (Array.length a - 1) and d2 = float_of_int (Array.length b - 1) in
       let f = v1 /. v2 in
-      float (Float.min 1. (2. *. Float.min (f_left f d1 d2) (f_right f d1 d2)))
+      float (Float.min 1. (2. *. Float.min (f_left c f d1 d2) (f_right c f d1 d2)))
     | _ -> Err e_value);
-  strict "TTEST" ~min:4 ~max:4 (fun _ -> function [ x; y; t; k ] -> ttest x y (ia t) (ia k) | _ -> Err e_value);
+  strict "TTEST" ~min:4 ~max:4 (fun c -> function [ x; y; t; k ] -> ttest c x y (ia t) (ia k) | _ -> Err e_value);
   strict "ZTEST" ~min:2 ~max:3 (fun _ args ->
       let a = sample [ List.hd args ] in
       let mu = fnum (List.nth args 1) in
@@ -716,106 +727,106 @@ let () =
       if x < 0. || k <= 0. || l <= 0. then Err e_num
       else let t = (x /. l) ** k in float (if to_bool cum then -.Float.expm1 (-.t) else k /. l *. ((x /. l) ** (k -. 1.)) *. exp (-.t))
     | _ -> Err e_value);
-  lifted "GAMMADIST" ~min:3 ~max:4 (fun _ args ->
+  lifted "GAMMADIST" ~min:3 ~max:4 (fun c args ->
       let x = fnum (List.hd args) and a = fnum (List.nth args 1) and b = fnum (List.nth args 2) in
-      if x < 0. || a <= 0. || b <= 0. then Err e_num else float (if flag args 3 true then gamma_p a (x /. b) else gamma_pdf x a b));
-  lifted "GAMMAINV" ~min:3 ~max:3 (fun _ -> function
+      if x < 0. || a <= 0. || b <= 0. then Err e_num else float (if flag args 3 true then gamma_p c a (x /. b) else gamma_pdf x a b));
+  lifted "GAMMAINV" ~min:3 ~max:3 (fun c -> function
     | [ p; a; b ] ->
       let p = fnum p in
       let a = fnum a in
       let b = fnum b in
-      if p < 0. || p >= 1. || a <= 0. || b <= 0. then Err e_num else if p = 0. then float 0. else float (b *. invert (fun x -> gamma_p a x) p)
+      if p < 0. || p >= 1. || a <= 0. || b <= 0. then Err e_num else if p = 0. then float 0. else float (b *. invert c (fun x -> gamma_p c a x) p)
     | _ -> Err e_value);
-  lifted "BETADIST" ~min:3 ~max:6 (fun _ args ->
+  lifted "BETADIST" ~min:3 ~max:6 (fun c args ->
       let x = fnum (List.hd args) and a = fnum (List.nth args 1) and b = fnum (List.nth args 2) in
       let lo = num args 3 0. and hi = num args 4 1. in
       if a <= 0. || b <= 0. || lo >= hi || x < lo || x > hi then Err e_num
-      else let t = (x -. lo) /. (hi -. lo) in float (if flag args 5 true then beta_reg t a b else beta_pdf t a b /. (hi -. lo)));
-  lifted "BETAINV" ~min:3 ~max:5 (fun _ args ->
+      else let t = (x -. lo) /. (hi -. lo) in float (if flag args 5 true then beta_reg c t a b else beta_pdf t a b /. (hi -. lo)));
+  lifted "BETAINV" ~min:3 ~max:5 (fun c args ->
       let p = fnum (List.hd args) and a = fnum (List.nth args 1) and b = fnum (List.nth args 2) in
       let lo = num args 3 0. and hi = num args 4 1. in
       if p < 0. || p > 1. || a <= 0. || b <= 0. || lo >= hi then Err e_num
-      else float (lo +. ((hi -. lo) *. invert ~hi:1. (fun x -> beta_reg x a b) p)));
+      else float (lo +. ((hi -. lo) *. invert c ~hi:1. (fun x -> beta_reg c x a b) p)));
   let df_of v = let d = Float.trunc (fnum v) in if d < 1. || d > 1e10 then fail () else d in
-  lifted "CHISQDIST" ~min:2 ~max:3 (fun _ args ->
+  lifted "CHISQDIST" ~min:2 ~max:3 (fun c args ->
       let x = fnum (List.hd args) and k = fnum (List.nth args 1) in
       if k <= 0. then Err e_num
-      else if flag args 2 true then float (gamma_p (k /. 2.) (x /. 2.))
+      else if flag args 2 true then float (gamma_p c (k /. 2.) (x /. 2.))
       else if x < 0. then float 0.
       else float (gamma_pdf x (k /. 2.) 2.));
-  lifted "LEGACY.CHIDIST" ~min:2 ~max:2 (fun _ -> function
-    | [ x; k ] -> let x = fnum x in let k = df_of k in if x < 0. then Err e_num else float (gamma_q (k /. 2.) (x /. 2.))
+  lifted "LEGACY.CHIDIST" ~min:2 ~max:2 (fun c -> function
+    | [ x; k ] -> let x = fnum x in let k = df_of k in if x < 0. then Err e_num else float (gamma_q c (k /. 2.) (x /. 2.))
     | _ -> Err e_value);
-  lifted "CHISQINV" ~min:2 ~max:2 (fun _ -> function
-    | [ p; k ] -> let p = fnum p in let k = fnum k in if p < 0. || p >= 1. || k <= 0. then Err e_num else if p = 0. then float 0. else float (2. *. invert (fun x -> gamma_p (k /. 2.) x) p)
+  lifted "CHISQINV" ~min:2 ~max:2 (fun c -> function
+    | [ p; k ] -> let p = fnum p in let k = fnum k in if p < 0. || p >= 1. || k <= 0. then Err e_num else if p = 0. then float 0. else float (2. *. invert c (fun x -> gamma_p c (k /. 2.) x) p)
     | _ -> Err e_value);
-  lifted "LEGACY.CHIINV" ~min:2 ~max:2 (fun _ -> function
+  lifted "LEGACY.CHIINV" ~min:2 ~max:2 (fun c -> function
     | [ p; k ] ->
       let p = fnum p in
       let k = df_of k in
-      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (2. *. invert (fun x -> -.gamma_q (k /. 2.) x) (-.p))
+      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (2. *. invert c (fun x -> -.gamma_q c (k /. 2.) x) (-.p))
     | _ -> Err e_value);
-  lifted "FDIST" ~min:3 ~max:4 (fun _ args ->
+  lifted "FDIST" ~min:3 ~max:4 (fun c args ->
       let x = fnum (List.hd args) and d1 = fnum (List.nth args 1) and d2 = fnum (List.nth args 2) in
-      if d1 <= 0. || d2 <= 0. then Err e_num else if flag args 3 true then float (f_left x d1 d2) else float (f_pdf x d1 d2));
-  lifted "LEGACY.FDIST" ~min:3 ~max:3 (fun _ -> function
-    | [ x; d1; d2 ] -> let x = fnum x in let d1 = df_of d1 in let d2 = df_of d2 in if x < 0. then Err e_num else float (f_right x d1 d2)
+      if d1 <= 0. || d2 <= 0. then Err e_num else if flag args 3 true then float (f_left c x d1 d2) else float (f_pdf x d1 d2));
+  lifted "LEGACY.FDIST" ~min:3 ~max:3 (fun c -> function
+    | [ x; d1; d2 ] -> let x = fnum x in let d1 = df_of d1 in let d2 = df_of d2 in if x < 0. then Err e_num else float (f_right c x d1 d2)
     | _ -> Err e_value);
-  lifted "FINV" ~min:3 ~max:3 (fun _ -> function
+  lifted "FINV" ~min:3 ~max:3 (fun c -> function
     | [ p; d1; d2 ] ->
       let p = fnum p in
       let d1 = fnum d1 in
       let d2 = fnum d2 in
-      if p < 0. || p >= 1. || d1 <= 0. || d2 <= 0. then Err e_num else if p = 0. then float 0. else float (invert (fun x -> f_left x d1 d2) p)
+      if p < 0. || p >= 1. || d1 <= 0. || d2 <= 0. then Err e_num else if p = 0. then float 0. else float (invert c (fun x -> f_left c x d1 d2) p)
     | _ -> Err e_value);
-  lifted "LEGACY.FINV" ~min:3 ~max:3 (fun _ -> function
+  lifted "LEGACY.FINV" ~min:3 ~max:3 (fun c -> function
     | [ p; d1; d2 ] ->
       let p = fnum p in
       let d1 = df_of d1 in
       let d2 = df_of d2 in
-      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (invert (fun x -> -.f_right x d1 d2) (-.p))
+      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (invert c (fun x -> -.f_right c x d1 d2) (-.p))
     | _ -> Err e_value);
-  lifted "LEGACY.TDIST" ~min:3 ~max:3 (fun _ -> function
+  lifted "LEGACY.TDIST" ~min:3 ~max:3 (fun c -> function
     | [ x; k; t ] ->
       let x = fnum x in
       let k = df_of k in
       let t = ia t in
-      if x < 0. || (t <> 1 && t <> 2) then Err e_num else float (float_of_int t *. t_right x k)
+      if x < 0. || (t <> 1 && t <> 2) then Err e_num else float (float_of_int t *. t_right c x k)
     | _ -> Err e_value);
-  lifted "TINV" ~min:2 ~max:2 (fun _ -> function
+  lifted "TINV" ~min:2 ~max:2 (fun c -> function
     | [ p; k ] ->
       let p = fnum p in
       let k = df_of k in
-      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (invert (fun t -> -.(2. *. t_right t k)) (-.p))
+      if p <= 0. || p > 1. then Err e_num else if p = 1. then float 0. else float (invert c (fun t -> -.(2. *. t_right c t k)) (-.p))
     | _ -> Err e_value);
   (* ---- discrete distributions ---- *)
-  lifted "BINOMDIST" ~min:4 ~max:4 (fun _ -> function
+  lifted "BINOMDIST" ~min:4 ~max:4 (fun c -> function
     | [ s; n; p; cum ] ->
       let s = ia s in
       let n = ia n in
       let p = fnum p in
-      if s < 0 || s > n || p < 0. || p > 1. then Err e_num else float (if to_bool cum then binom_cdf s n p else binom_pmf s n p)
+      if s < 0 || s > n || p < 0. || p > 1. then Err e_num else float (if to_bool cum then binom_cdf c s n p else binom_pmf c s n p)
     | _ -> Err e_value);
-  lifted "BINOM.DIST.RANGE" ~min:3 ~max:4 (fun _ args ->
+  lifted "BINOM.DIST.RANGE" ~min:3 ~max:4 (fun c args ->
       let n = ia (List.hd args) and p = fnum (List.nth args 1) and s = ia (List.nth args 2) in
       let s2 = match arg_opt args 3 with Some v -> ia v | None -> s in
       if n < 0 || p < 0. || p > 1. || s < 0 || s > n || s2 < s || s2 > n then Err e_num
-      else (let t = ref 0. in for k = s to s2 do t := !t +. binom_pmf k n p done; float (Float.min 1. !t)));
-  lifted "CRITBINOM" ~min:3 ~max:3 (fun _ -> function
+      else (steps c (s2 - s + 1); let t = ref 0. in for k = s to s2 do t := !t +. binom_pmf c k n p done; float (Float.min 1. !t)));
+  lifted "CRITBINOM" ~min:3 ~max:3 (fun c -> function
     | [ n; p; a ] ->
       let n = ia n in
       let p = fnum p in
       let a = fnum a in
       if n < 0 || p < 0. || p > 1. || a < 0. || a > 1. then Err e_num
       else
-        let k = ref 0 and cum = ref (binom_pmf 0 n p) in
-        while !cum < a && !k < n do incr k; cum := !cum +. binom_pmf !k n p done;
+        let k = ref 0 and cum = ref (binom_pmf c 0 n p) in
+        while !cum < a && !k < n do step c; incr k; cum := !cum +. binom_pmf c !k n p done;
         int !k
     | _ -> Err e_value);
-  lifted "HYPGEOMDIST" ~min:4 ~max:5 (fun _ args ->
+  lifted "HYPGEOMDIST" ~min:4 ~max:5 (fun c args ->
       let x = ia (List.hd args) and n = ia (List.nth args 1) and m = ia (List.nth args 2) and nn = ia (List.nth args 3) in
       if x < 0 || n < 0 || m < 0 || nn < 0 || n > nn || m > nn || x > min n m || x < max 0 (n - nn + m) then Err e_num
-      else if flag args 4 false then (let t = ref 0. in for k = max 0 (n - nn + m) to x do t := !t +. hyp_pmf k n m nn done; float (Float.min 1. !t))
+      else if flag args 4 false then (steps c (x - max 0 (n - nn + m) + 1); let t = ref 0. in for k = max 0 (n - nn + m) to x do t := !t +. hyp_pmf k n m nn done; float (Float.min 1. !t))
       else float (hyp_pmf x n m nn));
   lifted "NEGBINOMDIST" ~min:3 ~max:3 (fun _ -> function
     | [ x; r; p ] ->
@@ -827,14 +838,15 @@ let () =
       else if p = 1. then float (if x = 0 then 1. else 0.)
       else float (exp (lncomb (float_of_int (x + r - 1)) (float_of_int (r - 1)) +. (float_of_int r *. log p) +. (float_of_int x *. Float.log1p (-.p))))
     | _ -> Err e_value);
-  lifted "POISSON" ~min:2 ~max:3 (fun _ args ->
+  lifted "POISSON" ~min:2 ~max:3 (fun c args ->
       let x = ia (List.hd args) and l = fnum (List.nth args 1) in
-      if x < 0 || l < 0. then Err e_num else float (if flag args 2 true then poisson_cdf x l else poisson_pmf x l));
+      if x < 0 || l < 0. then Err e_num else float (if flag args 2 true then poisson_cdf c x l else poisson_pmf x l));
   lifted "PERMUT" ~min:2 ~max:2 (fun _ -> function
     | [ n; k ] ->
       let n = ia n in
       let k = ia k in
-      if n < 0 || k < 0 || k > n then Err e_num
+      (* a product of k factors at least 1, 2, ..., k: past 170 it passes the largest Float *)
+      if n < 0 || k < 0 || k > n || k > 170 then Err e_num
       else (let r = ref 1. in for i = n - k + 1 to n do r := !r *. float_of_int i done; float (check_num !r))
     | _ -> Err e_value);
   lifted "PERMUTATIONA" ~min:2 ~max:2 (fun _ -> function
@@ -842,9 +854,11 @@ let () =
     | _ -> Err e_value);
   (* ---- matrices (6.5) ---- *)
   let square v = let m = matrix v in let r, k = shape v in if r <> k || r = 0 then raise (E e_value) else m in
-  strict ~category:"math" "MDETERM" ~min:1 ~max:1 (fun _ -> function [ a ] -> float (det (square a)) | _ -> Err e_value);
+  (* Gauss's elimination: n^3 steps for an n x n matrix *)
+  let cubed c m = let n = float_of_int (Array.length m) in work c (n *. n *. n); m in
+  strict ~category:"math" "MDETERM" ~min:1 ~max:1 (fun c -> function [ a ] -> float (det (cubed c (square a))) | _ -> Err e_value);
   strict ~category:"math" "MINVERSE" ~min:1 ~max:1 (fun c -> function
-    | [ a ] -> (match inverse (square a) with Some m -> of_matrix c m | None -> Err e_num)
+    | [ a ] -> (match inverse (cubed c (square a)) with Some m -> of_matrix c m | None -> Err e_num)
     | _ -> Err e_value);
   strict ~category:"math" "MMULT" ~min:2 ~max:2 (fun c -> function
     | [ a; b ] ->
@@ -855,5 +869,5 @@ let () =
       of_matrix c (Array.map (fun row -> Array.init kb (fun j -> let s = ref 0. in Array.iteri (fun t x -> s := !s +. (x *. mb.(t).(j))) row; !s)) ma)
     | _ -> Err e_value);
   strict ~category:"math" "MUNIT" ~min:1 ~max:1 (fun c -> function
-    | [ n ] -> let n = ia n in if n < 1 then Err e_value else make c n n (Array.init (n * n) (fun i -> int (if i / n = i mod n then 1 else 0)))
+    | [ n ] -> let n = ia n in if n < 1 then Err e_value else build c n n (fun r k -> int (if r = k then 1 else 0))
     | _ -> Err e_value)

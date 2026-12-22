@@ -20,7 +20,6 @@ let int_arg args i default = match arg_opt args i with Some v -> int_of v | None
 
 let as_arr = function Arr a -> a | v -> { rows = 1; cols = 1; cells = [| v |] }
 let at (a : arr) r k = a.cells.((r * a.cols) + k)
-let build c rows cols f = make c rows cols (Array.init (rows * cols) (fun i -> f (i / cols) (i mod cols)))
 
 (* a value as one of the result's cells: an array inside an array is #CALC! *)
 let cell_of = function Arr _ | Fn _ -> Err e_calc | v -> v
@@ -49,13 +48,17 @@ let equals ~wild x v =
 
 (* the position of the value in cells, by mode: 0 exact, -1 exact or the next smaller, 1 exact or the next larger, 2
    exact with wildcards; from the first or from the last *)
-let find cells x ~mode ~from_last =
+let find c cells x ~mode ~from_last =
   let n = Array.length cells in
   let idx k = if from_last then n - 1 - k else k in
+  (* a cell compared: a step and its text's bytes, its text times the pattern's length against a pattern *)
+  let pat = if mode = 2 then wild_of x else None in
+  let charge v = match pat, v with Some p, Val (Text s, _) -> work c (1. +. (float_of_int (String.length s) *. float_of_int (Array.length p + 1) /. 64.)) | _ -> read c v in
   let exact = ref None in
   let k = ref 0 in
   while !exact = None && !k < n do
     let i = idx !k in
+    charge cells.(i);
     if equals ~wild:(mode = 2) x cells.(i) then exact := Some i;
     incr k
   done;
@@ -66,6 +69,7 @@ let find cells x ~mode ~from_last =
     let best = ref None in
     for k = 0 to n - 1 do
       let i = idx k in
+      read c cells.(i);
       match order cells.(i) x with
       | Some r when (mode = -1 && r < 0) || (mode = 1 && r > 0) -> (
         match !best with
@@ -77,10 +81,11 @@ let find cells x ~mode ~from_last =
 
 (* the approximate match of sorted cells (MATCH 1 and -1, VLOOKUP and HLOOKUP TRUE, LOOKUP): the last cell not past
    the value, scanning until one is past it *)
-let approximate cells x ~descending =
+let approximate c cells x ~descending =
   let n = Array.length cells in
   let last = ref None and stop = ref false and i = ref 0 in
   while (not !stop) && !i < n do
+    read c cells.(!i);
     (match order cells.(!i) x with
      | Some r -> if (if descending then r >= 0 else r <= 0) then last := Some !i else stop := true
      | None -> ());
@@ -108,13 +113,16 @@ let of_lines c ls ~by_col ~width =
   let n = Array.length ls in
   if by_col then build c width n (fun r k -> ls.(k).(r)) else build c n width (fun r k -> ls.(r).(k))
 
-let sort_lines ls keys =
+(* sorted by keys, each comparison charged as a cell read of both *)
+let sort_lines c ls keys =
   let ls = Array.mapi (fun i l -> i, l) ls in
   let cmp (_, x) (_, y) =
     let rec go = function
       | [] -> 0
       | (key, desc) :: rest -> (
         let a = key x and b = key y in
+        read c a;
+        read c b;
         let r = sort_cmp a b in
         let r = if desc && sort_rank a < 4 && sort_rank b < 4 then -r else r in
         match r with 0 -> go rest | r -> r)
@@ -174,7 +182,7 @@ let () =
               if k < 1 then Err e_value
               else if k > (if vertical then t.cols else t.rows) then Err e_ref
               else (
-                match if approx then approximate keys x ~descending:false else find keys x ~mode:2 ~from_last:false with
+                match if approx then approximate c keys x ~descending:false else find c keys x ~mode:2 ~from_last:false with
                 | Some i -> if vertical then at t i (k - 1) else at t (k - 1) i
                 | None -> Err e_na)
             | _ -> Err e_value)
@@ -204,7 +212,7 @@ let () =
       in
       lift c
         (function
-          | [ x ] -> (match approximate keys x ~descending:false with Some i when i < Array.length results -> results.(i) | Some _ -> Err e_na | None -> Err e_na)
+          | [ x ] -> (match approximate c keys x ~descending:false with Some i when i < Array.length results -> results.(i) | Some _ -> Err e_na | None -> Err e_na)
           | _ -> Err e_value)
         [ List.hd args ]);
   strict "MATCH" ~min:2 ~max:3 (fun c args ->
@@ -213,7 +221,7 @@ let () =
       lift c
         (function
           | [ x ] -> (
-            match if t = 0 then find cells x ~mode:2 ~from_last:false else approximate cells x ~descending:(t < 0) with
+            match if t = 0 then find c cells x ~mode:2 ~from_last:false else approximate c cells x ~descending:(t < 0) with
             | Some i -> int (i + 1)
             | None -> Err e_na)
           | _ -> Err e_value)
@@ -228,7 +236,7 @@ let () =
       let mode = xmatch_mode (arg_opt args 4) and sm = search_mode (arg_opt args 5) in
       let not_found = match List.nth_opt args 3 with Some Blank | None -> None | Some v -> Some v in
       let one x =
-        match find keys x ~mode ~from_last:(sm = -1) with
+        match find c keys x ~mode ~from_last:(sm = -1) with
         | Some i ->
           if is_row then (if ret.rows = 1 then at ret 0 i else build c ret.rows 1 (fun r _ -> at ret r i))
           else if ret.cols = 1 then at ret i 0
@@ -241,7 +249,7 @@ let () =
   strict "XMATCH" ~min:2 ~max:4 (fun c args ->
       let keys, _ = vector (List.nth args 1) in
       let mode = xmatch_mode (arg_opt args 2) and sm = search_mode (arg_opt args 3) in
-      lift c (function [ x ] -> (match find keys x ~mode ~from_last:(sm = -1) with Some i -> int (i + 1) | None -> Err e_na) | _ -> Err e_value) [ List.hd args ]);
+      lift c (function [ x ] -> (match find c keys x ~mode ~from_last:(sm = -1) with Some i -> int (i + 1) | None -> Err e_na) | _ -> Err e_value) [ List.hd args ]);
   (* ---- dynamic arrays ---- *)
   strict "FILTER" ~min:2 ~max:3 (fun c args ->
       let a = as_arr (List.hd args) in
@@ -269,7 +277,7 @@ let () =
             (fun (l : v array) -> l.(k - 1)), o = -1)
           idx
       in
-      of_lines c (sort_lines (lines a ~by_col) keys) ~by_col ~width);
+      of_lines c (sort_lines c (lines a ~by_col) keys) ~by_col ~width);
   strict "SORTBY" ~min:2 ~max:Fx_lib.many (fun c args ->
       let a = as_arr (List.hd args) in
       (* by arrays and their orders, in pairs; the last order may be left out (ascending) *)
@@ -291,7 +299,7 @@ let () =
       let ks = List.map (fun (by, d) -> let cs = cells_of by in if Array.length cs <> n then raise (E e_value); cs, d) ks in
       let ls = Array.mapi (fun i l -> Array.append [| int i |] l) (lines a ~by_col) in
       let keys = List.map (fun (cs, d) -> (fun (l : v array) -> match l.(0) with Val (Int i, _) -> cs.(i) | _ -> Blank), d) ks in
-      let sorted = Array.map (fun l -> Array.sub l 1 (Array.length l - 1)) (sort_lines ls keys) in
+      let sorted = Array.map (fun l -> Array.sub l 1 (Array.length l - 1)) (sort_lines c ls keys) in
       of_lines c sorted ~by_col ~width:(if by_col then a.rows else a.cols));
   strict "UNIQUE" ~min:1 ~max:3 (fun c args ->
       let a = as_arr (List.hd args) in
@@ -392,7 +400,6 @@ let () =
       let start = match arg_opt args 2 with Some v -> to_num v | None -> I 1 in
       let st = match arg_opt args 3 with Some v -> to_num v | None -> I 1 in
       if rows < 1 || cols < 1 then Err e_calc
-      else if rows * cols > max_cells then raise Calc
       else build c rows cols (fun r k -> of_num (add start (mul st (I ((r * cols) + k))))));
   strict ~volatile:true ~category:"math" "RANDARRAY" ~min:0 ~max:5 (fun c args ->
       let rows = int_arg args 0 1 and cols = int_arg args 1 1 in
@@ -400,7 +407,7 @@ let () =
       let whole = match arg_opt args 4 with Some v -> to_bool v | None -> false in
       if rows < 1 || cols < 1 then Err e_calc
       else if lo > hi then Err e_value
-      else if rows * cols > max_cells then raise Calc
+      else if not (cells_ok rows cols) then raise Calc
       else
         let st = Lazy.force Fx_math.rand_state in
         if whole then (

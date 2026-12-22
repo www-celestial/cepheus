@@ -46,6 +46,98 @@ let rec random rng d : Expr.t =
     if Rng.int rng 2 = 0 then Lambda (List.init (Rng.int rng 3) (fun _ -> pick names), random rng (d - 1))
     else Call ("", random rng (d - 1) :: List.init (Rng.int rng 3) (fun _ -> random rng (d - 1)))
 
+(* ---- hostile arguments: every function answers within its budget, with an error or a value ---- *)
+
+exception Too_long
+
+(* an evaluation's time and the bytes it allocated, or the exception that escaped it; one past 10 s is stopped (an
+   alarm raises inside it), so that the test goes on and names it *)
+let measured env x =
+  let b0 = Gc.allocated_bytes () and t0 = Unix.gettimeofday () in
+  Sys.set_signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Too_long));
+  ignore (Unix.alarm 10);
+  let r = match Formula_hook.eval env x with o -> Ok o | exception ex -> Error (Printexc.to_string ex) in
+  ignore (Unix.alarm 0);
+  r, Unix.gettimeofday () -. t0, Gc.allocated_bytes () -. b0
+
+(* within 2 s (1 s on a quiet machine), 512 MB allocated at most, nothing raised *)
+let bounded env what x =
+  let r, t, b = measured env x in
+  (match r with Ok _ -> () | Error m -> C.fail "%s raised %s" what m);
+  C.check (t < 2.) "%s answers within 2 s (%.2f s)" what t;
+  C.check (b < 512e6) "%s allocates under 512 MB (%.0f MB)" what (b /. 1e6)
+
+let hostile () =
+  let open Expr in
+  let lit v t = Lit (v, t) in
+  let i n = lit (Int n) Tint and f x = lit (Float x) Tfloat in
+  let txt n = lit (Text (String.make n 'a')) Ttext in
+  let call n a = Call (n, a) in
+  (* the thing #5 as ?1, as a rule's link variable *)
+  let env = { env with var = (function 1 -> Some (Value.Link 5, Value.Tlink) | _ -> None) } in
+  let values =
+    [ "max_int", i max_int; "min_int", i min_int; "1e9", i 1_000_000_000; "4e9", f 4e9; "1e18", f 1e18; "-1e18", f (-1e18); "1e300", f 1e300;
+      "-1e300", f (-1e300); "a text of 32,767 bytes", txt 32_767; "SEQUENCE(1000)", call "SEQUENCE" [ i 1000 ];
+      "LAMBDA(x, x)", Lambda ([ "x" ], Name "x"); "a thing", Var 1 ]
+  in
+  Printf.printf "- limits: every function with hostile arguments (max_int, 1e18, 1e300, huge texts and arrays, LAMBDA, a thing)\n%!";
+  let slowest = ref ("", 0.) in
+  List.iter
+    (fun (e : Formula_hook.entry) ->
+      if e.category <> "operator" || e.name = "&" then begin
+        let top = if e.max_args > 6 then e.min_args + 2 else e.max_args in
+        for a = max 1 e.min_args to max 1 top do
+          List.iter
+            (fun (vn, v) ->
+              for k = -1 to a - 1 do
+                (* k = -1: every argument hostile; else only the k-th, the others 2 *)
+                let args = List.init a (fun j -> if k = -1 || j = k then v else i 2) in
+                let what = Printf.sprintf "%s of %d argument%s, %s %s" e.name a (if a = 1 then "" else "s") (if k = -1 then "all" else Printf.sprintf "the %d-th" (k + 1)) vn in
+                let r, t, b = measured env (call e.name args) in
+                if t > snd !slowest then slowest := what, t;
+                (match r with Ok _ -> () | Error m -> C.fail "%s raised %s" what m);
+                C.check (t < 2.) "%s answers within 2 s (%.2f s)" what t;
+                C.check (b < 512e6) "%s allocates under 512 MB (%.0f MB)" what (b /. 1e6)
+              done)
+            values
+        done
+      end)
+    (Formula_hook.catalog ());
+  Printf.printf "  slowest: %s, %.3f s\n%!" (fst !slowest) (snd !slowest);
+  Printf.printf "- limits: arrays and texts past the budget are #CALC! before they are built\n%!";
+  let calc what x =
+    let r, t, b = measured env x in
+    C.check (r = Ok (Formula_hook.Error "#CALC!") || (match r with Ok (Formula_hook.Error _) -> true | _ -> false)) "%s is an error (got %s)" what
+      (match r with Ok o -> show o | Error m -> m);
+    C.check (t < 2.) "%s answers within 2 s (%.2f s)" what t;
+    C.check (b < 512e6) "%s allocates under 512 MB (%.0f MB)" what (b /. 1e6)
+  in
+  calc "SEQUENCE(400000) & REPT(\"x\", 30000)" (call "&" [ call "SEQUENCE" [ i 400_000 ]; call "REPT" [ lit (Text "x") Ttext; i 30_000 ] ]);
+  calc "SEQUENCE(2^32, 2^32)" (call "SEQUENCE" [ i (1 lsl 32); i (1 lsl 32) ]);
+  calc "SEQUENCE(3e9, 3e9)" (call "SEQUENCE" [ f 3e9; f 3e9 ]);
+  calc "RANDARRAY(3e9, 3e9)" (call "RANDARRAY" [ f 3e9; f 3e9 ]);
+  calc "MAKEARRAY(1e8, 1e8, LAMBDA(r, c, 1))" (call "MAKEARRAY" [ f 1e8; f 1e8; Lambda ([ "r"; "c" ], i 1) ]);
+  calc "EXPAND(1, 1e9)" (call "EXPAND" [ i 1; f 1e9 ]);
+  calc "MUNIT(1e9)" (call "MUNIT" [ f 1e9 ]);
+  calc "REPT(\"ab\", max_int)" (call "REPT" [ lit (Text "ab") Ttext; i max_int ]);
+  calc "TEXTJOIN(a comma x 32,000, TRUE, SEQUENCE(400000))" (call "TEXTJOIN" [ lit (Text (String.make 32_000 ',')) Ttext; lit (Bool true) Tbool; call "SEQUENCE" [ i 400_000 ] ]);
+  calc "SUBSTITUTE(a x 32,000, a, b x 32,000)" (call "SUBSTITUTE" [ txt 32_000; lit (Text "a") Ttext; lit (Text (String.make 32_000 'b')) Ttext ]);
+  calc "MAP(SEQUENCE(1000), LAMBDA(x, MAP(SEQUENCE(1000), LAMBDA(y, REPT(\"z\", 30000)))))"
+    (call "MAP" [ call "SEQUENCE" [ i 1000 ]; Lambda ([ "x" ], call "MAP" [ call "SEQUENCE" [ i 1000 ]; Lambda ([ "y" ], call "REPT" [ lit (Text "z") Ttext; i 30_000 ]) ]) ]);
+  calc "NETWORKDAYS(0, 1e7, SEQUENCE(1000000))" (call "NETWORKDAYS" [ i 0; f 1e7; call "SEQUENCE" [ i 1_000_000 ] ]);
+  calc "XMATCH(SEQUENCE(2000, 1, -1, -1), SEQUENCE(400000))" (call "XMATCH" [ call "SEQUENCE" [ i 2000; i 1; i (-1); i (-1) ]; call "SEQUENCE" [ i 400_000 ] ]);
+  calc "COUNTIF(SEQUENCE(400000), SEQUENCE(2000))" (call "COUNTIF" [ call "SEQUENCE" [ i 400_000 ]; call "SEQUENCE" [ i 2000 ] ]);
+  calc "SORT(SEQUENCE(500000))" (call "SORT" [ call "SEQUENCE" [ i 500_000 ] ]);
+  calc "REGEXEXTRACT(a x 32,000, (()()()...)* x 2,000 groups, 1)"
+    (call "REGEXEXTRACT" [ txt 32_000; lit (Text ("(" ^ String.concat "" (List.init 2000 (fun _ -> "()")) ^ "a)*")) Ttext; i 1 ]);
+  calc "REGEXREPLACE(x x 32,000, x(?:.*y)?, z)" (call "REGEXREPLACE" [ lit (Text (String.make 32_000 'x')) Ttext; lit (Text "x(?:.*y)?") Ttext; lit (Text "z") Ttext ]);
+  Printf.printf "- limits: an error inside AND's array is a value\n%!";
+  let x = call "AND" [ call "ARRAYROW" [ Var 1; lit (Bool true) Tbool ] ] in
+  bounded env "AND(ARRAYROW(a thing, TRUE))" x;
+  (match Formula_hook.eval env x with
+   | o -> C.check (o = Formula_hook.Error "#VALUE!") "AND(ARRAYROW(a thing, TRUE)) is #VALUE! (got %s)" (show o)
+   | exception _ -> ())
+
 let () =
   Printf.printf "- expr: text round-trips\n%!";
   let rng = Rng.make 7 in
@@ -310,4 +402,5 @@ let () =
   C.check
     (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
     "RAND, RANDBETWEEN, RANDARRAY and NOW alone are volatile";
+  hostile ();
   C.finish "formula"

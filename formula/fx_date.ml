@@ -76,11 +76,11 @@ let year_days basis d1 d2 =
     let d1, d2 = if d1 > d2 then d2, d1 else d1, d2 in
     let y1, m1, x1 = civil d1 and y2, m2, x2 = civil d2 in
     let a = y1 <> y2 and b = y2 <> y1 + 1 and c = m1 < m2 and d = m1 = m2 and e = x1 < x2 in
-    let year_len y = if Zone.leap y then 366. else 365. in
-    if (a && b) || (a && c) || (a && d && e) then (
-      let s = ref 0. in
-      for y = y1 to y2 do s := !s +. year_len y done;
-      !s /. float_of_int (y2 - y1 + 1))
+    if (a && b) || (a && c) || (a && d && e) then
+      (* the years y1 to y2: 365 days each, and one more for each leap year among them, counted without a loop *)
+      let leaps_to y = Zone.fdiv y 4 - Zone.fdiv y 100 + Zone.fdiv y 400 in
+      let n = y2 - y1 + 1 in
+      float_of_int ((365 * n) + leaps_to y2 - leaps_to (y1 - 1)) /. float_of_int n
     else if a && Zone.leap y1 then 366.
     else
       (* a February 29 between them, or d2 one *)
@@ -106,21 +106,40 @@ let week_of = function
     if Array.length cs <> 7 then raise (E e_value);
     Array.map (fun x -> fnum x = 0.) cs
 
-let holidays c = function
-  | None -> []
-  | Some v -> List.map (fun x -> day_of c x) (List.filter (function Blank -> false | _ -> true) (Array.to_list (cells_of v)))
+(* the holidays that fall on a work day of [week], sorted, each once: a step each, and n log n to sort them *)
+let holidays c week = function
+  | None -> [||]
+  | Some v ->
+    let cs = cells_of v in
+    steps c (Array.length cs);
+    let l = List.filter_map (function Blank -> None | x -> let d = day_of c x in if week.(dow d) then Some d else None) (Array.to_list cs) in
+    Array.of_list (List.sort_uniq compare l)
+
+(* how many of the sorted [hol] are in [lo, hi]: two binary searches *)
+let between hol lo hi =
+  (* the first index whose day is at least x *)
+  let first x = let a = ref 0 and b = ref (Array.length hol) in while !a < !b do let m = (!a + !b) / 2 in if hol.(m) < x then a := m + 1 else b := m done; !a in
+  if hi < lo then 0 else first (hi + 1) - first lo
+
+(* the work days of [week] in [lo, hi], holidays aside: whole weeks counted at once, the days left one by one *)
+let work_days week lo hi =
+  if hi < lo then 0
+  else
+    let n = hi - lo + 1 in
+    let per_week = Array.fold_left (fun k b -> if b then k + 1 else k) 0 week in
+    let rest = ref 0 in
+    for i = 0 to (n mod 7) - 1 do if week.(dow (lo + i)) then incr rest done;
+    ((n / 7) * per_week) + !rest
 
 let networkdays c args =
   match args with
   | a :: b :: _ ->
     let d1 = day_of c a and d2 = day_of c b in
     let week = week_of (arg_opt args 3) in
-    let hol = holidays c (arg_opt args 2) in
+    let hol = holidays c week (arg_opt args 2) in
     let lo, hi, sign = if d1 <= d2 then d1, d2, 1 else d2, d1, -1 in
     if hi - lo > 10_000_000 then raise (E e_num);
-    let n = ref 0 in
-    for d = lo to hi do if week.(dow d) && not (List.mem d hol) then incr n done;
-    int (sign * !n)
+    int (sign * (work_days week lo hi - between hol lo hi))
   | _ -> Err e_value
 
 let workday c args =
@@ -129,15 +148,24 @@ let workday c args =
     let d = day_of c a and off = int_of off in
     let week = week_of (arg_opt args 3) in
     if off <> 0 && not (Array.exists Fun.id week) then raise (E e_num);
-    let hol = holidays c (arg_opt args 2) in
-    let step = if off >= 0 then 1 else -1 in
-    let d = ref d and left = ref (abs off) in
     if abs off > 10_000_000 then raise (E e_num);
-    while !left > 0 do
-      d := !d + step;
-      if week.(dow !d) && not (List.mem !d hol) then decr left
-    done;
-    local_date c.env.zone !d
+    let hol = holidays c week (arg_opt args 2) in
+    (* the work days strictly between d and e, on e's side: a count that grows with |e - d|; the day sought is the
+       nearest e where it reaches |off|, found by bisection *)
+    let count e = if e > d then work_days week (d + 1) e - between hol (d + 1) e else work_days week e (d - 1) - between hol e (d - 1) in
+    let k = abs off and far = 7 * (abs off + Array.length hol + 1) in
+    let e =
+      if off = 0 then d
+      else
+        let near = ref 0 and away = ref far in
+        (* count at d +- near is below k, at d +- away it is k or more *)
+        while !away - !near > 1 do
+          let m = (!near + !away) / 2 in
+          if count (if off > 0 then d + m else d - m) >= k then away := m else near := m
+        done;
+        if off > 0 then d + !away else d - !away
+    in
+    local_date c.env.zone e
   | _ -> Err e_value
 
 (* ---- DATEDIF ---- *)

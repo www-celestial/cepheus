@@ -125,8 +125,15 @@ let each c crit f =
   | Arr a -> make c a.rows a.cols (Array.map (fun x -> try f (of_value x) with E e -> Err e) a.cells)
   | v -> (try f (of_value v) with E e -> Err e)
 
+(* a cell's test charged: a step and its text's bytes; a pattern's, its text times the pattern (the two pointers'
+   bound) *)
+let charge c cr x =
+  match cr, x with
+  | Wild (_, p), Val (Text s, _) -> work c (1. +. (float_of_int (String.length s) *. float_of_int (Array.length p + 1) /. 64.))
+  | _ -> read c x
+
 (* the positions of the cells that meet every (range, criterion) pair *)
-let hits pairs =
+let hits c pairs =
   match pairs with
   | [] -> [||]
   | (first, _) :: _ ->
@@ -136,7 +143,7 @@ let hits pairs =
     List.iter
       (fun (range, cr) ->
         let cs = cells_of range in
-        Array.iteri (fun i x -> if ok.(i) && not (matches cr x) then ok.(i) <- false) cs)
+        Array.iteri (fun i x -> if ok.(i) then (charge c cr x; if not (matches cr x) then ok.(i) <- false)) cs)
       pairs;
     ok
 
@@ -152,4 +159,4 @@ let with_criteria c ps f =
   | [] -> raise (E e_value)
   | (r0, c0) :: rest ->
     let rest = List.map (fun (r, x) -> r, of_value x) rest in
-    each c c0 (fun cr0 -> f (hits ((r0, cr0) :: rest)))
+    each c c0 (fun cr0 -> f (hits c ((r0, cr0) :: rest)))

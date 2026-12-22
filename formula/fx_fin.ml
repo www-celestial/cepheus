@@ -305,9 +305,9 @@ let () =
   let dollar name ~de =
     lifted name ~min:2 ~max:2 (fun _ args ->
         let x = nth args 0 and d = int_of (List.nth args 1) in
-        if d < 0 then fail () else if d = 0 then Err e_div0
+        if d < 0 || d > 1_000_000_000_000_000_000 then fail () else if d = 0 then Err e_div0
         else
-          (* 10 to the power of the denominator's ceil(log10) *)
+          (* 10 to the power of the denominator's ceil(log10): 19 steps at most, the denominator at most 10^18 *)
           let p = ref 1 in
           while !p < d do p := !p * 10 done;
           let i = Float.trunc x in
@@ -368,7 +368,7 @@ let () =
       let cost = nth args 0 and salvage = nth args 1 and life = nth args 2 and per = nth args 3 in
       let den = life *. (life +. 1.) in
       if den = 0. then Err e_div0 else result ((cost -. salvage) *. (life -. per +. 1.) *. 2. /. den));
-  lifted "DB" ~min:4 ~max:5 (fun _ args ->
+  lifted "DB" ~min:4 ~max:5 (fun c args ->
       let cost = nth args 0 and salvage = nth args 1 and life = int_of (List.nth args 2) and per = int_of (List.nth args 3) in
       let month = num args 4 12. in
       need (cost > 0. && salvage >= 0. && life > 0 && per > 0 && month > 0. && month < 13.);
@@ -377,6 +377,7 @@ let () =
       if per = 1 then result first
       else
         let total = ref first and d = ref first in
+        steps c (min per life);
         for _ = 2 to min per life do
           d := (cost -. !total) *. rate;
           total := !total +. !d

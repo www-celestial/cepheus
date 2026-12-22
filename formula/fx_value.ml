@@ -55,8 +55,25 @@ let e_num = "#NUM!"
 let e_na = "#N/A"
 let e_calc = "#CALC!"
 
+(* The one cost model: a step is a call, a cell, an iteration of a function's loop, or 64 bytes of text built. Every
+   function charges its work before it allocates or loops, so that a formula past the budget stops at #CALC! before
+   it costs more. *)
 let step c = c.steps <- c.steps + 1; if c.steps > max_steps then raise Calc
-let steps c n = c.steps <- c.steps + n; if c.steps > max_steps then raise Calc
+
+(* [n] steps, refused when they pass the budget (a negative or huge [n] included: nothing wraps) *)
+let steps c n = if n < 0 || n > max_steps - c.steps then (c.steps <- max_steps + 1; raise Calc) else c.steps <- c.steps + n
+
+(* [w] steps given as a float (a count computed from an argument): not finite, negative or past the budget is #CALC! *)
+let work c w = if not (w >= 0. && w <= float_of_int (max_steps - c.steps)) then steps c (-1) else steps c (int_of_float (Float.ceil w))
+
+(* [n] bytes of text built: a step every 64 *)
+let bytes c n = steps c (n lsr 6)
+
+(* a cell read by a comparison: a step, and a step per 64 bytes of its text *)
+let read c v = match v with Val (Text s, _) -> steps c (1 + (String.length s lsr 6)) | _ -> step c
+
+(* [v] charged for its text, the result of a call *)
+let charged c v = (match v with Val (Text s, _) -> bytes c (String.length s) | _ -> ()); v
 
 let int i = Val (Int i, Tint)
 let float f = if Float.is_finite f then Val (Float f, Tfloat) else Err e_num
@@ -334,7 +351,16 @@ let compare_v a b =
 
 (* ---- arrays: Excel's broadcasting ---- *)
 
-let make c rows cols cells = if rows * cols > max_cells then raise Calc else (steps c (rows * cols); Arr { rows; cols; cells })
+(* whether rows x cols cells are within max_cells, without a product that could pass max_int *)
+let cells_ok rows cols = rows >= 0 && cols >= 0 && (rows = 0 || cols <= max_cells / rows)
+
+(* the room for an array of rows x cols cells, checked and charged before it is built *)
+let room c rows cols = if cells_ok rows cols then steps c (rows * cols) else raise Calc
+
+let make c rows cols cells = room c rows cols; Arr { rows; cols; cells }
+
+(* an array of rows x cols cells, the cell (r, k) [f r k], its room charged first *)
+let build c rows cols f = room c rows cols; Arr { rows; cols; cells = Array.init (rows * cols) (fun i -> f (i / cols) (i mod cols)) }
 let cell a r k = a.cells.((r * a.cols) + k)
 
 (* argument [v]'s cell (r, k) in a result of a larger shape: a single row or column repeats, a cell past it is #N/A *)
@@ -362,14 +388,15 @@ let lift_with c one args =
     let rows = List.fold_left (fun m v -> match v with Arr a -> max m a.rows | _ -> m) 1 args in
     let cols = List.fold_left (fun m v -> match v with Arr a -> max m a.cols | _ -> m) 1 args in
     let rows = if List.exists (function Arr a -> a.rows = 0 | _ -> false) args then 0 else rows in
-    if rows * cols > max_cells then raise Calc;
+    room c rows cols;
     let cells =
       Array.init (rows * cols) (fun i ->
           match one (List.map (fun a -> pick a (i / cols) (i mod cols)) args) with
           | (Arr _ | Fn _) -> Err e_calc
+          | Val (Text s, _) as x -> bytes c (String.length s); x
           | x -> x)
     in
-    make c rows cols cells
+    Arr { rows; cols; cells }
 
 (* [f] lifted over arrays: one result a cell of the broadcast shape, the leftmost error of a cell's arguments its value *)
 let lift c f args = lift_with c (scalar f) args

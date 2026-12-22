@@ -20,7 +20,7 @@ let rec eval c sc (e : Expr.t) =
     | Some b -> b.value
     | None -> (match Fx_lib.find n with Some (en, _) -> Fn (Builtin en.name) | None -> Err e_name))
   | Lambda (params, body) -> Fn (Closure { params; body; scope = sc })
-  | Call ("", f :: args) -> nest c (fun () -> let f = eval c sc f in apply c f (List.map (eval c sc) args))
+  | Call ("", f :: args) -> nest c (fun () -> let f = eval c sc f in charged c (apply c f (List.map (eval c sc) args)))
   | Call ("", []) -> Err e_value
   | Call (name, args) ->
     nest c (fun () ->
@@ -35,8 +35,8 @@ let rec eval c sc (e : Expr.t) =
             else
               match impl with
               | Special f -> f c sc args
-              | Strict f -> f c (List.map (eval c sc) args)
-              | Lifted f -> lift c (f c) (List.map (eval c sc) args))))
+              | Strict f -> charged c (f c (List.map (eval c sc) args))
+              | Lifted f -> charged c (lift c (f c) (List.map (eval c sc) args)))))
 
 and nest c f =
   c.depth <- c.depth + 1;
@@ -66,8 +66,8 @@ and apply c f args =
       if n < en.min_args || n > en.max_args then Err e_value
       else
         match impl with
-        | Strict f -> f c args
-        | Lifted f -> lift c (f c) args
+        | Strict f -> charged c (f c args)
+        | Lifted f -> charged c (lift c (f c) args)
         | Special f ->
           (* its arguments are values already: given to it as names bound to them *)
           let names = List.mapi (fun i _ -> "\000" ^ string_of_int i) args in
@@ -140,7 +140,7 @@ let logic ~stop c sc args =
               match x with
               | Err e -> hit := Some (Err e)
               | Val (Text _, _) | Blank -> ()
-              | x -> if one x then hit := Some (bool stop))
+              | x -> (match one x with true -> hit := Some (bool stop) | false -> () | exception E e -> hit := Some (Err e)))
           arr.cells;
         match !hit with Some r -> r | None -> go rest)
       | v -> (match one v with true -> bool stop | false -> go rest | exception E e -> Err e))
@@ -212,9 +212,16 @@ let outcome = function
     | Some (Err e) -> Formula_hook.Error e
     | _ -> Formula_hook.Values (Array.fold_right (fun x l -> match x with Val (v, t) -> (v, t) :: l | _ -> l) a.cells []))
 
+(* the run boundary: an error is a value, never an exception. Past a limit (steps, depth, cells, memory) the outcome
+   is #CALC!; an error raised as an exception is that error; any other exception (an argument no function expected)
+   is #VALUE! *)
 let run env f =
   let c = { env; steps = 0; depth = 0; eval } in
-  match f c with v -> outcome v | exception Calc -> Formula_hook.Error e_calc | exception Stack_overflow -> Formula_hook.Error e_calc
+  match f c with
+  | v -> (try outcome v with _ -> Formula_hook.Error e_value)
+  | exception (Calc | Stack_overflow | Out_of_memory) -> Formula_hook.Error e_calc
+  | exception E e -> Formula_hook.Error e
+  | exception _ -> Formula_hook.Error e_value
 
 let eval_env env e = run env (fun c -> eval c [] e)
 

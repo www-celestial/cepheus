@@ -34,6 +34,8 @@ For Celestial's knowledge tool:
 - Formula functions: statistics, lookups and Excel's dynamic arrays (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `MAP`,
   `REDUCE`…).
 - Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
+- A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
+  step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never
   refuse a write; recursion through a function is refused with its path.
 - `Over(x, lambda)` in a rule's Then: any formula of a group's values (median, rollups).

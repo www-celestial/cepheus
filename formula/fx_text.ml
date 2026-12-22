@@ -14,14 +14,19 @@ let reg ?volatile name ~min ~max impl = Fx_lib.register ?volatile name ~category
 let lifted name ~min ~max f = reg name ~min ~max (Lifted f)
 
 let arg_opt args i = match List.nth_opt args i with Some Blank | None -> None | v -> v
-let str c v = to_text c.env.zone v
+(* an argument as text, its bytes charged: a text function's work is linear in the texts it reads *)
+let str c v = let s = to_text c.env.zone v in bytes c (String.length s); s
 
 let sub_chars cs i n = String.concat "" (Array.to_list (Array.sub cs i n))
 
 (* ---- numbers as text ---- *)
 
+(* the most decimals FIXED and DOLLAR write, as Excel's (127): more is #VALUE! *)
+let max_decimals = 127
+
 (* |n| rounded at [dec] decimals: its integer digits and its [dec] decimal digits (dec >= 0) *)
 let digits n dec =
+  if dec > max_decimals then raise (E e_value);
   match Fx_math.round_num Fx_math.Half n dec with
   | I i -> string_of_int (abs i), String.make dec '0'
   | M (u, s) ->
@@ -57,6 +62,11 @@ let fixed names n dec grouped =
 
 type piece = Lit of string | Code of string
 
+(* the character (its UTF-8 bytes) at byte i of s *)
+let char_at s i =
+  let k = match Char.code s.[i] with c when c < 0xC0 -> 1 | c when c < 0xE0 -> 2 | c when c < 0xF0 -> 3 | _ -> 4 in
+  String.sub s i (min k (String.length s - i))
+
 (* a format's sections (; apart), each its pieces: literals (quoted, escaped, or any other character) and codes *)
 let sections fmt =
   let n = String.length fmt in
@@ -71,7 +81,7 @@ let sections fmt =
        let j = (match String.index_from_opt fmt (!i + 1) '"' with Some j -> j | None -> n) in
        lit (String.sub fmt (!i + 1) (max 0 (min j n - !i - 1)));
        i := j + 1
-     | '\\' -> if !i + 1 < n then (let c = chars (String.sub fmt (!i + 1) (n - !i - 1)) in lit c.(0); i := !i + 1 + String.length c.(0)) else incr i
+     | '\\' -> if !i + 1 < n then (let c = char_at fmt (!i + 1) in lit c; i := !i + 1 + String.length c) else incr i
      | '_' -> lit " "; i := !i + 2
      | '*' -> i := !i + 2
      | '[' -> (match String.index_from_opt fmt !i ']' with Some j -> i := j + 1 | None -> i := n)
@@ -84,7 +94,7 @@ let sections fmt =
        i := !j
      | 'A' | 'a' when !i + 4 < n && String.uppercase_ascii (String.sub fmt !i 5) = "AM/PM" -> cur := Code "AM/PM" :: !cur; i := !i + 5
      | 'A' | 'a' when !i + 2 < n && String.uppercase_ascii (String.sub fmt !i 3) = "A/P" -> cur := Code "A/P" :: !cur; i := !i + 3
-     | _ -> let c = chars (String.sub fmt !i (n - !i)) in lit c.(0); i := !i + String.length c.(0))
+     | _ -> let c = char_at fmt !i in lit c; i := !i + String.length c)
   done;
   List.rev (List.rev !cur :: !secs)
 
@@ -239,51 +249,100 @@ let text_of names zone v fmt =
 
 (* ---- searching ---- *)
 
-(* the first position at or after [from] (0-based) where [pat]'s characters stand in [cs], exactly *)
-let find_chars pat cs from =
+(* every position at or after [from] (0-based) where [pat]'s characters stand in [cs], overlapping ones too, in
+   order: Knuth, Morris and Pratt's search, linear in [cs] and [pat] whatever they hold (Knuth, Morris, Pratt, "Fast
+   pattern matching in strings", SIAM J. Comput. 6(2), 1977) *)
+let find_all pat cs from =
   let n = Array.length cs and m = Array.length pat in
-  let rec go i = if i + m > n then None else if Array.for_all Fun.id (Array.init m (fun k -> cs.(i + k) = pat.(k))) then Some i else go (i + 1) in
-  if from > n then None else go from
+  if m = 0 then List.init (max 0 (n - from + 1)) (fun i -> from + i)
+  else begin
+    (* fail.(j): the length of the longest proper border of pat.(0..j) *)
+    let fail = Array.make m 0 in
+    let k = ref 0 in
+    for j = 1 to m - 1 do
+      while !k > 0 && pat.(j) <> pat.(!k) do k := fail.(!k - 1) done;
+      if pat.(j) = pat.(!k) then incr k;
+      fail.(j) <- !k
+    done;
+    let found = ref [] and q = ref 0 in
+    for i = max 0 from to n - 1 do
+      while !q > 0 && cs.(i) <> pat.(!q) do q := fail.(!q - 1) done;
+      if cs.(i) = pat.(!q) then incr q;
+      if !q = m then (found := (i - m + 1) :: !found; q := fail.(m - 1))
+    done;
+    List.rev !found
+  end
 
-(* the first position where a wildcard pattern (Fx_criteria's tokens) matches a run of the folded text *)
-let search_chars toks cs from =
+(* the first position at or after [from] (0-based) where [pat]'s characters stand in [cs], exactly *)
+let find_chars c pat cs from =
+  let n = Array.length cs and m = Array.length pat in
+  steps c (n + m);
+  if from > n then None else if m = 0 then Some from else match find_all pat cs from with i :: _ -> Some i | [] -> None
+
+(* the first position where a wildcard pattern (Fx_criteria's tokens) matches a run of the folded text: the pattern
+   as an automaton of its tokens, run once over the text from each start at a time (Thompson's construction, as the
+   regex engine), each state keeping the leftmost start that reached it; time the text's length times the pattern's,
+   charged a position at a time, memory the pattern's *)
+let search_chars c toks cs from =
   let n = Array.length cs and m = Array.length toks in
-  (* whether toks.(j..) matches a prefix of cs.(i..) *)
-  let memo = Hashtbl.create 64 in
-  let rec at i j =
-    if j = m then true
-    else
-      match Hashtbl.find_opt memo (i, j) with
-      | Some r -> r
-      | None ->
-        let r =
-          match toks.(j) with
-          | Fx_criteria.Star -> at i (j + 1) || (i < n && at (i + 1) j)
-          | One -> i < n && at (i + 1) (j + 1)
-          | Ch c -> i < n && cs.(i) = c && at (i + 1) (j + 1)
-        in
-        Hashtbl.replace memo (i, j) r;
-        r
-  in
-  let rec go i = if i > n then None else if at i 0 then Some i else go (i + 1) in
-  if from > n then None else go from
+  let none = max_int in
+  let cur = ref (Array.make (m + 1) none) and nxt = ref (Array.make (m + 1) none) in
+  let best = ref none in
+  (* the states reached without reading a character: a star may match nothing *)
+  let close a = for j = 0 to m - 1 do if a.(j) < none && toks.(j) = Fx_criteria.Star && a.(j) < a.(j + 1) then a.(j + 1) <- a.(j) done in
+  let live a = let r = ref false in for j = 0 to m do if a.(j) < !best then r := true done; !r in
+  let i = ref (max 0 from) in
+  if from > n then None
+  else begin
+    let continue = ref true in
+    while !continue do
+      steps c (m + 1);
+      let a = !cur in
+      if !i < a.(0) then a.(0) <- !i;
+      close a;
+      if a.(m) < !best then best := a.(m);
+      if !i >= n || (not (live a) && !best < none) then continue := false
+      else begin
+        let b = !nxt in
+        Array.fill b 0 (m + 1) none;
+        let ch = cs.(!i) in
+        for j = 0 to m - 1 do
+          let s = a.(j) in
+          if s < none then
+            match toks.(j) with
+            | Fx_criteria.Star -> if s < b.(j) then b.(j) <- s
+            | One -> if s < b.(j + 1) then b.(j + 1) <- s
+            | Ch x -> if x = ch && s < b.(j + 1) then b.(j + 1) <- s
+        done;
+        nxt := a;
+        cur := b;
+        incr i
+      end
+    done;
+    if !best < none then Some !best else None
+  end
 
 (* ---- TEXTBEFORE, TEXTAFTER, TEXTSPLIT ---- *)
 
-(* the delimiters (a text or an array of texts) found in a text: each occurrence's start and end, in characters *)
-let occurrences cs delims ~fold_case =
+(* the delimiters (a text or an array of texts) found in a text: each occurrence's start and end, in characters, the
+   first delimiter of the list that stands at a position taken there. Each delimiter's positions found once (linear),
+   then one pass: the text's length times the delimiters', charged first. *)
+let occurrences c cs delims ~fold_case =
   let cs = if fold_case then Array.map fold cs else cs in
-  let ds = List.map (fun d -> let d = chars d in if fold_case then Array.map fold d else d) delims in
+  let ds = List.filter (fun d -> Array.length d > 0) (List.map (fun d -> let d = chars d in if fold_case then Array.map fold d else d) delims) in
   let n = Array.length cs in
+  work c (float_of_int (n + 1) *. float_of_int (List.length ds + 1));
+  List.iter (fun d -> steps c (Array.length d)) ds;
+  let at = Array.of_list (List.map (fun d -> ref (find_all d cs 0), Array.length d) ds) in
   let found = ref [] in
   let i = ref 0 in
   while !i <= n do
     let hit =
-      List.find_map
-        (fun d ->
-          let m = Array.length d in
-          if m > 0 && !i + m <= n && Array.for_all Fun.id (Array.init m (fun k -> cs.(!i + k) = d.(k))) then Some m else None)
-        ds
+      Array.fold_left
+        (fun hit (pos, m) ->
+          while (match !pos with p :: _ -> p < !i | [] -> false) do pos := List.tl !pos done;
+          match hit, !pos with None, p :: _ when p = !i -> Some m | _ -> hit)
+        None at
     in
     (match hit with Some m -> found := (!i, !i + m) :: !found; i := !i + m | None -> incr i)
   done;
@@ -305,7 +364,7 @@ let before_after ~before c args =
     let at = if inst > 0 then 0 else n in
     text (if before then sub_chars cs 0 at else sub_chars cs at (n - at))
   else
-    let occ = occurrences cs delims ~fold_case in
+    let occ = occurrences c cs delims ~fold_case in
     let occ = if match_end then (if inst > 0 then occ @ [ (n, n) ] else (0, 0) :: occ) else occ in
     let k = List.length occ in
     let pick = if inst > 0 then inst - 1 else k + inst in
@@ -325,7 +384,7 @@ let textsplit c args =
   else
     let split s delims =
       let cs = chars s in
-      let occ = occurrences cs delims ~fold_case in
+      let occ = occurrences c cs delims ~fold_case in
       let parts, last = List.fold_left (fun (acc, from) (st, en) -> sub_chars cs from (st - from) :: acc, en) ([], 0) occ in
       let parts = List.rev (sub_chars cs last (Array.length cs - last) :: parts) in
       if ignore_empty then List.filter (( <> ) "") parts else parts
@@ -336,10 +395,12 @@ let textsplit c args =
     let cols = List.fold_left (fun m r -> max m (List.length r)) 0 rows in
     let nrows = List.length rows in
     if nrows = 0 || cols = 0 then Err e_calc
-    else
+    else begin
+      room c nrows cols;
       let cells = Array.make (nrows * cols) pad in
       List.iteri (fun i r -> List.iteri (fun j s -> cells.((i * cols) + j) <- text s) r) rows;
-      make c nrows cols cells
+      Arr { rows = nrows; cols; cells }
+    end
 
 (* ---- CHAR and CODE: Windows-1252 for 128 to 159, as Excel on Windows ---- *)
 
@@ -395,7 +456,12 @@ let () =
            let parts = List.concat_map (fun v -> List.map (str c) (Array.to_list (cells_of v))) rest in
            let parts = if ign then List.filter (( <> ) "") parts else parts in
            let b = Buffer.create 64 in
-           List.iteri (fun i p -> if i > 0 && Array.length ds > 0 then Buffer.add_string b ds.((i - 1) mod Array.length ds); Buffer.add_string b p) parts;
+           List.iteri
+             (fun i p ->
+               if i > 0 && Array.length ds > 0 then Buffer.add_string b ds.((i - 1) mod Array.length ds);
+               Buffer.add_string b p;
+               if Buffer.length b > max_text then raise (E e_value))
+             parts;
            text (Buffer.contents b)
          with E e -> Err e)
        | _ -> Err e_value));
@@ -412,11 +478,11 @@ let () =
   lifted "FIND" ~min:2 ~max:3 (fun c args ->
       let pat = chars (str c (List.hd args)) and cs = chars (str c (List.nth args 1)) in
       let from = match arg_opt args 2 with Some v -> int_of v | None -> 1 in
-      if from < 1 then Err e_value else match find_chars pat cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
+      if from < 1 then Err e_value else match find_chars c pat cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
   lifted "SEARCH" ~min:2 ~max:3 (fun c args ->
       let toks = Fx_criteria.pattern (str c (List.hd args)) and cs = Array.map fold (chars (str c (List.nth args 1))) in
       let from = match arg_opt args 2 with Some v -> int_of v | None -> 1 in
-      if from < 1 then Err e_value else match search_chars toks cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
+      if from < 1 then Err e_value else match search_chars c toks cs (from - 1) with Some i -> int (i + 1) | None -> Err e_value);
   lifted "FIXED" ~min:1 ~max:3 (fun c args ->
       let n = to_num (List.hd args) in
       let dec = match arg_opt args 1 with Some v -> int_of v | None -> 2 in
@@ -479,8 +545,8 @@ let () =
     | [ v; k ] ->
       let s = str c v in
       let k = int_of k in
-      if k < 0 || String.length s * k > max_text then Err e_value
-      else (steps c k; text (String.concat "" (List.init k (fun _ -> s))))
+      if k < 0 || (k > 0 && String.length s > max_text / k) then Err e_value
+      else (steps c k; bytes c (String.length s * k); text (String.concat "" (List.init k (fun _ -> s))))
     | _ -> Err e_value);
   lifted "SUBSTITUTE" ~min:3 ~max:4 (fun c args ->
       let t = str c (List.hd args) and old = str c (List.nth args 1) and nw = str c (List.nth args 2) in
@@ -489,11 +555,17 @@ let () =
       else
         let b = Buffer.create (String.length t) in
         let n = String.length t and m = String.length old in
+        (* the occurrences of old, found once (linear), each replaced while the result stays a text *)
+        let byte s = Array.init (String.length s) (String.get s) in
+        let hits = ref (find_all (byte old) (byte t) 0) in
+        steps c (n + m);
         let i = ref 0 and seen = ref 0 in
         while !i < n do
-          if !i + m <= n && String.sub t !i m = old then (
+          while (match !hits with p :: _ -> p < !i | [] -> false) do hits := List.tl !hits done;
+          if (match !hits with p :: _ -> p = !i | [] -> false) then (
             incr seen;
             (match inst with Some k when k <> !seen -> Buffer.add_string b old | _ -> Buffer.add_string b nw);
+            if Buffer.length b > max_text then raise (E e_value);
             i := !i + m)
           else (Buffer.add_char b t.[!i]; incr i)
         done;
