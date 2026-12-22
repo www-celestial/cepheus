@@ -701,6 +701,11 @@ let compact ?blank t =
    delete-persistence threshold) *)
 let erase_within = ref 3600
 
+(* what a failure of a merge or a compaction says of itself *)
+let reason_of = function
+  | Disk.Io m | Journal.Damaged m | Pages.Unreadable m | Search_hook.Unavailable m -> m
+  | e -> Printexc.to_string e
+
 let compact_erasures t =
   match t.erasures with
   | [] -> ()
@@ -958,6 +963,7 @@ let close t =
 
 type req = {
   mutable w : Resolve.op list * int * string;  (* emptied once a large group is mapped: see [prepare] *)
+  mutable handed : bool;  (* in a batch the syncer has: the syncer answers it, never the writer *)
   mutable res : (receipt, error) result option;
   rm : Mutex.t;
   rc : Condition.t;
@@ -1406,6 +1412,34 @@ let wait_idle l =
   while l.to_sync <> None || l.syncing do Condition.wait l.c_sync l.sm done;
   Mutex.unlock l.sm
 
+(* What the writer or the syncer did not expect (a bug, memory that ran out) never ends its thread, which would leave
+   every program that waits for it, and the ones after, without an answer: the database stops, as after a failed fsync
+   (its state may be half made: no more write, the questions go on with the last view published), and says why; an open
+   finds every confirmed group in the journal. *)
+let broken t who e =
+  let m = Printf.sprintf "the %s of %s failed (%s): no more writes until the database is opened again" who t.dir (Printexc.to_string e) in
+  prerr_endline ("cepheus: " ^ m);
+  match t.stopped with Some e -> e | None -> t.stopped <- Some (Damaged m); Damaged m
+
+(* the hook after a frame is durable: a failure of it takes nothing back from the frame's writers *)
+let after (l : live) = try l.follow.after () with e -> ignore (broken l.e "syncer" e)
+
+let force_batch l (b : batch) =
+  if l.raft && b.own && b.count > 0 && l.e.stopped = None then
+    (* proposed first; written, published and seen by the hooks only once committed (a wide group's meta file
+       before its proposal: a member of an older protocol is sent none of it) *)
+    match widen_meta l.e b.after; l.propose b.first b.count (Journal.frame_bytes b.body b.first b.count) with
+    | Ok () -> l.follow.before b; let r = commit l.e b in after l; r
+    | Error e ->
+      Mutex.protect l.sm (fun () -> l.rollback <- true);
+      Array.map (function Ok _ -> Error e | r -> r) b.results
+  else begin
+    l.follow.before b;
+    let r = commit l.e b in
+    after l;
+    r
+  end
+
 let syncer l () =
   let go = ref true in
   while !go do
@@ -1418,20 +1452,9 @@ let syncer l () =
       l.syncing <- true;
       Mutex.unlock l.sm;
       let results =
-        if l.raft && b.own && b.count > 0 && l.e.stopped = None then
-          (* proposed first; written, published and seen by the hooks only once committed (a wide group's meta file
-             before its proposal: a member of an older protocol is sent none of it) *)
-          match widen_meta l.e b.after; l.propose b.first b.count (Journal.frame_bytes b.body b.first b.count) with
-          | Ok () -> l.follow.before b; let r = commit l.e b in l.follow.after (); r
-          | Error e ->
-            Mutex.protect l.sm (fun () -> l.rollback <- true);
-            Array.map (function Ok _ -> Error e | r -> r) b.results
-        else begin
-          l.follow.before b;
-          let r = commit l.e b in
-          l.follow.after ();
-          r
-        end
+        match force_batch l b with
+        | r -> r
+        | exception e -> let e = broken l.e "syncer" e in Array.map (function Ok _ -> Error e | r -> r) b.results
       in
       Array.iteri (fun i r -> deliver r results.(i)) reqs;
       Mutex.lock l.sm;
@@ -1517,7 +1540,7 @@ let erase_if_due l =
       in
       match compact_erasures t with
       | () -> ()
-      | exception (Disk.Io m | Journal.Damaged m | Pages.Unreadable m | Search_hook.Unavailable m) -> later m
+      | exception e -> later (reason_of e)
   end
 
 let max_batch = 4096
@@ -1535,6 +1558,7 @@ let merge a b =
 (* a batch to the syncer: while it forces the previous frame, the next one grows: everything that arrived meanwhile goes
    into one frame and one fsync (group commit), within the frame limit; a change in the background logs its groups *)
 let hand l b reqs =
+  Array.iter (fun r -> r.handed <- true) reqs;
   Mutex.lock l.sm;
   while
     match l.to_sync with
@@ -1807,7 +1831,16 @@ let writer l () =
         finish_change l;
         finish_merge l;
         wait_idle l;
-        deliver r (Result.map (fun () -> { group = l.e.working.group; things = [] }) (snapshot l.e));
+        (* a failure nobody expected answers the snapshot; nothing it made is installed, and the writer goes on *)
+        let done_ =
+          match snapshot l.e with
+          | r -> r
+          | exception e ->
+            let m = Printf.sprintf "a snapshot of %s failed: %s" l.e.dir (reason_of e) in
+            prerr_endline ("cepheus: " ^ m);
+            Error (Damaged m)
+        in
+        deliver r (Result.map (fun () -> { group = l.e.working.group; things = [] }) done_);
         poll_change l;
         handle rest
       | Wake :: rest ->
@@ -1843,7 +1876,17 @@ let writer l () =
         List.iter (function Write r | Snapshot r | Apply (r, _) -> deliver r (Error Closed) | Wake | Tidy | Stop -> ()) rest;
         go := false
     in
-    handle items
+    match handle items with
+    | () -> ()
+    | exception e ->
+      (* every request the syncer has not is answered; a Stop among them still ends the writer *)
+      let e = broken l.e "writer" e in
+      let refuse r = if not r.handed then Mutex.protect r.rm (fun () -> if r.res = None then (r.res <- Some (Error e); Condition.signal r.rc)) in
+      Option.iter (fun ch -> Atomic.set ch.stop true; refuse ch.creq) l.change;
+      l.change <- None;
+      List.iter (fun (r, _) -> refuse r) l.waiting;
+      l.waiting <- [];
+      List.iter (function Write r | Snapshot r | Apply (r, _) -> refuse r | Wake | Tidy -> () | Stop -> go := false) items
   done;
   Mutex.lock l.sm;
   l.closed <- true;
@@ -1861,7 +1904,7 @@ let start ?(follow = no_follow) ?(replica = false) ?(raft = false) e =
   l
 
 let call l make =
-  let r = { w = ([], 0, ""); res = None; rm = Mutex.create (); rc = Condition.create () } in
+  let r = { w = ([], 0, ""); handed = false; res = None; rm = Mutex.create (); rc = Condition.create () } in
   let r = make r in
   match r with
   | Write q | Snapshot q | Apply (q, _) ->

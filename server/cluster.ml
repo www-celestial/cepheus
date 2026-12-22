@@ -968,7 +968,7 @@ let apply_frame ?(own_bytes = false) t id frame =
     match if own_bytes then frame_in_place frame else Option.map (fun (f, c, b) -> f, c, b, Bytes.length b) (Journal.frame_parts frame) with
     | None -> Error (Printf.sprintf "database %s: a committed frame that does not check" d.name)
     | Some (first, count, body, len) -> (
-      let r = { Engine.w = ([], 0, ""); res = None; rm = Mutex.create (); rc = Condition.create () } in
+      let r = { Engine.w = ([], 0, ""); handed = false; res = None; rm = Mutex.create (); rc = Condition.create () } in
       if not (Engine.submit d.live (Engine.Apply (r, { first; count; body; len }))) then Error "the database is closed"
       else begin
         Mutex.lock r.rm;

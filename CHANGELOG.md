@@ -116,8 +116,11 @@ Fixed:
   blank node labels in Turtle or N-Triples for two classes.
 - A database with a searchable property could stop at a merge, a compaction or a question and then no longer open
   (`Fatal error: exception Cepheus__Codec.Short`), in 0.1.0 too: more than about 100 things evenly numbered that hold
-  one same word make a list of the search index so short that its reading took it for damage. Nothing was lost: this
-  version opens such a database as it is.
+  one same word make a list of the search index so short that its reading took it for damage. Nothing was lost. With
+  such a database, install this version and start it: it opens as it is, and the erasures that waited are compacted at
+  that start. Nothing to repair, restore or convert; 0.1.0 would stop on it again.
+- `cepheus compact`, `Snapshot` or a write waited for ever when the merge met a fault nobody expected: each is answered
+  with the error, and what was confirmed stays.
 
 ## 0.1.0 (2026-12-10)
 

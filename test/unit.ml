@@ -2520,4 +2520,56 @@ let () =
   C.check (match migrate db [ Migrate_into { from = "p/price"; into; fn = to_float } ] with Error (Invalid m) -> contains m "noted" | _ -> false)
     "migrate into: refused while a rule names it"
 
+(* [f ()] on a thread, its answer within 10 seconds: a program that would wait for ever fails its test instead *)
+let answered what f =
+  let r = Atomic.make None in
+  ignore (Thread.create (fun () -> Atomic.set r (Some (match f () with x -> Ok x | exception e -> Error e))) ());
+  let rec wait n = match Atomic.get r with None when n > 0 -> Thread.delay 0.01; wait (n - 1) | x -> x in
+  match wait 1000 with
+  | Some (Ok x) -> Some x
+  | Some (Error e) -> C.fail "%s: raised %s" what (Printexc.to_string e); None
+  | None -> C.fail "%s: no answer in 10 seconds" what; None
+
+let () =
+  section "a fault nobody expected in the writer or the syncer: every caller is answered, the groups confirmed stay";
+  let armed = ref "" in
+  let sim = Sim_disk.create (Rng.make 21) in
+  let d = Sim_disk.disk sim in
+  let paths = Hashtbl.create 16 in
+  let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0 in
+  let disk =
+    { d with
+      openf = (fun p c -> let fd = d.openf p c in Hashtbl.replace paths fd p; fd);
+      pwrite = (fun fd off b pos len ->
+        if !armed <> "" && contains (Hashtbl.find paths fd) !armed then failwith "a fault of the test";
+        d.pwrite fd off b pos len) }
+  in
+  let db = ref (Result.get_ok (open_on disk "/fault")) in
+  let[@warning "-8"] (Ok [ n ]) = declare !db [ prop "a/n" Tint ] in
+  let one k = write !db [ Add (-1, n, Int k) ] in
+  ignore (Result.get_ok (one 1));
+  (* the merge of a snapshot *)
+  armed := ".run";
+  (match answered "a snapshot whose merge fails" (fun () -> snapshot !db) with
+   | Some r -> C.check (match r with Error (Damaged m) -> contains m "a fault of the test" | _ -> false) "fault: the snapshot is refused, with its reason"
+   | None -> ());
+  armed := "";
+  (match answered "a write after it" (fun () -> one 2) with Some r -> C.check (Result.is_ok r) "fault: the writes go on after a snapshot that failed" | None -> ());
+  (match answered "a snapshot after it" (fun () -> snapshot !db) with Some r -> C.check (Result.is_ok r) "fault: and the next snapshot" | None -> ());
+  (* the frame of a write *)
+  armed := ".seg";
+  (match answered "a write whose frame fails" (fun () -> one 3) with Some r -> C.check (Result.is_error r) "fault: the write is refused" | None -> ());
+  armed := "";
+  (match answered "a write once the database stopped" (fun () -> one 4) with
+   | Some r -> C.check (match r with Error (Damaged _) -> true | _ -> false) "fault: no write is confirmed after it"
+   | None -> ());
+  (match answered "a snapshot once the database stopped" (fun () -> snapshot !db) with Some r -> C.check (Result.is_error r) "fault: nor a snapshot" | None -> ());
+  (match answered "its close" (fun () -> close !db) with
+   | None -> ()
+   | Some () ->
+     db := Result.get_ok (open_on disk "/fault");
+     let ns = List.sort compare (C.F.fold (fun (e, p, x) l -> match x with Value.Int k when p = n && e >= Schema.first_thing -> k :: l | _ -> l) (C.facts_of_view (view !db)) []) in
+     C.check (ns = [ 1; 2 ]) "fault: opened again, the confirmed groups and no other (%s)" (String.concat " " (List.map string_of_int ns));
+     close !db)
+
 let () = C.finish "unit"
