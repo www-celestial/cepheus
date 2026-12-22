@@ -2430,13 +2430,23 @@ let change_keys = C.keys [| "Change"; "From"; "To"; "Field"; "Kind" |]
 let step_keys = C.keys [| "Wait"; "Values" |]
 
 (* where a change reads and writes: a fork's state; a server's, through questions (as Client.migrate) *)
-let change_source d (cur : C.ctx ref) =
-  let write ~why ops = match commit !cur d ~by:0 ~why ops with _ -> Ok () | exception Refused (code, message) -> Error { Migrate.code; message } in
+let change_source d (cur : C.ctx ref) change =
+  (* at the start, and at each write: a program connected again may have found an older server *)
+  let check () =
+    match d.src with
+    | Server s when Client.fills_from change && s.conn.cl.spoken < 16 -> refuse "invalid" "%s" (Client.no_migrate_from s.conn.cl.spoken)
+    | _ -> ()
+  in
+  check ();
+  let write ~why ops = match check (); commit !cur d ~by:0 ~why ops with _ -> Ok () | exception Refused (code, message) -> Error { Migrate.code; message } in
   match d.src with
   | Fork f -> Migrate.local ~view:(fun () -> f.fv) ~write
   | Server s ->
     let find query extra order =
-      match Conn.read (park !cur) s.conn (Wire.Find { db = target d.src; query; select = Wire.Give [||]; extra; order; timeout = 0 }) with
+      match
+        if Client.unknown_there s.conn.cl.spoken query then Wire.Rows { group = 0; cols = 0; rows = [] }
+        else Conn.read (park !cur) s.conn (Wire.Find { db = target d.src; query; select = Wire.Give [||]; extra; order; timeout = 0 })
+      with
       | Wire.Rows rw -> rw.rows
       | Wire.Err e -> raise (Migrate.Failed { code = e.code; message = e.message })
       | _ -> raise (Migrate.Failed { code = "protocol"; message = "an unexpected reply to Find" })
@@ -2469,7 +2479,7 @@ let change_start ctx a =
       | _ -> C.need ctx name "a change, as cepheus.Rename, Migrate, Drop or Alter gives it" a.(1)
     in
     let cur = ref ctx in
-    C.ok ctx (C.Handle ("cepheus.change", add changes { run = Migrate.start (change_source d cur) change; cur; cd = d }))
+    C.ok ctx (C.Handle ("cepheus.change", add changes { run = Migrate.start (change_source d cur change) change; cur; cd = d }))
   with Refused (code, m) -> failure ctx code m
 
 let change_of ctx name = function

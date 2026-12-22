@@ -617,7 +617,9 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
   tags 11 et 12 des opérateurs d'une question : une formule en son texte canonique, 65 536 octets au plus). Un
   programme de version 16 se connecte à un serveur plus ancien dans la version de ce serveur, et un appel qui demande 16
   (`Why`, `At`, `Suppose`, `Groups`, `Revert`, `Restore`, `Load`, `Dump`, `Loads`, `Module` de Cesia, une question avec
-  une formule) est refusé dans le programme (`invalid` : il demande un serveur de protocole 16) avant d'être envoyé. La
+  une formule) est refusé dans le programme (`invalid` : il demande un serveur de protocole 16) avant d'être envoyé ;
+  de même `Migrate(champ, fn, from = ancien)`, dont un serveur plus ancien connaît les requêtes mais dont il retirerait
+  les valeurs converties à mesure que l'ancienne propriété se vide (`Migrate` sans `from` y fonctionne). La
   version 15 ajoute les liens qui nomment une chose d'une autre base (les faits de `cepheus/outside`, la propriété 15,
   dans un Write : `Connect(..., outside = true)`) et rien d'autre. La version 14 ajoute `Reads` (kind 18) et rien
   d'autre : un programme de version 14 ne

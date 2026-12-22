@@ -567,7 +567,9 @@ On a follow stream the server pushes (request id 0):
   a question's operators: a formula as its canonical text, at most 65,536 bytes). A program of version 16 connects to
   an older server in that server's version, and a call that needs 16 (Cesia's `Why`, `At`, `Suppose`, `Groups`,
   `Revert`, `Restore`, `Load`, `Dump`, `Loads`, `Module`, a question with a formula) is refused in the program
-  (`invalid`: it needs a server of protocol 16) before it is sent. Version 15 adds the links that name a thing of
+  (`invalid`: it needs a server of protocol 16) before it is sent; so is `Migrate(field, fn, from = old)`, whose
+  requests an older server knows but whose converted values it would retract as the old property is emptied (`Migrate`
+  without `from` runs there). Version 15 adds the links that name a thing of
   another database (the facts of `cepheus/outside`, property 15, in a Write: `Connect(..., outside = true)`) and
   nothing else. Version 14 adds `Reads` (kind 18) and nothing else: a program of version 14 sends it after the
   handshake only to a server of 14, and against an older one reads at the leader, as before. Version 13 adds the

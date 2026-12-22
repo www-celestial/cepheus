@@ -111,7 +111,8 @@ le remplit à nouveau. Il se déroule comme tout changement de type (plus bas), 
 une valeur qu'un programme écrit encore dans `price` avant la fin est convertie et déplacée dans `priceF`, à côté des
 valeurs que la chose y a ; une valeur qu'il retire de `price` une fois sa chose vidée n'y est plus, donc `priceF` la
 garde. Si `priceF` tient des valeurs quand le changement commence (il a déjà été fait, et un ancien programme a écrit
-`price` depuis), elles sont gardées, et celles de `price` sont déplacées à côté, un lot par groupe.
+`price` depuis), elles sont gardées, et celles de `price` sont déplacées à côté, un lot par groupe. Il lui faut un serveur de protocole 16 : sur un plus ancien, il est refusé
+avant que rien de lui ne soit envoyé.
 
 ## En ligne de commande
 

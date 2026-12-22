@@ -102,6 +102,17 @@ let no_erase spoken = Printf.sprintf "this server speaks protocol %d: Erase and 
    older: refused here, never sent (such a server knows no property 15) *)
 let no_outside spoken = Printf.sprintf "this server speaks protocol %d: links to another database (outside) need a server of protocol 15" spoken
 
+(* a property filled from another one (Migrate.Into) at a server of protocol 15 or older: refused here, never sent. Such
+   a server retracts the converted values of a thing whose source is written, the filler's own emptying of the source
+   included: both properties would end empty *)
+let no_migrate_from spoken = Printf.sprintf "this server speaks protocol %d: Migrate(..., from = ...) needs a server of protocol 16" spoken
+
+let fills_from = function Migrate.Into _ -> true | _ -> false
+
+(* a question about cepheus/outside to a server of protocol 14 or older, which knows no property 15 and refuses it:
+   its answer is no row, without asking (the schema read at a server, Migrate.read_schema) *)
+let unknown_there spoken (q : Query.t) = spoken < 15 && List.exists (fun (a : Query.pattern) -> a.p = Schema.p_outside) q.where
+
 let needs_12 ops =
   List.exists
     (function
@@ -812,15 +823,22 @@ let expire c db thing seconds = Result.map ignore (write c db ~expire:[ thing, s
    opened: read through questions (Migrate.remote), written as its writes. The server sweeps the retired properties'
    facts on its own. *)
 let migrate c name (changes : (Migrate.change * (Value.t -> Value.t option)) list) =
-  match open_db ~local:false c name with
+  (* at the start, and at each write: a program connected again may have found an older server *)
+  let from = List.exists (fun (x, _) -> fills_from x) changes in
+  let refused () = if from && c.spoken < 16 then Some { code = "invalid"; message = no_migrate_from c.spoken } else None in
+  match match refused () with Some e -> Error e | None -> open_db ~local:false c name with
   | Error e -> Error e
   | Ok db -> (
     let find query extra order =
-      match find c db ~extra ~order query with
+      match if unknown_there c.spoken query then Ok (0, []) else find c db ~extra ~order query with
       | Ok (_, rows) -> rows
       | Error e -> raise (Migrate.Failed { code = e.code; message = e.message })
     in
-    let write ~why ops = match write c db ~why ops with Ok _ -> Ok () | Error e -> Error { Migrate.code = e.code; message = e.message } in
+    let write ~why ops =
+      match match refused () with Some e -> Error e | None -> write c db ~why ops with
+      | Ok _ -> Ok ()
+      | Error e -> Error { Migrate.code = e.code; message = e.message }
+    in
     match Migrate.run (Migrate.remote ~find ~write) changes with
     | Ok () -> Ok ()
     | Error f -> Error { code = f.code; message = f.message })
@@ -1122,7 +1140,7 @@ type via = {
    asks for that case alone, or the server knows no change of the schema (an older one). *)
 let schema_mirror_via ?(only = false) via db =
   let find query extra order =
-    match via.vfind db extra order query with
+    match if unknown_there (via.vspoken ()) query then Ok [] else via.vfind db extra order query with
     | Ok rows -> rows
     | Error e -> raise (Migrate.Failed { code = e.code; message = e.message })
   in

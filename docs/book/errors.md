@@ -385,6 +385,7 @@ a client of the server, or from the library:
 | `closed` | `view N is not held by this connection: it was closed (Close, 600 s unused, or the connection ended)` | a view used after its end | open it again |
 | `invalid` | `D: a view declares nothing, and its database has no P: declare it there` | a kind or a predicate first used on a view of a server's database | declare it on the database (`Declare`), then open the view |
 | `invalid` | `views and the history need protocol 16: this server speaks N`; `RDF loads and dumps need protocol 16: ...`; `Why needs protocol 16: ...`; `this server speaks protocol N: Bind and Test need a server of protocol 16` | a server older than these calls: refused before anything is sent | a newer server |
+| `invalid` | `this server speaks protocol N: Migrate(..., from = ...) needs a server of protocol 16` | a change from one property to another (`from`) at a server that would lose the converted values: refused before anything of it is sent | upgrade the server, then run the change; `Migrate` without `from` runs at the older one |
 | `invalid` | `no RDF syntax S: nt, nq, ttl, trig, xml, jsonld, ofn, owx or owl` | `Load` or `Dump` in a syntax this library does not read | one of those |
 | `syntax` | `line L, column C: M` | a document that is not of its syntax; at a server, a term or a node past 16 MiB ([limits](limits.md)) | correct the document, or give its syntax |
 | `invalid` | `the language tag T is not BCP 47's letters, digits and '-'` | a literal's language tag | correct the tag |

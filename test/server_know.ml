@@ -558,6 +558,24 @@ let () =
   (* ---- Why's bounds, on forks: the prover's work, the reply's size, equalities a token may not read ---- *)
   let size l = let b = Buffer.create 64 in List.iter (function None -> () | Some n -> Wire.put_proof b n) l; Buffer.length b in
   let rec nodes = function Wire.By y -> 1 + List.fold_left (fun n x -> n + nodes x) 0 y.from | _ -> 1 in
+  Printf.printf "- migrate: at a server of protocol 14\n%!";
+  (* cepheus 0.1.0 (protocol 14) empties both properties of a Migrate from another one: refused before anything is sent.
+     The schema is read there without property 15, which it does not know, and a Migrate in place goes on *)
+  let spoken = w.spoken in
+  let group () = (ok "open" (Client.open_db ~local:false w "know")).group in
+  let _, aged = ok "declare" (Client.declare w "know" [ prop "m/age" Ttext; prop "m/price" Tint ]) in
+  ignore (ok "ages" (Client.write w db [ Resolve.Add (a, List.hd aged, Text "41"); Add (a, List.nth aged 1, Int 7) ]));
+  w.spoken <- 14;
+  let g = group () in
+  C.check (match Client.migrate w "know" [ Cepheus.Migrate.Into ("m/price", prop "m/pricef" Tfloat), Option.some ] with
+      | Error { code = "invalid"; message } -> message = Client.no_migrate_from 14 | _ -> false) "14: Migrate from another property refused";
+  C.check (group () = g) "14: nothing was written";
+  C.check (Client.unknown_there 14 { Query.vars = 2; where = [ pat (Var 0) Schema.p_outside (Var 1) ]; ranges = [] }) "14: property 15 is not asked for";
+  C.check (Result.is_ok (Client.migrate w "know" [ Cepheus.Migrate.Retype (prop "m/age" Tint), (function Value.Text s -> Some (Value.Int (int_of_string s)) | _ -> None) ]))
+    "14: a Migrate in place goes on";
+  C.check (match Client.get w db a with Ok (_, facts) -> List.mem (List.nth aged 1, Value.Int 7) facts && List.exists (fun (_, x) -> x = Value.Int 41) facts | Error _ -> false)
+    "14: the values are there";
+  w.spoken <- spoken;
   Printf.printf "- why: a derivation of 2^30 paths, limit 10: the prover stops at its limit\n%!";
   let f = fork empty in
   let n = 30 in
