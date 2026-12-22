@@ -138,6 +138,123 @@ let hostile () =
    | o -> C.check (o = Formula_hook.Error "#VALUE!") "AND(ARRAYROW(a thing, TRUE)) is #VALUE! (got %s)" (show o)
    | exception _ -> ())
 
+(* ---- the work of every function is charged: its time bounded by its steps ---- *)
+
+(* The budget bounds an evaluation's time only if each step is worth a bounded time. Each function runs here on a column
+   of 5,000 cells and on texts of 32,000 bytes, alone, inside a MAP of 500 turns, and with every pair of the two; its
+   processor time must stay within 2 us a step (2 s for the whole budget) and 10 ms. A function that reads cells, sorts
+   or folds a text without charging it fails, whatever the budget left. *)
+let charged () =
+  Printf.printf "- limits: every function's time is bounded by the steps it charges\n%!";
+  let module V = Cepheus_formula.Fx_value in
+  let module X = Cepheus_formula.Fx_eval in
+  let open Expr in
+  let lit v t = Lit (v, t) and call n a = Call (n, a) in
+  let i n = lit (Int n) Tint in
+  let tx s = lit (Text s) Ttext in
+  let rep n s = String.concat "" (List.init n (fun _ -> s)) in
+  (* the processor time and the steps of [x], a LAMBDA over a column, with [left] steps left of its budget *)
+  let once left cells x =
+    let from = V.max_steps - left in
+    let c = { V.env = env; steps = from; depth = 0; eval = X.eval } in
+    let n = Array.length cells in
+    let col = V.Arr { rows = n; cols = 1; cells } in
+    let t0 = Sys.time () in
+    Sys.set_signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Too_long));
+    ignore (Unix.alarm 3);
+    (match X.apply c (X.eval c [] x) [ col ] with _ -> () | exception (V.Calc | V.E _ | Too_long | Not_found | Invalid_argument _ | Failure _ | Stack_overflow) -> ());
+    ignore (Unix.alarm 0);
+    Sys.time () -. t0, min c.steps V.max_steps - from
+  in
+  Printf.printf "- limits: aggregates in a MAP, a long text against an array, runs of marks\n%!";
+  let quick what x =
+    let r, t, b = measured env x in
+    (match r with Ok _ -> () | Error m -> C.fail "%s raised %s" what m);
+    C.check (t < 2.) "%s answers within 2 s (%.2f s)" what t;
+    C.check (b < 1024e6) "%s allocates under 1 GB (%.0f MB)" what (b /. 1e6)
+  in
+  let seq k = call "SEQUENCE" [ i k ] in
+  let let_s k body = call "LET" [ Name "s"; seq k; body ] in
+  quick "FREQUENCY(s, s) of 450,000 cells" (let_s 450_000 (call "FREQUENCY" [ Name "s"; Name "s" ]));
+  List.iter
+    (fun f ->
+      quick ("MAP of 100,000 turns of " ^ f ^ " of 400,000 cells")
+        (let_s 400_000 (call "MAP" [ seq 100_000; Lambda ([ "x" ], call f (if f = "PERCENTILE" then [ Name "s"; lit (Float 0.5) Tfloat ] else [ Name "s" ])) ])))
+    [ "MAX"; "SUM"; "AND"; "COUNT"; "MEDIAN"; "PERCENTILE"; "IRR" ];
+  let shorts = call "MAP" [ seq 100_000; Lambda ([ "x" ], tx "\xC3\xA9a") ] in
+  let e32 = rep 16_000 "\xC3\xA9" in
+  quick "XLOOKUP of a text of 32,000 bytes in 100,000 short ones" (call "LET" [ Name "s"; shorts; call "XLOOKUP" [ tx e32; Name "s"; Name "s" ] ]);
+  quick "COUNTIF of 100,000 short texts, <= a text of 32,000 bytes" (call "LET" [ Name "s"; shorts; call "COUNTIF" [ Name "s"; tx ("<=" ^ e32) ] ]);
+  quick "100,000 short texts < a text of 32,000 bytes" (call "LET" [ Name "s"; shorts; call "SUM" [ call "<" [ Name "s"; tx e32 ] ] ]);
+  quick "a and 16,000 marks < b" (call "<" [ tx ("a" ^ rep 16_000 "\xCC\x81"); tx "\xC3\xA9" ]);
+  quick "marks whose classes go down < b" (call "<" [ tx ("a" ^ rep 8_000 "\xCC\x81" ^ rep 8_000 "\xCC\xA3"); tx "\xC3\xA9" ]);
+  (* a scope of many names, a name read past them all *)
+  let deep k body = call "LET" (List.concat (List.init k (fun j -> [ Name (Printf.sprintf "%s%d" (rep 200 "n") j); i j ])) @ [ body ]) in
+  quick "a name read past 20,000 others, 300,000 times"
+    (call "LET" [ Name "z"; i 1; deep 20_000 (call "MAP" [ seq 300_000; Lambda ([ "x" ], Name "z") ]) ]);
+  let worst = ref ("", 0.) in
+  let within ?(left = 120_000) what cells x =
+    let bound s = 0.010 +. (3e-6 *. float_of_int s) in
+    (* the best of three: a pause of the machine or of the collector is no work of the function's *)
+    let rec go k = let t, s = once left cells x in if t <= bound s || t > 5. *. bound s || k = 1 then t, s else go (k - 1) in
+    let t, s = go 3 in
+    let r = t /. bound s in
+    if r > snd !worst then worst := what, r;
+    C.check (t <= bound s) "%s: %.0f ms for %d steps" what (t *. 1e3) s
+  in
+  let n = 5_000 in
+  let num v = V.Val (Value.Int v, Value.Tint) and txt s = V.Val (Value.Text s, Value.Ttext) in
+  let columns =
+    [ "a column of numbers", Array.init n (fun k -> num (1 + (k * 7919 mod 1009)));
+      "a column of texts", Array.init n (fun k -> txt (Printf.sprintf "\xC3\xA9cran %d" (k * 7919 mod 1009)));
+      "a column of texts of 32,000 bytes", Array.make n (txt (rep 16_000 "\xC3\xA9")) ]
+  in
+  let long =
+    [ "a x 32,000", rep 32_000 "a"; "1 x 32,000", rep 32_000 "1"; "\xC3\xA9 x 16,000", rep 16_000 "\xC3\xA9";
+      "a and 16,000 marks", "a" ^ rep 16_000 "\xCC\x81"; "a and marks whose classes go down", "a" ^ rep 8_000 "\xCC\x81" ^ rep 8_000 "\xCC\xA3" ]
+  in
+  let xs = Name "xs" in
+  let over body = Lambda ([ "xs" ], body) in
+  let turns = 30_000 in  (* the steps left to a MAP: some turns are enough *)
+  let map body = over (call "MAP" [ call "SEQUENCE" [ i 500 ]; Lambda ([ "turn" ], body) ]) in
+  List.iter
+    (fun (e : Formula_hook.entry) ->
+      let top = if e.max_args > 6 then e.min_args + 2 else e.max_args in
+      let arities = List.sort_uniq compare [ max 1 e.min_args; max 1 top ] in
+      List.iter
+        (fun a ->
+          let args p q = List.init a (fun j -> if p j then q else i 2) in
+          let name = Printf.sprintf "%s of %d" e.name a in
+          for k = -1 to a - 1 do
+            let at j = k = -1 || j = k in
+            let where = if k = -1 then "everywhere" else Printf.sprintf "at %d" (k + 1) in
+            List.iter
+              (fun (cn, cells) ->
+                within (Printf.sprintf "%s, %s %s" name cn where) cells (over (call e.name (args at xs)));
+                within ~left:turns (Printf.sprintf "%s, %s %s, in a MAP" name cn where) cells (map (call e.name (args at xs))))
+              columns;
+            List.iter
+              (fun (tn, t) ->
+                within ~left:turns (Printf.sprintf "%s, %s %s, in a MAP" name tn where) [||] (map (call e.name (args at (tx t))));
+                if k >= 0 && a <= 4 then
+                  List.iter
+                    (fun (cn, cells) ->
+                      if cn = "a column of texts" || tn = "\xC3\xA9 x 16,000" then begin
+                      within (Printf.sprintf "%s, %s %s and %s elsewhere" name tn where cn) cells
+                        (over (call e.name (List.init a (fun j -> if j = k then tx t else xs))));
+                      within (Printf.sprintf "%s, %s %s and %s elsewhere" name cn where tn) cells
+                        (over (call e.name (List.init a (fun j -> if j = k then xs else tx t))))
+                      end)
+                    columns)
+              long
+          done;
+          ())
+        arities;
+      if e.max_args >= 100 && e.name <> "LET" then
+        within (Printf.sprintf "%s of 255 columns" e.name) (snd (List.hd columns)) (over (call e.name (List.init 255 (fun _ -> xs)))))
+    (Formula_hook.catalog ());
+  Printf.printf "  nearest its bound: %s, %.0f%%\n%!" (fst !worst) (100. *. snd !worst)
+
 (* the text order: CLDR's conformance file (test/data/collation-cldr.txt, every 40th line of
    CollationTest_CLDR_NON_IGNORABLE_SHORT.txt; COLLATION_TEST names the whole file), each line after the one before it
    at the three levels, or equal there and after it by its code points in NFD (the identical level) *)
@@ -175,7 +292,28 @@ let collation () =
           | None -> ());
          Some s)
        None texts);
-  C.check (!n > 5000 && !bad = 0) "collation: %d pairs of CLDR's conformance file in order (%d not)" !n !bad
+  C.check (!n > 5000 && !bad = 0) "collation: %d pairs of CLDR's conformance file in order (%d not)" !n !bad;
+  (* what plain beginnings decide, and the keys, against the full comparison *)
+  let module V = Cepheus_formula.Fx_value in
+  let ctx = { V.env = env; steps = 0; depth = 0; eval = Cepheus_formula.Fx_eval.eval } in
+  let rng = Rng.make 11 in
+  let bits = [| "a"; "A"; "b"; "e"; "l"; "L"; "z"; "1"; "2"; " "; "-"; "_"; "'"; "."; "~"; "\xC2\xB7"; "\xCC\x81"; "\xCC\xA3"; "\xC3\xA9"; "\xC5\x93"; "\xC3\x9F"; "\n"; "\xFF"; "\xEF\xBB\xBF" |] in
+  let word () = String.concat "" (List.init (Rng.int rng 6) (fun _ -> bits.(Rng.int rng (Array.length bits)))) in
+  let wrong = ref 0 and decided = ref 0 in
+  let sign x = Stdlib.compare x 0 in
+  for _ = 1 to 200_000 do
+    ctx.steps <- 0;
+    let start = word () in
+    let x = start ^ word () and y = start ^ word () in
+    let want = sign (X.compare (V.fold x) (V.fold y)) in
+    if X.quick x y <> 2 then incr decided;
+    let got = sign (V.compare_text ctx x y) and keys = sign (Stdlib.compare (V.text_key ctx x) (V.text_key ctx y)) in
+    if got <> want || keys <> want then begin
+      incr wrong;
+      if !wrong <= 5 then Printf.printf "  %S and %S: %d, by keys %d, not %d\n" x y got keys want
+    end
+  done;
+  C.check (!wrong = 0 && !decided > 20_000) "collation: 200,000 random pairs compare and have keys as the full comparison (%d not, %d decided by their plain beginnings)" !wrong !decided
 
 let () =
   Printf.printf "- expr: text round-trips\n%!";
@@ -442,5 +580,6 @@ let () =
     (List.for_all (fun (e : Formula_hook.entry) -> e.volatile = List.mem e.name [ "RAND"; "RANDBETWEEN"; "NOW"; "RANDARRAY" ]) (List.filter (fun (e : Formula_hook.entry) -> e.category <> "operator") (Formula_hook.catalog ())))
     "RAND, RANDBETWEEN, RANDARRAY and NOW alone are volatile";
   hostile ();
+  charged ();
   collation ();
   C.finish "formula"
