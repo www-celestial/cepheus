@@ -318,7 +318,9 @@ ses `owl:imports`. Ainsi :
   reprend depuis son dernier groupe ; chargé en entier, il ne l'est pas une deuxième fois (son digest le nomme).
 - **Une nouvelle version** d'un document (`replaces` : le registre de son ancienne version) n'écrit que la différence,
   en retraits et en ajouts dans des groupes ; un blank node dont les triples restent les mêmes (une restriction, une
-  liste) est gardé tel quel, si bien que les faits qui le nomment ne changent pas.
+  liste) est gardé tel quel, si bien que les faits qui le nomment ne changent pas. Dans une vue Suppose d'un serveur,
+  l'ancienne version est un chargement fait avant la vue : un chargement fait dans la vue n'a pas d'historique où la
+  lire (une vue n'en garde pas), et sa nouvelle version est refusée (`"invalid"`) : chargez-la sans `replaces`.
 - **Les imports sont gardés, jamais suivis** : un programme charge ce qu'un document importe, depuis où il le choisit ;
   un chargement n'atteint jamais le réseau.
 - **Un chargement se défait** en défaisant ses groupes ([l'historique](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)).

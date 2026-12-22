@@ -183,8 +183,20 @@ let load c ~id ~more (t : Core.rdf_target) (req : Wire.request) =
           let b = { b0 with write = (fun ~why ops -> let r = b0.write ~why ops in (match r with Ok rc -> mine := rc.group :: !mine | Error _ -> ()); r) } in
           let hash = Blake.create 16 "" in
           Blake.add hash l.data;
+          (* a view keeps no history of its own: a load made in it (its groups after the view's start) has no old
+             version to read, the journal's groups of those numbers being the database's *)
+          let made_in_view vo =
+            match l.replaces, t.tview with
+            | Some r, Some h ->
+              List.exists (fun (x : Rdf_load.record) -> x.load = r && List.exists (fun g -> g > h.hfrom) x.groups) (Rdf_load.records (Core.view_state h) vo)
+            | _ -> false
+          in
           match Rdf_map.setup_via b with
           | Error e -> leave key; engine_err c ~id ~kind e
+          | Ok vo when made_in_view vo ->
+            leave key;
+            refuse "invalid" "load %d was made in this view, which keeps no history of its own: load its new version without replaces"
+              (Option.get l.replaces)
           | Ok vo ->
             let graphs = match l.graphs with "keep" -> Rdf_load.Keep | "merge" -> Merge | g -> Into g in
             let opt = { opt with base = l.base; graphs; why = l.why; group = (if l.group = 0 then opt.group else l.group) } in

@@ -66,6 +66,8 @@ For Celestial's knowledge tool:
   `"écran"` before `"zoo"` (`<`, `SORT`, `MATCH`, `UNIQUE`, `COUNTIF`'s criteria).
 - A fork keeps its groups for its history from its first history request or RDF load on: its plain writes keep
   nothing.
+- In a Suppose view at a server, a new version of a load made in the view is refused, not read from the database's
+  groups of the same numbers.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

@@ -531,6 +531,22 @@ let () =
   ignore (ok "load into the view" (Client.rdf_load w sv ~syntax:"nt" "<https://e.org/x> <https://e.org/p> \"only here\" .\n"));
   C.check (C.contains (ok "dump view" (Client.rdf_dump w sv ~syntax:"nt" ())) "only here" && not (C.contains (ok "dump" (Client.rdf_dump w rdf2 ~syntax:"nt" ())) "only here"))
     "in the view, not in its database";
+  Printf.printf "- load: a new version in a Suppose view, of a load made before it, or in it (refused)\n%!";
+  let nt s = Printf.sprintf "<https://e.org/v> <https://e.org/p> \"%s\" .\n" s in
+  let before = ok "load v1" (Client.rdf_load w rdf2 ~syntax:"nt" ~name:"v" (nt "v1")) in
+  let sv2 = ok "suppose 2" (Client.view w rdf2 ()) in
+  ignore (ok "v2 in the view" (Client.rdf_load w sv2 ~syntax:"nt" ~replaces:before.load (nt "v2")));
+  let in_view = ok "dump view 2" (Client.rdf_dump w sv2 ~syntax:"nt" ()) and in_db = ok "dump db" (Client.rdf_dump w rdf2 ~syntax:"nt" ()) in
+  C.check (C.contains in_view "\"v2\"" && (not (C.contains in_view "\"v1\"")) && C.contains in_db "\"v1\"" && not (C.contains in_db "\"v2\""))
+    "a load made before the view: its new version in the view, the database untouched";
+  let here = ok "load in the view" (Client.rdf_load w sv2 ~syntax:"nt" ~name:"here" (nt "h1")) in
+  (* the database writes groups of the numbers the view's load took *)
+  List.iter (fun i -> ignore (ok "db load" (Client.rdf_load w rdf2 ~syntax:"nt" ~name:(Printf.sprintf "d%d" i) (nt (Printf.sprintf "d%d" i))))) [ 1; 2; 3 ];
+  (match Client.rdf_load w sv2 ~syntax:"nt" ~replaces:here.load (nt "h2") with
+   | Error { code = "invalid"; message } -> C.check (C.contains message "this view") "a new version of a load made in the view: refused (%s)" message
+   | Error e -> C.fail "a new version of a load made in the view: %s %s" e.code e.message
+   | Ok _ -> C.fail "a new version of a load made in the view: read the database's groups of its numbers");
+  C.check (C.contains (ok "dump view 3" (Client.rdf_dump w sv2 ~syntax:"nt" ())) "\"d1\"" = false) "the view untouched by the refused load";
   w.spoken <- 15;
   C.check (match Client.view w at () with Error { code = "invalid"; message } -> message = Client.no_history 15 | _ -> false) "a program of 15: View refused before it is sent";
   Client.close k;

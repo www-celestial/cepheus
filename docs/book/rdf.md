@@ -304,7 +304,9 @@ wrote it, how far each reached, and its header: the `owl:Ontology` IRI, its `owl
   last group; loaded whole, it is not loaded again (its digest names it).
 - **A new version** of a document (`replaces`: the record of its old version) writes only the difference, as
   retractions and additions in groups; a blank node whose triples stay the same (a restriction, a list) is kept as
-  it is, so the facts that name it do not change.
+  it is, so the facts that name it do not change. In a Suppose view at a server, the old version is a load made
+  before the view: one made in the view has no history to read it from (a view keeps none), and its new version is
+  refused (`"invalid"`): load it without `replaces`.
 - **Imports are kept, never followed**: a program loads what a document imports, from where it chooses; a load never
   reaches the network.
 - **A load is undone** by reverting its groups ([the history](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)).

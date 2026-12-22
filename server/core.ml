@@ -131,8 +131,9 @@ and conn = {
 
 (* a view a connection holds (Views): the database as it was after a group (At), read only, or a fork of it (Suppose)
    whose writes stay in it; its watches on a hub of its own, made at the first *)
-and held = { hdb : db; past : bool; hm : Mutex.t; mutable hv : Store.view; mutable hhub : Live.hub option; mutable hsize : int }
-      (* hsize: the changes it holds, counted in the server's view_changes *)
+and held = { hdb : db; past : bool; hfrom : int; hm : Mutex.t; mutable hv : Store.view; mutable hhub : Live.hub option; mutable hsize : int }
+      (* hfrom: the database's group the view starts at (its own groups, numbered after it, are in no journal);
+         hsize: the changes it holds, counted in the server's view_changes *)
 
 (* a request whose bytes come in Pieces after its first frame (RdfLoad): [push] a piece (the last without [more]),
    [stop] at the connection's end before its last (both in the reading thread) *)
@@ -1138,8 +1139,8 @@ let view_hub h =
 
 (* a view held by the connection, its [size] changes already taken from the server's room (given back when it is
    not held) *)
-let hold c ~id ~kind d ~past ~size v =
-  let h = { hdb = d; past; hm = Mutex.create (); hv = v; hhub = None; hsize = size } in
+let hold c ~id ~kind d ~past ~from ~size v =
+  let h = { hdb = d; past; hfrom = from; hm = Mutex.create (); hv = v; hhub = None; hsize = size } in
   close_idle c;
   match Views.add c.views ~now:(clock_now ()) h with
   | None -> give c.srv size; err c ~id ~kind "too_large" "a connection holds %d views at most: close one first" Views.max
@@ -1205,10 +1206,11 @@ let view_open c ~id ~kind d ~at ~ops ~rules =
         Fun.protect ~finally:(fun () -> give c.srv (room - !used)) (fun () ->
             walked c ~id ~kind (fun () ->
                 match History.at_sized ~within:room src n with
-                | Ok (v, undone) -> used := undone; hold c ~id ~kind d ~past:true ~size:undone v
+                | Ok (v, undone) -> used := undone; hold c ~id ~kind d ~past:true ~from:v.group ~size:undone v
                 | Error e -> history_err c ~id ~kind d e)))
   | None -> (
     let v = Store.fork (d.view ()) in
+    let from = v.group in
     let parsed = List.map (fun (name, text) -> Rules.of_text name text) rules in
     match List.find_map (function Error m -> Some m | Ok _ -> None) parsed with
     | Some m -> err c ~id ~kind "invalid" "%s" m
@@ -1235,7 +1237,7 @@ let view_open c ~id ~kind d ~at ~ops ~rules =
           | Some m -> give c.srv want; err c ~id ~kind "denied" "%s of %s" m d.name
           | None -> (
             match Result.bind (resolve v defs) (fun v -> resolve v ops) with
-            | Ok v -> give c.srv (want - !size); hold c ~id ~kind d ~past:false ~size:!size v
+            | Ok v -> give c.srv (want - !size); hold c ~id ~kind d ~past:false ~from ~size:!size v
             | Error e -> give c.srv want; let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
             | exception Pages.Unreadable m -> give c.srv want; err c ~id ~kind "damaged" "%s" m)))))
 
