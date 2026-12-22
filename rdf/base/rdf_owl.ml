@@ -14,6 +14,10 @@
      disjoint with itself, so empty, and an individual twice different from itself. The pairs of n places are
      n(n-1)/2: they are made one at a time, written in groups of [batch], and counted against [max_pairs] for the
      whole run; an axiom whose pairs would pass it is left out, named in the report.
+   - A list may be named by many axioms, or hold the end of others: a node read again by another axiom counts against
+     [max_pairs] too, apart from the pairs (n axioms naming one list of n members are a document of 2n triples and n^2
+     facts); past it an axiom naming such a list is left out, named in the report. An axiom's members are written in
+     one group (a class of half its intersection would hold too much), the groups cut between axioms at [batch].
    - A predicate under another (rdfs:subPropertyOf, owl:equivalentProperty, owl:inverseOf, owl:propertyDisjointWith):
      the other's member of each kind the first has is made, so that the rules have a property to give. *)
 
@@ -39,6 +43,9 @@ let ( let* ) = Result.bind
 (* the pairs a run writes by default: 1,000,000 (an axiom of 1,414 members, or many smaller ones) *)
 let max_pairs = 1_000_000
 
+(* a write refused in the midst of a step *)
+exception Halt of error
+
 let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.vocab) : (report, error) result =
   let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
   let db = () in
@@ -61,31 +68,41 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
     !l
   in
   (* a list's members (links, and literals as None) and its nodes, or Error for a list that does not end in rdf:nil *)
+  let seen = Hashtbl.create 1024 and again = ref max_pairs in  (* the nodes this step read; the readings again left *)
+  let step () = Hashtbl.reset seen in
   let list_of l =
     let rec go node acc nodes k =
       if Some node = nil then Ok (List.rev acc, List.rev nodes)
       else if k > 100_000 then Error "a list of more than 100,000 members, or a cycle"
-      else
+      else if Hashtbl.mem seen node && (decr again; !again < 0) then begin
+        again := 0;
+        Error (Printf.sprintf "a list other axioms name too, past the %d members read again for such lists in a run (a limit): not reasoned" max_pairs)
+      end
+      else begin
+        Hashtbl.replace seen node ();
         let firsts = match first with Some p -> values !v node p | None -> [] in
         let literal_first = List.exists (fun p -> values !v node p <> []) first_literals in
         match firsts, (match rest with Some p -> values !v node p | None -> []) with
         | [ Link x ], [ Link nx ] -> go nx (Some x :: acc) (node :: nodes) (k + 1)
         | [], [ Link nx ] when literal_first -> go nx (None :: acc) (node :: nodes) (k + 1)
         | _ -> Error "a list whose node has not one rdf:first and one rdf:rest"
+      end
     in
     go l [] [] 0
   in
-  let ops = ref [] in
-  let add e p x = if not (List.mem x (values !v e p)) then ops := Add (e, p, x) :: !ops in
+  let ops = ref [] and nops = ref 0 in
+  let add e p x = if not (Store.mem !v (Query.rep !v e) p x) then begin ops := Add (e, p, Link x) :: !ops; incr nops end in
   let commit why =
     if !ops = [] then Ok ()
     else
       let* _ = write db ~why (List.rev !ops) in
-      rep.written <- rep.written + List.length !ops;
-      ops := [];
+      rep.written <- rep.written + !nops;
+      ops := []; nops := 0;
       v := view db;
       Ok ()
   in
+  (* between two axioms: the group written once it holds [batch] facts *)
+  let cut why = if !nops >= batch then match commit why with Ok () -> () | Error e -> raise (Halt e) in
   (* the default graph's members of a predicate's thing: (suffix, property) *)
   let members_of t =
     List.filter_map
@@ -158,6 +175,7 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
       go 0 1
     end
   in
+  try
   let lists = [ T.owl ^ "intersectionOf", o.intersection_of; T.owl ^ "unionOf", o.union_of; T.owl ^ "oneOf", o.one_of ] in
   (* 1. lists of classes and things *)
   List.iter
@@ -168,22 +186,25 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
           | Error m -> note rep ("<" ^ pred ^ ">: " ^ m) (iri_of c)
           | Ok (xs, _) ->
             if List.mem None xs then note rep ("<" ^ pred ^ "> of literals (a data range): no rule reasons on it") (iri_of c)
-            else List.iter (function Some x -> add c field (Link x) | None -> ()) xs)
+            else List.iter (function Some x -> add c field x | None -> ()) xs;
+            cut "rdf: lists")
         (facts pred))
     lists;
   (* owl:disjointUnionOf: the union, and its members' pairs (written in step 3) *)
+  let shared = function Error m when Hashtbl.length seen > 0 && !again = 0 -> Some m | _ -> None in
   let unions =
-    List.filter_map
+    List.filter
       (fun (c, l) ->
         match list_of l with
         | Ok (xs, _) when not (List.mem None xs) ->
-          let xs = List.filter_map Fun.id xs in
-          List.iter (fun x -> add c o.union_of (Link x)) xs;
-          Some ("disjointUnionOf", c, vo.disjoint_pair, Array.of_list xs)
-        | _ -> note rep "<owl:disjointUnionOf> whose list is not of classes" (iri_of c); None)
+          List.iter (Option.iter (add c o.union_of)) xs;
+          cut "rdf: lists";
+          true
+        | r -> note rep (match shared r with Some m -> "<owl:disjointUnionOf>: " ^ m | None -> "<owl:disjointUnionOf> whose list is not of classes") (iri_of c); false)
       (facts (T.owl ^ "disjointUnionOf"))
   in
   (* 2. keys *)
+  step ();
   List.iter
     (fun (c, l) ->
       match list_of l with
@@ -192,30 +213,42 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
           (function
             | Some t -> (
               match members_of t with
-              | [ (_, p) ] -> add c o.has_key (Link p)
+              | [ (_, p) ] -> add c o.has_key p
               | [] -> note rep "<owl:hasKey> of a property with no value yet: load the data first, then run the last step again" (iri_of c)
               | _ -> note rep "<owl:hasKey> of a property with values of several kinds: not reasoned" (iri_of c))
             | None -> ())
-          xs
-      | _ -> note rep "<owl:hasKey> whose list is not of properties" (iri_of c))
+          xs;
+        cut "rdf: lists"
+      | r -> note rep (match shared r with Some m -> "<owl:hasKey>: " ^ m | None -> "<owl:hasKey> whose list is not of properties") (iri_of c))
     (facts (T.owl ^ "hasKey"));
   (* 3. AllDisjointClasses, AllDifferent, AllDisjointProperties *)
   let typed cls = match M.thing_of !v vo (T.owl ^ cls) with Some c -> things !v o.type_ (Link c) | None -> [] in
   let members_list x pred = match raw pred with Some p -> (match values !v x p with [ Link l ] -> Some l | _ -> None) | None -> None in
-  let nary =
-    List.concat_map
+  let* () = commit "rdf: lists" in
+  step ();
+  let each f l = List.fold_left (fun acc x -> let* () = acc in f x) (Ok ()) l in
+  let* () =
+    each
+      (fun (c, l) ->
+        match list_of l with
+        | Ok (xs, _) -> pairs_of "disjointUnionOf" c vo.disjoint_pair (Array.of_list (List.filter_map Fun.id xs))
+        | Error m -> note rep ("<owl:disjointUnionOf>: " ^ m) (iri_of c); Ok ())
+      unions
+  in
+  let* () =
+    each
       (fun (cls, field) ->
-        List.filter_map
+        each
           (fun x ->
             let l = match members_list x (T.owl ^ "members") with Some l -> Some l | None -> members_list x (T.owl ^ "distinctMembers") in
             match Option.map list_of l with
-            | Some (Ok (xs, _)) when not (List.mem None xs) -> Some (cls, x, field, Array.of_list (List.filter_map Fun.id xs))
-            | _ -> note rep ("<owl:" ^ cls ^ "> without a list of members") (iri_of x); None)
+            | Some (Ok (xs, _)) when not (List.mem None xs) -> pairs_of cls x field (Array.of_list (List.filter_map Fun.id xs))
+            | r ->
+              note rep ("<owl:" ^ cls ^ (match Option.bind r shared with Some m -> ">: " ^ m | None -> "> without a list of members")) (iri_of x);
+              Ok ())
           (typed cls))
       [ "AllDisjointClasses", vo.disjoint_pair; "AllDifferent", vo.different_pair; "AllDisjointProperties", vo.pdw_pair ]
   in
-  let* () = commit "rdf: lists" in
-  let* () = List.fold_left (fun acc (what, x, field, xs) -> let* () = acc in pairs_of what x field xs) (Ok ()) (unions @ nary) in
   let* () = flush () in
   (* 4. the members the hierarchy of predicates needs: Q's member of each kind P has, up to a fixpoint *)
   let edges =
@@ -236,13 +269,19 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
   in
   let* () = fix () in
   (* the members the chains need, at once *)
+  step ();
   let* () =
-    ensure_many
-      (List.concat_map
-         (fun (r, l) -> match list_of l with Ok (ts, _) -> (r, "") :: List.filter_map (Option.map (fun t -> t, "")) ts | Error _ -> [])
-         (facts (T.owl ^ "propertyChainAxiom")))
+    let need = Hashtbl.create 64 in
+    List.iter
+      (fun (r, l) ->
+        match list_of l with
+        | Ok (ts, _) -> Hashtbl.replace need (r, "") (); List.iter (Option.iter (fun t -> Hashtbl.replace need (t, "") ())) ts
+        | Error _ -> ())
+      (facts (T.owl ^ "propertyChainAxiom"));
+    ensure_many (Hashtbl.fold (fun k () l -> k :: l) need [])
   in
   (* 5. chains *)
+  step ();
   let* () =
     List.fold_left
       (fun acc (r, l) ->
@@ -264,10 +303,11 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
           in
           for i = 0 to n - 2 do
             let ch = nodes.(i) in
-            add ch o.chain_of (Link (if i = n - 2 then pr else qs.(i)));
-            add ch o.first (Link (if i = 0 then ps.(0) else qs.(i - 1)));
-            add ch o.second (Link ps.(i + 1))
+            add ch o.chain_of (if i = n - 2 then pr else qs.(i));
+            add ch o.first (if i = 0 then ps.(0) else qs.(i - 1));
+            add ch o.second ps.(i + 1)
           done;
+          cut "rdf: chains";
           Ok ()
         | Ok _ -> note rep "<owl:propertyChainAxiom> of fewer than two properties, or of literals" (iri_of r); Ok ()
         | Error m -> note rep ("<owl:propertyChainAxiom>: " ^ m) (iri_of r); Ok ())
@@ -306,6 +346,7 @@ let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.
       (fun (cls, what) -> List.iter (fun x -> note rep what (iri_of x)) (typed cls))
       [ "ReflexiveProperty", "owl:ReflexiveProperty: outside OWL 2 RL, not reasoned" ];
   Ok rep
+  with Halt e -> Error e
 
 let report_lines rep =
   Hashtbl.fold (fun what (n, ex) acc -> (what, n, ex) :: acc) rep.outside [] |> List.sort compare

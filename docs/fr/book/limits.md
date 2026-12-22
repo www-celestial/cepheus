@@ -242,6 +242,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | contextes distants en chaîne | 32 | `Rdf_json.max_remote` |
 | une liste (la dernière étape) | 100 000 membres | `Rdf_owl` |
 | les paires de `AllDifferent`, `AllDisjointClasses`, `AllDisjointProperties` | 1 000 000 par chargement depuis Cesia ou sur un serveur (sans borne depuis la commande), écrites par groupes de 100 000 ; un axiome au-delà est nommé, pas raisonné | `Rdf_owl.max_pairs` |
+| les listes que plusieurs axiomes nomment (`owl:unionOf`, `owl:intersectionOf`, `owl:oneOf`, `owl:hasKey`, `owl:members`, `owl:propertyChainAxiom`…) | les membres relus pour chaque axiome après le premier : 1 000 000 par chargement depuis Cesia ou sur un serveur (sans borne depuis la commande), les faits par groupes d'environ 100 000, les membres d'un axiome dans un seul ; un axiome au-delà est nommé, pas raisonné | `Rdf_owl.max_pairs` |
 | prédicats fois sortes | les 65 520 ids de propriétés, partagés avec les règles | `Schema` |
 | un chargement sur un serveur | des groupes de 1 à 1 000 000 triples (0 : les 250 000 du serveur) ; un chargement à la fois par base, deux par connexion ; son digest 16 chiffres hexadécimaux en minuscules, vérifié contre les octets que le serveur hache (un document qui ne le donne pas est refusé, ce qu'il a écrit repris) | `Server_rdf.max_group`, `max_loads` |
 | une nouvelle version (`replaces`) | 1 000 000 triples, lus en entier pour trouver la différence | `Rdf_load.max_replace` |

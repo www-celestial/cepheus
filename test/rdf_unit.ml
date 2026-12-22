@@ -341,5 +341,45 @@ let () =
   check "the 10,000 members' 49,995,000 pairs pass the budget: named, not written"
     (List.exists (fun l -> String.length l > 40 && String.sub l 0 40 = "<owl:AllDifferent> of 10000 members: its") (Rdf_owl.report_lines rep))
 
+(* lists named by many axioms: the members read again count against the run's budget, and the facts are written in
+   bounded groups: a document of 2n triples never makes n^2 facts *)
+let () =
+  let n = 2_000 in
+  let doc =
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix e: <http://ex.org/> . e:c0 owl:unionOf _:l . _:l "
+    ^ String.concat " ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> [ "
+        (List.init n (fun i -> Printf.sprintf "<http://www.w3.org/1999/02/22-rdf-syntax-ns#first> e:m%d" i))
+    ^ " ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> () " ^ String.make (n - 1) ']' ^ " .\n"
+  in
+  let shared pred k = String.concat "" (List.init k (fun i -> Printf.sprintf "e:%s%d owl:%s _:l .\n" pred i pred)) in
+  let run name ?(batch = 10_000) axioms expect =
+    let db = fork empty in
+    let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+    ignore (load_err name (Rdf_load.load_string db vo { (Rdf_load.default Rdf.Turtle) with max_depth = 10_000 } (doc ^ axioms)));
+    let most = ref 0 and total = ref 0 in
+    let b = Rdf_map.backend db in
+    let b = { b with write = (fun ~why ops -> let k = List.length ops in most := max !most k; total := !total + k; b.write ~why ops) } in
+    let t = Unix.gettimeofday () in
+    let rep = ok_or name (Result.map_error message (Rdf_owl.map_via ~max_pairs:20_000 ~batch b vo)) in
+    let t = Unix.gettimeofday () -. t in
+    check (Printf.sprintf "%s: groups of %d operations at most (got %d)" name (batch + n) !most) (!most <= batch + (2 * n));
+    check (Printf.sprintf "%s: %d facts at most (got %d)" name (20_000 + (4 * n)) !total) (!total <= 20_000 + (4 * n));
+    check (Printf.sprintf "%s: under 5 s (%.1f)" name t) (t < 5.);
+    let lines = Rdf_owl.report_lines rep in
+    check (Printf.sprintf "%s: what is left out, named (%s)" name (String.concat " | " lines)) (List.exists (fun l -> Rdf_util.find_sub l expect <> None) lines);
+    view db, vo
+  in
+  let v, vo = run "1,000 unions of one list" (shared "unionOf" 1000) "<http://www.w3.org/2002/07/owl#unionOf>: a list other axioms name too" in
+  let union e = match Rdf_map.thing_of v vo ("http://ex.org/" ^ e) with Some t -> List.length (values v t vo.o.union_of) | None -> -1 in
+  let whole = List.filter (fun i -> union (Printf.sprintf "unionOf%d" i) = n) (List.init 1000 Fun.id) in
+  let none = List.filter (fun i -> union (Printf.sprintf "unionOf%d" i) = 0) (List.init 1000 Fun.id) in
+  check (Printf.sprintf "a union has all its members or none (%d whole, %d none)" (List.length whole) (List.length none))
+    (List.length whole >= 9 && List.length whole + List.length none = 1000);
+  ignore (run "1,000 disjoint unions of one list" (shared "disjointUnionOf" 1000) "<owl:disjointUnionOf>: a list other axioms name too");
+  ignore
+    (run "1,000 AllDisjointClasses of one list"
+       (String.concat "" (List.init 1000 (fun _ -> "[] a owl:AllDisjointClasses ; owl:members _:l .\n")))
+       "a list other axioms name too")
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"

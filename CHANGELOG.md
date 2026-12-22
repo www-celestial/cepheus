@@ -35,7 +35,8 @@ For Celestial's knowledge tool:
   `REDUCE`…).
 - Formula functions: finance (`PMT`, `NPV`, `IRR`, `XIRR`, `RATE`…).
 - The pairs of `owl:AllDifferent`, `owl:AllDisjointClasses` and `owl:AllDisjointProperties` are written in groups of
-  100,000 and counted against 1,000,000 a load (from Cesia or at the server); an axiom past it is named, not reasoned.
+  100,000 and counted against 1,000,000 a load (from Cesia or at the server); an axiom past it is named, not reasoned. The members
+  of a list that several axioms name count the same way when they are read again, in groups bounded alike.
 - `Why` stops its proof at `limit` nodes and 8 MiB of facts (the premises left one `{More: n}`), proves a fact met
   twice once, hides equalities from a token that may not read `cepheus/same`, and is refused on a server below
   protocol 16 from Cesia too.

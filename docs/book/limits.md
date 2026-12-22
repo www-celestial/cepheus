@@ -242,6 +242,7 @@ defaults, and the cache's size (`set_cache`).
 | remote contexts in a chain | 32 | `Rdf_json.max_remote` |
 | a list (the last step) | 100,000 members | `Rdf_owl` |
 | the pairs of `AllDifferent`, `AllDisjointClasses`, `AllDisjointProperties` | 1,000,000 a load from Cesia or at a server (unbounded from the command), written in groups of 100,000; an axiom past them is named, not reasoned | `Rdf_owl.max_pairs` |
+| lists several axioms name (`owl:unionOf`, `owl:intersectionOf`, `owl:oneOf`, `owl:hasKey`, `owl:members`, `owl:propertyChainAxiom`…) | the members read again for each axiom after the first: 1,000,000 a load from Cesia or at a server (unbounded from the command), the facts in groups of about 100,000, an axiom's members in one; an axiom past them is named, not reasoned | `Rdf_owl.max_pairs` |
 | predicates times kinds | the 65,520 property ids, shared with rules | `Schema` |
 | a load at a server | groups of 1 to 1,000,000 triples (0: the server's 250,000); one load a database at a time, two a connection; its digest 16 lowercase hexadecimal digits, checked against the bytes the server hashes (a document that does not give it is refused, what it wrote taken back) | `Server_rdf.max_group`, `max_loads` |
 | a new version (`replaces`) | 1,000,000 triples, read whole to find the difference | `Rdf_load.max_replace` |
