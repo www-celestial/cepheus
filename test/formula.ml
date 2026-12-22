@@ -245,7 +245,7 @@ let kept_or_not () =
 
 (* The budget bounds an evaluation's time only if each step is worth a bounded time. Each function runs here on a column
    of 5,000 cells and on texts of 32,000 bytes, alone, inside a MAP of 500 turns, and with every pair of the two; its
-   processor time must stay within 2 us a step (2 s for the whole budget) and 10 ms. A function that reads cells, sorts
+   processor time must stay within 3 us a step (3 s for the default budget) and 10 ms. A function that reads cells, sorts
    or folds a text without charging it fails, whatever the budget left. *)
 let charged () =
   Printf.printf "- limits: every function's time is bounded by the steps it charges\n%!";
