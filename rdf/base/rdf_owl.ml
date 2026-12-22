@@ -11,7 +11,9 @@
      owl:disjointUnionOf give their pairs, in rdf/ pair properties that rules turn into owl/DisjointWith,
      owl/DifferentFrom, owl/PropertyDisjointWith (a pair needs two places of the list, which no rule says). A pair is
      two places, not two members (OWL 2 Direct Semantics, 2.3: CEi and CEj for i < j): a class twice in the list is
-     disjoint with itself, so empty, and an individual twice different from itself.
+     disjoint with itself, so empty, and an individual twice different from itself. The pairs of n places are
+     n(n-1)/2: they are made one at a time, written in groups of [batch], and counted against [max_pairs] for the
+     whole run; an axiom whose pairs would pass it is left out, named in the report.
    - A predicate under another (rdfs:subPropertyOf, owl:equivalentProperty, owl:inverseOf, owl:propertyDisjointWith):
      the other's member of each kind the first has is made, so that the rules have a property to give. *)
 
@@ -34,7 +36,10 @@ let note rep what example =
 
 let ( let* ) = Result.bind
 
-let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
+(* the pairs a run writes by default: 1,000,000 (an axiom of 1,414 members, or many smaller ones) *)
+let max_pairs = 1_000_000
+
+let map_via ?(max_pairs = max_pairs) ?(batch = 100_000) (b : M.backend) (vo : M.vocab) : (report, error) result =
   let view _ = b.view () and declare _ props = b.declare props and write _ ~why ops = b.write ~why ops in
   let db = () in
   let o = vo.o in
@@ -118,7 +123,41 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
       Ok ()
     end
   in
-  let rec pairs = function [] -> [] | x :: r -> List.map (fun y -> x, y) r @ pairs r in
+  (* the pairs of n-ary axioms: each pair of places (i < j) once, those the view holds left out, the others written
+     [batch] at a time; [budget] the pairs left for the run *)
+  let budget = ref max_pairs and batched = Hashtbl.create 1024 in
+  let flush () =
+    if Hashtbl.length batched = 0 then Ok ()
+    else begin
+      let ops = Hashtbl.fold (fun (a, p, x) () l -> Add (a, p, Link x) :: l) batched [] in
+      Hashtbl.reset batched;
+      let* _ = write db ~why:"rdf: pairs" ops in
+      rep.written <- rep.written + List.length ops;
+      v := view db;
+      Ok ()
+    end
+  in
+  let pairs_of what x field (xs : int array) =
+    let n = Array.length xs in
+    let count = n * (n - 1) / 2 in
+    if count > !budget then begin
+      note rep (Printf.sprintf "<owl:%s> of %d members: its %d pairs pass the %d left of the run's %d (a limit): not reasoned" what n count !budget max_pairs) (iri_of x);
+      Ok ()
+    end
+    else begin
+      budget := !budget - count;
+      let rec go i j =
+        if i >= n - 1 then Ok ()
+        else if j >= n then go (i + 1) (i + 2)
+        else begin
+          let a = xs.(i) and b = xs.(j) in
+          if not (Store.mem !v (Query.rep !v a) field b) then Hashtbl.replace batched (a, field, b) ();
+          if Hashtbl.length batched >= batch then (match flush () with Ok () -> go i (j + 1) | Error e -> Error e) else go i (j + 1)
+        end
+      in
+      go 0 1
+    end
+  in
   let lists = [ T.owl ^ "intersectionOf", o.intersection_of; T.owl ^ "unionOf", o.union_of; T.owl ^ "oneOf", o.one_of ] in
   (* 1. lists of classes and things *)
   List.iter
@@ -132,16 +171,18 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
             else List.iter (function Some x -> add c field (Link x) | None -> ()) xs)
         (facts pred))
     lists;
-  (* owl:disjointUnionOf: the union, and its members' pairs *)
-  List.iter
-    (fun (c, l) ->
-      match list_of l with
-      | Ok (xs, _) when not (List.mem None xs) ->
-        let xs = List.filter_map Fun.id xs in
-        List.iter (fun x -> add c o.union_of (Link x)) xs;
-        List.iter (fun (a, b) -> add a vo.disjoint_pair (Link b)) (List.sort_uniq compare (pairs xs))
-      | _ -> note rep "<owl:disjointUnionOf> whose list is not of classes" (iri_of c))
-    (facts (T.owl ^ "disjointUnionOf"));
+  (* owl:disjointUnionOf: the union, and its members' pairs (written in step 3) *)
+  let unions =
+    List.filter_map
+      (fun (c, l) ->
+        match list_of l with
+        | Ok (xs, _) when not (List.mem None xs) ->
+          let xs = List.filter_map Fun.id xs in
+          List.iter (fun x -> add c o.union_of (Link x)) xs;
+          Some ("disjointUnionOf", c, vo.disjoint_pair, Array.of_list xs)
+        | _ -> note rep "<owl:disjointUnionOf> whose list is not of classes" (iri_of c); None)
+      (facts (T.owl ^ "disjointUnionOf"))
+  in
   (* 2. keys *)
   List.iter
     (fun (c, l) ->
@@ -161,18 +202,21 @@ let map_via (b : M.backend) (vo : M.vocab) : (report, error) result =
   (* 3. AllDisjointClasses, AllDifferent, AllDisjointProperties *)
   let typed cls = match M.thing_of !v vo (T.owl ^ cls) with Some c -> things !v o.type_ (Link c) | None -> [] in
   let members_list x pred = match raw pred with Some p -> (match values !v x p with [ Link l ] -> Some l | _ -> None) | None -> None in
-  List.iter
-    (fun (cls, field) ->
-      List.iter
-        (fun x ->
-          let l = match members_list x (T.owl ^ "members") with Some l -> Some l | None -> members_list x (T.owl ^ "distinctMembers") in
-          match Option.map list_of l with
-          | Some (Ok (xs, _)) when not (List.mem None xs) ->
-            List.iter (fun (a, b) -> add a field (Link b)) (List.sort_uniq compare (pairs (List.filter_map Fun.id xs)))
-          | _ -> note rep ("<owl:" ^ cls ^ "> without a list of members") (iri_of x))
-        (typed cls))
-    [ "AllDisjointClasses", vo.disjoint_pair; "AllDifferent", vo.different_pair; "AllDisjointProperties", vo.pdw_pair ];
-  let* () = commit "rdf: lists and pairs" in
+  let nary =
+    List.concat_map
+      (fun (cls, field) ->
+        List.filter_map
+          (fun x ->
+            let l = match members_list x (T.owl ^ "members") with Some l -> Some l | None -> members_list x (T.owl ^ "distinctMembers") in
+            match Option.map list_of l with
+            | Some (Ok (xs, _)) when not (List.mem None xs) -> Some (cls, x, field, Array.of_list (List.filter_map Fun.id xs))
+            | _ -> note rep ("<owl:" ^ cls ^ "> without a list of members") (iri_of x); None)
+          (typed cls))
+      [ "AllDisjointClasses", vo.disjoint_pair; "AllDifferent", vo.different_pair; "AllDisjointProperties", vo.pdw_pair ]
+  in
+  let* () = commit "rdf: lists" in
+  let* () = List.fold_left (fun acc (what, x, field, xs) -> let* () = acc in pairs_of what x field xs) (Ok ()) (unions @ nary) in
+  let* () = flush () in
   (* 4. the members the hierarchy of predicates needs: Q's member of each kind P has, up to a fixpoint *)
   let edges =
     List.concat_map

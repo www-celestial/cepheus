@@ -274,5 +274,26 @@ let () =
   bad Tint ~datatype:(x ^ "boolean") "boolean";
   bad Tint ~lang:"fr" "language"
 
+(* n-ary axioms: their pairs made one at a time, written in bounded groups, counted against the run's budget; one past
+   it left out and named, never expanded in one write *)
+let () =
+  let db = fork empty in
+  let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+  let members n prefix = String.concat " " (List.init n (fun i -> Printf.sprintf "<http://ex.org/%s%d>" prefix i)) in
+  let doc =
+    Printf.sprintf "@prefix owl: <http://www.w3.org/2002/07/owl#> . [] a owl:AllDifferent ; owl:distinctMembers ( %s ) . [] a owl:AllDifferent ; owl:distinctMembers ( %s ) ."
+      (members 600 "i") (members 10_000 "j")
+  in
+  ignore (load_err "load two AllDifferent, of 600 and of 10,000" (Rdf_load.load_string db vo (Rdf_load.default Rdf.Turtle) doc));
+  let g0 = group (view db) in
+  let rep = ok_or "last step" (Result.map_error message (Rdf_owl.map_via ~batch:50_000 (Rdf_map.backend db) vo)) in
+  let v = view db in
+  let pairs = ref 0 in
+  Store.iter_prop v vo.different_pair (fun _ _ -> incr pairs);
+  check (Printf.sprintf "the 600 members give their 179,700 pairs (got %d)" !pairs) (!pairs = 179_700);
+  check (Printf.sprintf "in groups of 50,000 at most: 4 groups (got %d)" (group v - g0)) (group v - g0 = 4);
+  check "the 10,000 members' 49,995,000 pairs pass the budget: named, not written"
+    (List.exists (fun l -> String.length l > 40 && String.sub l 0 40 = "<owl:AllDifferent> of 10000 members: its") (Rdf_owl.report_lines rep))
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"

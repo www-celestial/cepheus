@@ -247,7 +247,8 @@ let load args =
            end)
          files;
        if !code = 0 then
-         match Rdf_owl.map_via b vo with
+         (* the operator's own load: no budget of pairs, as before; written in bounded groups all the same *)
+         match Rdf_owl.map_via ~max_pairs:max_int b vo with
          | Ok rep ->
            if not !quiet then begin
              if rep.written > 0 || rep.made > 0 then Printf.eprintf "cepheus: OWL: %s facts of lists, chains and pairs written, %s properties made\n%!" (count rep.written) (count rep.made);
