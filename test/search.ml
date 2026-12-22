@@ -516,6 +516,74 @@ let stream_codec () =
     C.check (!ok && !i = n) "stream codec %d: the cursor gives the %d entries back" case n
   done
 
+(* Lists as regular as an application makes them: things evenly numbered (a page and its 4 steps, 5,000 times), each
+   with the same words. A block of 128 of them takes a few bytes, and every length must read back. *)
+let regular_lists () =
+  let bad = ref [] in
+  List.iter
+    (fun (word, norm) ->
+      List.iter
+        (fun stride ->
+          let n = ref 0 in
+          while !n < 6000 do
+            let k = !n in
+            let tf = if word || norm then 0 else 1 and dl = if word then 0 else 1 in
+            let b = Buffer.create 64 in
+            Postings.encode_list ~word b k ~thing:(fun i -> 65_536 + (stride * i)) ~tf:(fun _ -> tf) ~dl:(fun _ -> dl) ~pos:(fun _ _ -> 0);
+            let bytes = Buffer.to_bytes b in
+            (match Postings.decode_list ~word bytes 0 (Bytes.length bytes) with
+             | l ->
+               Postings.positions l;
+               if not (l.n = k && Array.for_all (( = ) true) (Array.mapi (fun i e -> e = 65_536 + (stride * i) && l.tf.(i) = tf && l.dl.(i) = dl) l.things))
+               then bad := (word, norm, stride, k) :: !bad
+             | exception Codec.Short -> bad := (word, norm, stride, k) :: !bad);
+            n := k + if k < 300 then 1 else 97
+          done)
+        [ 1; 5; 1000 ])
+    [ false, false; false, true; true, false ];
+  match List.rev !bad with
+  | [] -> C.check true "regular lists"
+  | (word, _, stride, n) :: _ as l -> C.fail "regular lists: %d do not read back, the first of %d things %d apart (word %b)" (List.length l) n stride word
+
+(* the same through a database: 100 notes of one word, a snapshot, one more note, a snapshot: the merge reads the
+   first run's lists. Then a question, an erasure and its compaction, and an open that has it to do *)
+let regular_notes () =
+  let sim = Sim_disk.create (Rng.make 5) in
+  let disk = Sim_disk.disk sim in
+  let db = ref (ok (open_on disk "db")) in
+  let[@warning "-8"] [ note; _; _ ] = ok (declare !db props) in
+  ok (search !db [ (note, "simple") ]);
+  let add () = List.assoc (-1) (ok (write !db [ Add (-1, note, Text "x") ])).things in
+  let ids = List.init 100 (fun _ -> add ()) in
+  let took what f =
+    match f () with
+    | Ok x -> C.check true "%s" what; Some x
+    | Error e -> C.fail "regular notes: %s: %s" what (message e); None
+    | exception e -> C.fail "regular notes: %s: exception %s" what (Printexc.to_string e); None
+  in
+  let snap what = ignore (took what (fun () -> snapshot !db)) in
+  let count what n =
+    ignore
+      (took what (fun () ->
+           Result.map
+             (fun rows -> C.check (List.length rows = n) "regular notes: %s: %d notes found, %d wanted" what (List.length rows) n)
+             (ask (view !db) { Question.vars = 1; items = [ Question.Match (-1, 0, [ (note, 1.) ], "x") ]; give = [| 0 |]; sort = []; limit = 0; after = None })))
+  in
+  snap "the first snapshot";
+  count "a question on the run" 100;
+  ignore (add ());
+  snap "a snapshot that merges the run";
+  count "a question after the merge" 101;
+  ignore (ok (write !db [ Erase (List.nth ids 50, "doc") ]));
+  close !db;
+  match took "the open that compacts the erasure" (fun () -> open_on disk "db") with
+  | None -> ()
+  | Some d ->
+    db := d;
+    C.check (erasures d = 0) "regular notes: nothing left to compact";
+    count "a question after the erasure" 100;
+    close d
+
 (* a run's text order (format 9, Prefix), now sorted by prefix keys: texts sharing 14 bytes and more, texts with NUL
    bytes, texts that are prefixes of others, all in the order of their bytes *)
 let text_order () =
@@ -648,6 +716,6 @@ let threats () =
 let () =
   let seeds = ref 100 and one = ref (-1) in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Set_int one, "S" ] (fun _ -> ()) "search.exe";
-  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
+  if !one >= 0 then (run !one; disk_run !one) else begin memory_bound (); stream_codec (); regular_lists (); regular_notes (); text_order (); threats (); for s = 1 to !seeds do run s; if s <= max 10 (!seeds / 5) then disk_run s done end;
   Printf.printf "search: %d term lists checked on %d ready views (%d not ready), %d questions (%d pages walked in the scores' order), %d steps on a disk\n" !list_checks !ready !unready !query_checks (Atomic.get Question.Top.ranked_walks) !disk_checks;
   C.finish "search"

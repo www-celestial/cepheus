@@ -185,7 +185,8 @@ let encode_list ?(word = false) (b : Buffer.t) n ~(thing : int -> int) ~(tf : in
 let decode_list ?(word = false) (src : Bytes.t) off len =
   let r = Codec.reader src off len in
   let n = Codec.get_varint r in
-  if n > len * 8 then raise Codec.Short;
+  (* a regular list takes far less than a byte an entry (Pack): the bound is the columns' own *)
+  if n > Pack.most len then raise Codec.Short;
   let things = Array.make n 0 and tf = Array.make n 0 and dl = Array.make n 0 in
   if n <= short then begin
     (* the positions read now: they are a few *)

@@ -167,6 +167,11 @@ let put_ints (out : Buffer.t) n (f : int -> int) =
     i := !i + len
   done
 
+(* the most ints a column of [bytes] bytes can hold: a block of 128 takes 2 bytes at least (its header and its base,
+   when its values are all the same), so a count past it is none of [put_ints]'s, and is refused before anything is
+   allocated for it *)
+let most bytes = (bytes + 1) / 2 * block
+
 (* n ints of a column, into a.(at) .. a.(at + n - 1); raises Codec.Short on bytes that are not a column *)
 let get_ints (r : Codec.reader) n (a : int array) at =
   let i = ref 0 in

@@ -114,6 +114,10 @@ Fixed:
   and added another it read.
 - The EL reasoner took one restriction it does not read (a data `owl:hasValue`, a cardinality) written under two
   blank node labels in Turtle or N-Triples for two classes.
+- A database with a searchable property could stop at a merge, a compaction or a question and then no longer open
+  (`Fatal error: exception Cepheus__Codec.Short`), in 0.1.0 too: more than about 100 things evenly numbered that hold
+  one same word make a list of the search index so short that its reading took it for damage. Nothing was lost: this
+  version opens such a database as it is.
 
 ## 0.1.0 (2026-12-10)
 
