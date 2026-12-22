@@ -1013,6 +1013,10 @@ type req = {
   rc : Condition.t;
 }
 
+(* a request nobody has answered: the one way to make one, here and in the server ([rm], [rc]: the caller's own, when
+   it waits for several) *)
+let request ?(rm = Mutex.create ()) ?(rc = Condition.create ()) w = { w; handed = false; res = None; rm; rc }
+
 (* Apply: a replica's frame from its primary, or a Raft cluster's frame of another leader: [req]'s result once it is
    durable here. Wake: a background domain is done (a merge, a change): the writer looks, even when no write comes *)
 type control = Write of req | Snapshot of req | Apply of req * frame | Wake | Tidy | Stop
@@ -1948,7 +1952,7 @@ let start ?(follow = no_follow) ?(replica = false) ?(raft = false) e =
   l
 
 let call l make =
-  let r = { w = ([], 0, ""); handed = false; res = None; rm = Mutex.create (); rc = Condition.create () } in
+  let r = request ([], 0, "") in
   let r = make r in
   match r with
   | Write q | Snapshot q | Apply (q, _) ->

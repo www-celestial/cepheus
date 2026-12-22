@@ -1105,7 +1105,7 @@ let receive t d l p =
           Mutex.protect fl.fm (fun () ->
               while fl.bytes > 0 && fl.bytes + len > !window && fl.failed = None do Condition.wait fl.fc fl.fm done);
           (match Mutex.protect fl.fm (fun () -> fl.failed) with Some m -> raise (Broken m) | None -> ());
-          let req = { Engine.w = ([], 0, ""); res = None; rm = fl.fm; rc = fl.ac } in
+          let req = Engine.request ~rm:fl.fm ~rc:fl.ac ([], 0, "") in
           Mutex.protect fl.fm (fun () -> Queue.push (req, len) fl.q; fl.bytes <- fl.bytes + len; Condition.signal fl.ac);
           if not (Engine.submit d.live (Engine.Apply (req, { first; count; body; len }))) then Engine.deliver req (Error Engine.Closed)
         | k, _, r when k = k_beat -> d.primary_group <- Codec.get_varint r; ack (durable ())

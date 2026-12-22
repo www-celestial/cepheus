@@ -333,7 +333,7 @@ and serve_conn ?tls (srv : Core.t) (dbs : registry) ~idle ~t0 ~before fd make_io
   let submit (d : Core.db) ops by why k =
     (* a database dropped since the request was checked: its writer is stopped, the write answered closed *)
     let live = match (Atomic.get dbs).(d.index) with Some x -> Some x.live | None -> None in
-    let r = { Engine.w = (ops, by, why); res = None; rm = w.wm; rc = w.wc } in
+    let r = Engine.request ~rm:w.wm ~rc:w.wc (ops, by, why) in
     (* the thread of the replies made before the write is queued: when it cannot be (the system's limit), nothing was
        taken (Core.write undoes the rest) *)
     Mutex.protect w.wm (fun () ->
