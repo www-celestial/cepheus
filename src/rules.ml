@@ -717,26 +717,25 @@ let[@inline never] check (v : Store.view) r =
    The reasoner (dl/el) is a stratum of its own: the rules that read its facts run after it. A rule is above it when a
    pattern names one of its outputs ([out p]), or a property a rule above it gives (a pattern whose property is a
    variable counts for neither: it reads every property, as the rules of OWL 2 RL do, and stays below). [upper]
-   gives, for each rule, the output it reads (directly, or the first one reached through other rules), or [None]. *)
+   gives, for each rule, the output it reads (directly, or the first one reached through other rules), or [None]: a
+   walk from the rules that read an output, through the rules that read what each gives (indexed by property), so in
+   time linear in the rules' patterns. *)
 let upper ~(out : int -> bool) (rules : t array) =
   let n = Array.length rules in
   let reads = Array.make n None in
   let props (r : t) = List.filter_map (fun (a : Query.pattern) -> let p = base_prop a.p in if p >= 0 then Some p else None) r.where in
-  Array.iteri (fun i r -> reads.(i) <- List.find_opt out (props r)) rules;
-  let go = ref true in
-  while !go do
-    go := false;
-    Array.iteri
-      (fun i r ->
-        if reads.(i) = None then
-          let ps = props r in
-          Array.iteri
-            (fun j (r' : t) ->
-              match reads.(i), reads.(j), r'.head with
-              | None, Some o, Give h when h.p >= 0 && List.mem h.p ps -> reads.(i) <- Some o; go := true
-              | _ -> ())
-            rules)
-      rules
+  let readers = Hashtbl.create 16 and next = Queue.create () in
+  Array.iteri
+    (fun i r ->
+      let ps = List.sort_uniq compare (props r) in
+      List.iter (fun p -> Hashtbl.add readers p i) ps;
+      match List.find_opt out (props r) with Some o -> reads.(i) <- Some o; Queue.add i next | None -> ())
+    rules;
+  while not (Queue.is_empty next) do
+    let j = Queue.pop next in
+    match reads.(j), rules.(j).head with
+    | Some o, Give h when h.p >= 0 -> List.iter (fun i -> if reads.(i) = None then (reads.(i) <- Some o; Queue.add i next)) (List.rev (Hashtbl.find_all readers h.p))
+    | _ -> ()
   done;
   reads
 

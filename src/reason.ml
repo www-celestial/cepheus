@@ -4535,16 +4535,17 @@ let [@inline never] ontology (gen : program) (v0 : Store.view) (changes : Group.
     Array.iteri (fun i (ch : Group.change) -> if Array.exists (fun (p, w) -> p = ch.p && (w < 0 || w = words.(i))) rels then hit := true) changes;
     !hit
 
-(* the rules above the reasoner in a view, with the output each reads, once a rule set *)
-let upper_cache : (int * (Rules.t * int) list) option Atomic.t = Atomic.make None
+(* the rules above the reasoner in a view, with the output each reads, once a rule set: by the rule set's key, as the
+   programs are (two databases written in turn each keep theirs) *)
+let upper_cache : (int, (Rules.t * int) list) Hashtbl.t = Hashtbl.create 8
 
 let upper_rules (v : Store.view) =
   let key = Schema.rules_key v.schema in
-  match Atomic.get upper_cache with
-  | Some (k, l) when k = key -> l
-  | _ ->
+  match Mutex.protect cache_m (fun () -> Hashtbl.find_opt upper_cache key) with
+  | Some l -> l
+  | None ->
     let l = El_hook.upper v (List.map snd (written v)) in
-    Atomic.set upper_cache (Some (key, l));
+    Mutex.protect cache_m (fun () -> if Hashtbl.length upper_cache > 16 then Hashtbl.reset upper_cache; Hashtbl.replace upper_cache key l);
     l
 
 (* [background]: a change raises [Background] (above). [limit]: the budget (a change's catch-up of a group gives its

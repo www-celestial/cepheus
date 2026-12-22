@@ -226,6 +226,26 @@ let axioms_name_upper () =
   | Ok _ -> C.fail "a description of t/covers is accepted"
   | Error e -> C.fail "the description of t/covers: %s" (message e)
 
+(* the rules above the reasoner: found in time linear in the rules (a chain of 1,000 rules, in the order that took one
+   pass a step), and kept per rule set, two databases written in turn each keeping theirs *)
+let upper_index () =
+  let n = 1000 in
+  let rule j : Rules.t =
+    { name = Printf.sprintf "t/r%d" j; vars = 2; where = [ { e = Var 0; p = 100 + j; v = Var 1 } ]; ranges = [];
+      head = Give { e = Var 0; p = 101 + j; v = Var 1 } }
+  in
+  let rules = Array.init n (fun i -> rule (n - 1 - i)) in
+  let t0 = Unix.gettimeofday () in
+  let reads = Rules.upper ~out:(fun p -> p = 100) rules in
+  let dt = Unix.gettimeofday () -. t0 in
+  C.check (Array.for_all (fun o -> o = Some 100) reads && dt < 0.5) "a chain of %d rules above the reasoner, each found, in %.3f s" n dt;
+  let a = shop () and b = shop () in
+  ignore (ok (define a.sdb [ warranty_rule a ]));
+  ignore (ok (define b.sdb [ { (warranty_rule b) with name = "t/other" } ]));
+  let ua = Reason.upper_rules (view a.sdb) in
+  ignore (Reason.upper_rules (view b.sdb));
+  C.check (Reason.upper_rules (view a.sdb) == ua && List.length ua = 1) "the rules above the reasoner kept per rule set: two databases in turn"
+
 let off e =
   ignore (ok (undefine e.db [ "dl/el" ]));
   let v = view e.db in
@@ -662,6 +682,8 @@ let () =
   cycle_refused ();
   section "el: an axiom naming a property an upper rule gives is refused";
   axioms_name_upper ();
+  section "el: the rules above the reasoner, found by an index and kept per rule set";
+  upper_index ();
   section "el: the rule undefined and defined again";
   off e;
   section "el: an ontology past the reasoner's caps (conclusions, seconds)";
