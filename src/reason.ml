@@ -590,6 +590,7 @@ type program = {
   strat : int array;  (* each rule's stratum (Rules.strata) *)
   nstrata : int;
   stratified : bool;  (* some rule has a Not or an aggregate: strata, Not checks, flips *)
+  el_out : bool;  (* the EL reasoner is among the rules: a fact of its outputs holds as its view says (B/F) *)
   pstrat : (int * int) list array;  (* by property: the heads' value words (-1: any) and their strata *)
   anystrat : int;  (* the stratum of a head whose property is a variable, -1 none *)
   agg_rule : int array;  (* by property: the aggregate rule that gives it, -1 none *)
@@ -1742,7 +1743,7 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
         if aggs.(i) <> None && (over.(i) < 0 || orole.(i) = -1 || orole.(i) = -2) then agg_rule.(h.p) <- i
       | _ -> ())
     rules;
-  { key; rules; src; natoms; nots; own; aggs; over; over_parts; orole; elinks; strat; nstrata; stratified; pstrat; anystrat = !anystrat; agg_rule; ix_ins_s;
+  { key; rules; src; natoms; nots; own; aggs; over; over_parts; orole; elinks; strat; nstrata; stratified; el_out = El_hook.enabled v; pstrat; anystrat = !anystrat; agg_rule; ix_ins_s;
     ids; sty; never; sink; bad_head; atoms = Array.map atoms_of rules; free_free = !free_free; np; reads;
     consts = Array.of_list (List.rev !consts); orders = Hashtbl.create 64; size = S.facts v; modules; in_module;
     ix_ins; ix_lost; ix_lost_walk; ix_pf = ix_lost;
@@ -3217,7 +3218,7 @@ and check c d x =
     else if Bytes.length c.walked > 0 && (let p = fp ws x in p < Bytes.length c.walked && Bytes.unsafe_get c.walked p <> '\000') then
       (* a fact of a closure its module decided in this group: present, it holds *)
       (if now ws x > 0 then prove c d x)
-    else if (let p = fp ws x in (p >= c.prog.np || Char.code (Bytes.unsafe_get c.prog.reads p) land 2 = 0) && El_hook.is_output c.v p) then begin
+    else if c.prog.el_out && (let p = fp ws x in (p >= c.prog.np || Char.code (Bytes.unsafe_get c.prog.reads p) land 2 = 0) && El_hook.is_output c.v p) then begin
       (* a fact of the EL reasoner's, which no rule gives: it holds when the reasoner's view holds it (its changes are
          applied before the rules above it run, and an asserted retraction of one is refused) *)
       let e = fe ws x and p = fp ws x and w = fw ws x in
