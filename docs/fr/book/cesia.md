@@ -1903,7 +1903,9 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   valeurs sous son nouveau nom), et est en lecture seule (`"invalid"`, « a past view is read-only »). Il défait les
   groupes du journal depuis maintenant jusqu'à celui-là, 1 000 000 de changements au plus : au-delà, un `Err` de Code
   `"too_old"` qui nomme le plus ancien groupe qu'il atteint. Les faits d'une chose effacée se lisent missing avant son
-  effacement aussi. Un fork remonte jusqu'à son propre début.
+  effacement aussi. Un fork n'a pas de journal : il garde ses groupes en mémoire, à partir de sa première demande
+  d'historique (`Groups`, `History`, `At`, `Revert`, `Restore`) ou de son premier chargement RDF, donc son historique
+  commence là ; avant, ses écritures ne gardent rien, comme toute écriture d'un fork.
 - **Suppose** est un fork de la base maintenant, où tout ce qui est écrit reste et où les règles s'appliquent : `Find`,
   `Get` et `Why` le lisent comme ils lisent la base, qui ne change pas. Avec `rules`, elles sont définies d'abord :
   « que donnerait cette règle ? ».

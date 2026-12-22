@@ -1,6 +1,6 @@
 (* The history from Cesia, on forks of Empty: a thing's history, a past view read only, a revert and the conflict of a
    later change, a restore, and Suppose's hypotheses, the EL reasoner's DL query among them. A fork keeps its own
-   groups; a server reads its journal (test/cesia-know.ce runs the same there). *)
+   groups from its first history request on; a server reads its journal (test/cesia-know.ce runs the same there). *)
 use cesia/cepheus
 use cesia/cepheus/owl
 use cesia/cepheus/dl
@@ -16,6 +16,8 @@ Gear = cepheus.Kind("gear", {LocatedIn: cepheus.Link(many = true)})
 defn pages()
   (** A page titled Lyon, then Paris, then Rome: Created, Renamed and Again, its three groups. *)
   db = cepheus.Fork(cepheus.Empty, [Page])?
+  (* a fork's history starts at its first history request: this one *)
+  cepheus.Groups({Limit: 1}, db)?
   p = cepheus.Insert(Page, {Title: "Lyon"}, db, by = 7, why = "create")?
   renamed = cepheus.Update(Page, p, {Title: "Paris"}, db, by = 8, why = "rename")?
   again = cepheus.Update(Page, p, {Title: "Rome"}, db, by = 7, why = "rename again")?

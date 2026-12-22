@@ -40,13 +40,17 @@ type source = { newest : Store.view; first : int; back : before:int -> (Group.t 
    a thing, never a value), or a view past the room its caller gives ("too_large") *)
 type error = Too_old of int | Failed of Resolve.error | Refused of string * string
 
-(* The groups of a database with no journal (a fork), kept in memory, the newest first: at most [cap] changes, and a
-   quarter more before the oldest go; [oldest], the oldest view they reach *)
-type kept = { mutable past : Group.t list; mutable past_n : int; mutable oldest : int }
+(* The groups of a database with no journal (a fork), kept in memory, the newest first, from its first history request
+   on ([on]; before it a write keeps nothing, as a fork kept nothing before it had a history): at most [cap] changes,
+   and a quarter more before the oldest go; [oldest], the oldest view they reach *)
+type kept = { mutable on : bool; mutable past : Group.t list; mutable past_n : int; mutable oldest : int }
 
-let kept_from group = { past = []; past_n = 0; oldest = group }
+let kept_from group = { on = false; past = []; past_n = 0; oldest = group }
 
-let keep k (g : Group.t) =
+(* the groups kept from now on, [now] the fork's view, if they were not yet: its history reaches back to [now] *)
+let keep_from k (now : Store.view) = if not k.on then begin k.on <- true; k.oldest <- now.group end
+
+let keep k (g : Group.t) = if k.on then begin
   k.past <- g :: k.past;
   k.past_n <- k.past_n + Array.length g.changes;
   if k.past_n > !cap + (!cap / 4) then begin
@@ -61,9 +65,11 @@ let keep k (g : Group.t) =
     k.past_n <- n;
     Option.iter (fun m -> k.oldest <- m) cut
   end
+end
 
 (* the source of kept groups, at [newest] (the state they lead to); read at once: later groups are not in it *)
 let kept_source k (newest : Store.view) =
+  keep_from k newest;
   let past = k.past in
   let back ~before g =
     let rec go = function

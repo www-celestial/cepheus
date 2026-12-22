@@ -316,7 +316,8 @@ type resolved = { ids : int array; typs : Value.typ array; slot : int array (* p
 
 (* A view (At, Suppose) is a handle of its own on the same source: at a server, the id of the view its connection holds
    there ([vid], named in place of the database; 0: the database), read only for a past one ([vro]); in a fork, a
-   fork of the view, read only for a past one ([fro]). A fork keeps its groups (History.kept) for its history. *)
+   fork of the view, read only for a past one ([fro]). A fork keeps its groups (History.kept) for its history, from its
+   first history request or load on. *)
 type source =
   | Server of { conn : Conn.t; mutable cdb : Client.db; dbname : string; vid : int; vro : bool }
   | Fork of {
@@ -2195,6 +2196,8 @@ let rdf_load ctx a =
         let vo = rdf_vocab ctx name d in
         let graphs = match graphs with "keep" -> Rdf_load.Keep | "merge" -> Merge | g -> Into g in
         let opt = { (Rdf_load.default syntax) with base; graphs; why } in
+        (* a load's record names its groups, for its Revert and its next version: the fork's history starts here *)
+        History.keep_from f.kept f.fv;
         let replaces = Option.map (fun l -> l, History.kept_source f.kept f.fv) replaces in
         match
           Rdf_load.load_document_via (rdf_backend ctx name d) vo opt ?name:lname ?replaces ~digest ~size (Rdf_src.of_string data)

@@ -94,6 +94,12 @@ let compare_at what db (seen : (int, Store.view) Hashtbl.t) ~from ~replay =
       Option.iter (fun rp -> let b = states (rp n) in C.check (states past = b) "%s: at %d: as the journal replayed" what n) replay
   done
 
+(* a fork whose history starts now: its first history request (at its own group) *)
+let kept_fork () =
+  let db = fork empty in
+  ignore (at db (view db).group);
+  db
+
 let at_random seeds =
   section "at: every past group's view against the views it gave and a replay from the start";
   let limit = !Journal.segment_limit in
@@ -101,7 +107,7 @@ let at_random seeds =
   for seed = 1 to seeds do
     let r = Rng.make seed in
     (* a fork of Empty *)
-    let f = fork empty in
+    let f = kept_fork () in
     let ps = declare_all f in
     let seen = Hashtbl.create 64 in
     workload r f ps 40 seen;
@@ -126,9 +132,29 @@ let at_random seeds =
   done;
   Journal.segment_limit := limit
 
+(* a fork keeps its groups from its first history request on, not before: its plain writes keep nothing *)
+let fork_lazy () =
+  section "a fork's history: from its first request on";
+  let db = fork empty in
+  let[@warning "-8"] [ n ] = ok "declare" (declare db [ prop ~many:true "c/n" Tint ]) in
+  let x = thing (ok "x" (write db [ Add (-1, n, Int 0) ])) (-1) in
+  let before = (view db).group in
+  for i = 1 to 3 do ignore (ok "w" (write db [ Add (x, n, Int i) ])) done;
+  (* the groups kept, as a fork keeps them: none before a history request, then each *)
+  let gs = match groups db any_group with Ok (gs, _) -> gs | Error _ -> [] in
+  let k = History.kept_from 0 in
+  List.iter (History.keep k) gs;
+  C.check (k.past_n = 0) "lazy: plain fork writes keep no group (%d changes kept)" k.past_n;
+  (match at db before with
+   | Error (`Too_old m) -> C.check (m > before) "lazy: the history starts at the first request (group %d)" m
+   | _ -> C.fail "lazy: a group before the first request reached");
+  let start = (view db).group in
+  ignore (ok "w" (write db [ Add (x, n, Int 9) ]));
+  (match at db start with Ok v -> C.check (List.length (values v x n) = 4) "lazy: a group after the first request reached" | Error _ -> C.fail "lazy: refused after the first request")
+
 let at_rename () =
   section "at: before a rename, the old facts under the new name";
-  let db = fork empty in
+  let db = kept_fork () in
   let[@warning "-8"] [ title ] = ok "declare" (declare db [ prop "doc/title" Ttext ]) in
   let x = thing (ok "a" (write db [ Add (-1, title, Text "first") ])) (-1) in
   let g = (view db).group in
@@ -144,7 +170,7 @@ let at_cap () =
   section "at: past the cap, Too_old with the oldest group reached";
   let cap = !History.cap in
   History.cap := 10;
-  let db = fork empty in
+  let db = kept_fork () in
   let[@warning "-8"] [ n ] = ok "declare" (declare db [ prop ~many:true "c/n" Tint ]) in
   let x = thing (ok "x" (write db [ Add (-1, n, Int 0) ])) (-1) in
   let first = (view db).group in
@@ -184,7 +210,7 @@ let at_erased () =
         | Error _ -> C.fail "%s: at %d refused" what g)
       [ g1; g2 ]
   in
-  verify (check_db "fork" (fork empty));
+  verify (check_db "fork" (kept_fork ()));
   let dir = C.tmpdir "history-erase" in
   let db = ok "open" (open_ dir) in
   let t = check_db "disk" db in
@@ -252,7 +278,7 @@ let groups_filters seeds =
         end
       done
     in
-    run (Printf.sprintf "seed %d: fork" seed) (fork empty) ~low:(Resolve.empty.group + 1);
+    run (Printf.sprintf "seed %d: fork" seed) (kept_fork ()) ~low:(Resolve.empty.group + 1);
     let dir = C.tmpdir (Printf.sprintf "history-groups-%d" seed) in
     let db = ok "open" (open_ dir) in
     run (Printf.sprintf "seed %d: disk" seed) db ~low:1;
@@ -265,7 +291,7 @@ let apply db ops = match write db ~why:"revert" ops with Ok _ -> Ok () | Error e
 
 let revert_tests () =
   section "revert: a group's asserted changes undone, its derived facts following; a later change a conflict";
-  let db = fork empty in
+  let db = kept_fork () in
   let ps = declare_all db in
   ignore (ok "rules" (define db [ knows ps; big ps; best ps ]));
   let r = ok "people" (write db [ Add (-1, ps.name, Text "Ada"); Add (-1, ps.score, Int 10); Add (-2, ps.name, Text "Bo"); Add (-2, ps.score, Int 50) ]) in
@@ -321,7 +347,7 @@ let revert_tests () =
 
 let restore_tests () =
   section "restore: a thing as it was at a group";
-  let db = fork empty in
+  let db = kept_fork () in
   let ps = declare_all db in
   ignore (ok "rules" (define db [ knows ps ]));
   let r = ok "a" (write db [ Add (-1, ps.name, Text "Ada"); Add (-1, ps.tags, Text "one"); Add (-1, ps.tags, Text "two"); Add (-2, ps.name, Text "Bo") ]) in
@@ -345,6 +371,7 @@ let () =
   let seeds = ref 6 in
   Arg.parse [ ("--seeds", Arg.Set_int seeds, "N random workloads") ] ignore "history [--seeds N]";
   at_random !seeds;
+  fork_lazy ();
   at_rename ();
   at_cap ();
   at_erased ();

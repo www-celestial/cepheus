@@ -2428,6 +2428,7 @@ let () =
 let () =
   section "migrate: into another property";
   let db = fork empty in
+  ignore (at db (view db).group);  (* its history from here *)
   let[@warning "-8"] (Ok [ price; note ]) = declare db [ prop ~many:true "p/price" Tint; prop "p/note" Ttext ] in
   let w ops = match write db ops with Ok r -> r | Error e -> failwith ("migrate into: " ^ message e) in
   let things = List.init 30 (fun i -> thing (w [ Add (-1, price, Int i); Add (-1, note, Text "n") ]) (-1)) in

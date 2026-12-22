@@ -1775,7 +1775,9 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
 - **At** reads the facts and the rules of then, with the schema of now (a field renamed since reads its old values
   under its new name), and is read only (`"invalid"`, "a past view is read-only"). It undoes the journal's groups from
   now back to that one, at most 1,000,000 changes: past them, an `Err` of Code `"too_old"` naming the oldest group it
-  reaches. An erased thing's facts read missing before its erasure too. A fork reaches back to its own start.
+  reaches. An erased thing's facts read missing before its erasure too. A fork has no journal: it keeps its groups in
+  memory, from its first history request (`Groups`, `History`, `At`, `Revert`, `Restore`) or its first RDF load on,
+  so its history starts there; before, its writes keep nothing, as any write of a fork.
 - **Suppose** is a fork of the database now, where everything written stays and the rules apply: `Find`, `Get` and
   `Why` read it as they read the database, which does not change. With `rules`, they are defined first: "what would
   this rule give?".
