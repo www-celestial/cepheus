@@ -106,7 +106,10 @@ change of type does (below), with this difference after the switch: a value that
 before the end is converted and moved to `priceF`, beside the values the thing has there; a value it retracts from
 `price` once its thing was emptied is no longer there, so `priceF` keeps it. If `priceF` holds values when the change
 starts (the change ran before, and an old program wrote `price` since), they are kept, and `price`'s are moved beside
-them, a batch a group. It needs a server of protocol 16: at an older one it is refused before anything of it is sent.
+them, a batch a group. Write to `priceF` directly only once the change has ended: until a thing's `price` is emptied, a
+write to its `price` converts the thing again whole, and a value written straight to its `priceF` is lost with the
+converted ones (the history keeps it). The change needs a server of protocol 16: at an older one it is refused before
+anything of it is sent.
 
 ## From the command line
 
