@@ -3,7 +3,6 @@
    "SUB <A> <B>" for every entailed A ⊑ B between named classes (A satisfiable, A ≠ B, B not owl:Thing) and
    "UNSAT <A>". Usage: elclassify.exe FILE.ofn [THREADS] [OUT.tax] [realize] *)
 
-open Cepheus
 open Cepheus_dl
 
 let () =
