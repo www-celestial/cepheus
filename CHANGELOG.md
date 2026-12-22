@@ -60,8 +60,8 @@ For Celestial's knowledge tool:
 - `Predicate`, `Thing` and `IriOf` work at a database read at the server (a Raft cluster, another machine, a token of
   rights per kind); `Declare` sets up RDF's vocabulary before it declares, and a refused `Connect` closes its
   connection.
-- `Migrate(..., from = ...)` retracts the old property's facts a batch a group before its switch, so that a large
-  property no longer passes a server's frame.
+- `Migrate(..., from = ...)` retracts the old property's facts a batch a group after its switch, so that a large
+  property no longer passes a server's frame; a value written to it meanwhile is moved to the new one, whose values stay.
 - The rules above the EL reasoner are found in time linear in the rules and kept per rule set: two databases written
   in turn no longer find them again at each write.
 - Texts in formulas compare in the order of the Unicode Collation Algorithm on CLDR's root collation, without case:

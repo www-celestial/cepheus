@@ -191,6 +191,12 @@ type state =
 val state_of_text : string -> state option
 (** The state a [cepheus/migration] text says; None for a text that is none. *)
 
+val cursor_of_text : string -> int
+(** The CURSOR of a fill's text: the last thing converted (0 or more); -1 once all were, the things with a stamp being
+    converted again; -2 once a Migrate into another property has switched, its source's values, converted, being
+    retracted, and those written since moved; -3 a Migrate into a property that holds values already: every value of
+    the source moved, none of the property's retracted. *)
+
 val state : t -> int -> state
 val set_state : t -> int -> state -> t
 val has_fills : t -> bool

@@ -99,9 +99,14 @@ another type is refused, naming the property: its type changes by a `Migrate`, n
 A predicate's property is named by its datatype (`https://shop.example/price` as an Int is not the same property as
 the same predicate as a Float: [RDF from a program](cesia.md#rdf-from-a-program-predicate-thing-and-iriof)), so a
 change of its type is a change from one property to another: `cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)`
-fills `priceF` from `price`'s values, in groups while the writes go on, then retracts `price`'s facts (kept in the
-history) in groups of a batch each (500 things), so that no group is too large for a server's frame, and ends the change
-in a last small group; `price` stays declared, so a change back fills it again. It runs as every change of type does (below).
+fills `priceF` from `price`'s values, in groups while the writes go on, switches in one small group, then retracts `price`'s
+facts (kept in the history) in groups of a batch each (500 things), so that no group is too large for a server's frame,
+and ends the change in a last small group; `price` stays declared, so a change back fills it again. It runs as every
+change of type does (below), with this difference after the switch: a value that a program still writes to `price`
+before the end is converted and moved to `priceF`, beside the values the thing has there; a value it retracts from
+`price` once its thing was emptied is no longer there, so `priceF` keeps it. If `priceF` holds values when the change
+starts (the change ran before, and an old program wrote `price` since), they are kept, and `price`'s are moved beside
+them, a batch a group.
 
 ## From the command line
 

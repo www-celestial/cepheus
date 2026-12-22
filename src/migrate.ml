@@ -28,6 +28,10 @@
      ("migrated Q", its old name in cepheus/was), Q takes the name N, S is undeclared. Old and new are both readable
      until it: P by its name, Q by "N~new". HOLDER and UNTIL are a lease: a second program that starts the same
      change waits while the first holds it, and takes it over once it lapses (the first was killed).
+   - Into (Cepheus.Migrate_into): the fill of a Retype, from P into a property Q of its own name. Its switch is one group
+     that moves the cursor to [emptying], refused while some thing has an S; from it on Q's values are the things'. P's
+     facts are then retracted, a batch a group (each expects its things without an S), and a thing P is written on
+     meanwhile has its values moved to Q; the last group, refused while some thing has an S, ends the fill.
    - Drop: one group, the property retired ("dropped", renamed "N~P", N in cepheus/was): no write gives it a value,
      no question names it, Get leaves it out; its facts are retracted by the sweep, in groups (they stay in the
      history, as every retraction's).
@@ -48,7 +52,8 @@ type change =
   | Alter of string * alter
   | Into of string * Schema.prop
       (** the values of the property of this name converted into another property (declared by the change when
-          missing): its fill as a Retype's, then its facts retracted at the switch; it stays declared *)
+          missing): its fill as a Retype's; from the switch on, its facts are retracted, a batch a
+          group, and what is still written to it is moved; it stays declared *)
 
 type failure = { code : string; message : string }
 
@@ -127,6 +132,12 @@ let fill_of (v : Store.view) q =
 let with_record f ~holder ~until ~cursor = { f with holder; until; cursor; text = fill_text ~p:f.p ~s:f.s ~holder ~until ~cursor }
 
 (* ---- the plan: what a change needs, from the state it finds ---- *)
+
+(* the cursors past the walk (Schema.cursor_of_text): all converted; an Into switched, its source being emptied; an Into
+   whose target held values, moved value by value *)
+let converted = -1
+let emptying = -2
+let moving = -3
 
 type plan =
   | Done
@@ -293,9 +304,10 @@ let plan_alter (v : Store.view) n (a : alter) =
 
 (* Into: the property [n]'s values filled into [d] (by its name), as a Retype fills its new one, the stamp "N~stamp".
    Its target is the property of d's name when it is declared (of d's type, many and unique flag, empty, in no change),
-   else declared by the first group. Done when no fill from it is under way and it holds no value (Into_empty, read by
+   else declared by the first group. A target that holds values already ([filled]) keeps them: the fill only adds, so
+   each thing's values are moved in one group (the cursor [moving]), and no write of the source retracts them. Done when no fill from it is under way and it holds no value (Into_empty, read by
    {!step}: a mirror of a server's schema holds no fact of the data). *)
-let plan_into (v : Store.view) ~holder n (d : Schema.prop) =
+let plan_into (v : Store.view) ~filled ~holder n (d : Schema.prop) =
   let what = Printf.sprintf "migrate %s into %s" n d.name in
   match Schema.by_name v.schema n with
   | None -> Done
@@ -339,19 +351,20 @@ let plan_into (v : Store.view) ~holder n (d : Schema.prop) =
                   q, s, Resolve.Expect (q, Schema.p_name, None) :: List.map (fun (e, x, y) -> Resolve.Add (e, x, y)) (Schema.facts q d)
               in
               let until = now_ms () + int_of_float (!lease *. 1000.) in
+              let cursor = match target with Some q when filled q -> moving | _ -> 0 in
               Ops
                 ( "cepheus: " ^ what,
                   [ Resolve.Expect (p, Schema.p_name, Some (Value.Text n)); Expect (s, Schema.p_name, None) ]
                   @ declare_q
                   @ List.map (fun (e, x, y) -> Resolve.Add (e, x, y)) (Schema.facts s { Schema.name = sn; typ = Value.Tint; many = false; unique = false })
-                  @ [ Resolve.Add (q, Schema.p_migration, Text (fill_text ~p ~s ~holder ~until ~cursor:0)) ] ))))))
+                  @ [ Resolve.Add (q, Schema.p_migration, Text (fill_text ~p ~s ~holder ~until ~cursor)) ] ))))))
 
-let plan (v : Store.view) ~holder = function
+let plan (v : Store.view) ~filled ~holder = function
   | Rename (a, b) -> plan_rename v a b
   | Retype d -> plan_retype v ~holder d
   | Drop n -> plan_drop v n
   | Alter (n, a) -> plan_alter v n a
-  | Into (n, d) -> plan_into v ~holder n d
+  | Into (n, d) -> plan_into v ~filled ~holder n d
 
 (* ---- where a change reads and writes ---- *)
 
@@ -491,10 +504,10 @@ let switch (v : Store.view) (f : fill) =
     Add (f.p, Schema.p_migration, Text (Printf.sprintf "migrated %d" f.q)); Add (f.q, Schema.p_name, Text n) ]
   @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
 
-(* the switch of an Into, once every fact of the property filled from is retracted (kept in the history, a batch a
-   group before it): the fill's end and the stamp undeclared; the property stays declared, and the target keeps its
-   name *)
-let switch_into (v : Store.view) (f : fill) =
+(* the end of an Into, once every fact of the property filled from is retracted (kept in the history, a batch a group
+   before it) and no thing has a stamp: the fill's end and the stamp undeclared; the property stays declared, and the
+   target keeps its name *)
+let end_into (v : Store.view) (f : fill) =
   let s = Option.get (Schema.find v.schema f.s) in
   [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Retract (f.q, Schema.p_migration, Text f.text) ]
   @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
@@ -505,7 +518,8 @@ let rec step_ t =
   t.pending <- None;
   let v = t.src.view () in
   let write why ops = match t.src.write ~why ops with Ok () -> step_ t | Error e when conflict e -> step_ t | Error e -> Error e in
-  match plan v ~holder:t.holder t.change with
+  let filled q = t.src.walk ~p:q ~s:q ~after:0 ~limit:1 <> [] in
+  match plan v ~filled ~holder:t.holder t.change with
   | Refused f -> Error f
   | Done -> Ok Finished
   | Ops _ when (match t.change with Into (n, _) -> (match Schema.by_name v.schema n with Some p -> t.src.walk ~p ~s:p ~after:0 ~limit:1 = [] | None -> true) | _ -> false) ->
@@ -526,7 +540,7 @@ let rec step_ t =
     else if f.cursor >= 0 then
       match t.src.walk ~p:f.p ~s:f.s ~after:f.cursor ~limit:!batch with
       | [] ->
-        let g = with_record f ~holder:f.holder ~until:f.until ~cursor:(-1) in
+        let g = with_record f ~holder:f.holder ~until:f.until ~cursor:converted in
         write why [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Add (f.q, Schema.p_migration, Text g.text) ]
       | rows ->
         t.pending <- Some { rows; walking = true; fill = f; typ = old_typ v f };
@@ -535,15 +549,27 @@ let rec step_ t =
       match t.src.stamped ~p:f.p ~s:f.s ~limit:!batch with
       | [] -> (
         match t.change with
+        | Into _ when f.cursor = converted ->
+          (* the switch, one small group, refused by the writer while a thing has a stamp: every value filled from is
+             converted, and the target's are the things' from now on *)
+          let g = with_record f ~holder:f.holder ~until:f.until ~cursor:emptying in
+          write why [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Add (f.q, Schema.p_migration, Text g.text) ]
         | Into _ -> (
           (* the facts filled from, retracted a batch a group: the filler's groups (they expect its record), which
-             stamp nothing; a write meanwhile stamps its thing, which is converted again; then the switch *)
+             stamp nothing. Each expects its things without a stamp: a write meanwhile gives one, and what it wrote is
+             converted and moved to the target ({!give}), never retracted unread; then the end *)
           match t.src.walk ~p:f.p ~s:f.s ~after:0 ~limit:!batch with
-          | [] -> write why (switch_into v f)
-          | rows ->
-            write why
-              (Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text))
-               :: List.concat_map (fun r -> List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values) rows))
+          | [] -> write why (end_into v f)
+          | rows when f.cursor = moving ->
+            t.pending <- Some { rows; walking = false; fill = f; typ = old_typ v f };
+            Ok (Convert (List.map (fun r -> r.thing, r.values) rows))
+          | rows -> (
+            match List.filter (fun r -> r.stamp = None) rows with
+            | [] -> step_ t
+            | rows ->
+              write why
+                (Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text))
+                 :: List.concat_map (fun r -> Resolve.Expect (r.thing, f.s, None) :: List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values) rows)))
         | _ -> write why (switch v f))
       | rows ->
         t.pending <- Some { rows; walking = false; fill = f; typ = old_typ v f };
@@ -583,6 +609,8 @@ let give t (outs : Value.t option list list) =
                (match r.stamp with
                 | Some n -> [ Resolve.Expect (r.thing, f.s, Some (Value.Int n)); Retract (r.thing, f.s, Int n) ]
                 | None -> [ Resolve.Expect (r.thing, f.s, None) ])
+               (* past an Into's switch the values are moved: out of the source, into the target beside its own *)
+               @ (if f.cursor <= emptying then List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values else [])
                @ List.map (fun x -> Resolve.Add (r.thing, f.q, x)) news)
              pd.rows outs)
       in

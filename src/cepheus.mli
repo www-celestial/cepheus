@@ -263,9 +263,10 @@ type change =
       (** [Migrate_into { from = "rdf/P ^^xsd:integer"; into = prop ~many:true "rdf/P ^^xsd:double" Tfloat; fn }]: an
           attribute's change of type into another property, as RDF's predicates need (a predicate's name carries its
           datatype). The values of [from] are converted by [fn] into [into], declared by the change when missing
-          (else of that type and flags, empty, in no change). The fill runs as a [Migrate]'s: online, in groups,
-          restartable, a write of [from] meanwhile converted again, refused while a rule names [from]. At the
-          switch, one group, [from]'s facts are retracted (they stay in the history); [from] stays declared, not
+          (else of that type and flags, in no change; the values it holds stay, [from]'s moved beside them). The fill
+          runs as a [Migrate]'s: online, in groups, restartable, a write of [from] meanwhile converted again, refused
+          while a rule names [from]. After the switch, one group, [from]'s facts are retracted a batch a group (they
+          stay in the history), and a value still written to it is moved to [into]; [from] stays declared, not
           retired, so a change back fills it again. Done when [from] holds no value. *)
 
 val migrate : db -> change list -> (unit, error) result

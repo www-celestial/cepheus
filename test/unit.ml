@@ -2464,6 +2464,54 @@ let () =
   C.check (Result.is_ok (migrate db [ Migrate_into { from = "p/price_f"; into = prop ~many:true "p/price" Tint; fn = (function Float f -> Some (Int (int_of_float f)) | _ -> None) } ]))
     "migrate into: back into the first";
   C.check (values (view db) (List.nth things 7) price = [ Int 7 ] && values (view db) (List.nth things 7) pf = []) "migrate into: back, filled again";
+  (* the source retracted a batch a group once every value is converted: writes that come between two of these batches,
+     of a thing emptied already and of one not yet, lose nothing *)
+  let[@warning "-8"] (Ok [ kv; one ]) = declare db [ prop ~many:true "p/kv" Tint; prop "p/one" Tint ] in
+  let es = List.init 30 (fun i -> thing (w [ Add (-1, kv, Int i); Add (-1, kv, Int (1000 + i)); Add (-1, one, Int i) ]) (-1)) in
+  let a = List.hd es and z = List.nth es 29 in
+  let floats e p = List.sort compare (values (view db) e (Option.get (property (view db) p))) in
+  let fl l = List.map (fun n -> Float (float_of_int n)) l in
+  (* the run of an Into, [f k] called after its k-th group that retracts facts of [p] *)
+  let run_with from into p f =
+    let src = source db and k = ref 0 in
+    let write ~why ops =
+      let r = src.Migrate.write ~why ops in
+      if Result.is_ok r && List.exists (function Retract (_, q, _) -> q = p | _ -> false) ops then (incr k; f !k);
+      r
+    in
+    Migrate.batch := 10;
+    let r = Migrate.run { src with write } [ Migrate.Into (from, into), to_float ] in
+    Migrate.batch := 500;
+    C.check (Result.is_ok r) "migrate into: %s, writes between the batches: finished" from;
+    C.check (!k >= 3) "migrate into: %s retracted in %d groups" from !k
+  in
+  run_with "p/kv" (prop ~many:true "p/kv_f" Tfloat) kv (fun k ->
+      if k = 1 then begin
+        ignore (w [ Add (a, kv, Int 500) ]);
+        ignore (w [ Add (z, kv, Int 501); Retract (z, kv, Int 29) ])
+      end
+      else if k = 2 then ignore (w [ Add (a, kv, Int 502) ]));
+  C.check (floats a "p/kv_f" = fl [ 0; 500; 502; 1000 ]) "migrate into: a thing emptied already keeps its values, those written since added (%s)"
+    (String.concat " " (List.map Value.to_string (floats a "p/kv_f")));
+  C.check (floats z "p/kv_f" = fl [ 501; 1029 ]) "migrate into: a thing not emptied yet: a value added, one retracted (%s)"
+    (String.concat " " (List.map Value.to_string (floats z "p/kv_f")));
+  C.check (List.for_all (fun e -> values (view db) e kv = []) es) "migrate into: nothing left in the source";
+  C.check (List.for_all (fun e -> e = a || e = z || List.length (floats e "p/kv_f") = 2) es) "migrate into: the others whole";
+  run_with "p/one" (prop "p/one_f" Tfloat) one (fun k -> if k = 1 then begin ignore (w [ Add (a, one, Int 70) ]); ignore (w [ Add (z, one, Int 71) ]) end);
+  C.check (floats a "p/one_f" = fl [ 70 ] && floats z "p/one_f" = fl [ 71 ]) "migrate into: a value of one replaced meanwhile";
+  (* a program of before still writes the source: moved again, beside what the target holds, whatever is written meanwhile *)
+  ignore (w [ Add (a, kv, Int 7); Add (z, kv, Int 9) ]);
+  let src = source db in
+  let t = Migrate.start src (Migrate.Into ("p/kv", prop ~many:true "p/kv_f" Tfloat)) in
+  (match Migrate.step t with
+   | Ok (Migrate.Convert rows) ->
+     ignore (w [ Add (a, kv, Int 8) ]);
+     C.check (Result.is_ok (Migrate.give t (List.map (fun (_, vs) -> List.map to_float vs) rows))) "migrate into: again, a write between a batch's read and its group"
+   | _ -> C.check false "migrate into: again, a batch to convert");
+  C.check (Result.is_ok (Migrate.run src [ Migrate.Into ("p/kv", prop ~many:true "p/kv_f" Tfloat), to_float ])) "migrate into: again, finished";
+  C.check (floats a "p/kv_f" = fl [ 0; 7; 8; 500; 502; 1000 ] && floats z "p/kv_f" = fl [ 9; 501; 1029 ]) "migrate into: again, the target's values kept (%s)"
+    (String.concat " " (List.map Value.to_string (floats a "p/kv_f")));
+  C.check (values (view db) a kv = [] && not (Schema.has_fills (view db).schema)) "migrate into: again, ended";
   (* refused while a rule names the property filled from *)
   let[@warning "-8"] (Ok [ tag ]) = declare db [ prop ~many:true "p/tag" Ttext ] in
   let[@warning "-8"] (Ok _) =

@@ -173,6 +173,12 @@ let prop_name (v : Store.view) p = match Schema.find v.schema p with Some d -> d
 
 (* ---- changes of the schema (Migrate) ---- *)
 
+(* the cursor of property q's fill in a view (Schema.cursor_of_text); read only while a fill is under way *)
+let fill_cursor (v : Store.view) q =
+  let c = ref 0 in
+  Store.iter_values v q Schema.p_migration (fun w -> c := Schema.cursor_of_text (Store.text v w));
+  !c
+
 let older = Schema.older
 let retired_message (v : Store.view) p = Schema.retired_message v.schema p
 
@@ -509,20 +515,29 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
        group. A filler's group made from a read before it expects the stamp it read, and is refused; so no value of
        the new property is older than its source's, and the things left to convert are those with a stamp. The
        filler's own groups (they expect its fill's record: an Into's source retracted a batch a group, once filled)
-       stamp nothing. *)
+       stamp nothing. Once an Into has switched (its record's cursor -2), the new property's values are the thing's: a
+       write of a thing whose old values are not retracted yet starts it again as before, whole; one of a thing
+       emptied already leaves the new values, and what it writes is added to them (replaces them, for a source of one
+       value). At -3 (a fill into a property that held values) none is retracted. *)
     if Schema.has_fills !v.schema then begin
       let hit = Hashtbl.create 8 and order = ref [] in
       let fillers = List.filter_map (function Expect (q, p, Some _) when p = Schema.p_migration -> Some q | _ -> None) ops in
       Out.iter_newest
         (fun (c : Group.change) ->
           match Schema.fill_of !v.schema c.p with
-          | Some (q, st) when not (Hashtbl.mem hit (c.e, q)) && not (List.mem q fillers) -> Hashtbl.add hit (c.e, q) (); order := (c.e, q, st) :: !order
+          | Some (q, st) when not (Hashtbl.mem hit (c.e, q)) && not (List.mem q fillers) -> Hashtbl.add hit (c.e, q) (); order := (c.e, c.p, q, st) :: !order
           | _ -> ())
         out;
       List.iter
-        (fun (e, q, st) ->
+        (fun (e, p, q, st) ->
           let d = desc !v q and ws = ref [] in
-          Store.iter_values_st !v e q (fun w s -> if s = 1 then ws := w :: !ws);
+          let again =
+            match fill_cursor v0 q with
+            | -3 -> false
+            | -2 -> (not (desc !v p).many) || (Store.has_value v0 e p && not (Store.has_value v0 e st))
+            | _ -> true
+          in
+          if again then Store.iter_values_st !v e q (fun w s -> if s = 1 then ws := w :: !ws);
           List.iter (fun w -> assert_word false e q (Store.value !v d.typ w) !v w) (List.rev !ws);
           add e st (Value.Int n))
         !order
@@ -690,7 +705,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
         | _, Schema.Fill { from; _ } when (match Schema.fill_of v.schema from with Some (q, _) -> q <> p | None -> true)
                                           || List.exists (fun (q, st) -> q <> p && (match st with Schema.Fill f -> f.from = from | _ -> false)) (Schema.fills_list v.schema) ->
           fail (Conflict (Printf.sprintf "%s: another change of %s is under way" (prop_name v p) (prop_name v from)))
-        | Schema.Fill _, Schema.Fill _ -> ()
+        | Schema.Fill _, Schema.Fill _ when not (fill_cursor v p = -2 && fill_cursor v0 p > -2) -> ()
         | Schema.Fill { stamp; _ }, _ when Store.count_prop v stamp > 0 ->
           fail (Conflict (Printf.sprintf "the fill of %s is not done: %d things changed since their conversion" (prop_name v0 p) (Store.count_prop v stamp)))
         | _ -> ())

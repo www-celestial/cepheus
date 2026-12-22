@@ -116,6 +116,10 @@ let state_of_text t =
   | [ "migrated"; q ] | [ "migrated"; q; "left" ] -> (match num q with Some q -> Some (Retired (Some q)) | None -> None)
   | _ -> None
 
+(* a fill's CURSOR *)
+let cursor_of_text t =
+  match String.split_on_char ' ' t with [ "fill"; _; _; _; _; c ] -> Option.value (int_of_string_opt c) ~default:0 | _ -> 0
+
 module SM = Map.Make (String)
 
 module IM = Map.Make (Int)
