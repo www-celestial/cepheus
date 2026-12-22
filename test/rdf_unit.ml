@@ -301,7 +301,15 @@ let () =
   in
   bad (Tmoney 2) "Money(6)";
   bad Tint ~datatype:(x ^ "boolean") "boolean";
-  bad Tint ~lang:"fr" "language"
+  bad Tint ~lang:"fr" "language";
+  (* a link of an IRI the loader maps to an owl/ property: refused, naming the field where a load puts it *)
+  List.iter
+    (fun (iri, field) ->
+      match Rdf_map.prop_name_of ~pred:iri ~typ:Tlink () with
+      | Error m -> check (Printf.sprintf "rdf: Predicate(%s, Link) refused, %S names owl.%s" iri m field) (Rdf_util.find_sub m ("owl." ^ field) <> None)
+      | Ok n -> check (Printf.sprintf "rdf: Predicate(%s, Link) refused, not %s" iri n) false)
+    [ T.rdf_type, "Type"; T.rdfs ^ "subClassOf", "SubClassOf"; T.owl ^ "sameAs", "SameAs"; T.rdfs ^ "range", "Range"; T.owl ^ "targetIndividual", "TargetIndividual" ];
+  check "rdf: Predicate(rdf:type, Text) is its own property (a literal is not mapped)" (Result.is_ok (Rdf_map.prop_name_of ~pred:T.rdf_type ~typ:Ttext ()))
 
 (* n-ary axioms: their pairs made one at a time, written in bounded groups, counted against the run's budget; one past
    it left out and named, never expanded in one write *)

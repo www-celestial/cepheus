@@ -1645,7 +1645,9 @@ its properties by predicates. A program writes the same facts with three calls:
 - `cepheus.Predicate(iri, field)` is the property an RDF load gives the predicate `iri` for values of `field`'s type:
   it goes where a kind's field goes (patterns, `Add`, `Find`, `Define`, and the lists of `Connect`, `Fork` and
   `Declare`). Text, Int, Float, Bool, Date, Money and Link are `xsd:string` (or a text in a language, `lang = "fr"`),
-  `xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:dateTime` (or `xsd:date`), `xsd:decimal` and a link.
+  `xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:dateTime` (or `xsd:date`), `xsd:decimal` and a link. The links of
+  `rdf:type`, `rdfs:subClassOf`, `rdfs:domain`, `owl:sameAs` and the other OWL IRIs a load reads as classes are
+  `owl.Vocabulary`'s fields (`owl.Type`, `owl.SubClassOf`...): `Predicate` refuses them and names the field to use.
 - `cepheus.Thing(iri, db)` is the thing of an IRI, made when the database has none: the same IRI, the same thing.
 - `cepheus.IriOf(thing, db)` is its IRI, or missing for a thing no IRI names.
 

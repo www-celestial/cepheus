@@ -1771,7 +1771,9 @@ des IRI et ses propriétés par des prédicats. Un programme écrit les mêmes f
   type de `field` : elle va là où va le champ d'un kind (les patterns, `Add`, `Find`, `Define`, et les listes de
   `Connect`, `Fork` et `Declare`). Text, Int, Float, Bool, Date, Money et Link sont `xsd:string` (ou un texte dans une
   langue, `lang = "fr"`), `xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:dateTime` (ou `xsd:date`), `xsd:decimal` et
-  un lien.
+  un lien. Les liens de `rdf:type`, `rdfs:subClassOf`, `rdfs:domain`, `owl:sameAs` et des autres IRI OWL qu'un
+  chargement lit comme des classes sont les champs d'`owl.Vocabulary` (`owl.Type`, `owl.SubClassOf`...) : `Predicate`
+  les refuse et nomme le champ à prendre.
 - `cepheus.Thing(iri, db)` est la chose d'une IRI, créée quand la base n'en a pas : la même IRI, la même chose.
 - `cepheus.IriOf(thing, db)` est son IRI, ou missing pour une chose qu'aucune IRI ne nomme.
 

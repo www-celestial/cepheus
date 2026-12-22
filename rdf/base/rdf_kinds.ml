@@ -105,6 +105,14 @@ let mapped (o : Owl.t) =
     T.owl ^ "onClass", o.on_class; T.owl ^ "hasValue", o.has_value; T.owl ^ "sourceIndividual", o.source_individual;
     T.owl ^ "targetIndividual", o.target_individual; T.rdfs ^ "domain", o.domain; T.rdfs ^ "range", o.range ]
 
+(* the IRIs of [mapped] and the names of owl.Vocabulary's fields that hold their links *)
+let mapped_fields =
+  [ T.rdf_type, "Type"; T.owl ^ "sameAs", "SameAs"; T.owl ^ "differentFrom", "DifferentFrom"; T.rdfs ^ "subClassOf", "SubClassOf";
+    T.owl ^ "equivalentClass", "EquivalentClass"; T.owl ^ "disjointWith", "DisjointWith"; T.owl ^ "complementOf", "ComplementOf";
+    T.owl ^ "someValuesFrom", "SomeValuesFrom"; T.owl ^ "allValuesFrom", "AllValuesFrom"; T.owl ^ "onClass", "OnClass";
+    T.owl ^ "hasValue", "HasValue"; T.owl ^ "sourceIndividual", "SourceIndividual"; T.owl ^ "targetIndividual", "TargetIndividual";
+    T.rdfs ^ "domain", "Domain"; T.rdfs ^ "range", "Range" ]
+
 (* ---- property names ---- *)
 
 let name_of ~pred ~suffix = "rdf/" ^ pred ^ suffix
@@ -433,7 +441,8 @@ let to_literal kind (x : Value.t) : T.t =
    " @lang"; an Int an xsd:integer, a Float an xsd:double, a Bool an xsd:boolean; a Date an xsd:dateTime in UTC ("Z"),
    or an xsd:date (its day, "local") when [datatype] names it; Money an xsd:decimal, at scale 6 only; a Link "". Another
    [datatype] of the type's ([xsd:int] for an Int, [xsd:float] for a Float) gives its own property, as a load does; one
-   that does not fit the type is an Error naming both. *)
+   that does not fit the type is an Error naming both. A Link of an IRI whose links a load puts on an owl/ property
+   (rdf:type, rdfs:subClassOf...) is an Error naming owl.Vocabulary's field to write with. *)
 let prop_name_of ~pred ~(typ : Value.typ) ?lang ?datatype () : (string, string) result =
   let ok kind = Ok (name_of ~pred ~suffix:(suffix_of kind None)) in
   let tname = Value.typ_name typ in
@@ -457,7 +466,10 @@ let prop_name_of ~pred ~(typ : Value.typ) ?lang ?datatype () : (string, string) 
   | None, Tmoney 6, None -> ok (Typed (T.xsd_decimal, ""))
   | None, Tmoney 6, Some dt -> if dt = T.xsd_decimal then ok (Typed (dt, "")) else misfit dt
   | None, Tmoney s, _ -> Error (Printf.sprintf "an xsd:decimal is Money(6), as a load makes it, not Money(%d)" s)
-  | None, Tlink, None -> ok Link
+  | None, Tlink, None -> (
+    match List.assoc_opt pred mapped_fields with
+    | Some field -> Error (Printf.sprintf "its links are owl.%s's, where a load puts them: write them with owl.%s" field field)
+    | None -> ok Link)
   | None, Tlink, Some dt -> misfit dt
 
 (* ---- the database's side: the vocabulary, the built-in things, the members of the rules' predicates ---- *)

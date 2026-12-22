@@ -53,6 +53,8 @@ For Celestial's knowledge tool:
   two last days of February as the 30th.
 - A rule or a watch that calls a volatile function in lower case, through LET or LAMBDA, or passes it by name is
   refused as the upper-case call is.
+- `Predicate` refuses the links of `rdf:type`, `rdfs:subClassOf` and the other IRIs a load puts on `owl.Vocabulary`'s
+  fields, and names the field to write with.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

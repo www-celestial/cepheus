@@ -519,7 +519,8 @@ Declare(items, db, outside = false) = declare(db, items, outside)
     language with lang = "fr"; Int() an xsd:integer, Float() an xsd:double, Bool() an xsd:boolean; Date() an
     xsd:dateTime, or an xsd:date with datatype = "http://www.w3.org/2001/XMLSchema#date"; Money(6) an xsd:decimal;
     Link() a link to another thing. An Ok of the property, or an Err of Code "invalid" (Money of another scale, a
-    datatype or language that does not fit, unique or many set).
+    datatype or language that does not fit, unique or many set, or the Link() of rdf:type, rdfs:subClassOf and the other
+    IRIs whose links a load puts on owl.Vocabulary's fields: the message names the field, owl.Type for rdf:type).
 
       label = cepheus.Predicate("http://www.w3.org/2000/01/rdf-schema#label", cepheus.Text(), lang = "fr")?
       db = cepheus.Fork(cepheus.Empty, [label])?
