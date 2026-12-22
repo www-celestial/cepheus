@@ -264,6 +264,9 @@ defaults, and the cache's size (`set_cache`).
 | changes undone for one past view (`At`) | 1,000,000, past which `too_old` names the oldest group reached | `History.cap` |
 | the groups of one `Groups` or `History` call | 1 to 1,000 (50 by default); at most 1,000 changes a group at a server | `Wire.max_groups`, `max_changes` |
 | the views a connection holds (`At`, `Suppose`) | 16; one unused for 600 s is closed | `Wire.max_views`, `Views.idle` |
+| the changes a `Suppose` view holds at a server (written in it, and derived from them) | 1,000,000, then `too_large` | `History.cap` |
+| the changes all the views of a server hold (undone for `At`, held by `Suppose`), every connection's | 4,000,000, then `too_large` until a view closes | `Views.budget` |
+| the changes read to find the groups of a `Revert` | 1,000,000, past which `too_old` names the group reached | `History.cap` |
 | properties and rules of a database | the numbers 16 to 65,535, shared; `Schema(db).Free` counts those left | `Schema` |
 
 ## SPARQL

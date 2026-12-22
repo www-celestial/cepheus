@@ -778,6 +778,7 @@ let load_document_via (b0 : backend) (vo : vocab) (opt : options) ?name ?replace
         | Error (Too_old first) ->
           raise (Stop (Failed (Printf.sprintf "the history no longer reaches the groups of load %d (it reaches back to group %d)" l first)))
         | Error (Failed e) -> raise (Stop (Failed (resolve_message e)))
+        | Error (Refused (_, m)) -> raise (Stop (Failed m))
       in
       let old = old_triples v vo gs in
       let news = ref [] and count = ref 0 in

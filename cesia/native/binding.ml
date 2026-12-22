@@ -1928,6 +1928,7 @@ let prop_of d =
 let history_failure = function
   | History.Too_old m -> refuse "too_old" "the history reaches back to group %d here (at most %d changes are undone)" m !History.cap
   | History.Failed e -> let code, m = resolve_code e in refuse code "%s" m
+  | History.Refused (code, m) -> refuse code "%s" m
 
 (* Groups(db, filter, things): the groups that pass the filter, the newest first, {Group, Time, By, Why, Count,
    Changes} each, Changes ({Kind, Fact} each) missing unless the filter asks them, or [things] (History: only the

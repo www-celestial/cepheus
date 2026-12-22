@@ -2047,6 +2047,61 @@ let reply_bounds () =
   check (Core.write_bounds v (List.init 399_999 (fun i -> Resolve.Add (-(i + 1), 60, Text "x"))) = None) "replies: a group under 400,000 operations is not counted";
   Engine.close e
 
+(* ---- the views a server holds: History.cap changes a Suppose view, Views.budget for all of them, given back when
+   a view closes ---- *)
+let view_budget () =
+  let sim = Sim_disk.create (Rng.make 31) in
+  let disk = Sim_disk.disk sim in
+  disk.mkdir "/r";
+  let e = Result.get_ok (Engine.open_ disk "/r/v") in
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "v"; index = 0; dir = "/r/v"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+            more = (fun () -> []); hub = (fun () -> Live.create (Atomic.get e.published) ~tag:0 ~durable:max_int);
+            files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/r/v/vault" } in
+  let submit (_ : Core.db) ops _ _ k = let b = Engine.prepare e [| ops, 0, "t" |] in k (Engine.commit e b).(0) in
+  let mk name databases = { Tokens.name; hash = Tokens.hash_of_text ("cph_" ^ name); databases; admin = false } in
+  let srv = Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:(Tokens.with_tokens Tokens.empty [ mk "w" [ "v", Tokens.Write ] ]) ~now:disk.now ~new_session:(let k = ref 0 in fun () -> incr k; !k) () in
+  let session () =
+    let out = Buffer.create 256 in
+    let rec c = lazy (Core.connect srv ~submit ~flush:(fun () -> let cc = Lazy.force c in Buffer.add_buffer out cc.Core.out; Buffer.clear cc.Core.out)) in
+    let c = Lazy.force c in
+    let ask req =
+      let b = Buffer.create 64 and f = Buffer.create 64 in
+      Wire.put_request b req;
+      Wire.add_frame f ~id:1 ~kind:(Wire.request_kind req) ~flags:0 b;
+      let bytes = Buffer.to_bytes f in
+      ignore (Core.input ~arrived:0 c bytes 0 (Bytes.length bytes));
+      c.flush ();
+      let s = Buffer.to_bytes out in
+      Buffer.clear out;
+      match Option.value (frames_of s) ~default:[] |> List.filter_map reply_of with [ r ] -> Some r | _ -> None
+    in
+    ignore (ask (Wire.Hello { version = Wire.version; token = "cph_w"; program = "t"; session = 0 }));
+    ask
+  in
+  let cap = !History.cap and budget = !Views.budget in
+  History.cap := 10;
+  Views.budget := 25;
+  ignore (Result.get_ok (let b = Engine.prepare e [| List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts 16 { Schema.name = "v/n"; typ = Tint; many = true; unique = false }), 0, "t" |] in (Engine.commit e b).(0)));
+  let adds n = List.init n (fun i -> Resolve.Add (-1, 16, Value.Int i)) in
+  let w = session () and w2 = session () in
+  let suppose ask n = ask (Wire.View { db = 0; at = None; ops = adds n; rules = [] }) in
+  let code = function Some (Wire.Err e) -> e.code | Some _ -> "ok" | None -> "none" in
+  let id = function Some (Wire.Viewed i) -> i | _ -> -1 in
+  check (code (suppose w 11) = "too_large") "views: a Suppose view of 11 changes past a cap of 10: too_large";
+  let a = id (suppose w 8) in
+  check (a >= 0) "views: a Suppose view of 8 changes held";
+  let write_in ask v n = ask (Wire.Write { expire = []; db = v; serial = 0; floor = 0; by = 0; why = "t"; ops = adds n }) in
+  check (code (write_in w a 3) = "too_large") "views: 3 more changes in it pass its cap: too_large";
+  check (code (write_in w a 2) = "ok") "views: 2 more fit (10 in all)";
+  let b = id (suppose w2 8) in
+  check (b >= 0) "views: another connection's view of 8 (18 of the server's 25)";
+  check (code (suppose w2 8) = "too_large") "views: a third of 8 passes the server's 25: too_large";
+  check (code (w (Wire.Unview a)) = "ok") "views: the first closed, its 10 given back";
+  check (id (suppose w2 8) >= 0) "views: the third now held (16 of 25)";
+  History.cap := cap;
+  Views.budget := budget;
+  Engine.close e
+
 (* ---- one Hello a connection, and no path of the server in an error (the review's F10, F11) ---- *)
 
 let hello_once () =
@@ -2410,6 +2465,7 @@ let () =
   answer_bounds ();
   timeouts ();
   reply_bounds ();
+  view_budget ();
   hello_once ();
   pieces ();
   (* last: its questions spawn domains, after which no test may fork *)

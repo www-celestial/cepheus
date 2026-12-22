@@ -39,6 +39,9 @@ For Celestial's knowledge tool:
 - `Why` stops its proof at `limit` nodes and 8 MiB of facts (the premises left one `{More: n}`), proves a fact met
   twice once, hides equalities from a token that may not read `cepheus/same`, and is refused on a server below
   protocol 16 from Cesia too.
+- `Revert` and `Restore` at a server refuse (`denied`) a token with rights per kind whose groups or things hold a
+  fact it may not read, before anything is computed; the views of a server hold 4,000,000 changes in all and a
+  `Suppose` view 1,000,000 (`too_large` past them).
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never

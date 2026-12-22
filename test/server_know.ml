@@ -72,11 +72,12 @@ let () =
   let set_clock ms = write_file (clock_file ^ ".new") (string_of_int ms); Unix.rename (clock_file ^ ".new") clock_file in
   set_clock (utc 2027 3 27 22 0);
   Unix.putenv "CEPHEUS_CLOCK_FILE" clock_file;
-  let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () in
+  let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () and ttext, thash = Tokens.generate () in
   Tokens.save (Filename.concat s "tokens.toml")
     (Tokens.with_tokens Tokens.empty
        [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write; "rdf", Tokens.Write; "rdf2", Tokens.Write; "rdfbig", Tokens.Write ]; admin = false };
-         { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false } ]);
+         { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false };
+         { Tokens.name = "t"; hash = thash; databases = [ "know", Tokens.Kinds { read = [ "t" ]; add = [ "t" ]; graphs = [] } ]; admin = false } ]);
   let _pid = Serve.start bin cfg in
   let sock = Filename.concat s (Printf.sprintf "r/.s.cepheus.%d" port) in
   ignore (wait_for "the server's socket" (fun () -> Sys.file_exists sock));
@@ -295,6 +296,25 @@ let () =
   C.check (List.mem (label, Value.Text "Écran pouces") (facts_in at e1)) "restored as it was after the relabel";
   C.check (match Client.revert k kat [ relabelled ] with Error { code = "denied"; _ } -> true | _ -> false) "a token that may not write: denied";
   C.check (match Client.view w at ~at:(1 lsl 29) () with Error { code = "invalid"; _ } -> true | _ -> false) "a view past the newest group: invalid";
+  Printf.printf "- history: a token of kind t reverts and restores only what it reads, and learns no other value\n%!";
+  let tk = connect ttext in
+  let tat = ok "open for kind t" (Client.open_db tk "know") in
+  let salary = match ok "declare s/salary" (Client.declare w "know" [ prop "s/salary" Tint ]) with _, [ p ] -> p | _ -> assert false in
+  let r = ok "a group of both kinds" (Client.write w db [ Resolve.Add (-1, salary, Int 9000); Add (-1, price, Int 5) ]) in
+  let x = List.assoc (-1) r.things and both = r.group in
+  ignore (ok "the salary changed after" (Client.write w db [ Resolve.Add (x, salary, Int 9100) ]));
+  let hides what = function
+    | Error { Client.code = "denied"; message } -> C.check (not (C.contains message "9000" || C.contains message "9100" || C.contains message "salary")) "%s: no value told (%s)" what message
+    | Error e -> C.fail "%s: %s %s" what e.code e.message
+    | Ok _ -> C.fail "%s: done" what
+  in
+  hides "revert of a group with a change of kind s" (Client.revert tk tat [ both ] |> Result.map ignore);
+  hides "partial revert of it" (Client.revert tk tat ~partial:true [ both ] |> Result.map ignore);
+  hides "restore of a thing with a fact of kind s" (Client.restore tk tat [ x ] ~group:both |> Result.map ignore);
+  let r = ok "a group of kind t alone" (Client.write w db [ Resolve.Add (x, price, Int 6) ]) in
+  (match Client.revert tk tat [ r.group ] with
+   | Ok (_, rep) -> C.check (rep.reverted = 1) "a group of kind t alone: reverted"
+   | Error e -> C.fail "revert of kind t alone: %s %s" e.code e.message);
   (* ---- RDF at the server ---- *)
   let quads syntax s = let l = ref [] in Cepheus_rdf.read_string syntax s (fun q -> l := q :: !l); !l in
   (* a document loaded here, in a fork, and dumped as N-Triples *)

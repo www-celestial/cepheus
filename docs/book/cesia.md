@@ -1773,14 +1773,17 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   `Why` read it as they read the database, which does not change. With `rules`, they are defined first: "what would
   this rule give?".
 - **At a server**, a view of `At` or `Suppose` is held by the connection: `Close` it when done. It is closed after
-  600 s unused, and a connection holds 16 at most (an `Err` of Code `"too_large"` past them).
+  600 s unused, and a connection holds 16 at most (an `Err` of Code `"too_large"` past them). A `Suppose` view holds
+  1,000,000 changes at most, and all the views of a server 4,000,000 (`"too_large"` until one closes).
 - **Revert** undoes the facts the groups asserted, each guarded by an `Expect` of the value the group left: a fact a
   later group changed again is an `Err` of Code `"conflict"` naming that group, and nothing is written; with
   `partial = true` it is left and listed in `Skipped`. The rules' facts follow by the rules; the schema's, the rules'
   and the clock's changes stay (counted in `Kept`). `Restore(things, group, db)` gives things the facts they had
   after `group`, as one write.
 - Reading the history needs the right to read the kinds of the changes: a token with [rights per kind](server.md#rights-g16)
-  sees the changes of the kinds it reads, and no group that has none.
+  sees the changes of the kinds it reads, and no group that has none. It reverts only groups whose every change it
+  may read, and restores only things whose every fact, now and then, it may read: else an `Err` of Code `"denied"`
+  naming the group or the thing, before anything is computed, so that no value of another kind reaches it.
 
 ## RDF documents: Load, Loads and Dump
 

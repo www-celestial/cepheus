@@ -7,6 +7,10 @@
 let max = Wire.max_views
 let idle = 600_000
 
+(* the changes all the views of a server hold, every connection's: undone for a past view, written in a Suppose
+   view (each of which holds History.cap at most); a view or a write in one past it is refused too_large *)
+let budget = ref 4_000_000
+
 type 'a entry = { id : int; value : 'a; mutable last : int }
 type 'a t = { m : Mutex.t; mutable items : 'a entry list; mutable next : int }
 

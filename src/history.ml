@@ -35,7 +35,10 @@ type revert_report = { reverted : int; skipped : (int * int * Value.t * int) lis
    it reaches), and the groups before a number, the newest first, until [`Stop] *)
 type source = { newest : Store.view; first : int; back : before:int -> (Group.t -> [ `Go | `Stop ]) -> unit }
 
-type error = Too_old of int | Failed of Resolve.error
+(* a history's failure: a group out of reach (the oldest reached), a refusal of the write it makes, or a refusal of
+   the asker's (code, message): its rights short of the facts it would touch ("denied", the message naming a group or
+   a thing, never a value), or a view past the room its caller gives ("too_large") *)
+type error = Too_old of int | Failed of Resolve.error | Refused of string * string
 
 (* The groups of a database with no journal (a fork), kept in memory, the newest first: at most [cap] changes, and a
    quarter more before the oldest go; [oldest], the oldest view they reach *)
@@ -125,19 +128,27 @@ let undo w (g : Group.t) =
   if g.count_new > 0 then w.next_e <- min w.next_e g.first_new;
   w.v <- { w.v with group = g.n - 1 }
 
-(* The view after group [n]: Error (Too_old m) when the source does not reach it, m the oldest group it reaches,
-   within [cap] changes undone *)
-let at (src : source) n =
+(* The view after group [n], and the changes undone for it: Error (Too_old m) when the source does not reach it, m
+   the oldest group it reaches, within [cap] changes undone; [within] fewer (a server's room for its views): past
+   them, Refused too_large *)
+let at_sized ?within (src : source) n =
   let v0 = src.newest in
+  let room = match within with Some w -> min w !cap | None -> !cap in
   if n < 0 || n > v0.group then Error (Failed (Invalid (Printf.sprintf "no group %d: the database is at group %d" n v0.group)))
-  else if n = v0.group then Ok v0
+  else if n = v0.group then Ok (v0, 0)
   else begin
     let w = start v0 and undone_n = ref 0 and stopped = ref None in
     match
       src.back ~before:(v0.group + 1) (fun g ->
           if g.n <= n then `Stop
           else if g.n <> w.v.group then (stopped := Some (Failed (Invalid (Printf.sprintf "the history lacks group %d" w.v.group))); `Stop)
-          else if !undone_n + Array.length g.changes > !cap then (stopped := Some (Too_old g.n); `Stop)
+          else if !undone_n + Array.length g.changes > room then (
+            stopped :=
+              Some
+                (if room < !cap then
+                   Refused ("too_large", Printf.sprintf "a past view of more than %d changes undone, the room left to this server's views: close one, or ask a later group" room)
+                 else Too_old g.n);
+            `Stop)
           else begin
             undo w g;
             undone_n := !undone_n + Array.length g.changes;
@@ -150,8 +161,11 @@ let at (src : source) n =
       | Some e -> Error e
       | None ->
         if w.v.group > n then Error (Too_old w.v.group)
-        else Ok (Store.widened { w.v with next_e = w.next_e; erased = w.erased; group = n }))
+        else Ok (Store.widened { w.v with next_e = w.next_e; erased = w.erased; group = n }, !undone_n))
   end
+
+(* The view after group [n] (at_sized, within [cap] changes undone) *)
+let at (src : source) n = Result.map fst (at_sized src n)
 
 (* does a group pass a filter (its numbers aside) *)
 let passes (f : filter) (g : Group.t) =
@@ -340,11 +354,16 @@ let by_numbers (src : source) ns =
       (* one walk from the newest asked down to the oldest *)
       let want = Hashtbl.create 8 in
       List.iter (fun n -> Hashtbl.replace want n ()) ns;
-      let oldest = List.hd ns and acc = ref [] in
+      let oldest = List.hd ns and acc = ref [] and read = ref 0 and stopped = ref None in
       src.back ~before:(List.fold_left max 0 ns + 1) (fun g ->
-          if Hashtbl.mem want g.n then acc := g :: !acc;
-          if g.n <= oldest then `Stop else `Go);
-      if List.length !acc = List.length ns then Ok (List.rev !acc)
+          read := !read + Array.length g.changes;
+          if !read > !cap then (stopped := Some g.n; `Stop)
+          else begin
+            if Hashtbl.mem want g.n then acc := g :: !acc;
+            if g.n <= oldest then `Stop else `Go
+          end);
+      if !stopped <> None then Error (Too_old (Option.get !stopped))
+      else if List.length !acc = List.length ns then Ok (List.rev !acc)
       else
         let n = List.find (fun n -> not (List.exists (fun (g : Group.t) -> g.n = n) !acc)) ns in
         Error (Failed (Invalid (Printf.sprintf "the history lacks group %d" n))))
@@ -365,15 +384,30 @@ let later_than (src : source) (gs : Group.t list) =
       end);
   !acc
 
-(* the operations that revert the groups of these numbers, and what they do (revert_ops) *)
-let revert (src : source) ns ~partial =
+(* the operations that revert the groups of these numbers, and what they do (revert_ops); [readable] the properties
+   the asker may read: a group with a change of another is Denied before anything is computed *)
+let revert ?(readable = fun _ -> true) (src : source) ns ~partial =
   if ns = [] then Error (Failed (Invalid "a revert of no group"))
   else
     match by_numbers src ns with
     | Error e -> Error e
-    | Ok gs -> Result.map_error (fun e -> Failed e) (revert_ops src.newest gs ~later:(later_than src gs) ~partial)
+    | Ok gs -> (
+      match List.find_opt (fun (g : Group.t) -> Array.exists (fun (c : Group.change) -> not (readable c.p)) g.changes) gs with
+      | Some g -> Error (Refused ("denied", Printf.sprintf "group %d changed facts this token may not read: a token that reads them reverts it" g.n))
+      | None -> Result.map_error (fun e -> Failed e) (revert_ops src.newest gs ~later:(later_than src gs) ~partial))
 
-(* the operations that give these things the facts they had after group [n] *)
-let restore (src : source) things n =
+(* the operations that give these things the facts they had after group [n]; [readable] as for revert: a thing with
+   a fact of another property, now or then, is Denied before the operations are computed *)
+let restore ?(readable = fun _ -> true) (src : source) things n =
+  let unread (v : Store.view) =
+    List.find_opt (fun e -> let bad = ref false in Store.iter_facts v e (fun p _ -> if not (readable p) then bad := true); !bad) things
+  in
+  let denied e = Error (Refused ("denied", Printf.sprintf "#%d has facts this token may not read: a token that reads them restores it" e)) in
   if things = [] then Error (Failed (Invalid "a restore of no thing"))
-  else Result.map (fun past -> restore_ops src.newest ~past things) (at src n)
+  else
+    match unread src.newest with
+    | Some e -> denied e
+    | None -> (
+      match at src n with
+      | Error e -> Error e
+      | Ok past -> (match unread past with Some e -> denied e | None -> Ok (restore_ops src.newest ~past things)))

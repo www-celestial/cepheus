@@ -598,6 +598,7 @@ let at db n =
   | Ok v -> Ok v
   | Error (Too_old m) -> Error (`Too_old m)
   | Error (Failed e) -> Error (`Failed (Engine.of_resolve e))
+  | Error (Refused (_, m)) -> Error (`Failed (Invalid m))
   | exception e -> (match history_error e with Some e -> Error (`Failed e) | None -> raise e)
 
 let read_groups f = match f () with Ok r -> Ok r | Error e -> Error (Engine.of_resolve e) | exception e -> (match history_error e with Some e -> Error e | None -> raise e)
