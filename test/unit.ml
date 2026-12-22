@@ -2451,6 +2451,13 @@ let () =
   C.check (values v first pf = [ Float 100. ]) "migrate into: a thing written during the fill is converted again";
   C.check (List.for_all (fun e -> values v e price = []) things) "migrate into: the old property holds no fact after the switch";
   C.check (values v (List.nth things 7) pf = [ Float 7. ]) "migrate into: the others converted once";
+  (* the old property's facts retracted in groups of a batch each, before the switch: no group holds them all *)
+  (match groups db { by = None; why_prefix = Some "cepheus: migrate"; from_ = None; until = None; after = None; before = None; things = []; limit = 1000 } with
+   | Ok (gs, _) ->
+     let retracting (g : Group.t) = Array.fold_left (fun k (c : Group.change) -> if c.p = price && c.kind = Group.Retracted then k + 1 else k) 0 g.changes in
+     let most = List.fold_left (fun m g -> max m (retracting g)) 0 gs and all = List.fold_left (fun m g -> m + retracting g) 0 gs in
+     C.check (all >= 30 && most <= 10) "migrate into: %d retractions of the old property in groups of at most %d (the batch: 10)" all most
+   | Error e -> C.check false "migrate into: its groups: %s" (message e));
   C.check (property v "p/price" = Some price && Schema.state v.schema price = Schema.Live) "migrate into: the old property stays declared, not retired";
   (* and back: the old property filled again from the new one *)
   C.check (Result.is_ok (migrate db [ Migrate_into { from = "p/price_f"; into = prop ~many:true "p/price" Tint; fn = (function Float f -> Some (Int (int_of_float f)) | _ -> None) } ]))

@@ -104,8 +104,9 @@ La propriété d'un prédicat est nommée par son datatype (`https://shop.exampl
 que le même prédicat en Float : [RDF depuis un programme](cesia.md#rdf-depuis-un-programme--predicate-thing-et-iriof)),
 donc un changement de son type est le passage d'une propriété à une autre :
 `cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)` remplit `priceF` depuis les valeurs de `price`, en groupes
-pendant que les écritures continuent, puis retire les faits de `price` (gardés dans l'historique) ; `price` reste
-déclaré, si bien qu'un changement en retour le remplit à nouveau. Il se déroule comme tout changement de type (plus bas).
+pendant que les écritures continuent, puis retire les faits de `price` (gardés dans l'historique) en groupes d'un lot
+chacun (500 choses), pour qu'aucun groupe ne soit trop grand pour une trame du serveur, et finit le changement dans un
+dernier petit groupe ; `price` reste déclaré, si bien qu'un changement en retour le remplit à nouveau. Il se déroule comme tout changement de type (plus bas).
 
 ## En ligne de commande
 

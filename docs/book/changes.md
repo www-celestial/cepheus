@@ -100,7 +100,8 @@ A predicate's property is named by its datatype (`https://shop.example/price` as
 the same predicate as a Float: [RDF from a program](cesia.md#rdf-from-a-program-predicate-thing-and-iriof)), so a
 change of its type is a change from one property to another: `cepheus.Migrate(priceF, (x) -> x * 1.0, from = price)`
 fills `priceF` from `price`'s values, in groups while the writes go on, then retracts `price`'s facts (kept in the
-history); `price` stays declared, so a change back fills it again. It runs as every change of type does (below).
+history) in groups of a batch each (500 things), so that no group is too large for a server's frame, and ends the change
+in a last small group; `price` stays declared, so a change back fills it again. It runs as every change of type does (below).
 
 ## From the command line
 

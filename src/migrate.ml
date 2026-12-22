@@ -491,18 +491,13 @@ let switch (v : Store.view) (f : fill) =
     Add (f.p, Schema.p_migration, Text (Printf.sprintf "migrated %d" f.q)); Add (f.q, Schema.p_name, Text n) ]
   @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
 
-(* the switch of an Into: the fill's end, the stamp undeclared and every fact of the property filled from retracted
-   (kept in the history); the property stays declared, and the target keeps its name *)
-let switch_into (src : source) (v : Store.view) (f : fill) =
+(* the switch of an Into, once every fact of the property filled from is retracted (kept in the history, a batch a
+   group before it): the fill's end and the stamp undeclared; the property stays declared, and the target keeps its
+   name *)
+let switch_into (v : Store.view) (f : fill) =
   let s = Option.get (Schema.find v.schema f.s) in
-  let rec facts after acc =
-    match src.walk ~p:f.p ~s:f.s ~after ~limit:!batch with
-    | [] -> acc
-    | rows -> facts (List.nth rows (List.length rows - 1)).thing (List.rev_append (List.concat_map (fun r -> List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values) rows) acc)
-  in
   [ Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text)); Retract (f.q, Schema.p_migration, Text f.text) ]
   @ List.map (fun (e, q, x) -> Resolve.Retract (e, q, x)) (Schema.facts f.s s)
-  @ List.rev (facts 0 [])
 
 (* What the change does next: its groups, until it needs values converted (Convert: the things and their old
    values, in order; {!give} takes their new ones) or it is finished. A lease another program holds is waited for. *)
@@ -538,7 +533,18 @@ let rec step_ t =
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))
     else
       match t.src.stamped ~p:f.p ~s:f.s ~limit:!batch with
-      | [] -> write why (match t.change with Into _ -> switch_into t.src v f | _ -> switch v f)
+      | [] -> (
+        match t.change with
+        | Into _ -> (
+          (* the facts filled from, retracted a batch a group: the filler's groups (they expect its record), which
+             stamp nothing; a write meanwhile stamps its thing, which is converted again; then the switch *)
+          match t.src.walk ~p:f.p ~s:f.s ~after:0 ~limit:!batch with
+          | [] -> write why (switch_into v f)
+          | rows ->
+            write why
+              (Resolve.Expect (f.q, Schema.p_migration, Some (Value.Text f.text))
+               :: List.concat_map (fun r -> List.map (fun x -> Resolve.Retract (r.thing, f.p, x)) r.values) rows))
+        | _ -> write why (switch v f))
       | rows ->
         t.pending <- Some { rows; walking = false; fill = f; typ = old_typ v f };
         Ok (Convert (List.map (fun r -> r.thing, r.values) rows))

@@ -507,13 +507,16 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
     (* a fill under way (Migrate, gh-ost's and pgroll's online copy): each thing whose facts of a fill's source this
        group changed has its stamp set to the group's number and its values of the new property retracted, in this
        group. A filler's group made from a read before it expects the stamp it read, and is refused; so no value of
-       the new property is older than its source's, and the things left to convert are those with a stamp. *)
+       the new property is older than its source's, and the things left to convert are those with a stamp. The
+       filler's own groups (they expect its fill's record: an Into's source retracted a batch a group, once filled)
+       stamp nothing. *)
     if Schema.has_fills !v.schema then begin
       let hit = Hashtbl.create 8 and order = ref [] in
+      let fillers = List.filter_map (function Expect (q, p, Some _) when p = Schema.p_migration -> Some q | _ -> None) ops in
       Out.iter_newest
         (fun (c : Group.change) ->
           match Schema.fill_of !v.schema c.p with
-          | Some (q, st) when not (Hashtbl.mem hit (c.e, q)) -> Hashtbl.add hit (c.e, q) (); order := (c.e, q, st) :: !order
+          | Some (q, st) when not (Hashtbl.mem hit (c.e, q)) && not (List.mem q fillers) -> Hashtbl.add hit (c.e, q) (); order := (c.e, q, st) :: !order
           | _ -> ())
         out;
       List.iter

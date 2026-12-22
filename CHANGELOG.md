@@ -58,6 +58,8 @@ For Celestial's knowledge tool:
 - `Predicate`, `Thing` and `IriOf` work at a database read at the server (a Raft cluster, another machine, a token of
   rights per kind); `Declare` sets up RDF's vocabulary before it declares, and a refused `Connect` closes its
   connection.
+- `Migrate(..., from = ...)` retracts the old property's facts a batch a group before its switch, so that a large
+  property no longer passes a server's frame.
 - A formula charges its real work to its budget before doing it (a loop's turns, an array's cells, 64 bytes of text a
   step, a regex's threads): a hostile argument ends at `#CALC!`, `#NUM!` or `#VALUE!`, never an exception.
 - Rules compute: `Bind`, `Test` and `Optional` in a rule's Where; errors go to the rule's `Errors` property and never
