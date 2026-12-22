@@ -357,6 +357,8 @@ let cases =
     "math", "INT(LOG(1000))", N 3.;
     "math", "LOG(1E15)=15", B true;
     "math", "LOG(8,2)=3", B true;
+    "math", "LOG(125,5)=3", B true;
+    "math", "LOG(1/125,5)=-3", B true;
     "math", "\"x\"&ROUND(-0.4,0)", T "x0";
     "math", "\"x\"&(0*-1.5)", T "x0";
     "math", "\"x\"&ROUNDDOWN(-0.0001,0)", T "x0";

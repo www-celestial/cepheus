@@ -665,7 +665,13 @@ let () =
       (* base 10 and 2 by their own functions, exact on their powers: LOG(1000) is 3, not 2.9999999999999996 *)
       if x <= 0. || b <= 0. then Err e_num
       else if b = 1. then Err e_div0
-      else float (if b = 10. then log10 x else if b = 2. then Float.log2 x else log x /. log b));
+      else if b = 10. then float (log10 x)
+      else if b = 2. then float (Float.log2 x)
+      else
+        (* the whole number next to the quotient when it is the power: LOG(125, 5) is 3 *)
+        let r = log x /. log b in
+        let k = Float.round r in
+        float (if Float.abs (r -. k) < 1e-9 && (Float.pow b k = x || Float.pow b (-.k) = 1. /. x) then k else r));
   f1 "LOG10" (fun x -> if x <= 0. then nan else log10 x);
   lifted "MOD" ~min:2 ~max:2 (fun _ -> function
     | [ a; b ] -> (

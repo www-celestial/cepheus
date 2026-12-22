@@ -51,7 +51,7 @@ For Celestial's knowledge tool:
 - At a server, a dump in the functional syntax or OWL/XML and a module read 1,000,000 triples at most
   (`too_large` past them), a module without `data` reads no individual's facts, and the replies of a load and of
   `Loads` come in parts of about a MiB.
-- `LOG` of base 10 and 2 is exact on their powers (`LOG(1000)` is 3), no formula gives `-0`, and `DAYS360` counts
+- `LOG` is exact on the powers of its base (`LOG(1000)` and `LOG(125, 5)` are 3), no formula gives `-0`, and `DAYS360` counts
   two last days of February as the 30th.
 - A rule or a watch that calls a volatile function in lower case, through LET or LAMBDA, or passes it by name is
   refused as the upper-case call is.
