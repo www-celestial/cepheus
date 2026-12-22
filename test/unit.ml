@@ -2536,10 +2536,10 @@ let () =
   let sim = Sim_disk.create (Rng.make 21) in
   let d = Sim_disk.disk sim in
   let paths = Hashtbl.create 16 in
-  let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0 in
   let disk =
     { d with
       openf = (fun p c -> let fd = d.openf p c in Hashtbl.replace paths fd p; fd);
+      close = (fun fd -> Hashtbl.remove paths fd; d.close fd);
       pwrite = (fun fd off b pos len ->
         if !armed <> "" && contains (Hashtbl.find paths fd) !armed then failwith "a fault of the test";
         d.pwrite fd off b pos len) }
@@ -2553,7 +2553,11 @@ let () =
   (match answered "a snapshot whose merge fails" (fun () -> snapshot !db) with
    | Some r -> C.check (match r with Error (Damaged m) -> contains m "a fault of the test" | _ -> false) "fault: the snapshot is refused, with its reason"
    | None -> ());
+  ignore (answered "a second one" (fun () -> snapshot !db));
   armed := "";
+  let runs l = List.filter (fun p -> contains p ".run") l in
+  C.check (runs (Hashtbl.fold (fun _ p l -> p :: l) paths []) = []) "fault: the runs that failed are closed";
+  C.check (runs (Sim_disk.files sim) = []) "fault: and leave the disk";
   (match answered "a write after it" (fun () -> one 2) with Some r -> C.check (Result.is_ok r) "fault: the writes go on after a snapshot that failed" | None -> ());
   (match answered "a snapshot after it" (fun () -> snapshot !db) with Some r -> C.check (Result.is_ok r) "fault: and the next snapshot" | None -> ());
   (* the frame of a write *)
@@ -2571,5 +2575,69 @@ let () =
      let ns = List.sort compare (C.F.fold (fun (e, p, x) l -> match x with Value.Int k when p = n && e >= Schema.first_thing -> k :: l | _ -> l) (C.facts_of_view (view !db)) []) in
      C.check (ns = [ 1; 2 ]) "fault: opened again, the confirmed groups and no other (%s)" (String.concat " " (List.map string_of_int ns));
      close !db)
+
+(* a change of the rules in the background, a fault while the writer installs it, or starts the next one *)
+let () =
+  section "a fault nobody expected while a change of the rules is installed or started: its caller is answered";
+  let rule name a b = { name; vars = 2; where = [ { e = Var 0; p = a; v = Var 1 } ]; ranges = []; head = Give { e = Var 0; p = b; v = Var 1 } } in
+  let props = [ prop ~many:true "a" Tlink; prop ~many:true "b" Tlink; prop ~many:true "c" Tlink; prop ~many:true "t" Ttext ] in
+  let pause = !Engine.change_pause in
+  Fun.protect ~finally:(fun () -> Engine.change_pause := pause) @@ fun () ->
+  let sim = Sim_disk.create (Rng.make 3) in
+  let d = Sim_disk.disk sim in
+  let armed = Atomic.make false in
+  let disk = { d with now = (fun () -> if Atomic.get armed then failwith "a fault of the test"; d.now ()) } in
+  let db = Result.get_ok (open_on disk "/change") in
+  let[@warning "-8"] (Ok [ a; b; c; _ ]) = declare db props in
+  ignore (Result.get_ok (write db [ Add (-1, a, Link (-2)); Add (-2, a, Link (-1)) ]));
+  Engine.change_pause := 0.5;
+  let first = Atomic.make None and second = Atomic.make None in
+  let on r f = Thread.create (fun () -> Atomic.set r (answered "a change of the rules" f)) () in
+  let t1 = on first (fun () -> define db [ rule "ab" a b ]) in
+  Thread.delay 0.1;
+  let t2 = on second (fun () -> define db [ rule "ac" a c ]) in
+  Thread.delay 0.1;
+  Atomic.set armed true;
+  Thread.join t1;
+  Thread.join t2;
+  let refused r = match Atomic.get r with Some (Error (Damaged m)) -> contains m "a fault of the test" | _ -> false in
+  C.check (refused first) "fault: the change being installed is refused, with its reason";
+  C.check (refused second) "fault: and the one that waits";
+  C.check (match answered "a write after it" (fun () -> write db [ Add (-1, a, Link (-1)) ]) with Some (Error _) -> true | _ -> false)
+    "fault: no write after it";
+  ignore (answered "its close" (fun () -> close db));
+  (* the next change's texts are looked for in a dictionary whose pages do not read *)
+  let sim = Sim_disk.create (Rng.make 4) in
+  let d = Sim_disk.disk sim in
+  List.iter
+    (fun (what, fault) ->
+      let armed = Atomic.make false in
+      let disk = { d with pread = (fun fd off b pos len -> if Atomic.get armed then raise fault; d.pread fd off b pos len) } in
+      let dir = "/start-" ^ what in
+      let db = Result.get_ok (open_on disk dir) in
+      let[@warning "-8"] (Ok [ a; b; _; t ]) = declare db props in
+      ignore (Result.get_ok (write db (List.init 20_000 (fun i -> Add (-1 - i, t, Text (Printf.sprintf "text %d" i))))));
+      Result.get_ok (snapshot db);
+      close db;
+      Pages.set_capacity 0;
+      let db = Result.get_ok (open_on disk dir) in
+      Engine.change_pause := 0.5;
+      let last = Atomic.make None in
+      let t1 = on (Atomic.make None) (fun () -> define db [ rule "ab" a b ]) in
+      Thread.delay 0.1;
+      let t2 =
+        on last (fun () ->
+            define db [ { name = "text"; vars = 1; where = [ { e = Var 0; p = t; v = Val (Text "text 12345") } ]; ranges = [];
+                          head = Give { e = Var 0; p = t; v = Val (Text "text 777") } } ])
+      in
+      Thread.delay 0.1;
+      Atomic.set armed true;
+      Thread.join t1;
+      Thread.join t2;
+      C.check (match Atomic.get last with Some (Error (Damaged _)) -> true | _ -> false) "fault: a change whose texts do not read is refused (%s)" what;
+      Atomic.set armed false;
+      ignore (answered "its close" (fun () -> close db)))
+    [ "io", Disk.Io "a fault of the test"; "other", Failure "a fault of the test" ];
+  Pages.set_capacity (64 lsl 20)
 
 let () = C.finish "unit"

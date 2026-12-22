@@ -1436,6 +1436,8 @@ type live = {
          installed, it is answered not_leader *)
   mutable change : change option;  (* the change in the background *)
   mutable waiting : (req * Store.view) list;  (* the changes that wait for it, or for the merge in flight, oldest first *)
+  mutable held : req option;  (* the change the writer is starting or installing, in neither of the two: a fault
+                                 there still answers it *)
   mutable quiet : int;  (* the working view's group at the last Tidy: the same at the next one, the writer was idle *)
 }
 
@@ -1762,6 +1764,7 @@ let rec poll_change l =
     | None -> ()
     | Some o ->
       l.change <- None;
+      l.held <- Some ch.creq;
       (* installed, then its domain joined: what it made is the writer's from [out] on (an atomic), and the join waits
          for the domain's end, which the writer need not wait for first *)
       (match o with
@@ -1769,12 +1772,14 @@ let rec poll_change l =
        | _ when ch.born <> l.lineage -> deliver ch.creq (Error not_leader)
        | Built b -> install_change l ch b
        | Ended e -> deliver ch.creq (Error e));
+      l.held <- None;
       Option.iter (fun join -> join ()) ch.cdom;
       poll_change l)
   | None -> (
     match l.waiting with
     | (r, va) :: rest when l.merging = None ->
       l.waiting <- rest;
+      l.held <- Some r;
       if l.e.stopped <> None then (deliver r (Error (Option.get l.e.stopped)); poll_change l)
       else begin
         let ops, _, _ = r.w in
@@ -1784,9 +1789,12 @@ let rec poll_change l =
             ops
           @ Reason.constants va
         in
-        let w =
+        match
           List.fold_left (fun v (x : Value.t) -> match x with Text _ | Float _ -> fst (Store.word_intern v x) | _ -> v) l.e.working texts
-        in
+        with
+        (* a page of the dictionary that does not check: this change is refused, as a write that meets one *)
+        | exception Pages.Unreadable m -> deliver r (Error (Damaged m)); poll_change l
+        | w ->
         l.e.working <- w;
         let ch =
           { creq = r; cops = r.w; stop = Atomic.make false; cm = Mutex.create (); clog = Queue.create (); backlog = 0; out = Atomic.make None;
@@ -1795,10 +1803,10 @@ let rec poll_change l =
         (* in a domain of its own, or past the process's budget a thread of the writer's (Writers.background); a thread
            the system cannot give answers the change, never stops the writer *)
         match Writers.background (fun () -> change_run ~wake:(fun () -> ignore (submit l Wake)) l.e ch w) with
-        | join -> ch.cdom <- Some join; l.change <- Some ch
+        | join -> ch.cdom <- Some join; l.change <- Some ch; l.held <- None
         | exception e -> deliver r (Error (Busy ("a change of the rules could not start: " ^ Printexc.to_string e))); poll_change l
       end
-    | _ -> ())
+    | _ -> l.held <- None)
 
 (* waits for the change in the background and installs it (before a large group or a snapshot) *)
 let finish_change l =
@@ -1879,7 +1887,8 @@ let writer l () =
         finish_change l;
         finish_merge l;
         wait_idle l;
-        (* a failure nobody expected answers the snapshot; nothing it made is installed, and the writer goes on *)
+        (* a failure nobody expected answers the snapshot, and the writer goes on: the run it was making is not installed,
+           or it is, whole (a fault met later, by a compaction's journal segments: the erasures stay recorded) *)
         let done_ =
           match snapshot l.e with
           | r -> r
@@ -1913,9 +1922,9 @@ let writer l () =
          | Some ch ->
            Atomic.set ch.stop true;
            Option.iter (fun join -> join ()) ch.cdom;
-           l.change <- None;
            (match Atomic.get ch.out with Some (Built b) -> drop_run l.e b | _ -> ());
-           deliver ch.creq (Error Closed)
+           deliver ch.creq (Error Closed);
+           l.change <- None
          | None -> ());
         List.iter (fun (r, _) -> deliver r (Error Closed)) l.waiting;
         l.waiting <- [];
@@ -1932,6 +1941,8 @@ let writer l () =
       let refuse r = if not r.handed then Mutex.protect r.rm (fun () -> if r.res = None then (r.res <- Some (Error e); Condition.signal r.rc)) in
       Option.iter (fun ch -> Atomic.set ch.stop true; refuse ch.creq) l.change;
       l.change <- None;
+      Option.iter refuse l.held;
+      l.held <- None;
       List.iter (fun (r, _) -> refuse r) l.waiting;
       l.waiting <- [];
       List.iter (function Write r | Snapshot r | Apply (r, _) -> refuse r | Wake | Tidy -> () | Stop -> go := false) items
@@ -1945,7 +1956,7 @@ let start ?(follow = no_follow) ?(replica = false) ?(raft = false) e =
   let l =
     { e; m = Mutex.create (); c_req = Condition.create (); queue = []; sm = Mutex.create (); c_sync = Condition.create ();
       to_sync = None; syncing = false; joins = None; closed = false; merging = None; retry = 0; follow; replica; raft;
-      propose = (fun _ _ _ -> Error (Busy "no Raft yet")); rollback = false; change = None; waiting = []; lineage = 0; quiet = -1 }
+      propose = (fun _ _ _ -> Error (Busy "no Raft yet")); rollback = false; change = None; waiting = []; held = None; lineage = 0; quiet = -1 }
   in
   (* the writer and the syncer in a writers' domain (Writers.run): they never wait for the runtime lock of the clients *)
   l.joins <- Some (Writers.run [ writer l; syncer l ]);

@@ -1720,8 +1720,9 @@ let merge ?(busy = fun () -> false) ?(bulk = no_bulk) ?(sync = true) ?file ?(bla
     let runs = Array.append [| run |] (Array.sub rs take (nr - take)) in
     { tmp; path; group = v.group; view = Store.of_runs ~schema:v.schema ~wide:v.wide ~group:v.group ~next_e:v.next_e runs;
       replaced = Array.to_list src; sync = (fun () -> disk.fsync fd); forced = sync; bytes = header + (o.next * Pages.size) + (8 * npages) }
-  | exception (Disk.Io _ as e) -> failed (); raise e
-  | exception (Pages.Unreadable _ as e) -> failed (); raise e
+  | exception Disk.Killed -> raise Disk.Killed
+  (* a failed disk, a page that does not check, or a fault nobody expected: the program may go on after any of them *)
+  | exception e -> failed (); raise e
 
 (* The file takes its name (G12): renamed over, the directory forced; then every run of the directory that is in no
    chain to the new state is removed (the runs it replaced, those an earlier crash left), and the files of earlier
