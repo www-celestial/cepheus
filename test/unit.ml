@@ -2743,4 +2743,44 @@ let () =
   armed := "";
   opens "after it, in the same process" disk 0
 
+(* the journal of a server's database is forced by its commit buffer alone: a power loss leaves holes in it, which the
+   buffer's frames fill at the open, before the erasures are read from it when their list is damaged *)
+let () =
+  section "an open: holes in a shared journal beside a damaged list of erasures, every confirmed group back";
+  let why = ref [] and holes = ref 0 in
+  for seed = 1 to 400 do
+    let bad fmt = Printf.ksprintf (fun m -> why := Printf.sprintf "seed %d: %s" seed m :: !why) fmt in
+    let sim = Sim_disk.create (Rng.make seed) in
+    let disk = Sim_disk.disk sim in
+    let ok = function Ok x -> x | Error e -> failwith (Engine.message e) in
+    let held = ref [] in
+    let e = ok (Engine.open_ ~buffer:(fun _ -> []) disk "/s") in
+    Journal.share e.journal (fun b -> held := Bytes.copy b :: !held; true) (fun () -> ());
+    let w ops : Engine.receipt = ok (Engine.commit e (Engine.prepare e [| ops, 0, String.make 700 'w' |])).(0) in
+    let n = Schema.first_prop in
+    ignore (w (List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts n (prop "a/n" Ttext))));
+    let t = List.assoc (-1) (w [ Add (-1, n, Text "SECRETSECRET") ]).things in
+    ignore (w [ Erase (t, "a") ]);
+    let last = ref 0 in
+    for i = 1 to 6 do last := (w [ Add (-1, n, Text (string_of_int i)) ]).group done;
+    let fd = disk.openf "/s/erasures" false in
+    disk.pwrite fd 20 (Bytes.of_string "\255") 0 1;
+    disk.fsync fd;
+    disk.close fd;
+    let segments () = List.filter (fun f -> Filename.check_suffix f ".seg") (Sim_disk.files sim) in
+    let bytes () = List.map (fun f -> Bytes.to_string (Disk.read_all disk f)) (segments ()) in
+    let before = bytes () in
+    Sim_disk.crash sim;
+    if bytes () <> before then incr holes;
+    match Engine.open_ ~buffer:(fun _ -> List.rev !held) disk "/s" with
+    | Ok e ->
+      if e.working.group < !last then bad "%d groups of %d" e.working.group !last;
+      if e.erasures <> [] then bad "the erasure waits";
+      if List.exists (fun f -> contains (Bytes.to_string (Sim_disk.durable_bytes sim f)) "SECRETSECRET") (Sim_disk.files sim) then bad "the erased text is on the disk"
+    | Error m -> bad "does not open: %s" (Engine.message m)
+    | exception ex -> bad "the open raises %s" (Printexc.to_string ex)
+  done;
+  C.check (!holes > 300) "the power losses of %d seeds of 400 lose bytes of the journal" !holes;
+  C.check (!why = []) "holes beside a damaged list of erasures: %d faults, the last: %s" (List.length !why) (match !why with m :: _ -> m | [] -> "none")
+
 let () = C.finish "unit"

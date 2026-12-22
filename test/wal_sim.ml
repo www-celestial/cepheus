@@ -351,6 +351,57 @@ let run seed steps =
    with Over | Sim_disk.Crash -> ());
   incr C.checks
 
+(* The fsync that fails as a compaction starts a new segment of a shared journal (Engine.snapshot after an erasure):
+   nothing is confirmed after it, the buffer keeps what it holds whatever Wal.clean asks, and a power loss then loses no
+   confirmed group *)
+let failed_rotation () =
+  let alone = !Wal.alone and limit = !Wal.limit in
+  let refused = ref 0 and after = ref 0 and lost = ref 0 and closed = ref 0 and seeds = 400 in
+  for seed = 1 to seeds do
+    let sim = Sim_disk.create ~reverts:(seed mod 2 = 0) (Rng.make seed) in
+    let disk = Sim_disk.disk sim in
+    let eok = function Ok x -> x | Error e -> failwith (Engine.message e) in
+    disk.mkdir "/data";
+    disk.sync_dir "/";
+    Wal.alone := false;
+    Wal.limit := 1500 + (seed * 37 mod 4000);
+    let start () =
+      let x = Wal.recover ~manual:true disk "/data" in
+      let e = eok (Engine.open_ ~buffer:(Wal.frames x) ~on_compacted:(fun () -> Wal.purge x) disk "/data/s") in
+      Wal.start x;
+      Wal.attach x e.id e.journal;
+      x, e
+    in
+    let x, e = start () in
+    let acked = ref 0 in
+    let w ops =
+      let b = Engine.prepare e [| ops, 0, String.make 700 'w' |] in
+      match (match Engine.commit e b with r -> r | effect Wal.Wait, k -> Wal.round x; Effect.Deep.continue k ()).(0) with
+      | Ok (r : Engine.receipt) -> acked := max !acked r.group; Some r
+      | Error _ -> None
+    in
+    let n = Schema.first_prop in
+    ignore (w (List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts n (prop "a/n" Tint))));
+    let t = List.assoc (-1) (Option.get (w [ Add (-1, n, Int 1) ])).things in
+    for i = 1 to seed mod 5 do ignore (w [ Add (-1, n, Int i) ]) done;
+    ignore (w [ Erase (t, "a") ]);
+    ignore (w [ Add (-1, n, Int 7) ]);
+    Sim_disk.fail_next_fsync sim;
+    if Result.is_error (Engine.snapshot e) then incr refused;
+    for i = 1 to 12 do
+      if w [ Add (-1, n, Int i) ] <> None then incr after;
+      Wal.clean x
+    done;
+    Sim_disk.crash sim;
+    match start () with
+    | _, e -> if e.working.group < !acked then incr lost
+    | exception (Journal.Damaged _ | Failure _) -> incr closed
+  done;
+  Wal.alone := alone;
+  Wal.limit := limit;
+  C.check (!refused = seeds && !after = 0) "a failed fsync at a rotation: %d compactions of %d refused, %d writes confirmed after it" !refused seeds !after;
+  C.check (!lost = 0 && !closed = 0) "a failed fsync at a rotation, then a power loss: %d databases lost confirmed groups, %d do not open" !lost !closed
+
 let () =
   let seeds = ref 100 and one = ref None and steps = ref 200 in
   Arg.parse
@@ -359,7 +410,7 @@ let () =
     (fun _ -> ()) "wal_sim.exe [--seeds N | --seed S] [--steps N]";
   Pages.set_capacity (32 lsl 20);
   Snapshot.sync_every := 8 * Pages.size;
-  (match !one with Some s -> run s !steps | None -> for s = 1 to !seeds do run s !steps done);
+  (match !one with Some s -> run s !steps | None -> failed_rotation (); for s = 1 to !seeds do run s !steps done);
   let l = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) stats []) in
   Printf.printf "buffer simulation: %s\n" (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%d %s" v k) l));
   C.finish "buffer sim"
