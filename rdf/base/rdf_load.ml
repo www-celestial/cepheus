@@ -212,7 +212,7 @@ let lines_before fd off =
 let provisional = 1 lsl 40
 
 (* a group being written: its new names, its outcome, its size, its offset, its range of new things *)
-type flight = { names : (string, int) Hashtbl.t; mutable result : (Cepheus.receipt, Cepheus.error) result option; mutable took : float; count : int; at : int option; parity : int }
+type flight = { names : (string, int) Hashtbl.t; mutable result : (Cepheus.receipt, Cepheus.error) result option; mutable took : float; count : int; at : int option; parity : int; record : bool (* it writes the record's thing *) }
 
 (* [src] read from [resume] on ([skip]: the bytes before it parsed again but not written, for the syntaxes whose state
    (prefixes, base) a seek would lose) *)
@@ -281,7 +281,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
   let view_now = ref v0 in
   (* [also]: the facts this document states that the view held already (another document's, a program's), their
      keys written to the record (its property [also]) with its next group *)
-  let also_seen = Hashtbl.create 64 and also_keys = ref [] in
+  let also_seen = Hashtbl.create 64 and also_keys = ref [] in  (* this group's *)
   let note_also s p x =
     match also with
     | Some _ when s >= 0 && p < provisional && (match x with Link t -> t >= 0 | _ -> true) && asserted !view_now s p x ->
@@ -289,7 +289,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
       if not (Hashtbl.mem also_seen k) then begin Hashtbl.replace also_seen k (); also_keys := k :: !also_keys end
     | _ -> ()
   in
-  let also_ops l = match also with Some a -> let ks = !also_keys in also_keys := []; List.rev_map (fun k -> Add (l, a, Text k)) ks | None -> [] in
+  let also_ops l = match also with Some a -> let ks = !also_keys in also_keys := []; Hashtbl.reset also_seen; List.rev_map (fun k -> Add (l, a, Text k)) ks | None -> [] in
   (* a name's thing: the cache holds this group's new names too (their -k until the group is written), so that the
      usual case is one lookup; the last name asked is kept (a subject's triples come together) *)
   let last_name = ref "" and last_id = ref 0 in
@@ -520,7 +520,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
       let real k = if k < 0 then (match Hashtbl.find_opt ids k with Some id -> id | None -> k) else k in
       Hashtbl.iter (fun name k -> cache_add name (real k)) f.names;
       rep.things <- rep.things + List.length r.things;
-      (if !load_thing = None && f.at <> None then match things (view db) vo.source (Text scope) with t :: _ -> load_thing := Some t | [] -> ());
+      (if !load_thing = None && f.record then match things (view db) vo.source (Text scope) with t :: _ -> load_thing := Some t | [] -> ());
       rep.triples <- rep.triples + f.count;
       rep.groups <- r.group :: rep.groups;
       Option.iter (fun off -> rep.offset <- off) f.at;
@@ -534,9 +534,15 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
       let prev_id = settle () in
       last_name := "";
       let ops_now = schema_first prev_id in
+      let made_record = !also_keys <> [] in
       let ops_now =
         match at with
-        | None -> (match !load_thing with Some l -> also_ops l @ ops_now | None -> ops_now)
+        | None -> (
+          match !load_thing with
+          | Some l -> also_ops l @ ops_now
+          (* a document's first group cut inside a statement: its record made with it when there are keys to write to
+             it, so that they are not held until the statement ends *)
+          | None -> if !also_keys = [] then ops_now else (let k = fresh () in Add (k, vo.source, Text scope) :: also_ops k @ ops_now))
         | Some off -> (
           let mine l = ops_at l @ also_ops l @ (if last then close l else []) in
           match !load_thing with
@@ -547,7 +553,7 @@ let run (b : M.backend) (vo : M.vocab) (opt : options) ~scope ~feed ~offset ~res
       let named_anon = if at = None then Hashtbl.fold (fun l k acc -> (skolem l, k) :: acc) anon [] else [] in
       List.iter (fun (name, k) -> Hashtbl.replace !gnew name k; cache_add name k) named_anon;
       let ops_now = List.map (fun (name, k) -> Add (k, vo.iri, Text name)) named_anon @ ops_now in
-      let f = { names = !gnew; result = None; took = 0.; count = !count; at; parity = !parity } in
+      let f = { names = !gnew; result = None; took = 0.; count = !count; at; parity = !parity; record = !load_thing = None && (at <> None || made_record) } in
       let join =
         !start (fun () ->
             let tw = Unix.gettimeofday () in

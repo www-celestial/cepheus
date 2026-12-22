@@ -446,5 +446,41 @@ let () =
   ignore (load d ~replaces:a1.thing "a3" [ "Q"; "S" ]);
   check "versions: P that a program wrote after a dropped it stays" (holds d "P")
 
+(* ---- a document whose facts are all held already: what the loader keeps of them is a group's, not the document's ---- *)
+let () =
+  let n = 60_000 in
+  let one_by_one = String.concat "" (List.init n (fun i -> Printf.sprintf "<http://ex.org/s> <http://ex.org/p> %d .\n" i)) in
+  let one_statement = "<http://ex.org/s> <http://ex.org/p> " ^ String.concat " , " (List.init n string_of_int) ^ " .\n" in
+  List.iter
+    (fun (name, again) ->
+      let db = fork empty in
+      let vo = ok_or "setup" (Result.map_error message (Rdf_map.setup db)) in
+      ignore (load_err "load" (Rdf_load.load_string db vo (Rdf_load.default Rdf.Turtle) one_by_one));
+      let b = Rdf_map.backend db in
+      ignore (Rdf_load.record_props b);
+      (* the writes discarded: what lives is the loader's *)
+      let live = ref [] and writes = ref 0 in
+      let b =
+        { b with
+          write =
+            (fun ~why:_ ops ->
+              ignore (Sys.opaque_identity ops);
+              incr writes;
+              if !writes mod 10 = 0 then begin Gc.full_major (); live := (Gc.quick_stat ()).heap_words :: !live; live := (Gc.stat ()).live_words :: List.tl !live end;
+              Ok { group = group (view db); things = List.filter_map (function Add (k, _, _) when k < 0 -> Some (k, 1_000_000 - k) | _ -> None) ops }) }
+      in
+      (match
+         Rdf_load.load_document_via b vo { (Rdf_load.default Rdf.Turtle) with group = 250 } ~digest:"0123456789abcdef" ~size:(String.length again)
+           (Rdf_src.of_string again)
+       with
+       | Ok _ -> ()
+       | Error (e, _) -> check (name ^ ": " ^ Rdf_load.error_message e) false);
+      match List.rev !live with
+      | first :: _ :: _ as l ->
+        let most = List.fold_left max 0 l in
+        check (Printf.sprintf "%s: the loader's memory does not grow with the document (%d words, then %d)" name first most) (most - first < 150_000)
+      | l -> check (Printf.sprintf "%s: %d writes seen" name (List.length l)) false)
+    [ "60,000 statements held already", one_by_one; "one statement of 60,000 held triples", one_statement ]
+
 let () =
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1) else print_endline "rdf unit: every check passed"
