@@ -166,6 +166,14 @@ let () =
   refused_with "RAND is volatile" (define db [ rule "rand" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse "(RAND)") ] (Give (pat (Var 0) ps.(2) (Var 2))) ]);
   refused_with "NOW is volatile"
     (define db [ rule "now" 2 [ pat (Var 0) ps.(0) (Var 1); test (parse "(> (NOW) d0)") ] (Give (pat (Var 0) ps.(2) (Val (Float 1.)))) ]);
+  (* in lower case, by name, through LET and LAMBDA: each a call of the same function *)
+  List.iter
+    (fun (what, text) ->
+      refused_with "RAND is volatile" (define db [ rule ("rand-" ^ what) 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse text) ] (Give (pat (Var 0) ps.(2) (Var 2))) ]))
+    [ "lower", "(rand)"; "let", "(LET f RAND (f))"; "map", "(INDEX (MAP (SEQUENCE i2) (LAMBDA (x) (RAND))) i1)"; "name", "((LAMBDA (g) (g)) RAND)" ];
+  refused_with "NOW is volatile" (define db [ rule "now-lower" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse "(now)") ] (Give (pat (Var 0) ps.(2) (Var 2))) ]);
+  (* a name LET binds is not the function of that name *)
+  ignore (ok (define db [ rule "rand-bound" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse "(LET RAND d2 (* RAND d1))") ] (Give (pat (Var 0) ps.(2) (Var 2))) ]));
   refused_with "is not a function" (define db [ rule "nope" 3 [ pat (Var 0) ps.(0) (Var 1); bind 2 (parse "(NOSUCHFUNCTION ?1)") ] (Give (pat (Var 0) ps.(2) (Var 2))) ]);
   (* TODAY without a clock is #N/A: no fact *)
   let x = thing (ok (write db [ Add (-1, ps.(0), Int 1) ])) (-1) in

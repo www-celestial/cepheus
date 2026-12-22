@@ -733,8 +733,7 @@ let has_forms extra = List.exists (function Bind _ | Test _ -> true | _ -> false
 (* the first volatile function a formula calls (NOW, RAND...: Formula_hook's catalog), for a watch's refusal *)
 let volatile_in (f : Expr.t) =
   let volatile = List.filter_map (fun (e : Formula_hook.entry) -> if e.volatile then Some e.name else None) (Formula_hook.catalog ()) in
-  let rec calls (e : Expr.t) = match e with Call (g, args) -> (if List.mem g volatile then Some g else List.find_map calls args) | Lambda (_, b) -> calls b | Lit _ | Blank | Var _ | Name _ -> None in
-  calls f
+  Expr.first_call (fun g -> List.mem g volatile) f
 
 (* a formula's value as a cell of a row: Money as the number it is (a row's money has no column type to scale it) *)
 let cell_of ((x, ty) : Value.t * Value.typ) =

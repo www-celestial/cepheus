@@ -28,3 +28,7 @@ val of_text : string -> (t, string) result
 
 val vars : t -> int list
 (** The variables an expression reads, ascending, each once. *)
+
+val first_call : (string -> bool) -> t -> string option
+(** [first_call is e]: the first function [e] calls, by its name in upper case, that [is] takes: a call's name, or a
+    name that no enclosing LET or LAMBDA binds (a function passed by its name). *)

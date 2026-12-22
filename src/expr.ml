@@ -212,3 +212,22 @@ let vars e =
     | Lambda (_, b) -> go acc b
   in
   List.sort compare (go [] e)
+
+(* the first function, by its name in upper case, that [is] takes among those a formula calls: a call's name, or a
+   name not bound by an enclosing LET or LAMBDA (a function passed by its name); in a LET, each value sees the names
+   bound before it, and its result all of them *)
+let first_call is (e : t) =
+  let take bound g = let u = String.uppercase_ascii g in if g <> "" && (not (List.mem g bound)) && is u then Some u else None in
+  let rec go bound = function
+    | Call (g, args) -> (
+      match take bound g with
+      | Some _ as r -> r
+      | None -> if String.uppercase_ascii g = "LET" then let_ bound args else List.find_map (go bound) args)
+    | Lambda (ps, b) -> go (ps @ bound) b
+    | Name n -> take bound n
+    | Lit _ | Blank | Var _ -> None
+  and let_ bound = function
+    | Name x :: v :: (_ :: _ as rest) -> (match go bound v with Some _ as r -> r | None -> let_ (x :: bound) rest)
+    | l -> List.find_map (go bound) l
+  in
+  go [] e

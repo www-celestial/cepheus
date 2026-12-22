@@ -215,12 +215,7 @@ let twin_head r =
 
 (* does a rule's formula (a Bind's, a Test's, its Over's) call TODAY *)
 let uses_today r =
-  let rec calls (e : Expr.t) =
-    match e with
-    | Call (f, args) -> String.uppercase_ascii f = "TODAY" || List.exists calls args
-    | Lambda (_, b) -> calls b
-    | Lit _ | Blank | Var _ | Name _ -> false
-  in
+  let calls e = Expr.first_call (String.equal "TODAY") e <> None in
   List.exists (function Bind (_, _, e) | Test e -> calls e) (steps r)
   || match r.head with Give h when is_over h.p -> calls (over_fn h) | _ -> false
 
