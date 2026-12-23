@@ -52,5 +52,11 @@ val read_only : t
 val read_all : t -> string -> Bytes.t
 (** A whole file. *)
 
+val write_beside : t -> string -> Bytes.t -> unit
+(** The bytes a file is to hold written beside it, forced; an error leaves the file of before as it is. *)
+
+val put_in_place : t -> string -> unit
+(** The file written beside takes the file's place: rename over, fsync of the directory. *)
+
 val write_file : t -> string -> Bytes.t -> unit
 (** Writes a whole file durably and atomically: beside it, fsync, rename over, fsync of the directory. *)

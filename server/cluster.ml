@@ -974,7 +974,7 @@ let apply_frame ?(own_bytes = false) t id frame =
         Mutex.lock r.rm;
         while r.res = None do Condition.wait r.rc r.rm done;
         Mutex.unlock r.rm;
-        match Option.get r.res with Ok _ -> Ok () | Error e -> Error (Printf.sprintf "database %s: a committed frame did not apply: %s" d.name (Engine.message e))
+        match Option.get r.res with Ok _ -> Files.caught_up d.files; Ok () | Error e -> Error (Printf.sprintf "database %s: a committed frame did not apply: %s" d.name (Engine.message e))
       end))
 
 (* a frame this leader proposed in its term: its syncer writes it; the log may be cut past it only once it is in the
@@ -985,7 +985,8 @@ let await_own t id head =
     let last = Int64.to_int (Bytes.get_int64_le head 8) + (Int32.to_int (Bytes.get_int32_le head 16) land 0xFFFFFFFF) - 1 in
     while (Atomic.get d.live.e.published).group < last && d.live.e.stopped = None && not (Atomic.get t.stopping) do
       Thread.delay 0.0005
-    done
+    done;
+    Files.caught_up d.files
   | _ -> ()
 
 (* a vault entry into its database's vault, forced. A vault this server cannot open with the cluster's key (vault.key
@@ -1314,15 +1315,20 @@ let propose_catalog t c =
 
 (* a database's frames the log holds for recovery (Engine.open_ ~raft): those known committed (up to the log's commit
    hint, or within the newest run's groups) written again, and the journal cut where the others begin; [last]: the newest
-   group of the whole log *)
-let frames_for ?(last = ref 0) rlog ~hint id ~snapshot =
+   group of the whole log; [erased]: the things that the others erase (Files.ready) *)
+let frames_for ?(last = ref 0) ?(erased = Hashtbl.create 1) rlog ~hint id ~snapshot =
   let copy = ref [] and cut = ref None in
   let seqs = Hashtbl.create 4 and parts = ref [] in
   let frame i frame =
     match Journal.frame_parts frame with
-    | Some (first, count, _) ->
+    | Some (first, count, body) ->
       last := max !last (first + count - 1);
-      if !cut = None then if i <= hint || first + count - 1 <= snapshot then copy := frame :: !copy else cut := Some first
+      if !cut = None then if i <= hint || first + count - 1 <= snapshot then copy := frame :: !copy else cut := Some first;
+      if !cut <> None then begin
+        let r = Codec.reader body 0 (Bytes.length body) in
+        try for _ = 1 to count do List.iter (fun (_, x, _) -> Hashtbl.replace erased x ()) (Engine.markers (Group.decode r)) done
+        with Codec.Short -> raise (Raftlog.Damaged (Printf.sprintf "entry %d holds a frame that does not decode" i))
+      end
     | None when !cut <> None -> ()
     | None -> raise (Raftlog.Damaged (Printf.sprintf "entry %d holds a frame that does not check" i))
   in

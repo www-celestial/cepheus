@@ -57,7 +57,9 @@ val erase : t -> int -> (unit, error) result
 (** {1 The dates of keys}
 
     A key carries the group its database was at when it was made: an erasure of a later group finds a key that existed
-    when it was applied, one of that group or an earlier one a key made after it. Keys made before dates have none. *)
+    when it was applied, one of that group or an earlier one a key made after it. Keys made before dates have none; a
+    date below 0 or past the newest group possible is none either (the byte that says a key is dated is not
+    authenticated). *)
 
 type key =
   | No_key  (** no key: no file yet, or erased *)
@@ -67,18 +69,25 @@ type key =
 val key : t -> int -> key
 
 val undated : ?newest:int -> Cepheus.Disk.t -> string -> bool
-(** [undated disk dir]: the keys' file of the vault in [dir] holds a key without a date, or dated past [newest]. Read
-    without the master key, the vault open or not. *)
+(** [undated disk dir]: the keys' file of the vault in [dir], not open, may hold a key without a date, or dated past
+    [newest]. Without the master key, and without reading the whole file: marks say that all the keys before them have
+    dates, one every 1024 keys. The first time after a binary from before dates or marks wrote, all of it is read. *)
 
-val date : ?newest:int -> t -> made:int -> (int list, error) result
-(** Every key without a date takes [made], one dated past [newest] too (a copy of a database that went further): the
-    file written again, whole, if there is any. The domains whose key had no date. *)
+val date : ?newest:int -> ?keep:(int -> bool) -> t -> made:int -> (unit, error) result
+(** Every key without a date takes [made], one dated past [newest] too (a copy of a database that went further), but
+    those of the domains [keep], left without a date. The file is written again, whole, if any changes; if that fails,
+    the dates hold in memory, the vault goes on, and {!save} tries again. *)
+
+val unsaved : t -> bool
+(** The dates given by {!date} are not on the disk yet. *)
+
+val save : t -> (unit, error) result
 
 val entry_domain : string -> int
 (** The domain of an entry ([key_entries], [entry]). *)
 
-val entry_undated : string -> bool
-(** An entry that holds a key without a date. *)
+val entry_undated : ?newest:int -> string -> bool
+(** An entry that holds a key without a date, or dated past [newest]. *)
 
 (** {1 Copies: what replication needs} *)
 
@@ -104,9 +113,9 @@ val domain_entry : t -> int -> string option
 val key_entries : t -> string list
 (** The domains' keys sealed by the master key, and the domains erased. *)
 
-val take_keys : ?made:int -> t -> string list -> (unit, error) result
+val take_keys : ?made:int -> ?newest:int -> t -> string list -> (unit, error) result
 (** Another copy's entries: the keys this vault lacks (sealed by the same master key), the erasures. A key keeps its
-    date; one without takes [made]. *)
+    date; one without, or dated past [newest], takes [made]. *)
 
 val entry : t -> int -> string option
 (** The entry of domain [d] for another copy's [take_keys]: its key sealed by the master key, or its erasure; None
@@ -116,7 +125,7 @@ val erased : t -> int list
 (** The domains erased, in order. *)
 
 val copy_file :
-  ?made:int -> t -> string -> fetch:(string list -> (Bytes.t -> unit) -> (unit, error) result) -> key:(int -> (string, error) result) ->
+  ?made:int -> ?newest:int -> t -> string -> fetch:(string list -> (Bytes.t -> unit) -> (unit, error) result) -> key:(int -> (string, error) result) ->
   (int, error) result
 (** [copy_file t root ~fetch ~key]: the file of [root] made whole here from another copy (a replica's pull): its tree
     walked from the root, depth first; the records this vault lacks asked by [fetch names give] (each node's missing

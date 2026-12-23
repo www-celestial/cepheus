@@ -206,7 +206,7 @@ let read_all d path =
       d.pread fd 0 b 0 n;
       b)
 
-let write_file d path b =
+let write_beside d path b =
   let tmp = path ^ ".tmp" in
   if d.exists tmp then d.remove tmp;
   let fd = d.openf tmp true in
@@ -220,6 +220,12 @@ let write_file d path b =
      (* a full disk: the part written goes, it would only fill it more; the file of before stays *)
      (try d.close fd with Io _ -> ());
      (try d.remove tmp with Io _ -> ());
-     raise e);
-  d.rename tmp path;
+     raise e)
+
+let put_in_place d path =
+  d.rename (path ^ ".tmp") path;
   d.sync_dir (Filename.dirname path)
+
+let write_file d path b =
+  write_beside d path b;
+  put_in_place d path

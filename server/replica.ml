@@ -1110,7 +1110,7 @@ let receive t d l p =
           let req = Engine.request ~rm:fl.fm ~rc:fl.ac ([], 0, "") in
           Mutex.protect fl.fm (fun () -> Queue.push (req, len) fl.q; fl.bytes <- fl.bytes + len; Condition.signal fl.ac);
           if not (Engine.submit d.live (Engine.Apply (req, { first; count; body; len }))) then Engine.deliver req (Error Engine.Closed)
-        | k, _, r when k = k_beat -> d.primary_group <- Codec.get_varint r; ack (durable ())
+        | k, _, r when k = k_beat -> d.primary_group <- Codec.get_varint r; Files.caught_up d.files; ack (durable ())
         | k, _, r when k = k_erased ->
           let n = Codec.get_varint r in
           if n < 0 || n > 65_536 then raise Codec.Short;

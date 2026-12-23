@@ -1368,6 +1368,75 @@ let newer_keys () =
   C.check (not (Vault.undated ~newest:47 disk "/a")) "a restored copy: keys dated past its group come back to it";
   let mv = vault { p with files = member } in
   C.check (Vault.key mv 3 = Made 60 && Vault.key mv 4 = No_key && !said = 1) "a member: an older version's key is in doubt up to its log's newest group, not after";
+  (* the doubt holds across a restart: the thing an erasure of the log names stays without a date until it is applied *)
+  let member () = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/m" in
+  let c = member () in
+  vok (Vault.take_keys (vault { p with files = c }) [ none; none' ]);
+  Files.close c;
+  said := 0;
+  for _ = 1 to 2 do
+    let c = member () in
+    Files.ready ~ahead:60 ~doubt:(( = ) 3) c (fun () -> 40);
+    let v = vault { p with files = c } in
+    C.check (Vault.key v 3 = Undated && Vault.key v 4 = Made 40) "a member: the thing in doubt stays without a date, the other takes the applied group's";
+    Files.close c
+  done;
+  let c = member () in
+  let group = ref 40 in
+  Files.ready ~ahead:60 ~doubt:(( = ) 3) c (fun () -> !group);
+  ignore (Files.erase_keys c [ 55, 3, "k"; 56, 4, "k" ]);
+  let v = vault { p with files = c } in
+  C.check (Vault.key v 3 = Made 60 && Vault.key v 4 = No_key && !said = 1) "after two restarts, the erasure of the log: the key in doubt is kept, and said (%d)" !said;
+  Files.close c;
+  (* an erasure of the log that never comes (its entry replaced): the group reached, the key takes a date *)
+  let c = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/n" in
+  vok (Vault.take_keys (vault { p with files = c }) [ none ]);
+  Files.ready ~ahead:60 c (fun () -> !group);
+  group := 59; Files.caught_up c;
+  C.check (Vault.key (vault { p with files = c }) 3 = Undated) "a doubt before its group is reached";
+  group := 60; Files.caught_up c;
+  C.check (Vault.key (vault { p with files = c }) 3 = Made 60) "none after";
+  (* the dated byte put on a key without a date, at a member and on the way to one *)
+  let forged = Bytes.of_string none in
+  Bytes.set_uint8 forged 5 1;
+  Bytes.set_int64_le forged 16 (Int64.logor 0x4000_0000_0000L (Int64.logand 0x0FFF_FFFF_FFFF_FFFFL (Bytes.get_int64_le forged 16)));
+  Bytes.set_int32_le forged 0 (Int32.of_int (Crc32c.bytes forged 4 108));
+  let c = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/o" in
+  Files.ready ~ahead:60 c (fun () -> 60);
+  C.check (match Files.take_keys c (vault { p with files = c }) [ Bytes.to_string forged ] with Error _ -> true | Ok () -> false) "a date changed under its key is refused";
+  let keys = Disk.read_all disk "/n/keys" in
+  let o = Bytes.length keys - 112 in
+  let undated_file = Bytes.cat (Bytes.sub keys 0 o) (Bytes.of_string none) in
+  Bytes.set_uint8 undated_file (o + 5) 1;
+  Bytes.set_int32_le undated_file o (Int32.of_int (Crc32c.bytes undated_file (o + 4) 108));
+  disk.mkdir "/q";
+  Disk.write_file disk "/q/keys" undated_file;
+  let c = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/q" in
+  Files.ready ~ahead:60 c (fun () -> 60);
+  C.check (Vault.key (vault { p with files = c }) 3 = Made 60) "a member: a random date is none, the key takes one";
+  ignore (Files.erase_keys c [ 61, 3, "k" ]);
+  C.check (Vault.key (vault { p with files = c }) 3 = No_key) "and the next erasure destroys it";
+  (* a full disk at the first start: files are taken as soon as there is room, no restart, and the dates saved *)
+  let c () = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/r" in
+  let a = c () in
+  vok (Vault.take_keys (vault { p with files = a }) [ none; none' ]);
+  Files.close a;
+  let a = c () in
+  said := 0;
+  Sim_disk.set_room sim 50;
+  Files.ready a (fun () -> 70);
+  C.check (!said = 1) "a full disk at the first start: said";
+  Sim_disk.set_room sim (-1);
+  Sim_disk.advance sim 10_000;
+  let v = vault { p with files = a } in
+  C.check (Result.is_ok (Files.writer a v ~domain:9 ~cold:false)) "once there is room, a file is taken without a restart";
+  Files.close a;
+  C.check (not (Vault.undated disk "/r")) "and the keys have their dates on the disk";
+  let a = c () in
+  Files.ready a (fun () -> 71);
+  ignore (Files.erase_keys a [ 72, 3, "k" ]);
+  C.check (Vault.key (vault { p with files = a }) 3 = No_key && Vault.key (vault { p with files = a }) 4 = Made 70 && !said = 1) "of the group of that start";
+  said := 0;
   (* a replica: undated keys are its primary's to say, until a promotion; a promoted one goes on from its own groups *)
   let replica = Files.cell ~disk ~say:(fun _ -> incr said) ~follows:true ~master:(fun () -> Ok master) "/d" in
   said := 0;
@@ -1406,7 +1475,18 @@ let newer_keys () =
   let content = Replica.content_props p.e.working in
   let body = Buffer.to_bytes b.body in
   C.check (b.count = 4 && Replica.frame_roots content body (Bytes.length body) b.count = [ root '1' ])
-    "a frame that erases and adds files: a replica takes the file put after its owner's erasure, not the one put before"
+    "a frame that erases and adds files: a replica takes the file put after its owner's erasure, not the one put before";
+  (* the same frame at the end of a Raft log: what it erases is in doubt while it is not known committed *)
+  let log, _ = Raftlog.open_ disk "/log" ~cluster:"cph-c-0123456789abcdef" in
+  let first = p.e.working.group - b.count + 1 in
+  Raftlog.append log ~first:1 ~commit:0 [ 1, Cluster.encode_frame p.e.id (Journal.frame_bytes b.body first b.count) ];
+  let seen hint =
+    let last = ref 0 and erased = Hashtbl.create 1 in
+    let copy, cut = Cluster.frames_for ~last ~erased log ~hint p.e.id ~snapshot:0 in
+    List.length copy, cut, !last, List.sort compare (Hashtbl.fold (fun x () l -> x :: l) erased [])
+  in
+  C.check (seen 0 = (0, Some first, first + 3, [ one; two ]) && seen 1 = (1, None, first + 3, [])) "a member's log: the things its last frames erase, those not known committed only";
+  Raftlog.close log
 
 let () =
   let seeds = ref 100 and one = ref None and steps = ref 400 in

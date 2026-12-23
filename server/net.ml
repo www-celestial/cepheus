@@ -708,13 +708,13 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
         ~say:(log "database %s: %s" name) ~follows:(replica <> None) (Filename.concat dir "vault")
     in
     let on_erase = Files.erase_keys files in
-    let logged = ref 0 in
+    let logged = ref 0 and erased = Hashtbl.create 1 in
     let opened =
       match raft with
       | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted ~on_erase Disk.real dir
       | Some (o : Cluster.opened) ->
         (* a Raft cluster's: the same id and first group on every server; its journal written again from the Raft log *)
-        let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for ~last:logged o.rlog ~hint:o.rec_.commit id ~snapshot:g in
+        let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for ~last:logged ~erased o.rlog ~hint:o.rec_.commit id ~snapshot:g in
         Engine.open_ ~id_source ~raft:frames ~bootstrap_time:0 ~on_compacted:compacted ~on_erase Disk.real dir
     in
     let r =
@@ -763,7 +763,7 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
             if e.erasures <> [] then ignore (on_erase e.erasures);
             (* then the dates of its keys; a replica's once its primary said where it is (Replica) *)
             let at () = (Atomic.get e.published).group in
-            if replica <> None then files.at <- at else if raft <> None then Files.ready ~ahead:!logged files at else Files.ready files at;
+            if replica <> None then files.at <- at else if raft <> None then Files.ready ~ahead:!logged ~doubt:(Hashtbl.mem erased) files at else Files.ready files at;
             Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica; mem = None; term = -1;
                   rm = Mutex.create () }, lines))
     in

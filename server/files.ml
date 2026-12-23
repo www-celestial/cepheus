@@ -11,6 +11,13 @@
 open Cepheus
 open Cepheus_vault
 
+(* how the keys without a date take one (ready) *)
+type dating = {
+  made : int;  (* their date *)
+  latest : int;  (* a date past this group is none *)
+  keep : int -> bool;  (* the things whose keys stay without: which side of an erasure they were made on is not known *)
+}
+
 type cell = {
   m : Mutex.t;
   mutable vault : Vault.t option;
@@ -25,16 +32,25 @@ type cell = {
   mutable told : (int, int) Hashtbl.t;  (* under [em]: the things whose erasure was told here, and its newest group *)
   mutable told' : (int, int) Hashtbl.t;  (* under [em]: those before them ([max_told] a table) *)
   left : (int, int) Hashtbl.t;  (* under [em]: those whose key may be left *)
-  mutable newest : int;  (* under [em]: the newest of these groups *)
+  newest : int Atomic.t;  (* the newest of these groups, written under [em]; 0: none was told *)
   mutable at : unit -> int;  (* the database's group *)
+  mutable dating : dating option;  (* once the database is open; done when the vault opens, before anything uses it *)
+  mutable tried : int;  (* the last time the dates were to be saved (Disk.now) *)
   mutable undated : int;  (* a key without a date was made at this group at the latest *)
   mutable follows : bool;  (* a replica that did not reach its primary yet: an undated key is for the primary to say *)
-  doubtful : (int, unit) Hashtbl.t;  (* under [em]: the keys dated here ahead of the groups applied *)
 }
 
 let cell ?(disk = Disk.real) ?existing ?(say = ignore) ?(follows = false) ~master dir =
   { m = Mutex.create (); vault = None; dir; disk; master; existing = Option.value existing ~default:master; closed = false; say;
-    em = Mutex.create (); told = Hashtbl.create 8; told' = Hashtbl.create 1; left = Hashtbl.create 1; newest = 0; at = (fun () -> 0); undated = max_int; follows; doubtful = Hashtbl.create 1 }
+    em = Mutex.create (); told = Hashtbl.create 8; told' = Hashtbl.create 1; left = Hashtbl.create 1; newest = Atomic.make 0; at = (fun () -> 0); dating = None; tried = 0; undated = max_int; follows }
+
+let not_dated c m = c.say ("the vault's keys made by an older version could not be dated yet: " ^ m)
+
+(* nothing to do, most often: the vault knows it (Vault.date) *)
+let date_keys c v =
+  match c.dating with
+  | None -> ()
+  | Some d -> ( match Vault.date ~newest:d.latest ~keep:d.keep v ~made:d.made with Ok () -> () | Error e -> not_dated c (Vault.message e))
 
 (* the vault, opened at its first use; [make] false: with a master key that exists, never one made (a Raft cluster's
    servers share one: a follower that lacks it must not make another) *)
@@ -48,7 +64,7 @@ let vault ?(make = true) c =
         | Error m -> Error m
         | Ok key -> (
           match Vault.open_ c.disk c.dir ~master:key with
-          | Ok v -> c.vault <- Some v; Ok v
+          | Ok v -> date_keys c v; c.vault <- Some v; Ok v
           | Error e -> Error (Vault.message e))))
 
 let close c = Mutex.protect c.m (fun () -> Option.iter Vault.close c.vault; c.vault <- None; c.closed <- true)
@@ -75,8 +91,10 @@ let on_disk c =
    The keys a binary from before dates made have none. They are dated when the server starts ([ready]), once the
    erasures waiting were told: by the group the database is at. An erasure told after that finds them older; one that
    waited there since the older binary cannot know: the key stays (a lost file cannot be given back), and the log says
-   so. A Raft member's and a replica's vault may be ahead of its groups (a file's key comes before its facts): their
-   keys are dated by the newest group their log, or their primary, had at that point.
+   so. A Raft member's and a replica's vault may be ahead of its groups (a file's key comes before its facts): a key
+   of a thing that an erasure of its log, not applied here yet, names (of any thing, for a replica behind its primary)
+   may be older than the erasure or not. It stays without a date, on the disk, until that erasure is applied: kept
+   then, and said, by whichever process applies it.
 
    An erasure whose key could not be destroyed (no master key, a failed disk) stays recorded (false), and is told again
    before the thing's next file: no file goes under a key that is to be destroyed. *)
@@ -91,9 +109,7 @@ let kept c x g =
 let settle c vt x g =
   match Vault.key vt x with
   | No_key -> true
-  | Made m when m >= g ->
-    if Mutex.protect c.em (fun () -> let m = Hashtbl.mem c.doubtful x in Hashtbl.remove c.doubtful x; m) then kept c x g;
-    true
+  | Made m when m >= g -> true
   | Undated when g <= c.undated -> if c.follows then false else (kept c x g; true)
   | Made _ | Undated -> (
     match Vault.erase vt x with
@@ -124,7 +140,7 @@ let erase_keys c erased =
         List.iter
           (fun (g, x, _) ->
             let g = max g (Option.value (told_ c x) ~default:0) in
-            c.newest <- max c.newest g;
+            Atomic.set c.newest (max (Atomic.get c.newest) g);
             if Hashtbl.length c.told >= max_told then (c.told' <- c.told; c.told <- Hashtbl.create 8);
             Hashtbl.replace c.told x g;
             Hashtbl.replace l x g)
@@ -138,28 +154,57 @@ let erase_keys c erased =
   | Error m -> c.say (Printf.sprintf "the vault keys of erased things were not destroyed, they will be at the next start: %s" m);
     Mutex.protect c.em (fun () -> List.iter (fun (x, g) -> Hashtbl.replace c.left x g) things);
     false
-  | Ok vt -> List.fold_left (fun all (x, g) -> settled c vt x g && all) true things
+  | Ok vt ->
+    let all = List.fold_left (fun all (x, g) -> settled c vt x g && all) true things in
+    (* those kept in doubt are not any more: their dates say it from here on *)
+    (match c.dating with
+     | Some _ when (not c.follows) && List.exists (fun (x, _) -> Vault.key vt x = Undated) things -> (
+       let told = Hashtbl.create 8 in
+       List.iter (fun (x, _) -> Hashtbl.replace told x ()) things;
+       match Vault.date ~keep:(fun x -> not (Hashtbl.mem told x)) vt ~made:c.undated with
+       | Ok () -> ()
+       | Error e -> not_dated c (Vault.message e))
+     | _ -> ());
+    all
+
+let date_now c () = Mutex.protect c.em (fun () -> max (Atomic.get c.newest) (c.at ()))
+
+(* a date past any group the server it came from can be at: a random number (Vault.entry_made). Between two servers the
+   one that made the key may be ahead, never by so much *)
+let far = 1 lsl 32
+
+(* the dates that a full disk refused, tried again: once in [retry_ms], each time writes the keys' file whole *)
+let retry_ms = ref 5_000
+
+let save c vt =
+  let now = c.disk.now () in
+  if abs (now - c.tried) >= !retry_ms then begin
+    c.tried <- now;
+    match Vault.save vt with Ok () -> () | Error e -> not_dated c (Vault.message e)
+  end
 
 (* The database is open, at group [at ()], its waiting erasures told: the keys without a date take one, and those a
    copy of a database that went further holds (a backup restored) come back to this group. [ahead]: the newest group
-   the vault of a Raft member or of a replica may have keys from. *)
-let ready ?ahead c at =
-  let g = match ahead with Some a -> max a (at ()) | None -> at () in
-  let newest = if ahead = None then g else max_int in
+   the vault of a Raft member or of a replica may have keys from; [doubt]: the things that a group past [at ()], up to
+   it, may erase. A vault whose keys all have dates is not opened for that. *)
+let ready ?ahead ?(doubt = fun _ -> true) c at =
+  let g = at () in
+  let bound = match ahead with Some a -> max a g | None -> g in
   c.at <- at;
-  c.undated <- g;
+  let d = { made = g; latest = (if ahead = None then g else bound + far); keep = (if bound > g then doubt else fun _ -> false) } in
+  c.undated <- bound;
   c.follows <- false;
-  let failed m = c.say ("the vault's keys made by an older version could not be dated, they will be at the next start: " ^ m) in
-  match Vault.undated ~newest c.disk c.dir with
-  | exception Disk.Io m -> failed m
+  match
+    Mutex.protect c.m (fun () ->
+        c.dating <- Some d;
+        match c.vault with Some v -> date_keys c v; false | None -> Vault.undated ~newest:d.latest c.disk c.dir)
+  with
+  | exception Disk.Io m -> not_dated c m
   | false -> ()
-  | true -> (
-    match vault ~make:false c with
-    | Error m -> failed m
-    | Ok vt -> (
-      match Vault.date ~newest vt ~made:g with
-      | Ok l -> if ahead <> None then Mutex.protect c.em (fun () -> List.iter (fun x -> Hashtbl.replace c.doubtful x ()) l)
-      | Error e -> failed (Vault.message e)))
+  | true -> ( match vault ~make:false c with Ok _ -> () | Error m -> not_dated c m)
+
+(* the groups applied reached the bound of the keys in doubt: the erasures up to it were told, what is left takes a date *)
+let caught_up c = match c.dating with Some d when d.made < c.undated && c.at () >= c.undated -> ready ~ahead:c.undated c c.at | _ -> ()
 
 (* a replica promoted: its groups are the database's from here on *)
 let promoted c at =
@@ -168,42 +213,45 @@ let promoted c at =
   ignore (erase_keys c l);
   ready c at
 
-let date_now c () = Mutex.protect c.em (fun () -> max c.newest (c.at ()))
-
 let unsettled x = Error (Vault.Io (Printf.sprintf "the key of thing %d, erased, could not be destroyed yet" x))
 
 (* a file of [domain] begun, in the vault [vt] of [c]. The erasures told of it are looked at once its key is in hand: an
    older key they left is destroyed now, or the file refused *)
 let writer c vt ~domain ~cold =
+  if Vault.unsaved vt then save c vt;
   match Vault.writer ~made:(date_now c) vt ~domain ~cold with
   | Error _ as e -> e
+  | Ok _ as w when Atomic.get c.newest = 0 -> w  (* no erasure was told: most often *)
   | Ok _ as w -> (
     match told c domain with
-    | Some g when not (settled c vt domain g) -> unsettled domain
-    | _ -> if Vault.key vt domain = No_key then Error (Vault.Erased domain) else w)
+    | None -> w
+    | Some g -> if not (settled c vt domain g) then unsettled domain else if Vault.key vt domain = No_key then Error (Vault.Erased domain) else w)
 
 (* the keys that came from another copy, by their entries, settled with the erasures told before they came *)
-let settle_entries c vt entries =
+let settle_entries c vt ~newest entries =
   List.fold_left
     (fun r e ->
       let x = Vault.entry_domain e in
       match r, told c x with
       | Ok (), Some g ->
-        if Vault.entry_undated e then (if Vault.key vt x <> No_key then kept c x g; r) else if settled c vt x g then r else unsettled x
+        if Vault.entry_undated ~newest e then (if Vault.key vt x <> No_key then kept c x g; r) else if settled c vt x g then r else unsettled x
       | _ -> r)
     (Ok ()) entries
 
 (* a Raft follower's: the keys of a file committed before its facts *)
 let take_keys c vt entries =
   let fresh = List.filter (fun e -> Vault.key vt (Vault.entry_domain e) = No_key) entries in
-  match Vault.take_keys ~made:(date_now c ()) vt entries with Ok () -> settle_entries c vt fresh | e -> e
+  let made = date_now c () in
+  let newest = made + far in
+  match Vault.take_keys ~made ~newest vt entries with Ok () -> settle_entries c vt ~newest fresh | e -> e
 
 (* a replica's: the file of [root] and its key, cited by a group up to [upto] *)
 let copy_file c vt root ~upto ~fetch ~key =
   let came = ref [] in
   let key d = Result.map (fun e -> came := e :: !came; e) (key d) in
-  match Vault.copy_file ~made:upto vt root ~fetch ~key with
-  | Ok n -> Result.map (fun () -> n) (settle_entries c vt !came)
+  let newest = max upto (date_now c ()) + far in
+  match Vault.copy_file ~made:upto ~newest vt root ~fetch ~key with
+  | Ok n -> Result.map (fun () -> n) (settle_entries c vt ~newest !came)
   | e -> e
 
 (* ---- the master key ---- *)

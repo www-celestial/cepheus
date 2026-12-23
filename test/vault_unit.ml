@@ -610,6 +610,145 @@ let () =
   ignore (Sys.command ("rm -rf " ^ String.concat " " (List.map Filename.quote [ da; db; dc; d ])))
 
 let () =
+  section "dates: a start reads the end of the keys' file, whatever wrote it before";
+  let ok what = function Ok x -> x | Error e -> failwith (what ^ ": " ^ Vault.message e) in
+  let sim = Sim_disk.create (Rng.make 3) in
+  let read = ref 0 in
+  let base = Sim_disk.disk sim in
+  let disk = { base with Disk.pread = (fun fd o b p n -> read := !read + n; base.pread fd o b p n) } in
+  let path = "/v/keys" in
+  let opened () = ok "open" (Vault.open_ disk "/v" ~master) in
+  let made v ?at from upto = for d = from to upto do ignore (ok "writer" (Vault.writer ?made:(Option.map (fun g () -> g) at) v ~domain:d ~cold:false)) done in
+  let undated ?newest () = read := 0; let u = Vault.undated ?newest disk "/v" in u, !read in
+  let near = 1100 * 112 in
+  let v = opened () in
+  made v ~at:7 1 3000;
+  Vault.close v;
+  C.check (let u, n = undated () in (not u) && n < near) "3000 keys, all dated: %d bytes read" (snd (undated ()));
+  C.check (fst (undated ~newest:6 ()) && not (fst (undated ~newest:7 ()))) "a date past the newest group is found from the end";
+  let v = opened () in
+  C.check (Vault.key v 1 = Made 7 && Vault.key v 3000 = Made 7 && Vault.erased v = []) "the marks are no erased domain";
+  (* keys without dates after a mark, as an older binary adds them *)
+  made v 3001 3002;
+  Vault.close v;
+  C.check (fst (undated ())) "a key without a date after a mark is found";
+  let v = opened () in
+  made v ~at:7 10_001 11_100;
+  Vault.close v;
+  C.check (fst (undated ())) "and when 1100 keys with one came after it";
+  let v = opened () in
+  ok "date" (Vault.date v ~made:9);
+  C.check (Vault.key v 3001 = Made 9 && Vault.key v 1 = Made 7) "it takes one, the others keep theirs";
+  Vault.close v;
+  C.check (let u, n = undated () in (not u) && n < near) "dated: from the end again";
+  let v = opened () in
+  made v ~at:30 12_000 12_000;
+  made v ~at:7 12_001 14_100;
+  Vault.close v;
+  C.check (fst (undated ~newest:29 ()) && not (fst (undated ~newest:30 ()))) "a date past the newest group, before two marks";
+  let v = opened () in
+  ok "date" (Vault.date ~newest:9 v ~made:9);
+  C.check (Vault.key v 12_000 = Made 9) "it comes back";
+  Vault.close v;
+  (* an older binary writes the file again whole: the bytes an erased entry leaves at zero are zero again, the entries
+     in the order of their domains, here with a key without a date among the first *)
+  let v = opened () in
+  made v 0 0;
+  Vault.close v;
+  let older_writes () =
+    let b = Bytes.to_string (Disk.read_all disk path) in
+    let entries = List.init ((String.length b - 16) / 112) (fun i -> String.sub b (16 + (i * 112)) 112) in
+    let l = List.stable_sort (fun a b -> compare (a.[4], String.get_int64_le a 8) (b.[4], String.get_int64_le b 8)) entries in
+    let b = Buffer.create 65536 in
+    Buffer.add_bytes b (Bytes.sub (Disk.read_all disk path) 0 16);
+    List.iter
+      (fun e ->
+        let e = Bytes.of_string e in
+        if Bytes.get_uint8 e 4 = 2 then Bytes.fill e 16 96 '\000';
+        Bytes.set_int32_le e 0 (Int32.of_int (Crc32c.bytes e 4 108));
+        Buffer.add_bytes b e)
+      l;
+    Disk.write_file disk path (Buffer.to_bytes b)
+  in
+  older_writes ();
+  C.check (fst (undated ())) "written again by an older binary, a key without a date among the first: found";
+  let v = opened () in
+  ok "date" (Vault.date v ~made:9);
+  Vault.close v;
+  older_writes ();
+  C.check (let u, n = undated () in (not u) && n > 3000 * 112) "written again by an older binary, all dated: all of it read, once";
+  C.check (let u, n = undated () in (not u) && n < near) "then from the end";
+  let v = opened () in
+  C.check (Vault.key v 0 = Made 9 && Vault.key v 3000 = Made 7 && Vault.erased v = []) "the vault reads it";
+  ok "erase" (Vault.erase v 5);
+  Vault.close v;
+  C.check (let u, n = undated () in (not u) && n < near) "an erasure writes the file again with its mark";
+  (* entries put before a mark, which is not at its place any more: none *)
+  let whole = Disk.read_all disk path in
+  let first = Bytes.sub whole 16 112 in
+  Bytes.set_uint8 first 5 0;
+  Bytes.set_int32_le first 0 (Int32.of_int (Crc32c.bytes first 4 108));
+  Disk.write_file disk path (Bytes.concat Bytes.empty [ Bytes.sub whole 0 16; first; Bytes.sub whole 16 (Bytes.length whole - 16) ]);
+  C.check (fst (undated ())) "a mark moved is none";
+  Disk.write_file disk path whole;
+  (* the dated byte put on a key without a date: its nonce is no group *)
+  let v = opened () in
+  made v 4000 4007;
+  Vault.close v;
+  let b = Disk.read_all disk path in
+  for i = 1 to 8 do
+    let o = Bytes.length b - (i * 112) in
+    Bytes.set_uint8 b (o + 5) 1;
+    Bytes.set_int32_le b o (Int32.of_int (Crc32c.bytes b (o + 4) 108))
+  done;
+  Disk.write_file disk path b;
+  C.check (fst (undated ~newest:(1 lsl 33) ())) "a random date is found";
+  let v = opened () in
+  ok "date" (Vault.date ~newest:(1 lsl 33) v ~made:11);
+  C.check (List.for_all (fun i -> Vault.key v (4000 + i) = Made 11) (List.init 8 Fun.id)) "and made one of a group";
+  (* a full disk: the dates hold in memory, the vault goes on, and they are saved later *)
+  made v 5000 5000;
+  Sim_disk.set_room sim 20_000;
+  C.check (Result.is_error (Vault.date v ~made:12) && Vault.unsaved v && Vault.key v 5000 = Made 12) "a full disk: dated in memory";
+  disk.sync_dir "/v";  (* the part written, removed, gives its room back *)
+  made v ~at:12 5001 5001;
+  C.check (Vault.key v 5001 = Made 12) "another key is taken";
+  Sim_disk.set_room sim (-1);
+  ok "save" (Vault.save v);
+  C.check (not (Vault.unsaved v)) "saved once there is room";
+  Vault.close v;
+  C.check (not (fst (undated ()))) "on the disk";
+  let v = opened () in
+  C.check (Vault.key v 5000 = Made 12 && Vault.key v 5001 = Made 12 && Vault.key v 3000 = Made 7) "and read back";
+  Vault.close v
+
+let () =
+  section "dates: a power loss at each write around a mark";
+  let ok what = function Ok x -> x | Error e -> failwith (what ^ ": " ^ Vault.message e) in
+  let deaths = ref 0 in
+  for seed = 1 to 60 do
+    let i = ref 0 and go = ref true in
+    while !go do
+      let sim = Sim_disk.create (Rng.make ((seed * 100) + !i)) in
+      let disk = Sim_disk.disk sim in
+      let v = ok "open" (Vault.open_ disk "/v" ~master) in
+      let one d = ignore (ok "writer" (Vault.writer ~made:(fun () -> 5) v ~domain:d ~cold:false)) in
+      for d = 1 to 1021 do one d done;
+      let held = ref 1021 in
+      Sim_disk.crash_after sim !i;
+      (match for d = 1022 to 1027 do one d; held := d done with () -> go := false | exception Sim_disk.Crash -> incr deaths);
+      Sim_disk.crash_after sim (-1);
+      Sim_disk.crash sim;
+      C.check (not (Vault.undated disk "/v")) "seed %d, call %d: all dated" seed !i;
+      let v = ok "open again" (Vault.open_ disk "/v" ~master) in
+      for d = 1 to !held do if Vault.key v d <> Made 5 then C.check false "seed %d, call %d: key %d lost" seed !i d done;
+      Vault.close v;
+      incr i
+    done
+  done;
+  C.check (!deaths > 100) "%d power losses" !deaths
+
+let () =
   section "fuzz: records and nodes changed at random: the right bytes or an error, nothing else";
   let dir = fresh "fuzz" in
   let r = Rng.make 61 in
