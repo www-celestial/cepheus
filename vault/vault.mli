@@ -54,6 +54,10 @@ val erase : t -> int -> (unit, error) result
 (** The domain's key destroyed: its files are unreadable wherever their records went (G24); the domain is never made
     again. *)
 
+val mark_domain : int
+(** No thing's number: the domain of the marks in the keys' file, which a binary from before marks counts among the
+    erased ones; {!erase} does nothing for it. *)
+
 (** {1 The dates of keys}
 
     A key carries the group its database was at when it was made: an erasure of a later group finds a key that existed

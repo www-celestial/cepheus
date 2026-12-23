@@ -950,7 +950,7 @@ let erase_here t (d : db) said doms =
   let mine = Vault.erased v in
   List.iter
     (fun x ->
-      if not (List.mem x mine) then
+      if x <> Vault.mark_domain && not (List.mem x mine) then
         match Vault.erase v x with
         | Ok () -> log "database %s: the files of owner %d erased, as on the primary" d.name x
         | Error e -> raise (Broken ("the vault: " ^ Vault.message e)))

@@ -808,4 +808,68 @@ let () =
   Vault.close v;
   ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
 
+let () =
+  section "a keys' file written again and its process killed before the folder is forced, then a power loss: a file confirmed since is there";
+  let runs = ref 0 and lost = ref 0 and first = ref "" in
+  for seed = 1 to 25 do
+    let i = ref 0 and go = ref true in
+    while !go do
+      let sim = Sim_disk.create (Rng.make seed) in
+      let disk = Sim_disk.disk sim in
+      disk.mkdir "/s"; disk.sync_dir "/";
+      let op () = ok "open" (Vault.open_ disk "/s/v" ~master) in
+      let v = op () in
+      List.iter (fun d -> ignore (ok "writer" (Vault.writer v ~domain:d ~cold:false))) [ 1; 2; 3 ];
+      Sim_disk.crash_after sim !i;
+      (match Vault.erase v 1 with _ -> go := false | exception (Sim_disk.Crash | Disk.Killed) -> ());
+      Sim_disk.crash_after sim (-1);
+      Sim_disk.kill sim;
+      let b = Bytes.make 5000 'f' in
+      let root, _ = put (op ()) 9 b in
+      Sim_disk.crash sim;
+      incr runs;
+      (match whole (op ()) root with
+       | Ok x when Bytes.equal x b -> ()
+       | _ -> incr lost; if !first = "" then first := Printf.sprintf ", first at seed %d, call %d" seed !i);
+      incr i
+    done
+  done;
+  C.check (!runs > 100 && !lost = 0) "%d runs, %d files lost%s" !runs !lost !first
+
+let () =
+  section "the domain of the keys' file's marks, told as erased by an older primary: nothing is written, nobody's";
+  let dir = fresh "markdomain" in
+  let v = ok "open" (Vault.open_ Disk.real dir ~master) in
+  let b = Bytes.make 5000 'g' in
+  let root, _ = put v 1 b in
+  let id () = let st = Unix.stat (Filename.concat dir "keys") in st.st_ino, st.st_size in
+  let was = id () in
+  ok "erase" (Vault.erase v max_int);
+  C.check (id () = was) "the keys' file stays as it was";
+  C.check (not (List.mem max_int (Vault.erased v))) "it is not among the erased";
+  C.check (match whole v root with Ok x -> Bytes.equal x b | Error _ -> false) "the file of another loads";
+  Vault.close v;
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
+
+let () =
+  section "a file fed in pieces of any size, around the sizes its buffer takes: the same root, the same bytes";
+  let dir = fresh "pieces" in
+  let v = ok "open" (Vault.open_ Disk.real dir ~master) in
+  let r = Rng.make 77 in
+  List.iter
+    (fun n ->
+      let b = random r n in
+      let fed piece =
+        let w = ok "writer" (Vault.writer v ~domain:1 ~cold:false) in
+        let o = ref 0 in
+        while !o < n do let k = min piece (n - !o) in ok "feed" (Vault.feed w b !o k); o := !o + k done;
+        ok "finish" (Vault.finish w)
+      in
+      let whole_ = fed (max 1 n) in
+      List.iter (fun p -> C.check (fed p = whole_) "%d bytes in pieces of %d" n p) [ 4095; 16_384; 65_537; 1_000_003 ];
+      C.check (match whole v (fst whole_) with Ok x -> Bytes.equal x b | Error _ -> false) "%d bytes read back" n)
+    [ 0; 1; 16_383; 16_384; 16_385; 32_769; 262_145; 4_194_303; 4_194_304; 4_194_305; 9_000_001 ];
+  Vault.close v;
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
+
 let () = C.finish "vault"

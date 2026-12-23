@@ -826,6 +826,9 @@ let open_ ?(cache = 96 lsl 20) disk dir ~master =
               failed = None; readers = Hashtbl.create 64; nodes = Clock.create (cache / 3); chunks = Clock.create (cache - (cache / 3)); dctxs = Atomic.make []; closed = false;
               written = Atomic.make 0; stored = Atomic.make 0; reused = Atomic.make 0 }
           in
+          (* the name of a keys' file that a killed process had just put in place, forced before anything is added to
+             that file: a power loss would bring the file of before back, without the keys added since *)
+          disk.sync_dir dir;
           t.keys_size <- load_keys t;
           t.keys_fd <- disk.openf (Filename.concat dir "keys") false;
           let nums =
@@ -861,7 +864,7 @@ type writer = {
   k : keys;
   codec : int;
   cctx : Native.cctx option;
-  buf : Bytes.t;
+  mutable buf : Bytes.t;  (* small at first, doubled up to [buf_size] as the file comes *)
   mutable start : int;
   mutable fill : int;
   mutable levels : level array;
@@ -873,6 +876,7 @@ type writer = {
 }
 
 let buf_size = 4 lsl 20
+let buf_first = 16 lsl 10  (* most files are small: 4 MiB for each would keep the garbage collector busy *)
 
 (* a writer of one file into a domain: [cold] for files read seldom (Zstandard, a third smaller on text than LZ4,
    slower to write); the domain's key is made at its first file. Nothing is visible until [finish]. *)
@@ -881,7 +885,7 @@ let writer ?made t ~domain ~cold =
       if domain < 0 then fail (Invalid "a domain is a number >= 0");
       let k = lock_ t.wm (fun () -> check_writable t; domain_keys ?made t domain) in
       { v = t; domain; k; codec = (if cold then c_zstd else c_lz4); cctx = (if cold then Some (Native.cctx !zstd_level) else None);
-        buf = Bytes.create buf_size; start = 0; fill = 0; levels = [||]; total = 0; plain = Bytes.create max_plain;
+        buf = Bytes.create buf_first; start = 0; fill = 0; levels = [||]; total = 0; plain = Bytes.create max_plain;
         r = Bytes.create max_record; finished = false; cut = [] })
 
 let level w i =
@@ -964,12 +968,18 @@ let feed w (b : Bytes.t) off len =
       if w.finished then fail (Invalid "this file is finished already");
       let o = ref off and n = ref len in
       while !n > 0 do
-        if w.fill = buf_size then begin
+        let room = Bytes.length w.buf in
+        if w.fill = room && room < buf_size then begin
+          let b = Bytes.create (min buf_size (max (2 * room) (w.fill + !n))) in
+          Bytes.blit w.buf 0 b 0 w.fill;
+          w.buf <- b
+        end
+        else if w.fill = buf_size then begin
           Bytes.blit w.buf w.start w.buf 0 (w.fill - w.start);
           w.fill <- w.fill - w.start;
           w.start <- 0
         end;
-        let k = min !n (buf_size - w.fill) in
+        let k = min !n (Bytes.length w.buf - w.fill) in
         Bytes.blit b !o w.buf w.fill k;
         w.fill <- w.fill + k;
         o := !o + k;
@@ -1142,7 +1152,8 @@ let erase t d =
   guard (fun () ->
       lock_ t.wm (fun () ->
           check_writable t;
-          if not (lock_ t.im (fun () -> Hashtbl.mem t.erased d)) then begin
+          (* a mark is nobody's: a primary from before marks tells its domain as an erased one *)
+          if d <> mark_domain && not (lock_ t.im (fun () -> Hashtbl.mem t.erased d)) then begin
             let kept = lock_ t.im (fun () -> Hashtbl.fold (fun x e l -> if x = d then l else (x, e) :: l) t.sealed_keys []) in
             rewrite_keys t kept (d :: all_erased t);
             lock_ t.im (fun () -> Hashtbl.remove t.keys d; Hashtbl.remove t.sealed_keys d; Hashtbl.replace t.erased d ());

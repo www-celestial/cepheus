@@ -147,6 +147,9 @@ Fixed:
 - A disk full while the vault's keys' file was written again stopped the vault until a restart. The vault goes on, and
   writes the file once there is room.
 - A replica copies a file put after its owner's erasure when both reach it in one frame; it left the file out.
+- A file confirmed after a restart could be lost: a server killed while it wrote the vault's keys' file again, started
+  again, took a file whose owner was new, and lost its key at a power loss. The start now forces the vault's folder.
+- A file put takes a buffer of its size, from 16 KiB up to 4 MiB, instead of 4 MiB for each.
 - A `vault.key` that the server may not read no longer stops its start when an erasure waits: the log says why, and the
   erasure stays recorded.
 - A search that meets a list of the index that does not read answers from the texts instead of failing: right, slower,
