@@ -157,23 +157,34 @@ let idx_path t n = Filename.concat t.packs (Printf.sprintf "%08d.idx" n)
 
 let derive k = { kname = Native.derive k 1; kenc = Native.derive k 2; knode = Native.derive k 3 }
 
-(* a keys' entry: u32 CRC of bytes 4-111, u8 op (1 a key, 2 erased), 3 zero bytes, u64 domain, a nonce of 32, the key
-   sealed by the master key (64: the key and its tag), the op and domain authenticated *)
+(* a keys' entry: u32 CRC of bytes 4-111, u8 op (1 a key, 2 erased), u8 dated (0 or 1), 2 zero bytes, u64 domain, a
+   nonce of 32, the key sealed by the master key (64: the key and its tag), the op and domain authenticated.
+   A dated key's nonce starts with the u64 group the database was at when the key was made, 24 random bytes after it:
+   authenticated as the whole nonce is, and carried by the entry wherever it is copied. A binary from before dates read
+   and copy such an entry as any other. An erasure of group g destroys a key dated before g, never one dated g or
+   later: the key was made after it (Files.erase_keys). *)
 let key_entry = 112
 
 let entry_ad op d = let b = Bytes.create 9 in Bytes.set_uint8 b 0 op; Bytes.set_int64_le b 1 (Int64.of_int d); Bytes.to_string b
 
-let make_entry master op d key =
+let make_entry ?made master op d key =
   let b = Bytes.make key_entry '\000' in
   Bytes.set_uint8 b 4 op;
   Bytes.set_int64_le b 8 (Int64.of_int d);
   if op = 1 then begin
-    let nonce = Native.random 32 in
-    Bytes.blit_string nonce 0 b 16 32;
+    let nonce = Bytes.of_string (Native.random 32) in
+    Option.iter (fun g -> Bytes.set_uint8 b 5 1; Bytes.set_int64_le nonce 0 (Int64.of_int g)) made;
+    Bytes.blit nonce 0 b 16 32;
+    let nonce = Bytes.to_string nonce in
     Native.seal ~key:master ~nonce ~ad:(entry_ad op d) (Bytes.of_string key) 0 32 b 48
   end;
   set_u32 b 0 (Crc32c.bytes b 4 (key_entry - 4));
   Bytes.to_string b
+
+let entry_domain e = Int64.to_int (String.get_int64_le e 8)
+let entry_made e = if String.get_uint8 e 4 = 1 && String.get_uint8 e 5 = 1 then Some (Int64.to_int (String.get_int64_le e 16)) else None
+
+let entry_undated e = String.get_uint8 e 4 = 1 && entry_made e = None
 
 let keys_file_header () =
   let b = Bytes.make file_header '\000' in
@@ -229,14 +240,15 @@ let load_keys t =
     stop
   end
 
-(* the keys of a domain, made (and forced to the disk before any record uses them) at its first file; under wm *)
-let domain_keys t d =
+(* the keys of a domain, made (and forced to the disk before any record uses them) at its first file, dated by [made],
+   asked at that moment; under wm *)
+let domain_keys ?made t d =
   match lock_ t.im (fun () -> Hashtbl.find_opt t.keys d) with
   | Some k -> k
   | None ->
     if lock_ t.im (fun () -> Hashtbl.mem t.erased d) then fail (Erased d);
     let key = Native.random 32 in
-    let e = make_entry t.master 1 d key in
+    let e = make_entry ?made:(Option.map (fun f -> f ()) made) t.master 1 d key in
     t.disk.pwrite t.keys_fd t.keys_size (Bytes.of_string e) 0 key_entry;
     t.disk.fsync t.keys_fd;
     t.keys_size <- t.keys_size + key_entry;
@@ -805,10 +817,10 @@ let buf_size = 4 lsl 20
 
 (* a writer of one file into a domain: [cold] for files read seldom (Zstandard, a third smaller on text than LZ4,
    slower to write); the domain's key is made at its first file. Nothing is visible until [finish]. *)
-let writer t ~domain ~cold =
+let writer ?made t ~domain ~cold =
   guard (fun () ->
       if domain < 0 then fail (Invalid "a domain is a number >= 0");
-      let k = lock_ t.wm (fun () -> check_writable t; domain_keys t domain) in
+      let k = lock_ t.wm (fun () -> check_writable t; domain_keys ?made t domain) in
       { v = t; domain; k; codec = (if cold then c_zstd else c_lz4); cctx = (if cold then Some (Native.cctx !zstd_level) else None);
         buf = Bytes.create buf_size; start = 0; fill = 0; levels = [||]; total = 0; plain = Bytes.create max_plain;
         r = Bytes.create max_record; finished = false; cut = [] })
@@ -1036,28 +1048,78 @@ let load t root ~from ~len f =
    that the domain is erased (a domain is never made again). The old file's blocks may stay on a flash disk or a
    copy-on-write file system until they are reused: what destroys them for sure is a new master key (the keys
    sealed again under it), after which the old master key is destroyed. *)
+(* the keys' file written again, whole, beside, and renamed: the keys [kept], then the domains [gone]; under wm *)
+let rewrite_keys t kept gone =
+  let b = Buffer.create 4096 in
+  Buffer.add_bytes b (keys_file_header ());
+  List.iter (fun (_, e) -> Buffer.add_string b e) (List.sort compare kept);
+  List.iter (fun x -> Buffer.add_string b (make_entry t.master 2 x "")) (List.sort compare gone);
+  let path = Filename.concat t.dir "keys" in
+  (try
+     t.disk.close t.keys_fd;
+     Disk.write_file t.disk path (Buffer.to_bytes b);
+     t.keys_fd <- t.disk.openf path false
+   with Disk.Io m as e -> t.failed <- Some m; raise e);
+  t.keys_size <- Buffer.length b
+
+let all_erased t = lock_ t.im (fun () -> Hashtbl.fold (fun x () l -> x :: l) t.erased [])
+
 let erase t d =
   guard (fun () ->
       lock_ t.wm (fun () ->
           check_writable t;
           if not (lock_ t.im (fun () -> Hashtbl.mem t.erased d)) then begin
-            let b = Buffer.create 4096 in
-            Buffer.add_bytes b (keys_file_header ());
             let kept = lock_ t.im (fun () -> Hashtbl.fold (fun x e l -> if x = d then l else (x, e) :: l) t.sealed_keys []) in
-            List.iter (fun (_, e) -> Buffer.add_string b e) (List.sort compare kept);
-            let gone = d :: lock_ t.im (fun () -> Hashtbl.fold (fun x () l -> x :: l) t.erased []) in
-            List.iter (fun x -> Buffer.add_string b (make_entry t.master 2 x "")) (List.sort compare gone);
-            let path = Filename.concat t.dir "keys" in
-            (try
-               t.disk.close t.keys_fd;
-               Disk.write_file t.disk path (Buffer.to_bytes b);
-               t.keys_fd <- t.disk.openf path false
-             with Disk.Io m as e -> t.failed <- Some m; raise e);
-            t.keys_size <- Buffer.length b;
+            rewrite_keys t kept (d :: all_erased t);
             lock_ t.im (fun () -> Hashtbl.remove t.keys d; Hashtbl.remove t.sealed_keys d; Hashtbl.replace t.erased d ());
             Clock.clear t.nodes;
             Clock.clear t.chunks
           end))
+
+(* ---- the dates of keys ---- *)
+
+type key = No_key | Undated | Made of int
+
+let key t d =
+  match lock_ t.im (fun () -> Hashtbl.find_opt t.sealed_keys d) with
+  | None -> No_key
+  | Some e -> ( match entry_made e with Some g -> Made g | None -> Undated)
+
+(* the entry [e], checked, sealed again and dated [made]; [k]: a place for its key *)
+let date_entry t e ~made k =
+  let d = entry_domain e in
+  if not (Native.open_ ~key:t.master ~nonce:(String.sub e 16 32) ~ad:(entry_ad 1 d) (Bytes.of_string e) 48 64 k 0) then
+    failf (fun m -> Invalid m) "the key of domain %d is sealed by another master key" d;
+  make_entry ~made t.master 1 d (Bytes.to_string k)
+
+let undated ?(newest = max_int) disk dir =
+  let path = Filename.concat dir "keys" in
+  disk.Disk.exists path
+  &&
+  let b = Disk.read_all disk path in
+  let rec go o =
+    o + key_entry <= Bytes.length b
+    && ((Bytes.get_uint8 b (o + 4) = 1 && (Bytes.get_uint8 b (o + 5) <> 1 || Int64.to_int (Bytes.get_int64_le b (o + 16)) > newest)) || go (o + key_entry))
+  in
+  go file_header
+
+let date ?(newest = max_int) t ~made =
+  guard (fun () ->
+      lock_ t.wm (fun () ->
+          check_writable t;
+          let all = lock_ t.im (fun () -> Hashtbl.fold (fun x e l -> (x, e) :: l) t.sealed_keys []) in
+          let k = Bytes.create 32 and dated = ref [] in
+          let one (x, e) =
+            match entry_made e with
+            | Some g when g <= newest -> x, e
+            | m -> if m = None then dated := x :: !dated; x, date_entry t e ~made k
+          in
+          let all' = List.map one all in
+          if List.exists2 (fun (_, a) (_, b) -> a != b) all all' then begin
+            rewrite_keys t all' (all_erased t);
+            lock_ t.im (fun () -> List.iter (fun (x, e) -> Hashtbl.replace t.sealed_keys x e) all')
+          end;
+          !dated))
 
 (* ---- copies: what replication needs ---- *)
 
@@ -1114,7 +1176,7 @@ let key_entries t =
 
 (* another copy's entries taken: the keys this vault lacks (they must open under its master key), and the domains
    erased there erased here *)
-let take_keys t entries =
+let take_keys ?made t entries =
   guard (fun () ->
       List.iter
         (fun e ->
@@ -1130,7 +1192,9 @@ let take_keys t entries =
                   let key = Bytes.create 32 in
                   if not (Native.open_ ~key:t.master ~nonce:(Bytes.sub_string b 16 32) ~ad:(entry_ad 1 d) b 48 64 key 0) then
                     failf (fun m -> Invalid m) "the key of domain %d is sealed by another master key" d;
-                  t.disk.pwrite t.keys_fd t.keys_size b 0 key_entry;
+                  (* another version's, without a date: it was made by now *)
+                  let e = match made with Some made when entry_made e = None -> make_entry ~made t.master 1 d (Bytes.to_string key) | _ -> e in
+                  t.disk.pwrite t.keys_fd t.keys_size (Bytes.of_string e) 0 key_entry;
                   t.disk.fsync t.keys_fd;
                   t.keys_size <- t.keys_size + key_entry;
                   lock_ t.im (fun () -> Hashtbl.replace t.keys d (derive (Bytes.to_string key)); Hashtbl.replace t.sealed_keys d e)
@@ -1157,7 +1221,7 @@ let erased t = List.sort compare (lock_ t.im (fun () -> Hashtbl.fold (fun d () l
    one stored under another's name. Held nodes are walked too: a copy cut by a crash may hold a node and not every
    record under it. What it holds at a time: one record, and a node's names at each level (four levels for a TiB).
    Forced before it returns (G22: no fact cites a record not on the disk). *)
-let copy_file t root ~fetch ~key =
+let copy_file ?made t root ~fetch ~key =
   guard (fun () ->
       let copied = ref 0 in
       let held name = lock_ t.im (fun () -> Hashtbl.mem t.index name) in
@@ -1167,7 +1231,7 @@ let copy_file t root ~fetch ~key =
         if not (has_key d) then
           match key d with
           | Error e -> fail e
-          | Ok e -> ( match take_keys t [ e ] with Ok () -> () | Error e -> fail e)
+          | Ok e -> ( match take_keys ?made t [ e ] with Ok () -> () | Error e -> fail e)
       in
       (* a record received for [name]: checked whole and by its content address, then appended *)
       let take ~kind name (r : Bytes.t) =
