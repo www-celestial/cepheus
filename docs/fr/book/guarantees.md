@@ -951,7 +951,8 @@ récent, ajoutées après (1), ne sont pas celles de groupes jusqu'à celui de l
 effacements est mis à jour en dernier : un crash avant le laisse, et l'ouverture suivante refait (1) à (4). Un
 effacement dont la clé du vault est peut-être encore là (le serveur est mort avant de la détruire, son vault ne s'est pas
 ouvert, la commande qui a compacté n'a pas la master key) reste aussi dans le fichier, et le démarrage d'un serveur
-détruit la clé avant que rien ne quitte le fichier ; (3)
+détruit la clé avant que rien ne quitte le fichier ; une clé faite après l'effacement, datée de son groupe ou d'un
+groupe suivant, n'est jamais touchée, même si l'effacement est redit ([le vault](vault.md#effacer-un-propriétaire)) ; (3)
 n'écrit aucun segment où il ne reste rien à laisser. Non couvert : une copie faite avant (une sauvegarde), les blocs
 libres du système de fichiers, le `why` du groupe, les faits des autres kinds, les faits que d'autres choses ont
 dérivés ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)).
@@ -965,7 +966,11 @@ place rendue sur le disque ; une rétention d'un jour) et `test/erase_server.ml`
 replica : aucun fichier d'aucun des deux répertoires de base, ni d'une sauvegarde prise après, ne tient les textes de
 la personne ; la clé de fichiers du propriétaire détruite) ; `test/server_sim.ml` (le serveur mort à chaque appel d'un
 effacement et de son compactage, puis aux appels de son redémarrage : aucun effacement confirmé ne laisse sa
-clé) ; `test/sim.ml` et `test/wal_sim.ml` (des effacements et des
+clé, aucun fichier mis après lui n'est perdu, fichier des effacements abîmé ou non, ni dans une base de la 0.1.0) ;
+`test/erase_keys_server.ml` (la même chose sur un vrai serveur, par un compactage en marche, un kill et un arrêt
+propre ; `vault.key` illisible ; une base qui va à une autre version et revient) ; `test/server_raft.ml` (un fichier mis
+après l'effacement de son propriétaire : la clé sur chaque membre, sous un nouveau leader et après le démarrage de
+chacun) ; `test/sim.ml` et `test/wal_sim.ml` (des effacements et des
 compactages au hasard parmi les écritures, les merges, les coupures de courant, les morts du processus, les fsyncs qui
 échouent et, dans le premier, un disque plein : chaque groupe relu est celui qui a été écrit, moins les seuls
 changements effacés, et aucune base n'est gardée fermée par un disque plein).

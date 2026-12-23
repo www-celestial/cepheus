@@ -242,6 +242,20 @@ disque flash ou sur un système de fichiers copy-on-write (qui écrit chaque cha
 place) jusqu'à ce qu'ils soient réutilisés. Ce qui les détruit à coup sûr, c'est une nouvelle master key (les clés
 scellées de nouveau sous elle, l'ancienne détruite) : pas encore construit.
 
+Effacer une chose dans un kind détruit la clé qui existe à ce moment, et aucune autre. Une chose qui ne possédait alors
+aucun fichier peut en posséder un plus tard (elle garde des faits d'un autre kind, ou elle est écrite à nouveau sous son
+numéro) : sa clé est faite après l'effacement, et doit lui survivre, alors que le serveur se redit l'effacement, à son
+compactage et à chaque démarrage jusque-là, pour qu'un crash ne laisse jamais une ancienne clé. Chaque clé porte donc
+sa **date** : le numéro du groupe où en était la base quand la clé a été faite. Un effacement du groupe g détruit une
+clé datée d'avant g ; une clé datée de g ou d'après a été faite après lui. La date est dans l'entrée de la clé, scellée
+avec elle, et va avec elle vers une replica, un follower Raft ou une sauvegarde, qui décident tous pareil. Tant qu'une
+ancienne clé n'a pas pu être détruite (`vault.key` manque, un disque en panne), son propriétaire ne prend aucun fichier.
+
+Une clé faite par la version 0.1.0 n'a pas de date. Le premier démarrage lui en donne une, le groupe où en est la base :
+tout effacement suivant la trouve plus ancienne. Un effacement qui attendait déjà à ce démarrage a pu venir avant la clé
+ou après elle, et rien sur le disque ne dit lequel. Un fichier perdu ne se rend pas, une clé peut encore être
+détruite : la clé reste, et le log nomme la chose (`the vault key of erased thing N is kept`).
+
 ### Les copies : ce qui manque à une replica, par des Merkle trees
 
 Une replica a besoin des records qui lui manquent, et de ceux-là seulement. Les noms du vault sont des valeurs uniformes
@@ -276,8 +290,8 @@ les records passent plutôt par le log ([le serveur](server.md#les-fichiers-du-v
 DIR/vault/                      0700
 DIR/vault/lock                  held while the vault is open
 DIR/vault/keys                  "CPHVKEYS" | u32 format (1) | u32 CRC-32C of the 12 bytes before, then entries of 112 bytes:
-                                  u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | 3 zero bytes | u64 domain |
-                                  a nonce (32) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
+                                  u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | u8 dated (0, 1) | 2 zero bytes |
+                                  u64 domain | a nonce (32; dated: u64 the group the key was made at, 24 random) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
                                   authenticated; written again whole (beside, renamed) by an erasure, appended otherwise
 DIR/vault/packs/N.pack          "CPHVPACK" | u32 format | u32 CRC, then records
 DIR/vault/packs/N.idx           "CPHVIDX1" | u32 format | u32 the pack's checked length | u32 count |

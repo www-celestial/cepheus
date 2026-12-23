@@ -341,7 +341,8 @@ the right a `Delete` takes, goes to the primary (or the Raft leader), and is app
 group. Each of them then:
 
 - destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once; a server that died before it
-  did, or could not reach its vault, does it at its next start;
+  did, or could not reach its vault, does it at its next start. Only a key that existed when the erasure was applied: a
+  thing erased in one kind, or written again, may own a file after, whose key stays ([the vault](vault.md#erasing-an-owner));
 - records the erasure (`DIR/erasures`), and compacts it after the first merge that follows, or once it has waited
   `erase_within` seconds, or at its next start: the erased facts leave its journal and its runs
   ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its

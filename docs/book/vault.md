@@ -200,6 +200,20 @@ a server destroys the key of every thing an `Erase` erases that owns files, so e
 stay on a flash disk or a copy-on-write file system until they are reused. What destroys those for sure is a new master key (the keys sealed again under it, the old one
 destroyed): not built yet.
 
+Erasing a thing in a kind destroys the key that exists at that moment, and no other. A thing that owned no file then may
+own one later (it keeps facts of another kind, or it is written again under its number): its key is made after the
+erasure, and must survive it, though the server tells itself the erasure again, at its compaction and at each start
+until then, so that a crash never leaves an old key. So each key carries its **date**: the number of the group the
+database was at when the key was made. An erasure of group g destroys a key dated before g; one dated g or later was
+made after it. The date is in the key's entry, sealed with it, and goes with it to a replica, a Raft follower or a
+backup, which all decide the same. While an old key could not be destroyed (`vault.key` missing, a failed disk), its
+owner takes no file.
+
+A key made by version 0.1.0 has no date. The first start gives it one, the group the database is at: every erasure after
+that finds it older. An erasure that was already waiting at that start may have come before the key or after it, and
+nothing on the disk says which. A lost file cannot be given back, a key can still be destroyed: the key stays, and the
+log names the thing (`the vault key of erased thing N is kept`).
+
 ### Copies: what a replica lacks, by Merkle trees
 
 A replica needs the records it lacks, and only those. The vault's names are uniform 256-bit values: the first 16 bits
@@ -231,8 +245,8 @@ through the log instead ([the server](server.md#the-vaults-files-in-a-cluster)).
 DIR/vault/                      0700
 DIR/vault/lock                  held while the vault is open
 DIR/vault/keys                  "CPHVKEYS" | u32 format (1) | u32 CRC-32C of the 12 bytes before, then entries of 112 bytes:
-                                  u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | 3 zero bytes | u64 domain |
-                                  a nonce (32) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
+                                  u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | u8 dated (0, 1) | 2 zero bytes |
+                                  u64 domain | a nonce (32; dated: u64 the group the key was made at, 24 random) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
                                   authenticated; written again whole (beside, renamed) by an erasure, appended otherwise
 DIR/vault/packs/N.pack          "CPHVPACK" | u32 format | u32 CRC, then records
 DIR/vault/packs/N.idx           "CPHVIDX1" | u32 format | u32 the pack's checked length | u32 count |

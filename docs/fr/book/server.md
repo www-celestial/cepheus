@@ -374,7 +374,9 @@ une autre : il prend le droit que prend un `Delete`, va au primary (ou au leader
 serveur qui applique le groupe. Chacun d'eux alors :
 
 - détruit la clé du vault de chaque chose effacée qui possède des fichiers (`DIR/vault` ; G24), tout de suite ; un
-  serveur mort avant de l'avoir fait, ou qui n'a pas pu atteindre son vault, le fait à son démarrage suivant ;
+  serveur mort avant de l'avoir fait, ou qui n'a pas pu atteindre son vault, le fait à son démarrage suivant. Seulement
+  une clé qui existait quand l'effacement a été appliqué : une chose effacée dans un seul kind, ou écrite à nouveau,
+  peut posséder un fichier ensuite, dont la clé reste ([le vault](vault.md#effacer-un-propriétaire)) ;
 - note l'effacement (`DIR/erasures`), et le compacte après le premier merge qui suit, ou une fois qu'il a attendu
   `erase_within` secondes, ou à son démarrage suivant : les faits effacés quittent son journal et ses runs
   ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et

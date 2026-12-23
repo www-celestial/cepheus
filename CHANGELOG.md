@@ -134,6 +134,15 @@ Fixed:
   (`DIR/erasures`) until its key is gone: also when the vault could not be opened, and after `cepheus erase` or
   `cepheus compact` on a database with a vault, which have no master key. A key that 0.1.0 left so is not found by
   this: if a server died at that moment, `cepheus.Erase(thing, db)`, without `kind`, destroys it.
+- An erasure destroys only the keys that existed when it was applied. A thing erased in one kind, or erased and written
+  again, may own its first file after: its key is newer than the erasure, and stays however often the erasure is told
+  again (at its compaction, at a start, on a replica or a Raft member). Each key now carries the group its database was
+  at when it was made, in its entry of `DIR/vault/keys`; 0.1.0 reads such a file as any other, and the other way round.
+  The keys 0.1.0 made take a date at the first start. If an erasure was waiting at that moment, nothing says which came
+  first: the key stays, and the log names the thing.
+- A replica copies a file put after its owner's erasure when both reach it in one frame; it left the file out.
+- A `vault.key` that the server may not read no longer stops its start when an erasure waits: the log says why, and the
+  erasure stays recorded.
 - A search that meets a list of the index that does not read answers from the texts instead of failing: right, slower,
   and said once in the log. The next full merge makes the index again from the texts; until then every search of that
   property reads the texts. A merge copies the lists without reading them, as before: a list that does not read is
