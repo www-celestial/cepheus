@@ -994,7 +994,7 @@ let await_own t id head =
    false]: the server stops meanwhile (the entry is applied again at the next start) *)
 let vault_retry = ref 2.0
 
-let apply_vault t id what (f : Cepheus_vault.Vault.t -> (unit, Cepheus_vault.Vault.error) result) =
+let apply_vault t id what (f : Files.cell -> Cepheus_vault.Vault.t -> (unit, Cepheus_vault.Vault.error) result) =
   match Hashtbl.find_opt t.dbs id with
   | None when Hashtbl.mem t.retired id -> Ok true
   | None -> Error (Printf.sprintf "a committed vault entry of database id %s, which this server's cluster.toml does not hold" id)
@@ -1003,7 +1003,7 @@ let apply_vault t id what (f : Cepheus_vault.Vault.t -> (unit, Cepheus_vault.Vau
     let rec go () =
       match Files.vault ~make:false d.files with
       | Ok v -> (
-        match f v with
+        match f d.files v with
         | Ok () -> Mutex.protect t.sm (fun () -> t.files_note <- ""); Ok true
         | Error (Cepheus_vault.Vault.Invalid m) -> wait m
         | Error e -> Error (Printf.sprintf "database %s: the vault could not take %s: %s" d.name what (Cepheus_vault.Vault.message e)))
@@ -1019,13 +1019,13 @@ let apply_vault t id what (f : Cepheus_vault.Vault.t -> (unit, Cepheus_vault.Vau
     go ()
 
 let apply_records t ~rid ~keys ~records =
-  apply_vault t rid "a file's records" (fun v ->
+  apply_vault t rid "a file's records" (fun files v ->
       let ( let* ) = Result.bind in
-      let* () = if keys = [] then Ok () else Cepheus_vault.Vault.take_keys v keys in
+      let* () = if keys = [] then Ok () else Files.take_keys files v keys in
       let* () = List.fold_left (fun acc r -> let* () = acc in Cepheus_vault.Vault.add_raw v r) (Ok ()) records in
       Cepheus_vault.Vault.sync v)
 
-let apply_erase t ~eid ~domain = apply_vault t eid (Printf.sprintf "the erasure of owner %d" domain) (fun v -> Cepheus_vault.Vault.erase v domain)
+let apply_erase t ~eid ~domain = apply_vault t eid (Printf.sprintf "the erasure of owner %d" domain) (fun _ v -> Cepheus_vault.Vault.erase v domain)
 
 (* a committed configuration: DATA/raft/members written (forced) before the apply goes past it, so that a log cut
    behind it never loses it *)
@@ -1313,15 +1313,18 @@ let propose_catalog t c =
 (* ---- start, recovery, stop ---- *)
 
 (* a database's frames the log holds for recovery (Engine.open_ ~raft): those known committed (up to the log's commit
-   hint, or within the newest run's groups) written again, and the journal cut where the others begin *)
-let frames_for rlog ~hint id ~snapshot =
+   hint, or within the newest run's groups) written again, and the journal cut where the others begin; [last]: the newest
+   group of the whole log *)
+let frames_for ?(last = ref 0) rlog ~hint id ~snapshot =
   let copy = ref [] and cut = ref None in
   let seqs = Hashtbl.create 4 and parts = ref [] in
   let frame i frame =
-    if !cut = None then
-      match Journal.frame_parts frame with
-      | Some (first, count, _) -> if i <= hint || first + count - 1 <= snapshot then copy := frame :: !copy else cut := Some first
-      | None -> raise (Raftlog.Damaged (Printf.sprintf "entry %d holds a frame that does not check" i))
+    match Journal.frame_parts frame with
+    | Some (first, count, _) ->
+      last := max !last (first + count - 1);
+      if !cut = None then if i <= hint || first + count - 1 <= snapshot then copy := frame :: !copy else cut := Some first
+    | None when !cut <> None -> ()
+    | None -> raise (Raftlog.Damaged (Printf.sprintf "entry %d holds a frame that does not check" i))
   in
   Raftlog.iter rlog ~from:1 (fun i tm d ->
       match decode_entry d with

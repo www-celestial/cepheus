@@ -92,9 +92,9 @@ type t = {
   mutable keys_left : (int * int * string) list;
       (* erasures compacted whose vault keys could not be destroyed: DIR/erasures holds them too, before those of
          [erasures], until a compaction or an open tells them again *)
-  on_erase : (int * string) list -> bool;
-      (* the things (and kinds) a durable group erased, once recorded, and again before their erasures are compacted: a
-         server destroys their vault keys; false when one may be left *)
+  on_erase : (int * int * string) list -> bool;
+      (* the erasures (group, thing, kind) of a durable group, once recorded, and again before they are compacted: a
+         server destroys the vault keys that existed then; false when one may be left *)
   mutable on_compacted : unit -> unit;
       (* after a compaction took erased facts out of the journal: a server cuts its other copies (Raft log, buffer) *)
   forget : bool;
@@ -520,7 +520,7 @@ let record t l =
       if t.erasures = [] then (t.erase_since <- t.disk.now (); t.erase_merges <- Atomic.get t.merged_runs);
       t.erasures <- t.erasures @ fresh
     end;
-    ignore (t.on_erase (List.map (fun (_, x, k) -> x, k) l))
+    ignore (t.on_erase l)
   end
 
 let meta_magic = "cepheus database\n"
@@ -729,7 +729,7 @@ let compact_erasures t =
     Journal.read_after t.disk jdir t.id (low - 1) (fun g -> if g.n <= upto then List.iter (fun m -> Hashtbl.replace held m ()) (markers g));
     (* the keys first: a server that died after it recorded an erasure may not have destroyed them *)
     let keys = t.keys_left @ List.filter (Hashtbl.mem held) pending in
-    let destroyed = t.on_erase (List.map (fun (_, x, k) -> x, k) keys) in
+    let destroyed = t.on_erase keys in
     let ix = Schema.index v.schema in
     let by_thing = Hashtbl.create 8 in
     List.iter

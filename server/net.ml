@@ -704,15 +704,17 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
     | Ok id_source ->
     let files =
       Files.cell ~master:(fun () -> Files.master_file (Config.vault_key_path cfg))
-        ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg)) (Filename.concat dir "vault")
+        ~existing:(fun () -> Files.master_file ~make:false (Config.vault_key_path cfg))
+        ~say:(log "database %s: %s" name) ~follows:(replica <> None) (Filename.concat dir "vault")
     in
-    let on_erase = Files.erase_keys ~say:(log "database %s: %s" name) files in
+    let on_erase = Files.erase_keys files in
+    let logged = ref 0 in
     let opened =
       match raft with
       | None -> Engine.open_ ~id_source ~buffer:(Wal.frames wal) ~bootstrap:(replica = None) ~on_compacted:compacted ~on_erase Disk.real dir
       | Some (o : Cluster.opened) ->
         (* a Raft cluster's: the same id and first group on every server; its journal written again from the Raft log *)
-        let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for o.rlog ~hint:o.rec_.commit id ~snapshot:g in
+        let frames = if fresh then fun _ _ -> [], None else fun id g -> Cluster.frames_for ~last:logged o.rlog ~hint:o.rec_.commit id ~snapshot:g in
         Engine.open_ ~id_source ~raft:frames ~bootstrap_time:0 ~on_compacted:compacted ~on_erase Disk.real dir
     in
     let r =
@@ -758,7 +760,10 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
                 memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> Some e.journal) }
             in
             (* the vault keys of the erasures whose compaction the open could not finish *)
-            if e.erasures <> [] then ignore (on_erase (List.map (fun (_, x, k) -> x, k) e.erasures));
+            if e.erasures <> [] then ignore (on_erase e.erasures);
+            (* then the dates of its keys; a replica's once its primary said where it is (Replica) *)
+            let at () = (Atomic.get e.published).group in
+            if replica <> None then files.at <- at else if raft <> None then Files.ready ~ahead:!logged files at else Files.ready files at;
             Ok ({ core; live; follow; watch; page; checkpointed = (Atomic.get e.published).group; replica = is_replica; mem = None; term = -1;
                   rm = Mutex.create () }, lines))
     in
@@ -1338,7 +1343,11 @@ let serve (cfg : Config.t) =
             let d = databases reg |> List.find (fun d -> d.core.name = rd.Replica.name) in
             match Follow.open_page (Follow.page_path d.live.e.id) with
             | exception Unix.Unix_error (err, _, p) -> failwith (Printf.sprintf "database %s: %s: %s" d.core.name p (Unix.error_message err))
-            | word, page -> fun () -> Follow.use_page d.follow word; d.page <- Some page; d.replica := false);
+            | word, page -> fun () ->
+              Follow.use_page d.follow word;
+              d.page <- Some page;
+              d.replica := false;
+              Files.promoted d.core.files (fun () -> (Atomic.get d.live.e.published).group));
         let opened_ms = (Unix.gettimeofday () -. t0) *. 1e3 in
         let sid = server_id cfg.data in
         (* [files] false: the vaults stay open for a primary's handover (its replicas pull the files its last groups

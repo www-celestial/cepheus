@@ -922,11 +922,11 @@ let fetch_key l dom =
 (* the file of [root] whole in this vault. A file the primary cannot give (missing or damaged there: a text that only
    looks like a root, a damaged pack) or whose owner it erased is skipped, counted, and the frame applied: the primary
    could not serve it either. A broken connection breaks the stream: the frame is not applied, and pulled again. *)
-let rec pull_file t (d : db) p said root =
+let rec pull_file t (d : db) p said ~upto root =
   let v = replica_vault t d said in
   match
     let l = files_link t d p in
-    Vault.copy_file v root ~fetch:(fetch_records l) ~key:(fetch_key l)
+    Files.copy_file d.files v root ~upto ~fetch:(fetch_records l) ~key:(fetch_key l)
   with
   | Ok n -> d.files_copied <- d.files_copied + n; d.files_note <- ""
   | Error e -> (
@@ -935,7 +935,7 @@ let rec pull_file t (d : db) p said root =
     match e with
     | Vault.Invalid m ->
       files_wait t d said (Printf.sprintf "the vault cannot take the primary's files yet (it needs the primary's vault.key): %s" m);
-      pull_file t d p said root
+      pull_file t d p said ~upto root
     | Vault.Missing m | Vault.Damaged m ->
       d.files_skipped <- d.files_skipped + 1;
       log "database %s: the file %s is not copied, the primary cannot give it: %s" d.name (String.sub (Vault.hex root) 0 16) m
@@ -980,8 +980,9 @@ let contains (b : Bytes.t) len sub =
 (* the roots of the files a frame's groups add, in their order, each once; [content] takes the declarations they make.
    A file the frame erases (an Erase of the file, or of its owner: the markers of its groups, Engine.markers) is left
    out: the primary destroyed, or is about to destroy, its owner's key, and a copy of its records would only wait here
-   for the erasure, sealed under a key the replica would hold meanwhile. One group decoded at a time; bytes that do not
-   decode end the reading (the writer refuses the frame) *)
+   for the erasure, sealed under a key the replica would hold meanwhile. A file put after the erasure (an owner erased
+   in one kind, or written again) is under a newer key, which the erasure leaves: it is copied. One group decoded at a
+   time; bytes that do not decode end the reading (the writer refuses the frame) *)
 let frame_roots content (body : Bytes.t) len count =
   if (not (Hashtbl.fold (fun _ c a -> a || c) content false)) && not (contains body len "/Content") then []
   else begin
@@ -990,7 +991,7 @@ let frame_roots content (body : Bytes.t) len count =
     (try
        for _ = 1 to count do
          let g = Group.decode r in
-         List.iter (fun (_, x, _) -> Hashtbl.replace erased x ()) (Engine.markers g);
+         List.iter (fun (_, x, _) -> Hashtbl.replace erased x g.n) (Engine.markers g);
          Array.iter
            (fun (c : Group.change) ->
              if c.p = Schema.p_name && Schema.is_prop_space c.e && Group.present c then
@@ -1019,13 +1020,14 @@ let frame_roots content (body : Bytes.t) len count =
                if added c && Hashtbl.find_opt content c.p = Some false then
                  match c.v with Value.Link o -> Hashtbl.replace owner c.e o | _ -> ())
              g.changes;
-           List.iter (fun (root, f) -> roots := (root, f, Hashtbl.find_opt owner f) :: !roots) !mine
+           List.iter (fun (root, f) -> roots := (root, g.n, f, Hashtbl.find_opt owner f) :: !roots) !mine
          end
        done
      with Codec.Short | Invalid_argument _ -> ());
     List.rev !roots
-    |> List.filter_map (fun (root, f, o) ->
-           if Hashtbl.mem erased f || (match o with Some o -> Hashtbl.mem erased o | None -> false) then None else Some root)
+    |> List.filter_map (fun (root, n, f, o) ->
+           let gone x = match Hashtbl.find_opt erased x with Some g -> g >= n | None -> false in
+           if gone f || (match o with Some o -> gone o | None -> false) then None else Some root)
   end
 
 (* the frames in flight: given to the writer, not yet durable here *)
@@ -1100,7 +1102,7 @@ let receive t d l p =
           if !o <> len then raise (Broken "a frame shorter than it said");
           if Crc32c.bytes body 0 len <> crc then raise (Broken (Printf.sprintf "the frame of group %d does not check (CRC)" first));
           (* the files its groups cite, whole in the vault before the frame is applied *)
-          if l.pv >= 4 then List.iter (pull_file t d p said) (frame_roots content body len count);
+          if l.pv >= 4 then List.iter (pull_file t d p said ~upto:(first + count - 1)) (frame_roots content body len count);
           (* the window: at most [window] bytes in flight, but always one frame *)
           Mutex.protect fl.fm (fun () ->
               while fl.bytes > 0 && fl.bytes + len > !window && fl.failed = None do Condition.wait fl.fc fl.fm done);
@@ -1174,6 +1176,8 @@ let follow_loop t d (p : Config.peer) () =
            | exception (Unix.Unix_error (e, _, x)) -> close_link l; note (Printf.sprintf "%s: %s" x (Unix.error_message e))
            | () ->
            d.primary_group <- g;
+           (* the vault keys without a date: from a primary at this group at the latest *)
+           if d.files.follows then Files.ready ~ahead:g d.files (fun () -> (Atomic.get d.live.e.published).group);
            Mutex.protect d.dm (fun () -> d.link <- Some l; d.connected <- true; d.connections <- d.connections + 1);
            if !said <> "" then log "database %s: following %s again from group %d" d.name p.pname next;
            said := "";

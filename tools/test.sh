@@ -180,6 +180,9 @@ step 1 env CEPHEUS_TMP="$tmp" $b/erase.exe
 rm -rf "$tmp/cepheus-erase"
 step 1 $b/erase_server.exe "$tmp/cepheus-erase-server"
 rm -rf "$tmp/cepheus-erase-server"
+# the vault keys of erased things: only those that existed at the erasure
+step 1 $b/erase_keys_server.exe "$tmp/cepheus-erase-keys"
+rm -rf "$tmp/cepheus-erase-keys"
 # Celestial's knowledge tool at a server: Why on the wire (protocol 16)
 mkdir -p "$tmp/cepheus-know"
 step 1 $b/server_know.exe "$tmp/cepheus-know"

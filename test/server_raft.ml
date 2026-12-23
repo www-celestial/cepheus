@@ -441,11 +441,11 @@ let () =
   let put_key k = let fd = Unix.openfile (key_path k) [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL ] 0o600 in ignore (Unix.write_substring fd key 0 32); Unix.close fd in
   List.iter (fun k -> if k <> fv then put_key k) [ 0; 1; 2 ];
   let mdb2, fps =
-    match Client.declare w "main" [ prop "doc/Name" Ttext; prop "doc/Size" Tint; prop "doc/Type" Ttext; prop "doc/Owner" Tlink; prop "doc/Content" Ttext; prop "who" Ttext ] with
+    match Client.declare w "main" [ prop "doc/Name" Ttext; prop "doc/Size" Tint; prop "doc/Type" Ttext; prop "doc/Owner" Tlink; prop "doc/Content" Ttext; prop "who" Ttext; prop "person/name" Ttext; prop "account/login" Ttext ] with
     | Ok (db, ps) -> db, ps
     | Error e -> failwith ("declare: " ^ e.message)
   in
-  let[@warning "-8"] [ _; _; _; _; pcontent; pwho ] = fps in
+  let[@warning "-8"] [ _; _; _; _; pcontent; pwho; pperson; paccount ] = fps in
   let bytes n seed = String.init n (fun i -> Char.chr ((((i * 2654435761) lxor seed) lsr 7) land 255)) in
   let f1 = bytes (3 lsl 20) 1 and f2 = bytes 700_000 2 in
   let owner = match Client.write w mdb2 [ Resolve.Add (-1, pwho, Text "an owner") ] with Ok r -> List.assoc (-1) r.things | Error e -> failwith e.message in
@@ -461,11 +461,29 @@ let () =
   let same_main () = match leader () with Some l -> let g = group l "main" in List.for_all (fun k -> group k "main" = g) [ 0; 1; 2 ] | None -> false in
   wait_for ~limit:30. "the follower takes the files once the key is there" (fun () -> same_main () && not (List.mem_assoc "raft.files" (status fv)));
   C.check true "with the key copied, it takes them (main at %d)" (group lv "main");
+  (* two owners erased in one kind: the first before its first file, whose key every server keeps, though each is told
+     the erasure again at its starts; the second after its file, whose key every server destroys *)
+  let person n = match Client.write w mdb2 [ Resolve.Add (-1, pperson, Text n); Add (-1, paccount, Text n) ] with Ok r -> List.assoc (-1) r.things | Error e -> failwith e.message in
+  let erase_person x = match Client.write w mdb2 [ Resolve.Erase (x, "person") ] with Ok _ -> () | Error e -> failwith e.message in
+  let early = person "early" and late = person "late" in
+  erase_person early;
+  let t3 = put "three" ~owner:early f2 and t4 = put "four" ~owner:late f2 in
+  C.check (loaded t3 = f2 && loaded t4 = f2) "a file put after its owner's erasure loads";
+  wait_for ~limit:30. "every server has them" same_main;
+  let holds_key k x =
+    let b = In_channel.with_open_bin (Filename.concat (Result.get_ok (Config.load cfgs.(k))).data "main/vault/keys") In_channel.input_all in
+    let rec go o = o + 112 <= String.length b && ((b.[o + 4] = '\001' && Int64.to_int (String.get_int64_le b (o + 8)) = x) || go (o + 112)) in
+    go 16
+  in
+  C.check (List.for_all (fun k -> holds_key k early && holds_key k late) [ 0; 1; 2 ]) "each server holds both owners' keys";
   Unix.kill pids.(lv) Sys.sigkill;
   ignore (Serve.wait pids.(lv));
   alive.(lv) <- false;
   let lw = await_leader ~ok:(fun k -> k <> lv && stat k "raft.ready" = "true") "a new leader" in
   C.check (loaded t1 = f1 && loaded t2 = f2) "the new leader %s gives both files' bytes" (List.nth names lw);
+  C.check (loaded t3 = f2) "and the file put after its owner's erasure";
+  erase_person late;
+  C.check (loaded t4 <> f2 && loaded t3 = f2) "it destroys the key of a file put before";
   (match Client.erase w mdb2 ~owner with
    | Ok () -> C.check (String.length (loaded t2) >= 6 && String.sub (loaded t2) 0 6 = "error ") "an owner's files erased through the log: %s" (loaded t2)
    | Error e -> C.check false "an erasure in the cluster: %s %s" e.code e.message);
@@ -474,6 +492,20 @@ let () =
   alive.(lv) <- true;
   wait_socket (sock lv);
   wait_for ~limit:30. "the old leader catches up" same_main;
+  (* the followers start again too: the erasures are told to each once more *)
+  List.iter
+    (fun k ->
+      if k <> Option.value (leader ()) ~default:k then begin
+        Unix.kill pids.(k) Sys.sigkill;
+        ignore (Serve.wait pids.(k));
+        pids.(k) <- Serve.start bin cfgs.(k);
+        wait_socket (sock k);
+        wait_for ~limit:30. "a follower catches up" same_main
+      end)
+    [ 0; 1; 2 ];
+  C.check (List.for_all (fun k -> holds_key k early) [ 0; 1; 2 ]) "after their starts, every server keeps the key made after the erasure";
+  C.check (List.for_all (fun k -> not (holds_key k late)) [ 0; 1; 2 ]) "and none has the one it destroyed";
+  C.check (loaded t3 = f2) "the file loads";
   (* cepheus stop on the leader under writes: its leadership handed over *)
   let gap, lost, handed = handover () in
   (* the pause's length is measured (handover N), not bounded here: on one machine the three servers share a disk and

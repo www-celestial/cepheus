@@ -1070,7 +1070,9 @@ let erased_keys () =
     let key = ref true in
     let start () =
       let files = Files.cell ~disk ~master:(fun () -> if !key then Ok master else Error "vault.key is missing") "/s/vault" in
-      eok (Engine.open_ ~on_erase:(Files.erase_keys ~say:ignore files) disk "/s"), files
+      let e = eok (Engine.open_ ~on_erase:(Files.erase_keys files) disk "/s") in
+      Files.ready files (fun () -> (Atomic.get e.published).group);
+      e, files
     in
     let die () = Sim_disk.crash_after sim (-1); if power then Sim_disk.crash sim else Sim_disk.kill sim in
     let e, files = start () in
@@ -1080,7 +1082,7 @@ let erased_keys () =
     let who = List.assoc (-1) (w e [ Add (-1, n, Text "SECRETSECRET") ]).things in
     let other = List.assoc (-1) (w e [ Add (-1, n, Text "another") ]).things in
     let put domain =
-      let x = vok (Vault.writer (Result.get_ok (Files.vault files)) ~domain ~cold:false) in
+      let x = vok (Files.writer files (Result.get_ok (Files.vault files)) ~domain ~cold:false) in
       vok (Vault.feed x (Bytes.make 5000 'f') 0 5000);
       fst (vok (Vault.finish x))
     in
@@ -1141,6 +1143,271 @@ let erased_keys () =
       eok (Engine.snapshot e));
   sweep "a server without its master key" (fun _ key start -> key := false; ignore (start ()))
 
+(* ---- an erasure destroys only the keys that existed when it was applied ----
+   Four things own files or will: Zeb, erased in one kind before he owns any; Carl, erased whole, then written again
+   under the same number; Bob, who owns one when he is erased in one kind; Alice, never erased. Zeb and Carl get their
+   first file after, and the erasures are told again, by the compaction and by each start. Whatever call the server dies
+   at, there and in its restart: a file whose facts were confirmed loads; Bob's loads no more once his erasure is there,
+   nor Zeb's once he is erased again. *)
+type party = { files : Files.cell; e : Engine.t; said : string list ref }
+
+let newer_keys () =
+  let open Cepheus_vault in
+  let master = String.make 32 'm' in
+  let eok = function Ok x -> x | Error e -> failwith (Engine.message e) and vok = function Ok x -> x | Error e -> failwith (Vault.message e) in
+  let w p ops : Engine.receipt =
+    match (Engine.commit p.e (Engine.prepare p.e [| ops, 0, "" |])).(0) with Ok r -> r | Error e -> failwith (Engine.message e)
+  in
+  (* what Net.open_one does; [dates] false: a binary from before them (its keys have none) *)
+  let start ?(dates = true) disk =
+    let said = ref [] in
+    let files = Files.cell ~disk ~say:(fun m -> said := m :: !said) ~master:(fun () -> Ok master) "/s/vault" in
+    let on_erase l =
+      if dates then Files.erase_keys files l
+      else (List.iter (fun (_, x, _) -> match Files.on_disk files with Some v when Vault.key v x <> No_key -> vok (Vault.erase v x) | _ -> ()) l; true)
+    in
+    let e = eok (Engine.open_ ~on_erase disk "/s") in
+    if dates then begin
+      if e.erasures <> [] then ignore (Files.erase_keys files e.erasures);
+      Files.ready files (fun () -> (Atomic.get e.published).group)
+    end;
+    { files; e; said }
+  in
+  let vault p = Result.get_ok (Files.vault p.files) in
+  let n = Schema.first_prop in
+  (* the bytes, then the group of the facts that cite them *)
+  let put ?(dates = true) p domain =
+    let x = vok (if dates then Files.writer p.files (vault p) ~domain ~cold:false else Vault.writer (vault p) ~domain ~cold:false) in
+    vok (Vault.feed x (Bytes.make 5000 (Char.chr (domain land 255))) 0 5000);
+    let root = fst (vok (Vault.finish x)) in
+    ignore (w p [ Add (-1, n, Text "a picture") ]);
+    root
+  in
+  let load p root = Vault.load (vault p) root ~from:0 ~len:5000 (fun _ _ _ -> ()) in
+  let begins ?dates disk =
+    disk.Disk.mkdir "/s";
+    disk.sync_dir "/";
+    let p = start ?dates disk in
+    ignore (w p (List.concat_map (fun (i, name) -> List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts i (prop name Ttext))) [ n, "person/name"; n + 1, "account/login" ]));
+    let thing two = List.assoc (-1) (w p (Add (-1, n, Text "SECRET") :: (if two then [ Resolve.Add (-1, n + 1, Text "login") ] else []))).things in
+    p, thing
+  in
+  let deaths = ref 0 and first = ref "" and lost = ref 0 and kept = ref 0 in
+  let bad count power i j what = incr count; if !first = "" then first := Printf.sprintf "%s: power %b, died at call %d, then at %d" what power i j in
+  (* dies at call [i] of the erasures and what follows, then at call [j] of the restart; [spoil]: DIR/erasures damaged between *)
+  let run ~power ~spoil i j =
+    let sim = Sim_disk.create (Rng.make ((i * 1000) + j)) in
+    let disk = Sim_disk.disk sim in
+    let p, thing = begins disk in
+    let zeb = thing true and carl = thing false and bob = thing true and alice = thing true in
+    let alices = put p alice and bobs = put p bob in
+    let files = ref [ alices ] and gone = ref None in
+    let die () = Sim_disk.crash_after sim (-1); if power then Sim_disk.crash sim else Sim_disk.kill sim in
+    let restart () =
+      if spoil then begin
+        let f = disk.openf "/s/erasures" true in
+        disk.pwrite f 0 (Bytes.make 64 '?') 0 64;
+        disk.fsync f;
+        disk.close f;
+        disk.sync_dir "/s"
+      end;
+      start disk
+    in
+    Sim_disk.crash_after sim i;
+    let died =
+      match
+        ignore (w p [ Erase (zeb, "person") ]);
+        ignore (w p [ Erase (carl, "person") ]);
+        ignore (w p [ Add (carl, n, Text "again") ]);
+        gone := Some (w p [ Erase (bob, "person") ]).group;
+        List.iter (fun x -> let r = put p x in files := r :: !files) [ zeb; carl ];
+        eok (Engine.snapshot p.e);
+        ignore (w p [ Add (-1, n, Text "more") ])
+      with
+      | () -> false
+      | exception Sim_disk.Crash -> true
+    in
+    die ();
+    Sim_disk.crash_after sim j;
+    let again = match let p = restart () in eok (Engine.snapshot p.e) with () -> false | exception Sim_disk.Crash -> true in
+    die ();
+    if died || again then incr deaths;
+    (* twice: what a start left, the next one tells again *)
+    for _ = 1 to 2 do
+      let p = restart () in
+      if List.exists (fun r -> load p r <> Ok ()) !files then bad lost power i j "a file lost";
+      if !gone <> None && load p bobs <> Error (Vault.Erased bob) then bad kept power i j "Bob's key kept";
+      if !(p.said) <> [] then bad kept power i j (List.hd !(p.said));
+      eok (Engine.snapshot p.e);
+      if List.exists (fun r -> load p r <> Ok ()) !files then bad lost power i j "a file lost by a compaction";
+      die ()
+    done;
+    (* a later erasure still finds the newer key *)
+    if not died then begin
+      let p = restart () in
+      let zebs = List.nth !files 1 in
+      ignore (w p [ Erase (zeb, "account") ]);
+      if load p zebs <> Error (Vault.Erased zeb) || load p (List.hd !files) <> Ok () then bad kept power i j "a newer key, erased in its turn"
+    end;
+    died, again
+  in
+  List.iter
+    (fun (name, spoil) ->
+      deaths := 0; first := ""; lost := 0; kept := 0;
+      List.iter
+        (fun power ->
+          let i = ref 0 and go = ref true in
+          while !go do
+            let j = ref 0 and more = ref true in
+            while !more do
+              let died, again = run ~power ~spoil !i !j in
+              if not died then go := false;
+              more := again;
+              j := !j + 7
+            done;
+            i := !i + 2
+          done)
+        [ false; true ];
+      C.check (!deaths > 100 && !lost = 0) "newer keys, %s: %d times a file was lost, in %d deaths (%s)" name !lost !deaths !first;
+      C.check (!kept = 0) "newer keys, %s: %d times a key that was to go stayed (%s)" name !kept !first;
+      Printf.printf "newer keys, %s: %d deaths, %d files lost, %d keys left\n%!" name !deaths !lost !kept)
+    [ "the erasures told again", false; "DIR/erasures damaged", true ];
+  (* a database of a binary from before dates, which died with erasures waiting: Bob's key left by its crash, Zeb's made
+     after his erasure. The start that dates its keys dies at each of its calls: both stay, and the log says so. Then an
+     erasure of Dan, who owned a file already: destroyed, whatever call the server dies at *)
+  let old ~power i j =
+    let sim = Sim_disk.create (Rng.make ((i * 1000) + j)) in
+    let disk = Sim_disk.disk sim in
+    let die () = Sim_disk.crash_after sim (-1); if power then Sim_disk.crash sim else Sim_disk.kill sim in
+    let p, thing = begins ~dates:false disk in
+    let zeb = thing true and bob = thing true and dan = thing true in
+    let put p x = put ~dates:false p x in
+    let bobs = put p bob and dans = put p dan in
+    ignore (w p [ Erase (zeb, "person") ]);
+    let zebs = put p zeb in
+    let keys = Disk.read_all disk "/s/vault/keys" in
+    ignore (w p [ Erase (bob, "person") ]);
+    die ();
+    Disk.write_file disk "/s/vault/keys" keys;
+    Sim_disk.crash_after sim i;
+    let died = match start disk with (_ : party) -> false | exception Sim_disk.Crash -> true in
+    die ();
+    let p = start disk in
+    if List.exists (fun r -> load p r <> Ok ()) [ zebs; bobs; dans ] then bad lost power i j "an older database's file lost";
+    if not died then begin
+      (* the first of the two starts said it, this one has nothing to say *)
+      if !(p.said) <> [] then bad kept power i j "said twice"
+    end;
+    Sim_disk.crash_after sim j;
+    let confirmed = ref false in
+    let again = match ignore (w p [ Erase (dan, "person") ]); confirmed := true with () -> false | exception Sim_disk.Crash -> true in
+    die ();
+    let p = start disk in
+    if !confirmed && load p dans <> Error (Vault.Erased dan) then bad kept power i j "Dan's key kept";
+    if p.e.working.group > 0 && again && load p dans <> Ok () && load p dans <> Error (Vault.Erased dan) then bad kept power i j "Dan's file";
+    if List.exists (fun r -> load p r <> Ok ()) [ zebs; bobs ] then bad lost power i j "an older database's file lost later";
+    die ();
+    died, again
+  in
+  deaths := 0; first := ""; lost := 0; kept := 0;
+  List.iter
+    (fun power ->
+      let sweep f = let i = ref 0 in while (let more = f !i in more) do incr deaths; incr i done in
+      sweep (fun i -> fst (old ~power i 0));
+      sweep (fun j -> snd (old ~power 1_000_000 j)))
+    [ false; true ];
+  C.check (!deaths > 40 && !lost = 0 && !kept = 0) "newer keys, an older version's database: %d deaths, %d files lost, %d keys left (%s)" !deaths !lost !kept !first;
+  Printf.printf "newer keys, an older version's database: %d deaths, %d files lost, %d keys left\n%!" !deaths !lost !kept;
+  (* what its first start says *)
+  let sim = Sim_disk.create (Rng.make 1) in
+  let disk = Sim_disk.disk sim in
+  let p, thing = begins ~dates:false disk in
+  let zeb = thing true and fay = thing true in
+  let fays = put ~dates:false p fay in
+  ignore (w p [ Erase (zeb, "person") ]);
+  let zebs = put ~dates:false p zeb in
+  Sim_disk.kill sim;
+  let p = start disk in
+  C.check (List.length !(p.said) = 1 && load p zebs = Ok () && load p fays = Ok ()) "an older version's key, an erasure waiting: kept, said once (%s)" (String.concat " / " !(p.said));
+  C.check (not (Vault.undated disk "/s/vault")) "and its keys have dates from then on";
+  Sim_disk.kill sim;
+  (* the copies: a key that comes from another copy, before or after the erasure is told *)
+  let cell name = Files.cell ~disk ~master:(fun () -> Ok master) name in
+  let source = cell "/a" in
+  let sv = vault { p with files = source } in
+  let entry made d = ignore (vok (Vault.writer ?made:(Option.map (fun m () -> m) made) sv ~domain:d ~cold:false)); Option.get (Vault.domain_entry sv d) in
+  let at30 = entry (Some 30) 1 and at50 = entry (Some 50) 2 and none = entry None 3 and none' = entry None 4 in
+  let said = ref 0 in
+  let copy = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/b" in
+  let cv = vault { p with files = copy } in
+  let group = ref 40 in
+  Files.ready ~ahead:60 copy (fun () -> !group);
+  let take l = vok (Files.take_keys copy cv l) in
+  take [ at50; none ];
+  C.check (Vault.key cv 2 = Made 50 && Vault.key cv 3 = Made 40) "a copy takes a key with its date, one without is dated by its group";
+  ignore (Files.erase_keys copy [ 45, 1, "k"; 45, 2, "k"; 45, 3, "k"; 45, 4, "k" ]);
+  C.check (Vault.key cv 2 = Made 50 && Vault.key cv 3 = No_key) "the erasure of group 45 leaves the key of group 50 and destroys that of group 40";
+  group := 46;
+  take [ at30; at50 ];
+  C.check (Vault.key cv 1 = No_key && Vault.erased cv = [ 1; 3 ]) "a key of group 30 that comes after it is destroyed";
+  C.check (!said = 0) "nothing of it is in doubt";
+  take [ none' ];
+  C.check (Vault.key cv 4 <> No_key && !said = 1) "one without a date that comes after it is kept, and said";
+  ignore (Files.erase_keys copy [ 45, 2, "k"; 45, 4, "k" ]);
+  C.check (Vault.key cv 2 = Made 50 && Vault.key cv 4 <> No_key) "told again, the erasure touches neither";
+  ignore (Files.erase_keys copy [ 51, 2, "k"; 51, 4, "k" ]);
+  C.check (Vault.key cv 2 = No_key && Vault.key cv 4 = No_key) "a later one destroys both";
+  (* a member's keys may be ahead of its groups: dated by its log's newest *)
+  let member = Files.cell ~disk ~say:(fun _ -> incr said) ~master:(fun () -> Ok master) "/c" in
+  said := 0;
+  vok (Vault.take_keys (vault { p with files = member }) [ none; none' ]);
+  Files.ready ~ahead:60 member (fun () -> 40);
+  ignore (Files.erase_keys member [ 55, 3, "k"; 61, 4, "k" ]);
+  Files.close source;
+  Files.ready (cell "/a") (fun () -> 47);
+  C.check (not (Vault.undated ~newest:47 disk "/a")) "a restored copy: keys dated past its group come back to it";
+  let mv = vault { p with files = member } in
+  C.check (Vault.key mv 3 = Made 60 && Vault.key mv 4 = No_key && !said = 1) "a member: an older version's key is in doubt up to its log's newest group, not after";
+  (* a replica: undated keys are its primary's to say, until a promotion; a promoted one goes on from its own groups *)
+  let replica = Files.cell ~disk ~say:(fun _ -> incr said) ~follows:true ~master:(fun () -> Ok master) "/d" in
+  said := 0;
+  vok (Vault.take_keys (vault { p with files = replica }) [ none; at50 ]);
+  C.check ((not (Files.erase_keys replica [ 45, 3, "k" ])) && !said = 0) "a replica: an undated key waits for its primary's word";
+  Files.promoted replica (fun () -> 47);
+  let rv = vault { p with files = replica } in
+  C.check (Vault.key rv 3 <> No_key && !said = 1 && Vault.key rv 2 = Made 47) "promoted, it keeps the key and says so; its keys are of its groups";
+  ignore (Files.erase_keys replica [ 48, 2, "k" ]);
+  C.check (Vault.key rv 2 = No_key) "an erasure of its first group destroys them";
+  (* a destruction that fails: no file under the old key, then once it can be done, none either *)
+  let key = ref true in
+  let c = Files.cell ~disk ~master:(fun () -> if !key then Ok master else Error "vault.key is missing") "/e" in
+  ignore (vok (Files.writer c (vault { p with files = c }) ~domain:1 ~cold:false));
+  Files.close c;
+  let c = Files.cell ~disk ~master:(fun () -> if !key then Ok master else Error "vault.key is missing") "/e" in
+  key := false;
+  C.check (not (Files.erase_keys c [ 5, 1, "k" ])) "the master key missing: the erasure is not done";
+  key := true;
+  c.at <- (fun () -> 5);
+  let v = vault { p with files = c } in
+  C.check (match Files.writer c v ~domain:1 ~cold:false with Error (Vault.Erased 1) -> true | _ -> false) "a file after it finds the old key, destroyed first: refused";
+  C.check (match Files.writer c v ~domain:2 ~cold:false with Ok _ -> true | _ -> false) "another owner's is taken";
+  (* a key made between the moment an erasure is told and the one its group is published *)
+  ignore (Files.erase_keys c [ 6, 3, "k" ]);
+  ignore (vok (Files.writer c v ~domain:3 ~cold:false));
+  C.check (Files.erase_keys c [ 6, 3, "k" ] && Vault.key v 3 = Made 6) "a key made once the erasure is told is newer than it, its group not published yet";
+  (* a frame of several groups a replica takes: the file put after its owner's erasure is copied, the one put before is not *)
+  let p = start disk in
+  ignore (w p (List.concat_map (fun (i, name, t) -> List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts i (prop name t))) [ n + 2, "pic/Owner", Tlink; n + 3, "pic/Content", Ttext ]));
+  let owner () = List.assoc (-1) (w p [ Add (-1, n, Text "owner") ]).things in
+  let one = owner () and two = owner () in
+  let root c = String.make 32 c in
+  let file owner c = [ Resolve.Add (-1, n + 2, Link owner); Add (-1, n + 3, Text (Vault.hex (root c))) ], 0, "" in
+  let b = Engine.prepare p.e [| [ Resolve.Erase (one, "person") ], 0, ""; file one '1'; file two '2'; [ Resolve.Erase (two, "person") ], 0, "" |] in
+  let content = Replica.content_props p.e.working in
+  let body = Buffer.to_bytes b.body in
+  C.check (b.count = 4 && Replica.frame_roots content body (Bytes.length body) b.count = [ root '1' ])
+    "a frame that erases and adds files: a replica takes the file put after its owner's erasure, not the one put before"
+
 let () =
   let seeds = ref 100 and one = ref None and steps = ref 400 in
   Arg.parse
@@ -1149,7 +1416,7 @@ let () =
     (fun _ -> ()) "server_sim.exe [--seeds N | --seed S] [--steps N]";
   Pages.set_capacity (32 lsl 20);
   Snapshot.sync_every := 8 * Pages.size;
-  (match !one with Some s -> run s !steps | None -> erased_keys (); for s = 1 to !seeds do run s !steps done);
+  (match !one with Some s -> run s !steps | None -> erased_keys (); newer_keys (); for s = 1 to !seeds do run s !steps done);
   let l = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) stats []) in
   Printf.printf "server simulation: %s\n" (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%d %s" v k) l));
   C.finish "server sim"

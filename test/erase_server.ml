@@ -6,6 +6,9 @@
    - the file's bytes no longer load on srv1 (their owner's vault key destroyed);
    - no file of srv1's database directory, of srv2's, nor of a backup taken after holds a byte of the person's texts;
    - the backup restores, and its copy holds the others' facts.
+   Then a thing erased in one kind before it owns a file: the file it gets after loads on both, whether the replica
+   follows or was stopped meanwhile (the erasure and the file in one frame), through both compactions, the replica's
+   starts and its promotion.
 
      erase_server.exe DIR *)
 
@@ -118,7 +121,7 @@ let () =
   let key2 = Filename.concat (Filename.dirname cfg2) "vault.key" in
   write_file key2 (In_channel.with_open_bin (Filename.concat (Filename.dirname cfg1) "vault.key") In_channel.input_all);
   Unix.chmod key2 0o600;
-  let pid2 = Serve.start bin cfg2 in
+  let pid2 = ref (Serve.start bin cfg2) in
   wait_socket (sock "srv2");
   wait_for "the replica copies" (fun () -> group "srv2" = group "srv1");
   C.check (holding (data "srv2") [ "Zebulon Quixotic" ] <> []) "the replica's files hold the person before";
@@ -174,7 +177,43 @@ let () =
      let v = Cepheus.view d in
      C.check (Cepheus.get v zeb = [] && Cepheus.get v alice <> []) "the restored copy: the person erased, the others there";
      Cepheus.close d);
+  (* files put after their owner's erasure *)
+  let owner n = List.assoc (-1) (write [ Resolve.Add (-1, pname, Text n); Resolve.Add (-1, pk, Int 7); Resolve.Add (-1, ptext, Text n) ]).things in
+  let put_pic x = match Client.put w mdb ~kind:"pic" ~name:"later" ~owner:x data_bytes with Ok r -> List.assoc (-1) r.things | Error e -> failwith ("put: " ^ e.code ^ " " ^ e.message) in
+  let caught () = group "srv2" = group "srv1" in
+  let quiet () = List.for_all (fun me -> not (Sys.file_exists (Filename.concat (data me) "erasures"))) [ "srv1"; "srv2" ] in
+  let one = owner "one" and two = owner "two" in
+  ignore (write [ Resolve.Erase (one, "person") ]);
+  let p1 = put_pic one in
+  wait_for "the replica takes the file" caught;
+  C.check (load_at "srv1" p1 pic_content = Ok data_bytes && load_at "srv2" p1 pic_content = Ok data_bytes) "a file put after its owner's erasure loads on both";
+  Unix.kill !pid2 Sys.sigterm;
+  ignore (Serve.wait !pid2);
+  ignore (write [ Resolve.Erase (two, "person") ]);
+  let p2 = put_pic two in
+  pid2 := Serve.start bin cfg2;
+  wait_socket (sock "srv2");
+  wait_for "the replica catches up" caught;
+  C.check (load_at "srv2" p2 pic_content = Ok data_bytes) "one put while the replica was stopped too";
+  wait_for "both compact" quiet;
+  Unix.kill !pid2 Sys.sigkill;
+  ignore (Serve.wait !pid2);
+  pid2 := Serve.start bin cfg2;
+  wait_socket (sock "srv2");
+  wait_for "the replica follows again" caught;
+  C.check (List.for_all (fun me -> List.for_all (fun p -> load_at me p pic_content = Ok data_bytes) [ p1; p2 ]) [ "srv1"; "srv2" ]) "after both compactions and a start, they load on both";
   Client.close w;
-  List.iter (fun pid -> Unix.kill pid Sys.sigterm; ignore (Serve.wait pid)) [ pid2; pid1 ];
+  Unix.kill pid1 Sys.sigterm;
+  ignore (Serve.wait pid1);
+  C.check (Sys.command (Printf.sprintf "CEPHEUS_TOKEN=%s %s promote --config %s > /dev/null 2>&1" atext (Filename.quote bin) (Filename.quote cfg2)) = 0)
+    "the replica promoted";
+  C.check (List.for_all (fun p -> load_at "srv2" p pic_content = Ok data_bytes) [ p1; p2 ]) "it gives them";
+  (let c = Result.get_ok (Client.connect (Client.Unix_socket (sock "srv2")) wtext) in
+   let db = Result.get_ok (Client.open_db c "main") in
+   (match Client.write c db [ Resolve.Erase (two, "note") ] with Ok _ -> () | Error e -> failwith ("erase: " ^ e.message));
+   Client.close c);
+  C.check (load_at "srv2" p2 pic_content <> Ok data_bytes && load_at "srv2" p1 pic_content = Ok data_bytes) "an erasure on the promoted server destroys the key that is there, and it only";
+  Unix.kill !pid2 Sys.sigterm;
+  ignore (Serve.wait !pid2);
   C.check (holding (data "srv1") secrets = [] && holding (data "srv2") secrets = []) "after the stops, still none";
   C.finish "erase_server"

@@ -1035,7 +1035,7 @@ let put_start c ~id ~more d (req : Wire.request) =
             match Files.vault d.files with
             | Error m -> refuse "io" "the vault of %s: %s" d.name (hidden c ~id ~kind m)
             | Ok vt -> (
-              match Vault.writer vt ~domain:p.owner ~cold:p.cold with
+              match Files.writer d.files vt ~domain:p.owner ~cold:p.cold with
               | Error e -> vault_err c ~id ~kind e
               | Ok w ->
                 let st = { Files.w; p = props; meta = req; bytes = 0 } in
