@@ -212,7 +212,15 @@ owner takes no file.
 A key made by version 0.1.0 has no date. The first start gives it one, the group the database is at: every erasure after
 that finds it older. An erasure that was already waiting at that start may have come before the key or after it, and
 nothing on the disk says which. A lost file cannot be given back, a key can still be destroyed: the key stays, and the
-log names the thing (`the vault key of erased thing N is kept`).
+log names the thing (`the vault key of erased thing N is kept`). The same doubt exists on a Raft member whose log ends
+with an erasure it has not applied, and on a replica behind its primary: the key they may name stays without a date, on
+the disk, until the erasure is applied, so that a restart in between forgets nothing.
+
+A start does not read the whole keys' file to know that no key lacks a date: a **mark** every 1,024 keys says that all
+those before it have one, and the start reads the end of the file back to the last mark. An older version that writes
+the file again leaves no mark, and what it appends comes after the last one: the next start sees both. If the disk is
+full when the dates are to be written, they hold in memory, files are taken as before, and the dates are written once
+there is room, without a restart.
 
 ### Copies: what a replica lacks, by Merkle trees
 
@@ -248,6 +256,8 @@ DIR/vault/keys                  "CPHVKEYS" | u32 format (1) | u32 CRC-32C of the
                                   u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | u8 dated (0, 1) | 2 zero bytes |
                                   u64 domain | a nonce (32; dated: u64 the group the key was made at, 24 random) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
                                   authenticated; written again whole (beside, renamed) by an erasure, appended otherwise
+                                a mark, after 1024 keys: an erased entry of domain 2^62 - 1, then "CPHDATED" | u64 its own offset |
+                                  u64 the newest date before it: every key before it has a date
 DIR/vault/packs/N.pack          "CPHVPACK" | u32 format | u32 CRC, then records
 DIR/vault/packs/N.idx           "CPHVIDX1" | u32 format | u32 the pack's checked length | u32 count |
                                   (name 32 | u32 offset | u32 length) a record | u32 CRC-32C of everything before

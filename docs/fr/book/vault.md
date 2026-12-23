@@ -254,7 +254,16 @@ ancienne clé n'a pas pu être détruite (`vault.key` manque, un disque en panne
 Une clé faite par la version 0.1.0 n'a pas de date. Le premier démarrage lui en donne une, le groupe où en est la base :
 tout effacement suivant la trouve plus ancienne. Un effacement qui attendait déjà à ce démarrage a pu venir avant la clé
 ou après elle, et rien sur le disque ne dit lequel. Un fichier perdu ne se rend pas, une clé peut encore être
-détruite : la clé reste, et le log nomme la chose (`the vault key of erased thing N is kept`).
+détruite : la clé reste, et le log nomme la chose (`the vault key of erased thing N is kept`). Le même doute existe sur
+un membre Raft dont le log finit par un effacement qu'il n'a pas encore appliqué, et sur une replica en retard sur son
+primary : la clé qu'il peut viser reste sans date, sur le disque, jusqu'à ce que l'effacement soit appliqué ; un
+redémarrage entre les deux n'oublie donc rien.
+
+Un démarrage ne lit pas tout le fichier des clés pour savoir qu'aucune ne manque de date : une **marque** toutes les
+1 024 clés dit que toutes celles d'avant en ont une, et le démarrage lit la fin du fichier, jusqu'à la dernière marque.
+Une version plus ancienne qui réécrit le fichier n'y laisse aucune marque, et ce qu'elle ajoute vient après la
+dernière : le démarrage suivant voit les deux. Si le disque est plein au moment d'écrire les dates, elles valent en
+mémoire, les fichiers sont pris comme avant, et les dates sont écrites dès qu'il y a de la place, sans redémarrage.
 
 ### Les copies : ce qui manque à une replica, par des Merkle trees
 
@@ -293,6 +302,8 @@ DIR/vault/keys                  "CPHVKEYS" | u32 format (1) | u32 CRC-32C of the
                                   u32 CRC-32C of bytes 4-111 | u8 op (1 a key, 2 erased) | u8 dated (0, 1) | 2 zero bytes |
                                   u64 domain | a nonce (32; dated: u64 the group the key was made at, 24 random) | the key sealed by the master key, AEGIS-256 (32 + 32), op and domain
                                   authenticated; written again whole (beside, renamed) by an erasure, appended otherwise
+                                a mark, after 1024 keys: an erased entry of domain 2^62 - 1, then "CPHDATED" | u64 its own offset |
+                                  u64 the newest date before it: every key before it has a date
 DIR/vault/packs/N.pack          "CPHVPACK" | u32 format | u32 CRC, then records
 DIR/vault/packs/N.idx           "CPHVIDX1" | u32 format | u32 the pack's checked length | u32 count |
                                   (name 32 | u32 offset | u32 length) a record | u32 CRC-32C of everything before

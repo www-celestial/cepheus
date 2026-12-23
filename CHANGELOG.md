@@ -139,7 +139,13 @@ Fixed:
   again (at its compaction, at a start, on a replica or a Raft member). Each key now carries the group its database was
   at when it was made, in its entry of `DIR/vault/keys`; 0.1.0 reads such a file as any other, and the other way round.
   The keys 0.1.0 made take a date at the first start. If an erasure was waiting at that moment, nothing says which came
-  first: the key stays, and the log names the thing.
+  first: the key stays, and the log names the thing. A Raft member whose log ends with an erasure not applied yet, or a
+  replica behind its primary, keeps that doubt on the disk until the erasure is applied.
+- A start no longer opens the vault when no erasure waits: with 1,000,000 owners of files, it took 3 to 6 s to be ready.
+  It reads the end of the vault's keys' file only. The first start on a vault that 0.1.0 wrote dates its keys, once
+  (12 s with 1,000,000 owners).
+- A disk full while the vault's keys' file was written again stopped the vault until a restart. The vault goes on, and
+  writes the file once there is room.
 - A replica copies a file put after its owner's erasure when both reach it in one frame; it left the file out.
 - A `vault.key` that the server may not read no longer stops its start when an erasure waits: the log says why, and the
   erasure stays recorded.
