@@ -521,9 +521,12 @@ let () =
   List.iter (fun k -> Unix.kill pids.(k) Sys.sigkill; ignore (Serve.wait pids.(k)); alive.(k) <- false) damaged;
   let flip k =
     let rd = Filename.concat (Result.get_ok (Config.load cfgs.(k))).data "raft" in
-    let seg = List.hd (List.rev (List.sort compare (List.filter (fun f -> String.length f = 24 && String.sub f 0 4 = "log.") (Array.to_list (Sys.readdir rd))))) in
-    let path = Filename.concat rd seg in
-    let size = (Unix.stat path).st_size in
+    let size f = (Unix.stat (Filename.concat rd f)).st_size in
+    let segs = List.filter (fun f -> String.length f = 24 && String.sub f 0 4 = "log.") (Array.to_list (Sys.readdir rd)) in
+    (* the newest segment that holds rounds: one just begun has only its header (52 bytes), and a byte added after it is
+       a torn end, cut without a word *)
+    let seg = match List.rev (List.sort compare (List.filter (fun f -> size f > 52) segs)) with f :: _ -> f | [] -> failwith "no round in the log" in
+    let path = Filename.concat rd seg and size = size seg in
     let fd = Unix.openfile path [ Unix.O_RDWR ] 0 in
     let b = Bytes.create 1 and off = 52 + ((size - 52) * 3 / 5) in
     ignore (Unix.lseek fd off Unix.SEEK_SET);
@@ -531,9 +534,10 @@ let () =
     Bytes.set b 0 (Char.chr (Char.code (Bytes.get b 0) lxor 0x5a));
     ignore (Unix.lseek fd off Unix.SEEK_SET);
     ignore (Unix.write fd b 0 1);
-    Unix.close fd
+    Unix.close fd;
+    Printf.sprintf "server %d: %s, byte %d of %d, among %s" k seg off size (String.concat " " segs)
   in
-  List.iter flip damaged;
+  let flipped = String.concat "; " (List.map flip damaged) in
   List.iter (fun k -> pids.(k) <- Serve.start bin cfgs.(k); alive.(k) <- true) damaged;
   List.iter (fun k -> wait_socket (sock k)) damaged;
   (* each server's log line of the damage, waited for with a deadline: a server's socket may answer before the test
@@ -542,7 +546,7 @@ let () =
   let set_aside k = has (In_channel.with_open_bin (Filename.concat (Filename.dirname cfgs.(k)) "serve.log") In_channel.input_all) "set aside, kept as *.damaged" in
   C.check
     (match wait_for ~limit:30. "both servers' line of the damage set aside" (fun () -> List.for_all set_aside damaged) with () -> true | exception Failure _ -> false)
-    "both found their logs damaged and set the damage aside";
+    "both found their logs damaged and set the damage aside (%s)" flipped;
   let lr = await_leader ~ok:(fun k -> stat k "raft.ready" = "true") "a leader after the damaged majority's repair" in
   wait_for ~limit:60. "their repair's end" (fun () -> List.for_all (fun k -> List.assoc_opt "raft.repair" (status k) = None) [ 0; 1; 2 ]);
   C.check true "their repair ended: a leader %s" (List.nth names lr);
