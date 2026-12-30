@@ -16,6 +16,9 @@ Fixed:
   thing again for each of its facts: without 5,000 things of 25 facts, it is made in 440 ms instead of 750, the same view.
 - A SPARQL update that made many new things took a time that grew with their square: `INSERT DATA` of 5,000 things took
   300 ms. The things a group made are now found in a table.
+- A write of many things was slow beside a `Watch` whose question has a `Not`, an `Or`, an `In` or an `Optional`: the
+  question was compiled and asked again for each fact written. With 19 such watches, a write of 24,000 facts took
+  3.5 s and more in the program that watches; the values are now asked together, 256 at a time, and it takes 0.2 s.
 - A regular expression that repeats an empty group (`(?:(?:){100000}){100000}`) never ended, in SPARQL and in formulas.
 - The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
   of the database was open at the server, or when the program already watched the same question. A program that read a

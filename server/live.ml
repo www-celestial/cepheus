@@ -300,9 +300,9 @@ let whole_template ?(truncs = []) (v : Store.view) key (q : Query.t) (sel : Wire
     truncs; derived; dbase = q.vars; projecting; subs = Hashtbl.create 4; slots = [||]; count = 0; extra; outer = a.outer;
     occ = occurrences q extra }
 
-(* the bindings of a question with operators that hold these values (an In of one value a variable) *)
-let fixed_bindings (v : Store.view) (q : Query.t) extra (fixes : (int * Value.t) list) =
-  let a = Ask.compile v q (extra @ List.map (fun (x, y) -> Ask.In (x, [ y ])) fixes) in
+(* the bindings of a question with operators that hold these values (an In a variable) *)
+let fixed_bindings (v : Store.view) (q : Query.t) extra (fixes : (int * Value.t list) list) =
+  let a = Ask.compile v q (extra @ List.map (fun (x, l) -> Ask.In (x, l)) fixes) in
   Ask.fold ~budget:!Answer.question_budget v a ~init:(fun () -> []) ~merge:List.rev_append ~step:(fun acc b -> b :: acc)
 
 (* ---- the state of a watch ---- *)
@@ -426,7 +426,7 @@ let recount (v : Store.view) (s : sub) kv =
   let k = new_key t in
   if t.extra <> [] then begin
     let fixes = List.filter_map Fun.id (Array.to_list (Array.mapi (fun i x -> if x < t.dbase then Some (x, kv.(i)) else None) t.give)) in
-    List.iter (fun b -> if mine b then agg_add v t k b) (fixed_bindings v s.q t.extra fixes);
+    List.iter (fun b -> if mine b then agg_add v t k b) (fixed_bindings v s.q t.extra (List.map (fun (x, y) -> x, [ y ]) fixes));
     k
   end
   else begin
@@ -794,6 +794,40 @@ let delta_keys (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int 
     facts;
   keys, !all
 
+(* The keys of a frame as few questions: a frame that makes 1,000 things gives thousands of keys, and to compile and
+   plan the question for each in both views costs far more than its answer. The keys of the same variables go together,
+   [batch] at most, each variable's values in one In: the bindings of a batch are those of its keys and maybe others
+   that mix their values, which the difference of the two views drops, as they are in both or in a key of the frame.
+   A key that holds another one gives nothing that this one doesn't. The bound keeps the mix small when things have
+   many values each. *)
+let batch = ref 256
+
+let batches keys =
+  let alone = Hashtbl.create 16 in
+  Hashtbl.iter (fun _ k -> match k with [ f ] -> Hashtbl.replace alone f () | _ -> ()) keys;
+  let shapes = Hashtbl.create 8 in
+  Hashtbl.iter
+    (fun _ k ->
+      match k with
+      | _ :: _ :: _ when List.exists (Hashtbl.mem alone) k -> ()
+      | _ ->
+        let k = List.sort (fun (x, _) (y, _) -> compare (x : int) y) k in
+        let vars = List.map fst k in
+        Hashtbl.replace shapes vars (k :: Option.value (Hashtbl.find_opt shapes vars) ~default:[]))
+    keys;
+  let rec cut l acc = match l with [] -> acc | _ -> let b = List.take !batch l in cut (List.drop !batch l) (b :: acc) in
+  Hashtbl.fold (fun _ l acc -> cut l acc) shapes []
+
+(* [ask fixes] for a batch; one past the budget is asked in halves, down to its keys alone, whose budget is the
+   watch's *)
+let rec ask_batch ask put keys =
+  match ask (match keys with [] -> [] | k :: _ -> List.mapi (fun i (x, _) -> x, List.map (fun k -> snd (List.nth k i)) keys) k) with
+  | l -> List.iter put l
+  | exception Query.Over_budget _ when List.compare_length_with keys 1 > 0 ->
+    let n = List.length keys / 2 in
+    ask_batch ask put (List.take n keys);
+    ask_batch ask put (List.drop n keys)
+
 (* a binding's key: its variables' words, and the mask of its missing ones (Optional) after them *)
 let bkey (t : template) b = let buf = Buffer.create 32 in Array.iteri (fun x w -> if x >= Array.length t.outer || t.outer.(x) then Codec.put_int buf w) b; Buffer.contents buf
 
@@ -802,11 +836,12 @@ let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int
   let keys, all = delta_keys v0 v1 t facts in
   let all = ref all in
   let bkey = bkey t in
+  let bs = if !all then [] else batches keys in
   let set (v : Store.view) =
     let h = Hashtbl.create 64 in
     let put b = Hashtbl.replace h (bkey b) b in
     if !all then List.iter put (fixed_bindings v t.tq t.extra [])
-    else Hashtbl.iter (fun _ k -> List.iter put (fixed_bindings v t.tq t.extra k)) keys;
+    else List.iter (ask_batch (fixed_bindings v t.tq t.extra) put) bs;
     h
   in
   if Hashtbl.length keys = 0 && not !all then [], []
@@ -817,10 +852,10 @@ let whole_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (int
     minus r1 r0, minus r0 r1
   end
 
-(* the rows of the bindings of a question with formulas that hold these values (an In of one value a variable): each
+(* the rows of the bindings of a question with formulas that hold these values (an In a variable): each
    binding's key and its rows of values (Ask.formula_rows), every variable of the question a column *)
-let fixed_rows (v : Store.view) (t : template) (fixes : (int * Value.t) list) =
-  let a = Ask.compile v t.tq (t.extra @ List.map (fun (x, y) -> Ask.In (x, [ y ])) fixes) in
+let fixed_rows (v : Store.view) (t : template) (fixes : (int * Value.t list) list) =
+  let a = Ask.compile v t.tq (t.extra @ List.map (fun (x, l) -> Ask.In (x, l)) fixes) in
   let rows_of = Ask.formula_rows v a in
   Ask.fold ~seq:true ~budget:!Answer.question_budget v a ~init:(fun () -> []) ~merge:List.rev_append ~step:(fun acc b -> (bkey t b, rows_of b) :: acc)
 
@@ -833,10 +868,11 @@ let formula_delta (v0 : Store.view) (v1 : Store.view) (t : template) (facts : (i
   if Hashtbl.length keys = 0 && not all then [], []
   else begin
     Atomic.incr (if all then whole else keyed);
+    let bs = if all then [] else batches keys in
     let rows (v : Store.view) =
       let by_binding = Hashtbl.create 64 in
       let put (k, rs) = Hashtbl.replace by_binding k rs in
-      if all then List.iter put (fixed_rows v t []) else Hashtbl.iter (fun _ k -> List.iter put (fixed_rows v t k)) keys;
+      if all then List.iter put (fixed_rows v t []) else List.iter (ask_batch (fixed_rows v t) put) bs;
       let counts = Hashtbl.create 64 in
       let enc (r : Value.t array) = let b = Buffer.create 32 in Array.iter (Value.encode b) r; Buffer.contents b in
       Hashtbl.iter

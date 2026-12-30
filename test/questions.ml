@@ -1489,6 +1489,34 @@ let ins () =
 (* ---- live questions with Not, Or and In: after every frame, a watch's rows are the oracle's at its view ---- *)
 
 let live_checks = ref 0
+let live_big = ref 0
+
+(* the keys of a frame, in batches: each key in one, once, but those that a key of one variable covers; a batch past the
+   budget asked in halves, and a key alone past it is the watch's end *)
+let live_batches () =
+  let keys = Hashtbl.create 16 in
+  let add k = Hashtbl.replace keys k k in
+  for i = 0 to 999 do add [ 0, Value.Int i; 1, Value.Int (i mod 7) ]; add [ 1, Value.Int i; 2, Value.Int i ] done;
+  add [ 0, Value.Int 5 ];
+  Live.batch := 256;
+  let bs = Live.batches keys in
+  C.check (List.length bs = 9) "live batches: %d" (List.length bs);
+  let all = List.concat bs in
+  C.check (List.length all = 2000 && List.length (List.sort_uniq compare all) = 2000) "live batches: %d keys" (List.length all);
+  C.check (not (List.mem [ 0, Value.Int 5; 1, Value.Int 5 ] all) && List.mem [ 0, Value.Int 5 ] all) "live batches: a key that another covers";
+  List.iter (fun b -> C.check (List.length b <= 256 && List.length (List.sort_uniq compare (List.map (List.map fst) b)) = 1) "live batches: one shape each, 256 at most") bs;
+  let b = List.init 100 (fun i -> [ 0, Value.Int i; 1, Value.Int (-i) ]) in
+  let got = ref [] and asked = ref 0 in
+  let ask most = function
+    | [ (0, l); (1, m) ] -> incr asked; if List.length l > most then raise (Query.Over_budget 1) else List.combine l m
+    | _ -> C.fail "live batches: the variables of a batch"; []
+  in
+  Live.ask_batch (ask 10) (fun x -> got := x :: !got) b;
+  C.check (List.sort compare !got = List.sort compare (List.init 100 (fun i -> Value.Int i, Value.Int (-i)))) "live batches: in halves, each key once: %d" (List.length !got);
+  C.check (!asked = 31) "live batches: questions asked: %d" !asked;
+  match Live.ask_batch (ask 0) ignore b with
+  | () -> C.fail "live batches: a key past the budget"
+  | exception Query.Over_budget _ -> C.check true ""
 
 let live seed =
   let r = Rng.make (seed + 1_000_000) in
@@ -1550,18 +1578,23 @@ let live seed =
   for _ = 1 to 4 do add () done;
   for _ = 1 to 40 do
     let n = !v.group + 1 in
-    let x = pick () in
-    let ops =
+    (* the keys of a frame asked one by one, a few together, or all in one question: the same rows *)
+    Live.batch := [| 1; 2; 3; 256 |].(Rng.int r 4);
+    let few i =
+      let x = pick () and t = -1 - i in
       match Rng.int r 6 with
-      | 0 -> [ Resolve.Add (-1, name, Text names.(Rng.int r 4)); Add (-1, score, Int (Rng.int r 60)); Add (-1, owner, Link (pick ())) ]
+      | 0 -> [ Resolve.Add (t, name, Text names.(Rng.int r 4)); Add (t, score, Int (Rng.int r 60)); Add (t, owner, Link (pick ())) ]
       | 1 -> [ Add (x, tag, Text tags.(Rng.int r 2)) ]
       | 2 -> (match Cepheus.values !v x tag with t :: _ -> [ Retract (x, tag, t) ] | [] -> [ Add (x, score, Int (Rng.int r 60)) ])
       | 3 -> [ Add (x, owner, Link (pick ())) ]
       | 4 -> (match Cepheus.values !v x owner with o :: _ -> [ Retract (x, owner, o) ] | [] -> [ Add (x, name, Text names.(Rng.int r 4)) ])
       | _ -> [ Add (x, score, Int (Rng.int r 60)) ]
     in
+    (* a frame in four changes many things at once *)
+    let ops = List.concat (List.init (if Rng.int r 4 = 0 then 2 + Rng.int r 30 else 1) few) in
     (match Resolve.resolve !v ~n ~time:n ~by:0 ~why:"" ops with
      | Ok (v', g, temps) ->
+       if List.length ops > 3 then incr live_big;
        v := v';
        List.iter (fun (_, e) -> things := Array.append !things [| e |]) temps;
        Live.frame hub ~tag:v'.group [ g ] v';
@@ -1882,7 +1915,7 @@ let () =
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Int (fun s -> one := Some s), "S" ] (fun _ -> ()) "questions.exe";
   (match !one with
    | Some s -> run s; live s; formulas s
-   | None -> pages (); planners !seeds; windows_big !seeds; ins (); radix (); less_optional (); for s = 1 to !seeds do run s; if s mod 3 = 0 then live s; if s mod 5 = 0 then formulas s done);
+   | None -> pages (); planners !seeds; windows_big !seeds; live_batches (); ins (); radix (); less_optional (); for s = 1 to !seeds do run s; if s mod 3 = 0 then live s; if s mod 5 = 0 then formulas s done);
   Printf.printf "questions: %d questions (%d with an order, %d with Not, Or or In, %d empty), %d windows of the index path (%d of a sort by a thing), %d given up for the heap path\n"
     !questions !with_order !with_ops !empties (Atomic.get Top.windows) (Atomic.get Top.held) (Atomic.get Top.gave_up);
   Printf.printf "questions: %d ranges of a thing read from their first thing, %d sorts by the bits of their keys\n" (Atomic.get Query.seeks) (Atomic.get Top.radix_sorts);
@@ -1893,7 +1926,7 @@ let () =
   Printf.printf "questions: %d answers split across 3 domains (%d levels split, %d by a probe; %d bag columns moved to a table a group), each the rows of one domain in their order\n" !split_checks (Atomic.get Query.splits) (Atomic.get Query.probed_splits) (Atomic.get Agg.owned);
   Printf.printf "questions: %d questions with each planner, the same rows; their work %d candidates, %d with the former one\n"
     !planners_checks (fst !planners_work) (snd !planners_work);
-  Printf.printf "questions: %d checks of live questions with Not, Or, In and Prefix after a frame (%d frames answered by their keys, %d by the whole question)\n"
-    !live_checks (Atomic.get Live.keyed) (Atomic.get Live.whole);
+  Printf.printf "questions: %d checks of live questions with Not, Or, In and Prefix after a frame (%d of many things; %d frames answered by their keys, %d by the whole question)\n"
+    !live_checks !live_big (Atomic.get Live.keyed) (Atomic.get Live.whole);
   Printf.printf "questions: %d checks of questions with Bind and Test (Find, the wire, Cepheus.ask, a watch after each frame)\n" !formula_checks;
   C.finish "questions"
