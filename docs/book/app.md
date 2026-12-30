@@ -52,7 +52,7 @@ cesia pkg install
 ```
 
 ```text
-deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine.
+deps/www-celestial/cepheus: v0.2.0, cesia/cepheus, its engine, its plugin cepheus_search, its plugin cepheus_dl, its plugin cepheus_formula.
 deps/www-celestial/ceti: v0.1.0, src/browser.
 ```
 
@@ -61,7 +61,7 @@ deps/www-celestial/ceti: v0.1.0, src/browser.
 ```toml
 [deps.cepheus]
 from = "github.com/www-celestial/cepheus"
-version = "v0.1.0"
+version = "v0.2.0"
 take = ["cesia/cepheus"]
 
 [deps.ceti]

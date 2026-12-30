@@ -11,7 +11,7 @@ one exact state, never half a write.
 In a Cesia project, made with `cesia new`:
 
 ```bash
-cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
+cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus
 ```
 
 It needs Cesia 1.3 or later, and brings the package's engine from the release, with full-text search's plugin beside

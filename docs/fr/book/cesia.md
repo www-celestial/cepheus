@@ -25,7 +25,7 @@ Un programme prend le package comme dépendance et le nomme dans son `use` :
 # cesia.toml of the program
 [deps.cepheus]
 from = "github.com/www-celestial/cepheus"
-version = "v0.1.0"
+version = "v0.2.0"
 take = ["cesia/cepheus"]
 ```
 
@@ -36,7 +36,7 @@ use deps/www-celestial/cepheus/cesia/cepheus
 Le moteur est le fichier `native/cepheus-TAG.cmxs` du package, où `TAG` est ce que donne `cesia.Native()`, comme
 `1-ocaml5.5.0-linux-x86_64` : la version de l'interface native, l'OCaml qui a construit ce Cesia, et le système.
 Comme chaque fichier de `deps/`, il ne se charge que tel que `cesia.lock` dit qu'il a été installé (son empreinte
-BLAKE2). `cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus` le va chercher avec le package : chaque
+BLAKE2). `cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus` le va chercher avec le package : chaque
 release de Cepheus contient le moteur compilé pour les releases de Cesia, et `cepheus-engines.txt`, l'empreinte de
 chacun, que garde le lock file (l'adresse est `[native] engines` du `cesia.toml` de Cepheus). Un Cesia compilé depuis
 ses sources a un OCaml à lui, si bien que la release n'a pas de moteur pour lui : `cesia pkg` le dit, et le moteur

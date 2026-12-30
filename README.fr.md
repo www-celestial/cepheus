@@ -11,7 +11,7 @@ qui l'a faite et pourquoi, et un lecteur voit toujours un seul état exact, jama
 Dans un projet Cesia, fait avec `cesia new` :
 
 ```bash
-cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
+cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus
 ```
 
 Il faut Cesia 1.3 ou plus, et la commande apporte le moteur du package depuis la release, avec à côté le plugin de la

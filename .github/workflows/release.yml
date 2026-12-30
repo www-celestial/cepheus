@@ -79,7 +79,10 @@ jobs:
           sudo ldconfig
           opam install -y dune
           log=$RUNNER_TEMP/step.log
-          CESIA_NATIVE="$HOME/.cesia/lib/native" opam exec -- dune build --profile release bin/main.exe cesia/native/cepheus.cmxs > "$log" 2>&1 || { cat "$log"; exit 1; }
+          # the door that cuts connections, which test/cesia.sh runs (a tag before it has none)
+          door=
+          if [ -f test/server_big.ml ]; then door=test/server_big.exe; fi
+          CESIA_NATIVE="$HOME/.cesia/lib/native" opam exec -- dune build --profile release bin/main.exe cesia/native/cepheus.cmxs $door > "$log" 2>&1 || { cat "$log"; exit 1; }
           cat "$log"
           mkdir -p native
           install -m 644 _build/default/cesia/native/cepheus.cmxs "native/cepheus-$TAG.cmxs"

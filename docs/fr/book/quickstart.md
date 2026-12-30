@@ -26,7 +26,7 @@ tourner en production : [le guide de production](production.md).
 ## 1. Compiler et installer
 
 ```sh
-git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
+git clone --branch v0.2.0 https://github.com/www-celestial/cepheus.git ~/cepheus
 cd ~/cepheus
 export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte   # a Cesia built from its sources only
 dune build --profile release
@@ -57,7 +57,7 @@ usage: cepheus serve|stop --config FILE
        cepheus verify|backup|restore --help
 ```
 
-`v0.1.0` est la release de ce livre. `CESIA_NATIVE` nomme le dossier de l'interface native d'un Cesia (`cesia_v1.cmi`) :
+`v0.2.0` est la release de ce livre. `CESIA_NATIVE` nomme le dossier de l'interface native d'un Cesia (`cesia_v1.cmi`) :
 avec elle, la compilation fait aussi le moteur, `_build/default/cesia/native/cepheus.cmxs`, dont l'étape 3 n'a besoin
 qu'avec un Cesia compilé depuis ses sources ; avec une release de Cesia, ne la mettez pas. La compilation prend moins d'une minute sur 8 cœurs.
 `~/.local/bin` doit être dans votre `PATH` (la liste des dossiers où le shell cherche les commandes). `cepheus` est le
@@ -97,17 +97,17 @@ et chaque commande : [le serveur](server.md#faire-tourner-un-serveur).
 ## 3. Un projet pour le programme
 
 Un programme Cesia prend le client comme dépendance (du code d'un autre projet que le sien utilise) : le package
-`cesia/cepheus` de ce dépôt, à la release `v0.1.0` (le tag, le nom git de cette version) :
+`cesia/cepheus` de ce dépôt, à la release `v0.2.0` (le tag, le nom git de cette version) :
 
 ```sh
 cd ~ && cesia new todo && cd todo
-cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
+cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus
 ```
 
 ```text
 std/ holds the libraries of Cesia 1.3.3.
 Created todo. Run it: cd todo && cesia do run
-deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
+deps/www-celestial/cepheus: v0.2.0, cesia/cepheus, its engine, its plugin cepheus_search, its plugin cepheus_dl, its plugin cepheus_formula.
 ```
 
 `cesia pkg add` écrit la table `[deps.cepheus]` à la fin de `~/todo/cesia.toml`, met le package dans
@@ -126,7 +126,9 @@ garde et écrit leurs empreintes dans le lock file :
 mkdir -p deps/www-celestial/cepheus/native
 tag=$(cesia run ~/cepheus/tools/tag.ce)
 cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
-cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
+for p in cepheus_search cepheus_dl cepheus_formula; do
+  cp ~/cepheus/_build/default/plugins/$p.cmxs deps/www-celestial/cepheus/native/$p-$tag.cmxs
+done
 cesia pkg install
 ```
 

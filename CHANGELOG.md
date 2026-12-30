@@ -1,8 +1,19 @@
 # Changelog
 
-## 0.2.0 (not released)
+## 0.2.0 (2026-12-30)
 
-Fixed:
+The files on the disk and the names of 0.1.0 stay. A server and a program of the two versions speak to each other, and what
+needs the newer server says so.
+
+- **Knowledge**: the EL reasoner from Cesia, OWL 2 read and written as Protégé saves it, rules that compute, and `Why`, which gives the
+  proof of a fact.
+- **Formulas**: the functions of a spreadsheet, in questions and in rules, with exact money and dates.
+- **The history**: a database as it was, `Revert`, `Restore`, and `Suppose`, a view of what would be.
+- **Many databases on one server**: rights on a prefix of names, idle ones closed by themselves, links from one to another.
+- **Faster and safer**: large writes beside open watches, SPARQL whose memory is bounded, and the repair of faults on a full or failing disk
+  that could lose a confirmed write or keep a database closed.
+
+### Fixed and added
 
 - A SPARQL query could take all the memory of the program that asked it, within its `timeout` and the 1,000,000
   solutions of a step: 745 MB for the pairs of 2,000 names. `cepheus.Sparql(..., memory = bytes)` bounds what a query

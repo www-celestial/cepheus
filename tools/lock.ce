@@ -19,7 +19,7 @@ defn walk(dir)
 end
 
 q = text.Char(34)
-lines = ["[deps.cepheus]", "from = $(q)github.com/www-celestial/cepheus$q", "version = $(q)v0.1.0$q", "files = ["]
+lines = ["[deps.cepheus]", "from = $(q)github.com/www-celestial/cepheus$q", "version = $(q)v0.2.0$q", "files = ["]
 for f in list.Sort(walk("deps"))
   lines = list.Append("  $q$f $(cesia.Fingerprint(result.Unwrap(sys.Read(f))))$q,", lines)
 end

@@ -21,7 +21,7 @@ for your home directory). Running it in production: [the production guide](produ
 ## 1. Build and install
 
 ```sh
-git clone --branch v0.1.0 https://github.com/www-celestial/cepheus.git ~/cepheus
+git clone --branch v0.2.0 https://github.com/www-celestial/cepheus.git ~/cepheus
 cd ~/cepheus
 export CESIA_NATIVE=~/cesia/_build/default/src/native/.cesia_native.objs/byte   # a Cesia built from its sources only
 dune build --profile release
@@ -52,7 +52,7 @@ usage: cepheus serve|stop --config FILE
        cepheus verify|backup|restore --help
 ```
 
-`v0.1.0` is the release of this book. `CESIA_NATIVE` names the folder of a Cesia's native interface (`cesia_v1.cmi`):
+`v0.2.0` is the release of this book. `CESIA_NATIVE` names the folder of a Cesia's native interface (`cesia_v1.cmi`):
 with it, the build also makes the engine, `_build/default/cesia/native/cepheus.cmxs`, which step 3 needs only with a
 Cesia built from its sources; with a release of Cesia, leave it out. The build takes under a minute on 8 cores. `~/.local/bin` must be
 in your `PATH`. `cepheus` is the one file to install: the code of the [EL reasoner](reasoner.md), of [SPARQL](sparql.md)
@@ -87,17 +87,17 @@ Every key of `cluster.toml` and every command: [the server](server.md#running-a-
 ## 3. A project for the program
 
 A Cesia program takes the client as a dependency, the package `cesia/cepheus` of this repository, at the release
-`v0.1.0`:
+`v0.2.0`:
 
 ```sh
 cd ~ && cesia new todo && cd todo
-cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus
+cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus
 ```
 
 ```text
 std/ holds the libraries of Cesia 1.3.3.
 Created todo. Run it: cd todo && cesia do run
-deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
+deps/www-celestial/cepheus: v0.2.0, cesia/cepheus, its engine, its plugin cepheus_search, its plugin cepheus_dl, its plugin cepheus_formula.
 ```
 
 `cesia pkg add` writes the table `[deps.cepheus]` at the end of `~/todo/cesia.toml`, puts the package in
@@ -115,7 +115,9 @@ and writes their fingerprints in the lock:
 mkdir -p deps/www-celestial/cepheus/native
 tag=$(cesia run ~/cepheus/tools/tag.ce)
 cp ~/cepheus/_build/default/cesia/native/cepheus.cmxs deps/www-celestial/cepheus/native/cepheus-$tag.cmxs
-cp ~/cepheus/_build/default/plugins/cepheus_search.cmxs deps/www-celestial/cepheus/native/cepheus_search-$tag.cmxs
+for p in cepheus_search cepheus_dl cepheus_formula; do
+  cp ~/cepheus/_build/default/plugins/$p.cmxs deps/www-celestial/cepheus/native/$p-$tag.cmxs
+done
 cesia pkg install
 ```
 

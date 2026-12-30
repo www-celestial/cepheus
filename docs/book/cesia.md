@@ -24,7 +24,7 @@ A program takes the package as a dependency and names it in its `use`:
 # cesia.toml of the program
 [deps.cepheus]
 from = "github.com/www-celestial/cepheus"
-version = "v0.1.0"
+version = "v0.2.0"
 take = ["cesia/cepheus"]
 ```
 
@@ -35,7 +35,7 @@ use deps/www-celestial/cepheus/cesia/cepheus
 The engine is the file `native/cepheus-TAG.cmxs` of the package, where `TAG` is what `cesia.Native()` gives, as
 `1-ocaml5.5.0-linux-x86_64`: the version of the native interface, the OCaml that built this Cesia, and the system.
 Like every file of `deps/`, it loads only as `cesia.lock` says it was installed (its BLAKE2 fingerprint).
-`cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus` fetches it with the package: each release of
+`cesia pkg add github.com/www-celestial/cepheus@v0.2.0 cesia/cepheus` fetches it with the package: each release of
 Cepheus holds the engine built for the releases of Cesia, and `cepheus-engines.txt`, the fingerprint of each, which
 the lock keeps (the address is `[native] engines` of Cepheus's `cesia.toml`). A Cesia built from its sources has an
 OCaml of its own, so the release has no engine for it: `cesia pkg` says so, and the engine built against that Cesia
