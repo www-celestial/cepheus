@@ -12,6 +12,8 @@ Fixed:
 - A program that declared a new property in a database of many rules waited one refused write and one reading of the
   schema for each rule: 14 s beside 862 rules. The numbers that the rules hold are now asked in one question, by the
   program's side alone: neither the server, the protocol nor the files change.
+- A view without many things (`Suppose(without = ...)`), in a database with the reasoner on, asked one question of each
+  thing again for each of its facts: without 5,000 things of 25 facts, it is made in 440 ms instead of 750, the same view.
 - A regular expression that repeats an empty group (`(?:(?:){100000}){100000}`) never ended, in SPARQL and in formulas.
 - The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
   of the database was open at the server, or when the program already watched the same question. A program that read a

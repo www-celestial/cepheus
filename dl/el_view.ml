@@ -574,7 +574,7 @@ let rec add_renamed l =
    - an expression that got its first individual, or lost its last: one only the data names is read with the ontology
      (its nominals, its properties), while an individual has it as a type. *)
 let moved ~(v0 : Store.view) (v : Store.view) (o : vocab) (changes : Group.change array) =
-  let unnamed = El_hook.unnamed v and l = ref [] and seen = Hashtbl.create 16 and types = Hashtbl.create 16 in
+  let unnamed = El_hook.unnamed v and l = ref [] and seen = Hashtbl.create 16 and types = Hashtbl.create 16 and things = Hashtbl.create 16 in
   let once h x = if Hashtbl.mem h x then false else (Hashtbl.replace h x (); true) in
   let may_be_expression e =
     List.exists (Store.has_value v e) [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ]
@@ -600,7 +600,8 @@ let moved ~(v0 : Store.view) (v : Store.view) (o : vocab) (changes : Group.chang
       else
         match ch.kind with
         | (Added | Retracted | Now_asserted | Now_derived)
-          when ch.e >= Schema.first_thing && (not (List.mem ch.e !l)) && (not (Hashtbl.mem o.owl_props ch.p)) && may_be_expression ch.e
+          (* asked of a thing once, whatever the number of its facts that changed: the answer is of the two views *)
+          when ch.e >= Schema.first_thing && (not (Hashtbl.mem o.owl_props ch.p)) && once things ch.e && (not (List.mem ch.e !l)) && may_be_expression ch.e
                && owns v0 o ~unnamed ch.e <> owns v o ~unnamed ch.e -> l := ch.e :: !l
         | _ -> ())
     changes;
