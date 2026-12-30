@@ -14,6 +14,8 @@ Fixed:
   program's side alone: neither the server, the protocol nor the files change.
 - A view without many things (`Suppose(without = ...)`), in a database with the reasoner on, asked one question of each
   thing again for each of its facts: without 5,000 things of 25 facts, it is made in 440 ms instead of 750, the same view.
+- A SPARQL update that made many new things took a time that grew with their square: `INSERT DATA` of 5,000 things took
+  300 ms. The things a group made are now found in a table.
 - A regular expression that repeats an empty group (`(?:(?:){100000}){100000}`) never ended, in SPARQL and in formulas.
 - The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
   of the database was open at the server, or when the program already watched the same question. A program that read a

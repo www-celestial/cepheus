@@ -130,9 +130,15 @@ let recompose p =
   Option.iter (fun f -> Buffer.add_char b '#'; Buffer.add_string b f) p.fragment;
   Buffer.contents b
 
+(* may an absolute IRI hold a dot segment? One without a '.' after a '/' or a ':' holds none, and is its own target *)
+let may_dot s =
+  let rec go i = i < String.length s && ((s.[i] = '.' && (s.[i - 1] = '/' || s.[i - 1] = ':')) || go (i + 1)) in
+  go 1
+
 (* RFC 3986, 5.2.2: the target of reference r against base (an absolute IRI; "" when none: r is returned as is) *)
 let resolve ~base r =
-  if base = "" || is_absolute r then (if is_absolute r then recompose { (split r) with path = remove_dot_segments (split r).path } else r)
+  if is_absolute r && not (may_dot r) then r
+  else if base = "" || is_absolute r then (if is_absolute r then recompose { (split r) with path = remove_dot_segments (split r).path } else r)
   else
     let b = split base and r' = split r in
     let t =

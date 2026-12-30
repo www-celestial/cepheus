@@ -128,7 +128,10 @@ let apply w (ops : op list) =
     if w.count > w.opts.max_changes then stop (Limit (Printf.sprintf "an update of more than %d changes (its group would be too large)" w.opts.max_changes));
     match fork_write w.fork ~why:w.opts.why ops with
     | Ok r ->
-      let real k = if k < 0 then (match List.assoc_opt k r.things with Some x -> x | None -> k) else k in
+      (* a table: read in the list for each change, the new things of a group cost their square *)
+      let made = Hashtbl.create (List.length r.things) in
+      List.iter (fun (k, x) -> if not (Hashtbl.mem made k) then Hashtbl.replace made k x) r.things;
+      let real k = if k < 0 then (match Hashtbl.find_opt made k with Some x -> x | None -> k) else k in
       let fix = function
         | Add (e, p, x) -> Add (real e, p, (match x with Link t -> Link (real t) | x -> x))
         | Retract (e, p, x) -> Retract (real e, p, (match x with Link t -> Link (real t) | x -> x))
